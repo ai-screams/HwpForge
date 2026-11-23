@@ -74,14 +74,103 @@ pub(super) struct PendingNumber {
     diagnostics: Vec<PositionedMarker>,
     layout: Option<ListMarkerLayout>,
     resolved: Option<lists::ListRef>,
+    pub(super) height: Option<MarkerHeight>,
+    cell_height: Option<i32>,
 }
 impl PendingNumber {
     pub(super) fn new(request: lists::NumberRequest, position: (usize, usize)) -> Self {
-        Self { request: Some(request), position, diagnostics: vec![], layout: None, resolved: None }
+        Self {
+            request: Some(request),
+            position,
+            diagnostics: vec![],
+            layout: None,
+            resolved: None,
+            height: None,
+            cell_height: None,
+        }
     }
     pub(super) fn level(&self) -> u8 {
-        self.request.as_ref().expect("unassigned source number").level as u8
+        self.request.as_ref().expect("numbering level is read before assignment").level as u8
     }
+}
+// Raw fallback inputs and the registered marker survive until the final owner is known.
+pub(super) struct MarkerHeight {
+    pub(super) body: line_height::Height,
+    pub(super) composite: line_height::Height,
+    pub(super) marker: hwpforge_blueprint::style::CharShape,
+    pub(super) diagnostic: bool,
+}
+pub(super) fn measured_face(name: &str) -> bool {
+    matches!(name, "맑은 고딕" | "Malgun Gothic" | "Cambria" | "Calibri")
+}
+/// Qualifies final text and computes its first-line, end, and marker ascents together.
+/// Only the character's own script selects its slot; line measurement state is not an input.
+fn number_ascents(
+    p: &Paragraph,
+    shapes: &[hwpforge_blueprint::style::CharShape],
+    marker: &hwpforge_blueprint::style::CharShape,
+) -> Option<(f64, f64, f64)> {
+    let measure = |font: &str, size: HwpUnit| {
+        if !measured_face(font) {
+            return None;
+        }
+        let mut height = line_height::Height::default();
+        height.add_body(size.as_i32(), Some(line_height::metrics(font)?), None);
+        Some(height.components(false).0)
+    };
+    let mut identity = None;
+    let mut body = None;
+    let mut first_line = true;
+    let mut has_text = false;
+    for run in &p.runs {
+        let text = run.content.as_text()?;
+        let shape = shapes.get(run.char_shape_id.get())?;
+        for c in text.chars() {
+            if c == '\r' {
+                continue;
+            }
+            if c == '\n' {
+                // An empty first line uses its newline run's Latin shape, including
+                // a newline sharing a run with later text. It never borrows that text.
+                if first_line && body.is_none() {
+                    let current = (shape.font_latin.as_deref().unwrap_or(&shape.font), shape.size);
+                    let a = measure(current.0, current.1)?;
+                    // A newline is a supplier, not a body character. Preserve the
+                    // text identity rule even when later text uses another size.
+                    body = Some(a);
+                }
+                first_line = false;
+                continue;
+            }
+            let east = line_height::east_asian(c);
+            let font = if east { &shape.font_east_asian } else { &shape.font_latin };
+            let current = (font.as_deref().unwrap_or(&shape.font), shape.size);
+            let a = measure(current.0, current.1)?;
+            if identity.as_ref().is_some_and(|previous| *previous != current) {
+                return None;
+            }
+            identity = Some(current);
+            has_text = true;
+            if first_line {
+                body = Some(a);
+            }
+        }
+    }
+    // A textless fragment (even with an end supplier) keeps the raw fallback,
+    // as output numbering requires text. No later fragment supplies its body.
+    if !has_text {
+        return None;
+    }
+    let body = body?;
+    // The end mark has no script: use its Latin shape, or body if it is absent.
+    let end = if let Some(id) = p.end_char_shape {
+        let mark = shapes.get(id.get())?;
+        measure(mark.font_latin.as_deref().unwrap_or(&mark.font), mark.size)?
+    } else {
+        body
+    };
+    let marker = measure(marker.font_latin.as_deref().unwrap_or(&marker.font), marker.size)?;
+    Some((body, end, marker))
 }
 impl Resolver {
     pub(crate) fn defer_shape(&mut self, delta: Delta, number: Option<usize>) -> ParaShapeIndex {
@@ -163,6 +252,117 @@ impl Resolver {
         }
         self.emit_marker(group, MarkerDiagnostic::SharedOverflow(width), part, warnings)
     }
+    pub(crate) fn has_pending_marker(&self, shape: usize) -> bool {
+        self.pending_shapes
+            .get(shape)
+            .and_then(|(_, number)| *number)
+            .and_then(|id| self.pending_numbers.get(id))
+            .is_some_and(|p| p.height.is_some())
+    }
+    pub(crate) fn defer_table_height(
+        &mut self,
+        key: usize,
+        input: crate::body::PendingHeight,
+    ) -> Result<()> {
+        if self.pending_table_heights.insert(key, input).is_some() {
+            return Err(DocxError::invalid("#format", "tbl", "duplicate table height input"));
+        }
+        Ok(())
+    }
+    fn finalize_table_heights(&mut self, p: &mut Paragraph, part: &str) -> Result<()> {
+        for run in &mut p.runs {
+            let hwpforge_core::RunContent::Table(table) = &mut run.content else { continue };
+            let mut input = None;
+            for p in table.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.paragraphs) {
+                if let Some(found) = self.pending_table_heights.remove(&p.para_shape_id.get()) {
+                    if input.replace(found).is_some() {
+                        return Err(DocxError::invalid(
+                            part,
+                            "tbl",
+                            "duplicate table height owner",
+                        ));
+                    }
+                }
+            }
+            if let Some(mut input) = input {
+                for (row, minima) in table.rows.iter().zip(&mut input.minima) {
+                    for (cell, minimum) in row.cells.iter().zip(minima) {
+                        for p in &cell.paragraphs {
+                            let number = self.pending_shapes[p.para_shape_id.get()].1;
+                            if let Some(height) =
+                                number.and_then(|id| self.pending_numbers[id].cell_height.take())
+                            {
+                                *minimum = minimum
+                                    .checked_add(height)
+                                    .filter(|h| *h <= HwpUnit::MAX_VALUE)
+                                    .ok_or_else(|| {
+                                        DocxError::invalid(
+                                            part,
+                                            "tc",
+                                            "cell minimum height overflow",
+                                        )
+                                    })?;
+                            }
+                        }
+                    }
+                }
+                input.apply(&mut table.rows, part)?;
+            }
+        }
+        Ok(())
+    }
+    fn finalize_marker_height(&mut self, p: &Paragraph, part: &str) -> Result<()> {
+        let shape = p.para_shape_id.get();
+        let Some(id) = self.pending_shapes[shape].1 else { return Ok(()) };
+        let Some(height) = self.pending_numbers[id].height.take() else { return Ok(()) };
+        let para = &self.pending_shapes[shape].0.para;
+        let resolved = self.pending_numbers[id].resolved;
+        let new = (|| {
+            let lists::ListRef::Number(definition, level) = resolved? else { return None };
+            let head = self.registry.numberings.get(definition)?.levels.get(usize::from(level))?;
+            let token = format!("^{}", level + 1);
+            if head.num_format != hwpforge_foundation::NumberFormatType::Digit
+                || !head.text.bytes().all(|c| (b' '..=b'~').contains(&c))
+                || head.text.matches(&token).count() != 1
+                || head
+                    .text
+                    .split_once(&token)
+                    .is_some_and(|(_, suffix)| suffix.starts_with(|c: char| c.is_ascii_digit()))
+                || head.text.replace(&token, "").contains('^')
+            {
+                return None;
+            }
+            let (body, end, marker) =
+                number_ascents(p, &self.registry.char_shapes, &height.marker)?;
+            // The output format owns the rise up to the actual end mark. Cell minima
+            // use the whole ascent delta once, before explicit heights and merge maxima.
+            Some(((marker - body.max(end)).max(0.0), (marker - body).max(0.0)))
+        })();
+        let (before, cell) = if let Some((share, delta)) = new {
+            let round = |value: f64| -> Result<i32> {
+                let value = units::canonical_float(value.round())?;
+                HwpUnit::new(value as i32)
+                    .map(|h| h.as_i32())
+                    .map_err(|e| DocxError::invalid(part, "p", e.to_string()))
+            };
+            (round(share)?, round(delta)?)
+        } else {
+            let before = height.composite.marker_before(&height.body, para)?;
+            (before, before)
+        };
+        self.pending_shapes[shape].0.para.projected_marker_before = before;
+        let pending = &mut self.pending_numbers[id];
+        pending.cell_height = Some(cell);
+        pending.diagnostics.retain_mut(|d| {
+            if matches!(d.diagnostic, MarkerDiagnostic::LineHeight { .. }) {
+                d.diagnostic = MarkerDiagnostic::LineHeight { before: before > 0 };
+                before > 0 || height.diagnostic
+            } else {
+                true
+            }
+        });
+        Ok(())
+    }
     pub(crate) fn finalize_numbering(
         &mut self,
         sections: &mut [&mut hwpforge_core::section::Section],
@@ -178,9 +378,13 @@ impl Resolver {
             }
         }
         let mut delayed = vec![];
-        for shape in order {
+        let mut assigned = HashSet::new();
+        for &shape in &order {
             let &(_, number) = self.pending_shapes.get(shape).ok_or_else(invalid)?;
             let Some(id) = number else { continue };
+            if !assigned.insert(id) {
+                return Err(invalid());
+            }
             let pending = self.pending_numbers.get_mut(id).ok_or_else(invalid)?;
             let request = pending.request.take().ok_or_else(invalid)?;
             let mut assigned_warnings = vec![];
@@ -194,6 +398,23 @@ impl Resolver {
                     .into_iter()
                     .map(|warning| PositionedWarning { position: pending.position, warning }),
             );
+        }
+        // These paragraphs own the final marks and runs. No earlier shape is authoritative.
+        for section in sections.iter() {
+            for paragraph in &section.paragraphs {
+                let mut result = Ok(());
+                paragraph.for_each_paragraph(|p| {
+                    if result.is_ok() {
+                        result = self.finalize_marker_height(p, part);
+                    }
+                });
+                result?;
+            }
+        }
+        for &shape in &order {
+            let Some(id) = self.pending_shapes[shape].1 else { continue };
+            let pending = &mut self.pending_numbers[id];
+            let list = pending.resolved.ok_or_else(invalid)?;
             for diagnostic in std::mem::take(&mut pending.diagnostics) {
                 if let MarkerDiagnostic::SharedOverflow(width) = diagnostic.diagnostic {
                     if !shared_overflow(self.first_marker_layouts.get(&list), width)? {
@@ -211,6 +432,20 @@ impl Resolver {
             }
             // The first unspecified candidate is also authoritative.
             self.first_marker_layouts.entry(list).or_insert(pending.layout);
+        }
+        for section in sections.iter_mut() {
+            for paragraph in &mut section.paragraphs {
+                let mut result = Ok(());
+                paragraph.for_each_paragraph_mut(|p| {
+                    if result.is_ok() {
+                        result = self.finalize_table_heights(p, part);
+                    }
+                });
+                result?;
+            }
+        }
+        if !self.pending_table_heights.is_empty() {
+            return Err(DocxError::invalid(part, "tbl", "unconsumed table height input"));
         }
         let mut shapes = vec![];
         for (mut delta, number) in std::mem::take(&mut self.pending_shapes) {
@@ -318,6 +553,91 @@ mod tests {
         let mut delta = Delta::default();
         delta.para.projected_marker = layout;
         r.defer_shape(delta, Some(id)).get()
+    }
+
+    // 이것을 실패시키는 것: exact/atLeast/240 미만/미지 글꼴도 지연하거나 원본 Roman을 미리 제외.
+    #[test]
+    fn only_possible_number_candidates_defer_height() {
+        for (format, rule, line, end_font, marker_font, deferred) in [
+            ("decimal", 0, 240, "맑은 고딕", "맑은 고딕", true),
+            ("upperRoman", 0, 240, "맑은 고딕", "맑은 고딕", true),
+            ("decimal", 1, 240, "맑은 고딕", "맑은 고딕", false),
+            ("decimal", 2, 320, "맑은 고딕", "맑은 고딕", false),
+            ("decimal", 0, 239, "맑은 고딕", "맑은 고딕", false),
+            ("bullet", 0, 240, "맑은 고딕", "맑은 고딕", false),
+            ("decimal", 0, 240, "Unknown", "맑은 고딕", false),
+            ("decimal", 0, 240, "맑은 고딕", "Unknown", false),
+        ] {
+            let mut defs = Definitions::default();
+            let mut warnings = vec![];
+            for (part, root, xml) in [
+                ("styles.xml","styles",format!("<w:styles xmlns:w='{}'><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='{end_font}' w:hAnsi='{end_font}' w:eastAsia='{end_font}'/><w:sz w:val='28'/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>",crate::xml::W_NS.1)),
+                ("numbering.xml","numbering",format!("<w:numbering xmlns:w='{}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:numFmt w:val='{format}'/><w:lvlText w:val='%1.'/><w:rPr><w:rFonts w:ascii='{marker_font}' w:hAnsi='{marker_font}' w:eastAsia='{marker_font}'/><w:sz w:val='32'/></w:rPr></w:lvl></w:abstractNum><w:num w:numId='7'><w:abstractNumId w:val='1'/></w:num></w:numbering>",crate::xml::W_NS.1)),
+            ] { defs.read(xml.as_bytes(),part,root,&mut crate::xml::TextBudget::default(),&mut warnings).unwrap(); }
+            let mut r = Resolver::new(defs, false, &mut warnings).unwrap();
+            let run = r
+                .run_input(
+                    Delta {
+                        char: CharDelta { size: Some(1100), ..Default::default() },
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .unwrap();
+            let mut p = Paragraph::new(ParaShapeIndex::new(0));
+            p.add_run(hwpforge_core::Run::text("A", run));
+            let direct = Delta {
+                para: ParaDelta {
+                    num_id: Some(7),
+                    line: Some(line),
+                    line_rule: Some(rule),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let (delta, _, number) = r
+                .finish(
+                    (&mut p, &[], None, &[], &[]),
+                    None,
+                    &direct,
+                    Some((&Delta::default(), None)),
+                    "body",
+                    &mut warnings,
+                )
+                .unwrap();
+            assert_eq!(
+                number.is_some_and(|id| r.pending_numbers[id].height.is_some()),
+                deferred,
+                "{format}/{rule}/{line}/{end_font}/{marker_font}"
+            );
+            if rule == 1 {
+                assert_eq!(delta.para.projected_marker_before, 0);
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 재료 없는 요청에서 높이를 추정하거나 오류를 반환.
+    #[test]
+    fn number_request_without_height_material_finalizes_zero() {
+        let mut r = resolver();
+        let shape = request(&mut r, 1, 0, None, &mut vec![]);
+        let mut section = Section::new(PageSettings::a4());
+        section.paragraphs.push(Paragraph::new(ParaShapeIndex::new(shape)));
+        r.finalize_numbering(&mut [&mut section], "body", &mut vec![]).unwrap();
+        assert_eq!(
+            r.registry.para_shapes[section.paragraphs[0].para_shape_id.get()].space_before.as_i32(),
+            0
+        );
+    }
+
+    // 이것을 실패시키는 것: 동일 번호 소유자의 두 번째 확정을 허용.
+    #[test]
+    fn duplicate_number_owner_is_rejected() {
+        let mut r = resolver();
+        let shape = request(&mut r, 1, 0, None, &mut vec![]);
+        let mut section = Section::new(PageSettings::a4());
+        section.paragraphs = vec![Paragraph::new(ParaShapeIndex::new(shape)); 2];
+        assert!(r.finalize_numbering(&mut [&mut section], "body", &mut vec![]).is_err());
     }
 
     // 이것을 실패시키는 것: 삽입 위치 보정 누락 또는 같은 위치의 지연 진단을 뒤로 밀기.

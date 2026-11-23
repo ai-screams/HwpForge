@@ -641,7 +641,14 @@ impl Body<'_> {
             &source.at,
             self.warnings,
         )?;
-        let (mut table, mut plan) = assemble(
+        let key = source
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .flat_map(|c| &c.paragraphs)
+            .map(|p| p.para_shape_id.get())
+            .find(|&id| self.resolver.as_ref().unwrap().has_pending_marker(id));
+        let (mut table, mut plan, heights) = assemble(
             source.at,
             (source.grid, source.grid_present, &budget),
             effective,
@@ -650,6 +657,11 @@ impl Body<'_> {
             self.part,
             self.warnings,
         )?;
+        if let Some(key) = key {
+            self.resolver.as_mut().unwrap().defer_table_height(key, heights)?;
+        } else {
+            heights.apply(&mut table.rows, self.part)?;
+        }
         table.placement = placement;
         plan.nested = self.tables.inside();
         // A real empty paragraph supplies canonical styles to synthesized cells and table holders.
@@ -841,7 +853,7 @@ fn assemble(
     registry: &mut hwpforge_blueprint::registry::StyleRegistry,
     part: &str,
     w: &mut Vec<DocxWarning>,
-) -> Result<(Table, WidthPlan)> {
+) -> Result<(Table, WidthPlan, PendingHeight)> {
     let (mut columns, grid_present, budget) = grid;
     let width = budget.width;
     if width == 0 || rows.is_empty() {
@@ -1016,68 +1028,13 @@ fn assemble(
         output.push(TableRow::new(cells));
         previous = current;
     }
-    // Without size protection Hancom expands supplied minima for additional lines.
-    // Merge spans are now final. A spanning anchor cannot impose its content's
-    // forced lines on its starting row; retain them for the merged region below.
-    for (((row, minima), explicit), border) in
-        output.iter_mut().zip(&minima).zip(row_rules).zip(border_heights)
-    {
-        let minimum = row
-            .cells
-            .iter()
-            .zip(minima)
-            .filter(|(cell, _)| cell.row_span == 1)
-            .map(|(_, h)| *h)
-            .max()
-            .unwrap_or(0);
-        let height = if size_protect {
-            i64::from(explicit.unwrap())
-        } else {
-            (i64::from(minimum) + border).max(i64::from(explicit.unwrap_or(0)))
-        };
-        let height = i32::try_from(height)
-            .map_err(|_| DocxError::invalid(part, &at, "row height overflow"))?;
-        row.height =
-            Some(HwpUnit::new(height).map_err(|e| DocxError::invalid(part, &at, e.to_string()))?);
-    }
-    // The encoder passes row heights only to cells starting in that row. Preserve
-    // otherwise unrepresented rows and spanning content in the merged minimum.
-    let mut heights = vec![0_i64];
-    let mut empty_rows = vec![0_usize];
-    for row in &output {
-        heights.push(heights.last().unwrap() + i64::from(row.height.unwrap().as_i32()));
-        empty_rows.push(empty_rows.last().unwrap() + usize::from(row.cells.is_empty()));
-    }
-    for (ri, (row, minima)) in output.iter_mut().zip(minima).enumerate() {
-        // An explicit cell height disables the encoder's fallback for the whole
-        // starting row, so every other starting cell needs its own minimum too.
-        let explicit_heights = row.cells.iter().zip(&minima).any(|(cell, content_minimum)| {
-            let end = ri + usize::from(cell.row_span);
-            empty_rows[end] > empty_rows[ri]
-                || (!size_protect
-                    && cell.row_span > 1
-                    && i64::from(*content_minimum) > heights[end] - heights[ri])
-        });
-        if !explicit_heights {
-            continue;
-        }
-        for (cell, content_minimum) in row.cells.iter_mut().zip(minima) {
-            let end = ri + usize::from(cell.row_span);
-            if cell.height.is_none() {
-                let minimum = heights[end] - heights[ri];
-                let minimum = if !size_protect && cell.row_span > 1 {
-                    minimum.max(i64::from(content_minimum))
-                } else {
-                    minimum
-                };
-                let height =
-                    i32::try_from(minimum).ok().and_then(|h| HwpUnit::new(h).ok()).ok_or_else(
-                        || DocxError::invalid(part, &at, "merged minimum height overflow"),
-                    )?;
-                cell.height = Some(height);
-            }
-        }
-    }
+    let height_input = PendingHeight {
+        minima,
+        row_rules,
+        border_heights: border_heights.clone(),
+        size_protect,
+        at: at.clone(),
+    };
     if budget.fillers > 0 {
         record(w, Kind::TablePositionApproximated, "omitted_cells", "fill_empty", || {
             (Some(part), Some(&at), "Omitted source positions filled with empty cells")
@@ -1130,7 +1087,84 @@ fn assemble(
             nested: false,
             cells: plans,
         },
+        height_input,
     ))
+}
+pub(crate) struct PendingHeight {
+    pub(crate) minima: Vec<Vec<i32>>,
+    row_rules: Vec<Option<i32>>,
+    border_heights: Vec<i64>,
+    size_protect: bool,
+    at: Location,
+}
+impl PendingHeight {
+    pub(crate) fn apply(self, output: &mut [TableRow], part: &str) -> Result<()> {
+        // Without size protection Hancom expands supplied minima for additional lines.
+        // Merge spans are now final. A spanning anchor cannot impose its content's
+        // forced lines on its starting row; retain them for the merged region below.
+        for (((row, minima), explicit), border) in
+            output.iter_mut().zip(&self.minima).zip(&self.row_rules).zip(&self.border_heights)
+        {
+            let minimum = row
+                .cells
+                .iter()
+                .zip(minima)
+                .filter(|(cell, _)| cell.row_span == 1)
+                .map(|(_, h)| *h)
+                .max()
+                .unwrap_or(0);
+            let height = if self.size_protect {
+                i64::from(explicit.unwrap())
+            } else {
+                (i64::from(minimum) + border).max(i64::from(explicit.unwrap_or(0)))
+            };
+            let height = i32::try_from(height)
+                .map_err(|_| DocxError::invalid(part, &self.at, "row height overflow"))?;
+            row.height = Some(
+                HwpUnit::new(height)
+                    .map_err(|e| DocxError::invalid(part, &self.at, e.to_string()))?,
+            );
+        }
+        // The encoder passes row heights only to cells starting in that row. Preserve
+        // otherwise unrepresented rows and spanning content in the merged minimum.
+        let mut heights = vec![0_i64];
+        let mut empty_rows = vec![0_usize];
+        for row in output.iter() {
+            heights.push(heights.last().unwrap() + i64::from(row.height.unwrap().as_i32()));
+            empty_rows.push(empty_rows.last().unwrap() + usize::from(row.cells.is_empty()));
+        }
+        for (ri, (row, minima)) in output.iter_mut().zip(self.minima).enumerate() {
+            // An explicit cell height disables the encoder's fallback for the whole
+            // starting row, so every other starting cell needs its own minimum too.
+            let explicit_heights = row.cells.iter().zip(&minima).any(|(cell, content_minimum)| {
+                let end = ri + usize::from(cell.row_span);
+                empty_rows[end] > empty_rows[ri]
+                    || (!self.size_protect
+                        && cell.row_span > 1
+                        && i64::from(*content_minimum) > heights[end] - heights[ri])
+            });
+            if !explicit_heights {
+                continue;
+            }
+            for (cell, content_minimum) in row.cells.iter_mut().zip(minima) {
+                let end = ri + usize::from(cell.row_span);
+                if cell.height.is_none() {
+                    let minimum = heights[end] - heights[ri];
+                    let minimum = if !self.size_protect && cell.row_span > 1 {
+                        minimum.max(i64::from(content_minimum))
+                    } else {
+                        minimum
+                    };
+                    let height =
+                        i32::try_from(minimum).ok().and_then(|h| HwpUnit::new(h).ok()).ok_or_else(
+                            || DocxError::invalid(part, &self.at, "merged minimum height overflow"),
+                        )?;
+                    cell.height = Some(height);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 fn push_filler(
     cells: &mut Vec<TableCell>,
@@ -1191,7 +1225,7 @@ mod budget_tests {
             AssemblyBudget::approve(&rows, 4, 0, 3_999_997, "body", &at),
             Err(DocxError::Limit { resource: "runs", observed: 4_000_001, .. })
         ));
-        let (table, _) = assemble(
+        let (mut table, _, heights) = assemble(
             at,
             (vec![], false, &budget),
             TableProperties::default(),
@@ -1201,6 +1235,7 @@ mod budget_tests {
             &mut vec![],
         )
         .unwrap();
+        heights.apply(&mut table.rows, "body").unwrap();
         let (mut paragraphs, mut runs) = (999_998, 3_999_998);
         budget.consume(&mut paragraphs, &mut runs);
         assert_eq!((paragraphs, runs), (1_000_000, 4_000_000));

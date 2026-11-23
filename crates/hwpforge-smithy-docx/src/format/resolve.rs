@@ -16,7 +16,7 @@ use std::{
 
 #[path = "lists/pending.rs"]
 mod pending;
-use pending::{MarkerDiagnostic, MarkerGroup, PendingNumber};
+use pending::{MarkerDiagnostic, MarkerGroup, MarkerHeight, PendingNumber};
 
 mod marker_messages {
     pub(super) const INDENT: &str = "List indent cannot be projected to a nonnegative marker slot";
@@ -82,6 +82,7 @@ struct LogicalLine {
     has_text: bool,
     uncertain: bool,
     supplier: Option<CharResult>,
+    silent: bool,
 }
 impl LogicalLine {
     fn finish(
@@ -102,7 +103,7 @@ impl LogicalLine {
             output.metrics.push((a, d, known, height));
             output.height = total;
         }
-        *self = Self::default();
+        *self = Self { silent: self.silent, ..Self::default() };
         Ok(mixed)
     }
 }
@@ -135,6 +136,7 @@ pub(crate) struct Resolver {
     lists: lists::Lists,
     pending_numbers: Vec<PendingNumber>,
     pending_shapes: Vec<(Delta, Option<usize>)>,
+    pending_table_heights: HashMap<usize, crate::body::PendingHeight>,
     warning_serial: usize,
     pub(crate) default_tab_stop: i32,
     // Each marker loss below has a fixed kind, action and reason.
@@ -189,6 +191,7 @@ impl Resolver {
             lists,
             pending_numbers: vec![],
             pending_shapes: vec![],
+            pending_table_heights: HashMap::new(),
             warning_serial: 0,
             default_tab_stop: 3600,
             marker_warnings: HashSet::new(),
@@ -487,8 +490,12 @@ impl Resolver {
         };
         let exact = base.para.line.is_some() && base.para.line_rule == Some(1);
         let diagnose_minimum = base.para.line.is_some() && base.para.line_rule == Some(2);
-        let measure_height = diagnose_minimum || measure_lines;
-        let mut line = LogicalLine::default();
+        let diagnose_height = diagnose_minimum || measure_lines;
+        let measure_height = diagnose_height
+            || (base.para.num_id.is_some_and(|id| id != 0)
+                && (base.para.line.is_none()
+                    || (base.para.line_rule.unwrap_or(0) == 0 && base.para.line.unwrap() >= 240)));
+        let mut line = LogicalLine { silent: !diagnose_height, ..LogicalLine::default() };
         let mut measured = measure_lines.then(CellLines::default);
         let mut record = measure_lines;
         let mut mixed = false;
@@ -632,7 +639,7 @@ impl Resolver {
             mixed |=
                 line.finish(&base.para, if record { measured.as_mut() } else { None }, part)?;
         }
-        if !exact && measure_height && mixed {
+        if !exact && diagnose_height && mixed {
             warn(w, part, "pPr", Kind::ValueApproximated, "mixed_font_line_height",
                 "approximate", "Logical-line ascent/descent maxima approximate mixed fonts or sizes without width-dependent line breaking")?;
         }
@@ -780,14 +787,46 @@ impl Resolver {
                 w,
             )?;
         }
-        let before = composite_height.marker_before(&body_height, &base.para)?;
-        base.para.projected_marker_before = before;
-        if before > 0
-            || marker_key.1 > body_key.1
+        let diagnostic = marker_key.1 > body_key.1
             || marker_key.0[0] != body_key.0[0]
-            || marker_key.0[1] != body_key.0[1]
-        {
-            self.emit_marker(group, MarkerDiagnostic::LineHeight { before: before > 0 }, part, w)?;
+            || marker_key.0[1] != body_key.0[1];
+        let candidate = number.is_some()
+            && (base.para.line.is_none()
+                || (base.para.line_rule.unwrap_or(0) == 0 && base.para.line.unwrap() >= 240))
+            && pending::measured_face(self.definitions.fonts.name(body_key.0[1]))
+            && pending::measured_face(self.definitions.fonts.name(marker_key.0[1]));
+        if candidate {
+            // Keep the canonical marker shape privately when its horizontal layout cannot
+            // be emitted; registering it would add an unused output character definition.
+            let marker_shape = if let Some(marker) = marker {
+                self.registry.char_shapes[marker.id.get()].clone()
+            } else {
+                let mut shape = PartialCharShape::default();
+                shape.font = Some(self.definitions.fonts.name(marker_key.0[1]).to_owned());
+                shape.size = Some(unit(marker_key.1)?);
+                shape
+                    .resolve("import")
+                    .map_err(|e| DocxError::invalid("#format", "char", quote(e)))?
+            };
+            // No share is computed until fragment restoration and definition assignment finish.
+            self.pending_numbers[number.unwrap()].height = Some(MarkerHeight {
+                body: body_height,
+                composite: composite_height,
+                marker: marker_shape,
+                diagnostic,
+            });
+            self.emit_marker(group, MarkerDiagnostic::LineHeight { before: false }, part, w)?;
+        } else {
+            let before = composite_height.marker_before(&body_height, &base.para)?;
+            base.para.projected_marker_before = before;
+            if before > 0 || diagnostic {
+                self.emit_marker(
+                    group,
+                    MarkerDiagnostic::LineHeight { before: before > 0 },
+                    part,
+                    w,
+                )?;
+            }
         }
         if first > 0 {
             self.emit_marker(group, MarkerDiagnostic::Indent, part, w)?;
@@ -978,7 +1017,13 @@ impl Resolver {
         w: &mut Vec<DocxWarning>,
     ) -> Result<()> {
         let (c, east, legacy_expansion) = contribution;
-        let metrics = self.font_metrics(c.line_fonts, east, part, w)?;
+        let metrics = if line.silent {
+            let fonts = c.line_fonts;
+            let key = if east { fonts[1].or(fonts[0]) } else { fonts[0].or(fonts[1]) };
+            key.and_then(|key| self.definitions.fonts.metrics(key))
+        } else {
+            self.font_metrics(c.line_fonts, east, part, w)?
+        };
         line.height.add_body(c.size, metrics, legacy_expansion);
         Ok(())
     }

@@ -23,6 +23,7 @@ use std::{
     fmt,
     rc::Rc,
 };
+pub(crate) use table::PendingHeight;
 
 const DEFAULT_TAB_LIMITATION: &str = concat!(
     "Default tab stop applies only to list markers; ",
