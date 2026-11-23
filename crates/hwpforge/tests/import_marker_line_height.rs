@@ -583,3 +583,1240 @@ fn unknown_body_metrics_add_no_measurement_warning() {
         0
     );
 }
+
+fn assert_final_numbered(bytes: &[u8], expected: &[(i32, i32, Option<i32>, bool)]) {
+    use hwpforge::core::ParagraphListRef;
+    let d = hwpforge::docx::decode_docx(bytes).unwrap();
+    let mut numbered = vec![];
+    let mut count = 0;
+    for s in d.document.sections() {
+        s.for_each_paragraph(|p| {
+            count += 1;
+            let shape = &d.registry.para_shapes[p.para_shape_id.get()];
+            if let Some(ParagraphListRef::Number { numbering_id, level }) = shape.list {
+                let head = &d.registry.numberings[numbering_id.get()].levels[usize::from(level)];
+                numbered.push((
+                    p.clone(),
+                    shape.space_before.as_i32(),
+                    head.num_format,
+                    head.text.clone(),
+                ));
+            }
+        });
+    }
+    assert_eq!(numbered.len(), expected.len());
+    let out = convert_docx(bytes).unwrap();
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let mut emitted = vec![];
+    let sections: Vec<_> = (0..d.document.sections().len())
+        .map(|i| {
+            xml::Element::parse(&package::part(&out.bytes, &format!("Contents/section{i}.xml")))
+        })
+        .collect();
+    let mut output_count = 0;
+    for section in &sections {
+        for p in section.descendants("hp:p") {
+            output_count += 1;
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            let head = shape.child("hh:heading");
+            if head.attr("type") == Some("NUMBER") {
+                emitted.push((p, shape, head));
+            }
+        }
+    }
+    assert_eq!(output_count, count);
+    assert_eq!(emitted.len(), numbered.len());
+    for (
+        ((p, share, format, text), (wire, shape, heading)),
+        &(expected_share, total, mark_size, replaced),
+    ) in numbered.iter().zip(emitted).zip(expected)
+    {
+        assert_eq!(*share, expected_share);
+        assert_eq!(
+            p.end_char_shape.map(|id| d.registry.char_shapes[id.get()].size.as_i32()),
+            mark_size
+        );
+        assert_eq!(*format, hwpforge::foundation::NumberFormatType::Digit);
+        assert_eq!(text, "^1.");
+        let def = h
+            .descendants("hh:numbering")
+            .into_iter()
+            .find(|d| d.attr("id") == heading.attr("idRef"))
+            .unwrap();
+        let level = (heading.attr("level").unwrap().parse::<u32>().unwrap() + 1).to_string();
+        let head = def
+            .descendants("hh:paraHead")
+            .into_iter()
+            .find(|head| head.attr("level") == Some(level.as_str()))
+            .unwrap();
+        assert_eq!(head.attr("numFormat"), Some("DIGIT"));
+        assert_eq!(head.text, "^1.");
+        for (branch, value) in [("hp:case", total), ("hp:default", total * 2)] {
+            assert_eq!(
+                shape
+                    .child("hp:switch")
+                    .child(branch)
+                    .child("hh:margin")
+                    .child("hc:prev")
+                    .attr("value"),
+                Some(value.to_string().as_str())
+            );
+        }
+        let tail = wire.children.iter().rev().find(|c| c.name == "hp:run").unwrap();
+        if let Some(mark_size) = mark_size {
+            let shape = h
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == tail.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(
+                shape.attr("height"),
+                Some(if replaced { "1100".to_string() } else { mark_size.to_string() }.as_str())
+            );
+            let original = &d.registry.char_shapes[p.end_char_shape.unwrap().get()];
+            if !replaced {
+                for ((lang, slot), face) in [
+                    ("HANGUL", "hangul"),
+                    ("LATIN", "latin"),
+                    ("HANJA", "hanja"),
+                    ("JAPANESE", "japanese"),
+                    ("OTHER", "other"),
+                    ("SYMBOL", "symbol"),
+                    ("USER", "user"),
+                ]
+                .into_iter()
+                .zip(numbered_font_slots(original))
+                {
+                    let fonts = h
+                        .descendants("hh:fontface")
+                        .into_iter()
+                        .find(|f| f.attr("lang") == Some(lang))
+                        .unwrap();
+                    let font = fonts
+                        .descendants("hh:font")
+                        .into_iter()
+                        .find(|f| f.attr("id") == shape.child("hh:fontRef").attr(slot))
+                        .unwrap();
+                    assert_eq!(font.attr("face"), Some(face), "preserved end {slot}");
+                }
+            }
+        } else {
+            assert!(tail.descendants("hp:t").iter().any(|t| !t.text.is_empty()));
+        }
+        let source_text: String = p.runs.iter().filter_map(|r| r.content.as_text()).collect();
+        let output_text: String = wire
+            .descendants("hp:t")
+            .iter()
+            .flat_map(|t| {
+                t.content.iter().map(|part| match part {
+                    xml::Content::Text(text) => text.as_str(),
+                    xml::Content::Child(index) => match t.children[*index].name.as_str() {
+                        "hp:lineBreak" => "\n",
+                        "hp:tab" => "\t",
+                        name => panic!("unexpected text control: {name}"),
+                    },
+                })
+            })
+            .collect();
+        assert_eq!(source_text, output_text);
+    }
+}
+
+fn numbered_font_slots(shape: &hwpforge::blueprint::style::CharShape) -> [&str; 7] {
+    let east = shape.font_east_asian.as_deref().unwrap_or(&shape.font);
+    let latin = shape.font_latin.as_deref().unwrap_or(&shape.font);
+    [east, latin, east, east, &shape.font, &shape.font, &shape.font]
+}
+
+// These fixtures fix decimal numbering, percentage spacing and plain geometry.
+// Decide the remaining replacement prerequisites from Core text and font names,
+// independently of the output eligibility and projection functions.
+fn numbered_replacement_eligibility(bytes: &[u8]) -> Vec<bool> {
+    let decoded = hwpforge::docx::decode_docx(bytes).unwrap();
+    let mut eligible = vec![];
+    for section in decoded.document.sections() {
+        section.for_each_paragraph(|p| {
+            if decoded.registry.para_shapes[p.para_shape_id.get()].list.is_none() {
+                return;
+            }
+            let body: Vec<_> = p.runs.iter().filter(|r| r.content.as_text() != Some("")).collect();
+            let has_text = body
+                .iter()
+                .any(|r| r.content.as_text().is_some_and(|t| t.chars().any(|c| c != '\n')));
+            let printable = body.iter().all(|r| {
+                r.content
+                    .as_text()
+                    .is_some_and(|t| t.chars().all(|c| c == '\n' || (' '..='~').contains(&c)))
+            });
+            let shapes: Vec<_> =
+                body.iter().map(|r| &decoded.registry.char_shapes[r.char_shape_id.get()]).collect();
+            let uniform = shapes.first().is_some_and(|first| {
+                let identity = (numbered_font_slots(first)[1], first.size);
+                shapes.iter().all(|s| {
+                    let slots = numbered_font_slots(s);
+                    assert!(!s.bold && !s.italic);
+                    (slots[1], s.size) == identity
+                        && (printable || slots.iter().all(|face| *face == slots[1]))
+                })
+            });
+            let compatible = p.end_char_shape.is_some_and(|id| {
+                let mark = &decoded.registry.char_shapes[id.get()];
+                shapes.last().is_some_and(|last| {
+                    numbered_font_slots(mark) == numbered_font_slots(last)
+                        && shapes.iter().all(|s| s.size.as_i32() > 0 && s.size < mark.size)
+                })
+            });
+            eligible.push(has_text && uniform && compatible);
+        });
+    }
+    eligible
+}
+
+fn assert_numbered_transformations(
+    bytes: &[u8],
+    expected: &[(i32, i32, Option<i32>, bool)],
+    minimum: Option<i32>,
+    omitted_minimum: Option<i32>,
+) -> usize {
+    fn wire(e: &xml::Element) -> String {
+        let attrs: String = e
+            .attributes
+            .iter()
+            .map(|(k, v)| format!(" {k}=\"{}\"", quick_xml::escape::escape(v)))
+            .collect();
+        let content: String = e
+            .content
+            .iter()
+            .map(|c| match c {
+                xml::Content::Text(t) => quick_xml::escape::escape(t).into_owned(),
+                xml::Content::Child(i) => wire(&e.children[*i]),
+            })
+            .collect();
+        format!("<{}{attrs}>{content}</{}>", e.name, e.name)
+    }
+    fn slot(props: &str, name: &str, face: &str) -> String {
+        let mut p = xml::Element::parse(props);
+        let fonts = p.children.iter_mut().find(|c| c.name == "w:rFonts").unwrap();
+        fonts.attributes.insert(name.into(), face.into());
+        wire(&p)
+    }
+    let before = numbered_replacement_eligibility(bytes);
+    assert_eq!(before, expected.iter().map(|row| row.3).collect::<Vec<_>>());
+    let source = package::part(bytes, "body.xml");
+    let number = source.find("<w:numPr>").unwrap();
+    let start = source[..number].rfind("<w:p>").unwrap();
+    let end = number + source[number..].find("</w:p>").unwrap() + "</w:p>".len();
+    let paragraph = xml::Element::parse(&source[start..end]);
+    let properties = wire(paragraph.child("w:pPr"));
+    // Split only at existing text/control boundaries. Empty first lines gain a
+    // distinct newline run without borrowing the following text's supplier.
+    let mut runs = vec![];
+    for run in paragraph.children.iter().filter(|c| c.name == "w:r") {
+        let props = wire(run.child("w:rPr"));
+        for child in run.children.iter().filter(|c| c.name != "w:rPr") {
+            runs.push((props.clone(), wire(child)));
+        }
+    }
+    for variant in ["split", "unused-slot", "order", "omitted"] {
+        let mut runs = runs.clone();
+        if variant == "unused-slot" {
+            let chosen = runs
+                .iter()
+                .rposition(|(_, content)| {
+                    let c = xml::Element::parse(content);
+                    c.name == "w:t" && !c.text.is_empty() && c.text.is_ascii()
+                })
+                .or_else(|| runs.iter().position(|(_, c)| c.starts_with("<w:t>")))
+                .unwrap();
+            let text = xml::Element::parse(&runs[chosen].1).text;
+            if text.chars().all(|c| c.is_ascii() || c == '–') {
+                runs[chosen].0 = slot(&runs[chosen].0, "w:eastAsia", "Unused Test Face");
+            } else {
+                // These all-Hangul rows already exclude output replacement because
+                // their used East Asian and unused Latin faces differ.
+                runs[chosen].0 = slot(&runs[chosen].0, "w:ascii", "Calibri");
+                runs[chosen].0 = slot(&runs[chosen].0, "w:hAnsi", "Calibri");
+            }
+        } else if variant == "order" {
+            let end = runs.iter().position(|(_, c)| c.starts_with("<w:br")).unwrap_or(runs.len());
+            runs[..end].reverse();
+        } else if variant == "omitted" {
+            let had_object = runs.iter().any(|(_, c)| c.starts_with("<w:drawing"));
+            runs.retain(|(_, c)| !c.starts_with("<w:drawing"));
+            if !had_object {
+                runs.insert(0, (runs[0].0.clone(), "<w:drawing/>".into()));
+            }
+        }
+        let content: String = runs.iter().map(|(p, c)| format!("<w:r>{p}{c}</w:r>")).collect();
+        let changed = format!("<w:p>{properties}{content}</w:p>");
+        let input = package::splice_part(bytes, "body.xml", &source[start..end], &changed);
+        let after = numbered_replacement_eligibility(&input);
+        let transformed: Vec<_> = expected
+            .iter()
+            .zip(before.iter().zip(&after))
+            .map(|(&(share, total, mark, _), (&was_eligible, &is_eligible))| {
+                // Final prev is invariant only while replacement eligibility and
+                // tail compatibility hold both before and after the transformation.
+                if was_eligible && is_eligible {
+                    (share, total, mark, true)
+                } else {
+                    assert!(!is_eligible, "fixture unexpectedly gained replacement: {variant}");
+                    (share, share, mark, false)
+                }
+            })
+            .collect();
+        assert_final_numbered(&input, &transformed);
+        let out = convert_docx(&input).unwrap();
+        let section = xml::Element::parse(&package::section_xml(&out.bytes));
+        let actual = section
+            .descendants("hp:cellSz")
+            .first()
+            .map(|e| e.attr("height").unwrap().parse::<i32>().unwrap());
+        let expected_minimum =
+            if variant == "omitted" { omitted_minimum.or(minimum) } else { minimum };
+        if expected_minimum.is_some() {
+            assert_eq!(actual, expected_minimum, "{variant}");
+        }
+        let decoded = hwpforge::docx::decode_docx(&input).unwrap();
+        if variant == "split"
+            && runs
+                .iter()
+                .find(|(_, c)| !c.starts_with("<w:drawing"))
+                .is_some_and(|(_, c)| c.starts_with("<w:br>") && !c.contains("w:type="))
+        {
+            let mut checked = false;
+            for section in decoded.document.sections() {
+                section.for_each_paragraph(|p| {
+                    if decoded.registry.para_shapes[p.para_shape_id.get()].list.is_some() {
+                        let text: Vec<_> = p
+                            .runs
+                            .iter()
+                            .filter_map(|r| r.content.as_text())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        assert_eq!(text, ["\n", "B"]);
+                        checked = true;
+                    }
+                });
+            }
+            assert!(checked);
+        }
+        if let Some(expected_minimum) = expected_minimum {
+            if let hwpforge::core::RunContent::Table(table) =
+                &decoded.document.sections()[0].paragraphs[0].runs[0].content
+            {
+                assert_eq!(table.rows[0].height.unwrap().as_i32(), expected_minimum, "{variant}");
+            }
+        }
+    }
+    4
+}
+
+// 이것을 실패시키는 것: 복원 전에 번호 몫 확정, 뒤 조각에서 본문 차용, 번호/끝 소유를 나눔 이력으로 추정, 칸에 share만 반영.
+#[test]
+fn numbered_paragraph_spacing_matches_final_output() {
+    let started = std::time::Instant::now();
+    let mut rows = 0;
+    let mut transformations = 0;
+    // Independent Win ascent/descent and measured output box heights, in 2048 units.
+    let metrics = |font: &str| -> (f64, f64, f64, f64) {
+        match font {
+            "Cambria" => (1946.0, 455.0, 0.0, 2754.0),
+            "Calibri" => (1950.0, 550.0, 0.0, 2952.0),
+            "맑은 고딕" => (2229.0, 495.0, 0.15, 3543.0),
+            _ => panic!("unexpected final face: {font}"),
+        }
+    };
+    let ascent = |font: &str, size: i32| {
+        let (a, d, extra, _) = metrics(font);
+        f64::from(size) * (a + extra * (a + d)) / 2048.0
+    };
+    for (latin, east) in [
+        ("Cambria", "Cambria"),
+        ("Cambria", "맑은 고딕"),
+        ("Calibri", "맑은 고딕"),
+        ("맑은 고딕", "맑은 고딕"),
+    ] {
+        for hint in ["", " w:hint='eastAsia'"] {
+            for omitted in [false, true] {
+                for empty in [false, true] {
+                    for cell in [false, true] {
+                        for end_size in [22, 25] {
+                            let content = format!(
+                                "{}{}<w:br/><w:t>B</w:t>",
+                                if omitted { "<w:drawing/>" } else { "" },
+                                if empty { "" } else { "<w:t>A</w:t>" }
+                            );
+                            let mut bytes = final_fact_input(end_size, &content, "", cell);
+                            let face = format!("<w:rFonts w:ascii='{latin}' w:hAnsi='{latin}' w:eastAsia='{east}'{hint}/>");
+                            for part in ["body.xml", "numbering.xml"] {
+                                bytes = package::splice_part(&bytes, part,
+                                    "<w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/>", &face);
+                            }
+                            let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+                            let (p, row_height) = if cell {
+                                let hwpforge::core::RunContent::Table(t) =
+                                    &decoded.document.sections()[0].paragraphs[0].runs[0].content
+                                else {
+                                    panic!("table")
+                                };
+                                (
+                                    &t.rows[0].cells[0].paragraphs[0],
+                                    Some(t.rows[0].height.unwrap().as_i32()),
+                                )
+                            } else {
+                                (&decoded.document.sections()[0].paragraphs[0], None)
+                            };
+                            if empty {
+                                assert_eq!(
+                                    p.runs
+                                        .iter()
+                                        .filter_map(|r| r.content.as_text())
+                                        .filter(|s| !s.is_empty())
+                                        .collect::<Vec<_>>(),
+                                    ["\nB"]
+                                );
+                            }
+                            let body = &decoded.registry.char_shapes[p.runs[0].char_shape_id.get()];
+                            let end =
+                                &decoded.registry.char_shapes[p.end_char_shape.unwrap().get()];
+                            let para = &decoded.registry.para_shapes[p.para_shape_id.get()];
+                            let marker = &decoded.registry.char_shapes
+                                [para.list_marker.unwrap().char_shape.unwrap().get()];
+                            let body_font = body.font_latin.as_deref().unwrap();
+                            assert_eq!(body_font, latin);
+                            assert_eq!(body.size.as_i32(), 1100);
+                            assert_eq!(end.size.as_i32(), end_size as i32 * 50);
+                            assert_eq!(marker.size.as_i32(), 1600);
+                            let a_body = ascent(body_font, body.size.as_i32());
+                            let a_end =
+                                ascent(end.font_latin.as_deref().unwrap(), end.size.as_i32());
+                            let a_marker =
+                                ascent(marker.font_latin.as_deref().unwrap(), marker.size.as_i32());
+                            let delta = (a_marker - a_body).max(0.0);
+                            let share = (a_marker - a_body.max(a_end)).max(0.0).round() as i32;
+                            let replaced = end.size > body.size;
+                            let rise = (a_end.min(a_marker) - a_body).max(0.0);
+                            let grow = (f64::from(marker.size.as_i32())
+                                - f64::from(body.size.as_i32()) * metrics(body_font).3 / 2048.0)
+                                .max(0.0);
+                            let total = share
+                                + if replaced { (rise - grow).max(0.0).round() as i32 } else { 0 };
+                            assert_final_numbered(
+                                &bytes,
+                                &[(share, total, Some(end.size.as_i32()), replaced)],
+                            );
+                            if replaced {
+                                assert!(
+                                    (f64::from(para.space_before.as_i32()) + rise.round() - delta)
+                                        .abs()
+                                        <= 1.0
+                                );
+                                assert!((f64::from(total) - (delta - grow.min(rise))).abs() <= 1.0);
+                            } else {
+                                assert_eq!(total, delta.round() as i32);
+                            }
+                            let mut expected_minimum = None;
+                            let mut omitted_minimum = None;
+                            if let Some(row_height) = row_height {
+                                // Cell-only policy retains the East Asian slot and 30% expansion
+                                // on an uncertain empty line; the second ASCII line stays natural.
+                                let (a, d, extra, _) = metrics(body_font);
+                                let ordinary = (1100.0 * (a + d) * (1.0 + 2.0 * extra) / 2048.0)
+                                    .round() as i32;
+                                let first = if omitted && empty {
+                                    let (a, d, _, _) = metrics(east);
+                                    (1100.0 * (a + d) * 1.3 / 2048.0).round() as i32
+                                } else {
+                                    ordinary
+                                };
+                                let minimum = first + ordinary + delta.round() as i32;
+                                expected_minimum = Some(minimum);
+                                let toggled_first = if !omitted && empty {
+                                    let (a, d, _, _) = metrics(east);
+                                    (1100.0 * (a + d) * 1.3 / 2048.0).round() as i32
+                                } else {
+                                    ordinary
+                                };
+                                omitted_minimum =
+                                    Some(toggled_first + ordinary + delta.round() as i32);
+                                assert_eq!(
+                                    row_height, minimum,
+                                    "{latin}/{east}/{hint}/{omitted}/{empty}/{end_size}"
+                                );
+                                let out = convert_docx(&bytes).unwrap();
+                                let section =
+                                    xml::Element::parse(&package::section_xml(&out.bytes));
+                                assert_eq!(
+                                    section.find("hp:cellSz").attr("height"),
+                                    Some(minimum.to_string().as_str())
+                                );
+                            }
+                            transformations += assert_numbered_transformations(
+                                &bytes,
+                                &[(share, total, Some(end.size.as_i32()), replaced)],
+                                expected_minimum,
+                                omitted_minimum,
+                            );
+                            rows += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(rows, 128);
+    // Non-ASCII mixed slots keep their actual East Asian ascent when output
+    // replacement is ineligible: 1600*1946/2048 - 1100*(2229+0.15*2724)/2048.
+    for omitted in [false, true] {
+        for cell in [false, true] {
+            let content = format!(
+                "{}<w:t>한</w:t><w:br/><w:t>글</w:t>",
+                if omitted { "<w:drawing/>" } else { "" }
+            );
+            let mut bytes = final_fact_input(25, &content, "", cell);
+            for part in ["body.xml", "numbering.xml"] {
+                bytes = package::splice_part(
+                    &bytes,
+                    part,
+                    "w:ascii='맑은 고딕' w:hAnsi='맑은 고딕'",
+                    "w:ascii='Cambria' w:hAnsi='Cambria'",
+                );
+            }
+            assert_final_numbered(&bytes, &[(104, 104, Some(1250), false)]);
+            transformations += assert_numbered_transformations(
+                &bytes,
+                &[(104, 104, Some(1250), false)],
+                cell.then_some(3908),
+                None,
+            );
+            if cell {
+                let out = convert_docx(&bytes).unwrap();
+                let section = xml::Element::parse(&package::section_xml(&out.bytes));
+                assert_eq!(section.find("hp:cellSz").attr("height"), Some("3908"));
+            }
+            rows += 1;
+        }
+    }
+    assert_eq!(rows, 132);
+    eprintln!("font-slot matrix: {rows} rows in {:?}", started.elapsed());
+    // Every nonempty numbered first fragment supplies A = 1100*(2229+0.15*2724)/2048.
+    // Marker A = 1600*(2229+0.15*2724)/2048; delta = 643.9453125 -> 644.
+    for kind in ["page", "column"] {
+        for pattern in ["A/B", "A/B/C", "A/", "A//", "A/B/"] {
+            for cell in [false, true] {
+                for ending in
+                    if cell { vec!["next", "end"] } else { vec!["next", "end", "section", "table"] }
+                {
+                    let content = pattern
+                        .split('/')
+                        .map(|t| format!("<w:t>{t}</w:t>"))
+                        .collect::<Vec<_>>()
+                        .join(&format!("<w:br w:type='{kind}'/>"));
+                    let following = match ending {
+                        "next" => "<w:p><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/></w:rPr><w:t>Z</w:t></w:r></w:p>",
+                        "table" => "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Z</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+                        _ => "",
+                    };
+                    let mut bytes = final_fact_input(32, &content, following, cell);
+                    if ending == "section" {
+                        bytes = package::splice_part(
+                            &bytes,
+                            "body.xml",
+                            "</w:pPr>",
+                            "<w:sectPr><w:type w:val='nextPage'/></w:sectPr></w:pPr>",
+                        );
+                        bytes = package::splice_part(
+                            &bytes,
+                            "body.xml",
+                            "</w:body>",
+                            "<w:p><w:r><w:t>Z</w:t></w:r></w:p></w:body>",
+                        );
+                    }
+                    let restored = pattern == "A/" && ending == "next";
+                    assert_final_numbered(
+                        &bytes,
+                        &[(
+                            if restored { 0 } else { 644 },
+                            644,
+                            restored.then_some(1600),
+                            restored,
+                        )],
+                    );
+                    transformations += assert_numbered_transformations(
+                        &bytes,
+                        &[(
+                            if restored { 0 } else { 644 },
+                            644,
+                            restored.then_some(1600),
+                            restored,
+                        )],
+                        cell.then_some(if ending == "next" { 4448 } else { 2546 }),
+                        None,
+                    );
+                    rows += 1;
+                    if cell {
+                        // 1902 body + 644 full ascent, plus a following 1902 line when present.
+                        let expected = if ending == "next" { 4448 } else { 2546 };
+                        let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+                        let hwpforge::core::RunContent::Table(t) =
+                            &decoded.document.sections()[0].paragraphs[0].runs[0].content
+                        else {
+                            panic!("table");
+                        };
+                        assert_eq!(
+                            t.rows[0].height.unwrap().as_i32(),
+                            expected,
+                            "{kind}/{pattern}/{ending}"
+                        );
+                        let out = convert_docx(&bytes).unwrap();
+                        let section = xml::Element::parse(&package::section_xml(&out.bytes));
+                        assert_eq!(
+                            section.find("hp:cellSz").attr("height"),
+                            Some(expected.to_string().as_str()),
+                            "{kind}/{pattern}/{ending}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(rows, 192);
+    // Different unused slots and both script orders share one measured face.
+    for cell in [false, true] {
+        for reverse in [false, true] {
+            let first = "<w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='22'/></w:rPr><w:t>한</w:t></w:r>";
+            let second = "<w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/></w:rPr><w:t>B</w:t></w:r>";
+            let bytes = final_fact_input(25, "<w:t>A</w:t>", "", cell);
+            let bytes = package::splice_part(
+                &bytes,
+                "body.xml",
+                "w:ascii='맑은 고딕' w:hAnsi='맑은 고딕'",
+                "w:ascii='Cambria' w:hAnsi='Cambria'",
+            );
+            let bytes = package::splice_part(
+                &bytes,
+                "numbering.xml",
+                "w:ascii='맑은 고딕' w:hAnsi='맑은 고딕'",
+                "w:ascii='Cambria' w:hAnsi='Cambria'",
+            );
+            let original = "<w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/></w:rPr><w:t>A</w:t></w:r>";
+            let content =
+                if reverse { format!("{second}{first}") } else { format!("{first}{second}") };
+            let bytes = package::splice_part(&bytes, "body.xml", original, &content);
+            assert_final_numbered(&bytes, &[(333, 333, Some(1250), false)]);
+            if cell {
+                let out = convert_docx(&bytes).unwrap();
+                let section = xml::Element::parse(&package::section_xml(&out.bytes));
+                // Independent 1100*(1946+455)/2048 + 500*1946/2048.
+                assert_eq!(section.find("hp:cellSz").attr("height"), Some("1765"));
+            }
+            transformations += assert_numbered_transformations(
+                &bytes,
+                &[(333, 333, Some(1250), false)],
+                cell.then_some(1765),
+                None,
+            );
+            rows += 1;
+        }
+    }
+    assert_eq!(rows, 196);
+    // A larger empty-line supplier is not part of the later text's identity.
+    // Its ascent equals the marker, even with an independently smaller end.
+    for cell in [false, true] {
+        let content = "<w:br/></w:r><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/></w:rPr><w:t>B</w:t>";
+        let bytes = final_fact_input(25, content, "", cell);
+        let bytes = package::splice_part(&bytes, "body.xml", "</w:pPr><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/>", "</w:pPr><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='32'/>");
+        assert_final_numbered(&bytes, &[(0, 0, Some(1250), false)]);
+        // Independent 16pt supplier 2767 + 11pt text 1902, with zero marker delta.
+        transformations += assert_numbered_transformations(
+            &bytes,
+            &[(0, 0, Some(1250), false)],
+            cell.then_some(4669),
+            None,
+        );
+        rows += 1;
+    }
+    assert_eq!(rows, 198);
+    assert_eq!(transformations, rows * 4);
+    eprintln!(
+        "number properties: {rows} base rows, {transformations} transformed rows in {:?}",
+        started.elapsed()
+    );
+}
+
+fn assert_numbered_boundary(bytes: &[u8], total: i32, replaced: bool, minimum: Option<i32>) {
+    assert_eq!(numbered_replacement_eligibility(bytes), [replaced]);
+    assert_final_numbered(bytes, &[(333, total, Some(1250), replaced)]);
+    if let Some(minimum) = minimum {
+        let decoded = hwpforge::docx::decode_docx(bytes).unwrap();
+        let hwpforge::core::RunContent::Table(table) =
+            &decoded.document.sections()[0].paragraphs[0].runs[0].content
+        else {
+            panic!("table")
+        };
+        assert_eq!(table.rows[0].height.unwrap().as_i32(), minimum);
+        let output = convert_docx(bytes).unwrap();
+        let section = xml::Element::parse(&package::section_xml(&output.bytes));
+        assert_eq!(section.find("hp:cellSz").attr("height"), Some(minimum.to_string().as_str()));
+    }
+}
+
+// 이것을 실패시키는 것: 탭을 인쇄 가능한 ASCII로 취급하거나 비ASCII의 일곱 글꼴 칸 조건 생략.
+#[test]
+fn numbered_nonprintable_body_requires_uniform_font_slots() {
+    for cell in [false, true] {
+        for (content, minimum) in [("<w:tab/><w:br/><w:t>B</w:t>", 3055), ("<w:t>A–B</w:t>", 1765)]
+        {
+            for (east, total, replaced) in [("Cambria", 355, true), ("맑은 고딕", 333, false)] {
+                let mut bytes = final_fact_input(25, content, "", cell);
+                for part in ["body.xml", "numbering.xml"] {
+                    bytes = package::splice_part(&bytes, part, "맑은 고딕", "Cambria");
+                }
+                bytes = package::splice_part(
+                    &bytes,
+                    "body.xml",
+                    "w:eastAsia='Cambria'",
+                    &format!("w:eastAsia='{east}'"),
+                );
+                assert_numbered_boundary(&bytes, total, replaced, cell.then_some(minimum));
+                if replaced {
+                    assert_numbered_transformations(
+                        &bytes,
+                        &[(333, 355, Some(1250), true)],
+                        cell.then_some(minimum),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 끝 표시 호환성에서 Latin만 비교하거나 run 순서에 무조건 불변을 단언.
+#[test]
+fn numbered_tail_compatibility_bounds_spacing_invariance() {
+    for cell in [false, true] {
+        for (reverse, east, total, replaced) in [
+            (false, "맑은 고딕", 355, true),
+            (true, "맑은 고딕", 333, false),
+            (false, "Unmeasured Test Face", 333, false),
+        ] {
+            let mut bytes = final_fact_input(25, "<w:t>A</w:t>", "", cell);
+            for part in ["body.xml", "numbering.xml"] {
+                bytes = package::splice_part(&bytes, part, "맑은 고딕", "Cambria");
+            }
+            let original = "<w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='22'/></w:rPr><w:t>A</w:t></w:r>";
+            let second = format!("<w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='{east}'/><w:sz w:val='22'/></w:rPr><w:t>B</w:t></w:r>");
+            let body =
+                if reverse { format!("{second}{original}") } else { format!("{original}{second}") };
+            bytes = package::splice_part(&bytes, "body.xml", original, &body);
+            // The end keeps B's original slots even when B moves or changes.
+            bytes = package::splice_part(
+                &bytes,
+                "body.xml",
+                "w:eastAsia='Cambria'/><w:sz w:val='25'",
+                "w:eastAsia='맑은 고딕'/><w:sz w:val='25'",
+            );
+            assert_numbered_boundary(&bytes, total, replaced, cell.then_some(1765));
+            if replaced {
+                assert_numbered_transformations(
+                    &bytes,
+                    &[(333, 355, Some(1250), true)],
+                    cell.then_some(1765),
+                    None,
+                );
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 원래 240 경계를 출력 정수로 검사하거나 rise에서 끝/표지 min을 버림.
+#[test]
+fn numbered_percentages_and_end_sizes_use_independent_literals() {
+    for (line, mark, share, total, replaced) in [
+        (239, 32, 0, 0, false),
+        (240, 32, 0, 644, true),
+        (241, 32, 0, 644, true),
+        (239, 28, 265, 265, false),
+        (240, 28, 258, 644, true),
+        (241, 28, 258, 644, true),
+        (240, 18, 644, 644, false),
+        (240, 22, 644, 644, false),
+        (240, 40, 0, 644, true),
+    ] {
+        let bytes = final_fact_input(mark, "<w:t>A</w:t>", "", false);
+        let bytes =
+            package::splice_part(&bytes, "body.xml", "w:line='240'", &format!("w:line='{line}'"));
+        assert_final_numbered(&bytes, &[(share, total, Some(mark as i32 * 50), replaced)]);
+    }
+    for (font, total) in [("Cambria", 285), ("Calibri", 286), ("Malgun Gothic", 386)] {
+        for mark in [18, 22, 28, 40] {
+            let bytes = final_fact_input(mark, "<w:t>A</w:t>", "", false);
+            let bytes = package::splice_part(&bytes, "body.xml", "맑은 고딕", font);
+            let bytes = package::splice_part(&bytes, "numbering.xml", "맑은 고딕", font);
+            let bytes = package::splice_part(
+                &bytes,
+                "numbering.xml",
+                "<w:sz w:val='32'/>",
+                "<w:sz w:val='28'/>",
+            );
+            assert_final_numbered(
+                &bytes,
+                &[(if mark > 22 { 0 } else { total }, total, Some(mark as i32 * 50), mark > 22)],
+            );
+        }
+    }
+    for (font, line, expected) in [
+        ("Cambria", 275, 336),
+        ("Cambria", 276, 336),
+        ("Calibri", 240, 462),
+        ("Malgun Gothic", 240, 644),
+    ] {
+        let bytes = final_fact_input(32, "<w:t>A</w:t><w:br/><w:t>B</w:t>", "", false);
+        let bytes = package::splice_part(&bytes, "body.xml", "맑은 고딕", font);
+        let bytes = package::splice_part(&bytes, "numbering.xml", "맑은 고딕", font);
+        let bytes =
+            package::splice_part(&bytes, "body.xml", "w:line='240'", &format!("w:line='{line}'"));
+        // XML text omits the line-break element; compare the two text runs separately below.
+        let d = hwpforge::docx::decode_docx(&bytes).unwrap();
+        let p = &d.document.sections()[0].paragraphs[0];
+        assert_eq!(d.registry.para_shapes[p.para_shape_id.get()].space_before.as_i32(), 0);
+        let out = convert_docx(&bytes).unwrap();
+        let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+        let s = xml::Element::parse(&package::section_xml(&out.bytes));
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|v| v.attr("id") == s.descendants("hp:p")[0].attr("paraPrIDRef"))
+            .unwrap();
+        for (branch, value) in [("hp:case", expected), ("hp:default", expected * 2)] {
+            assert_eq!(
+                shape
+                    .child("hp:switch")
+                    .child(branch)
+                    .child("hh:margin")
+                    .child("hc:prev")
+                    .attr("value"),
+                Some(value.to_string().as_str())
+            );
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 없어진 끝 표시를 스타일로 발명, 번호 상속/쪽 첫머리/contextual 정리가 몫을 삭제.
+#[test]
+fn numbered_spacing_preserves_source_boundaries_and_default_fonts() {
+    let base = final_fact_input(32, "<w:t>A</w:t>", "", false);
+    let page = package::splice_part(
+        &base,
+        "body.xml",
+        "<w:spacing w:line='240'/>",
+        "<w:pageBreakBefore/><w:spacing w:line='240' w:before='120'/>",
+    );
+    assert_final_numbered(&page, &[(0, 644, Some(1600), true)]);
+    let before = package::splice_part(
+        &base,
+        "body.xml",
+        "<w:spacing w:line='240'/>",
+        "<w:spacing w:line='240' w:before='120'/>",
+    );
+    // Core space_before includes source 120 twips = 600 HWPUNIT plus share 0.
+    assert_final_numbered(&before, &[(600, 1244, Some(1600), true)]);
+    let source = package::part(&base, "body.xml");
+    let paragraph = source.split("<w:body>").nth(1).unwrap().split("</w:body>").next().unwrap();
+    let contextual = paragraph.replace(
+        "<w:spacing w:line='240'/>",
+        "<w:contextualSpacing/><w:spacing w:line='240' w:after='120'/>",
+    );
+    let triple = package::splice_part(&base, "body.xml", paragraph, &contextual.repeat(3));
+    assert_final_numbered(&triple, &[(0, 644, Some(1600), true); 3]);
+    // Source defaults are inherited before run resolution; omitting direct run fonts is not
+    // a separate raw-versus-registered font path.
+    let mark11 = final_fact_input(22, "<w:t>A</w:t>", "", false);
+    let defs = package::part(&mark11, "numbering.xml");
+    let document = package::part(&mark11, "body.xml");
+    let body = document.split("<w:body>").nth(1).unwrap().split("</w:body>").next().unwrap();
+    let body = body
+        .replace("<w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/>", "");
+    let defaults = docx::package_with_defaults(&body, "<Relationship Id='numbering' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering' Target='numbering.xml'/>");
+    let defaults = package::splice_part(&defaults, "styles.xml", "함초롬바탕", "맑은 고딕");
+    // Reuse the numbering package transport, replacing its body with the defaulted one below.
+    let mut input = zip::ZipArchive::new(std::io::Cursor::new(defaults)).unwrap();
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    use std::io::{Read, Write};
+    for i in 0..input.len() {
+        let mut f = input.by_index(i).unwrap();
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        if f.name().unwrap() == "[Content_Types].xml" {
+            text = text.replace("</Types>", "<Override PartName='/numbering.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml'/></Types>");
+        }
+        writer.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    writer.start_file("numbering.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    writer.write_all(defs.replace("w:val='32'", "w:val='28'").as_bytes()).unwrap();
+    let input = writer.finish().unwrap().into_inner();
+    let decoded = hwpforge::docx::decode_docx(&input).unwrap();
+    let p = &decoded.document.sections()[0].paragraphs[0];
+    assert_eq!(
+        decoded.registry.char_shapes[p.runs[0].char_shape_id.get()].font_latin.as_deref(),
+        Some("맑은 고딕")
+    );
+    assert_final_numbered(&input, &[(386, 386, Some(1100), false)]);
+    // An absent end mark is not the 14pt style: body 11pt and marker 16pt give 644.
+    let no_mark = package::splice_part(
+        &input,
+        "body.xml",
+        "<w:rPr><w:sz w:val='22'/></w:rPr></w:pPr>",
+        "</w:pPr>",
+    );
+    let no_mark =
+        package::splice_part(&no_mark, "styles.xml", "<w:sz w:val='20'/>", "<w:sz w:val='28'/>");
+    let no_mark =
+        package::splice_part(&no_mark, "numbering.xml", "<w:sz w:val='28'/>", "<w:sz w:val='32'/>");
+    assert_final_numbered(&no_mark, &[(644, 644, None, false)]);
+}
+
+// 이것을 실패시키는 것: 비후보를 새 번호 식으로 보내기, 칸 높이와 경고 순서를 변경.
+#[test]
+fn excluded_numbered_and_bulleted_cells_keep_height_and_warning_order() {
+    for (format, text, spacing, expected_before, expected_height) in [
+        ("bullet", "•", "", 665, 2567),
+        ("decimal", "%1.", " w:lineRule='exact'", 0, 1200),
+        ("upperRoman", "%1.", "", 665, 2567),
+    ] {
+        let bytes = final_fact_input(22, "<w:t>A</w:t>", "", true);
+        let bytes = package::splice_part(
+            &bytes,
+            "numbering.xml",
+            "w:val='decimal'",
+            &format!("w:val='{format}'"),
+        );
+        let bytes = package::splice_part(
+            &bytes,
+            "numbering.xml",
+            "w:val='%1.'",
+            &format!("w:val='{text}'"),
+        );
+        let bytes = package::splice_part(
+            &bytes,
+            "body.xml",
+            "w:line='240'",
+            &format!("w:line='240'{spacing}"),
+        );
+        let d = hwpforge::docx::decode_docx(&bytes).unwrap();
+        let hwpforge::core::RunContent::Table(t) =
+            &d.document.sections()[0].paragraphs[0].runs[0].content
+        else {
+            panic!("table");
+        };
+        let p = &t.rows[0].cells[0].paragraphs[0];
+        assert_eq!(
+            d.registry.para_shapes[p.para_shape_id.get()].space_before.as_i32(),
+            expected_before
+        );
+        assert_eq!(t.rows[0].height.unwrap().as_i32(), expected_height);
+        assert_eq!(
+            d.warnings.iter().map(|w| (w.loss(), w.action(), w.count())).collect::<Vec<_>>(),
+            vec![
+                ("paragraph_spacing", "use_fallback", 1),
+                ("indentation", "use_fallback", 1),
+                ("text_color", "use_fallback", 3),
+                (
+                    "list_marker_line_height",
+                    if expected_before > 0 {
+                        "approximate_space_before"
+                    } else {
+                        "retain_body_line_height"
+                    },
+                    1
+                ),
+                ("table_grid", "infer_grid", 1),
+                ("line_spacing", "use_fallback", 1),
+                ("font_size", "use_fallback", 1),
+                ("font_family", "use_fallback", 1),
+                ("page_size", "use_defaults", 1),
+                ("page_margins", "use_defaults", 1),
+                ("table_width", "fit_columns", 1),
+                ("table_compatibility_mode", "retain_placement", 1),
+            ]
+        );
+        let losses: Vec<_> = d
+            .warnings
+            .iter()
+            .filter(|w| w.loss().starts_with("list_marker"))
+            .map(|w| (w.loss(), w.action()))
+            .collect();
+        assert_eq!(
+            losses.first(),
+            Some(&(
+                "list_marker_line_height",
+                if expected_before > 0 {
+                    "approximate_space_before"
+                } else {
+                    "retain_body_line_height"
+                }
+            ))
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 뒤 글자 run이 이미 닫힌 첫 논리 줄 공급자를 덮어씀.
+#[test]
+fn numbered_first_empty_logical_line_keeps_break_run_ascent() {
+    let content = "<w:br/></w:r><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/></w:rPr><w:t>B</w:t>";
+    let bytes = final_fact_input(32, content, "", true);
+    let bytes = package::splice_part(&bytes, "body.xml", "</w:pPr><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/>", "</w:pPr><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='32'/>");
+    let d = hwpforge::docx::decode_docx(&bytes).unwrap();
+    let hwpforge::core::RunContent::Table(t) =
+        &d.document.sections()[0].paragraphs[0].runs[0].content
+    else {
+        panic!("table");
+    };
+    let p = &t.rows[0].cells[0].paragraphs[0];
+    assert_eq!(t.rows[0].height.unwrap().as_i32(), 4669); // 2767 + 1902, no ascent delta.
+    assert_eq!(d.registry.char_shapes[p.runs[1].char_shape_id.get()].size.as_i32(), 1100);
+    assert_eq!(d.registry.char_shapes[p.runs[0].char_shape_id.get()].size.as_i32(), 1600);
+    assert_eq!(d.registry.para_shapes[p.para_shape_id.get()].space_before.as_i32(), 0);
+    let out = convert_docx(&bytes).unwrap();
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let section = xml::Element::parse(&package::section_xml(&out.bytes));
+    let wire = section.find("hp:tc").descendants("hp:p")[0];
+    let shape = h
+        .descendants("hh:paraPr")
+        .into_iter()
+        .find(|s| s.attr("id") == wire.attr("paraPrIDRef"))
+        .unwrap();
+    for branch in ["hp:case", "hp:default"] {
+        assert_eq!(
+            shape
+                .child("hp:switch")
+                .child(branch)
+                .child("hh:margin")
+                .child("hc:prev")
+                .attr("value"),
+            Some("0")
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 최종 Roman/복합 토큰/리터럴 정의에도 단순 번호 ascent 식 적용.
+#[test]
+fn numbered_final_definitions_preserve_roman_compound_and_literal_markers() {
+    let face = "<w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/>";
+    let defs = format!("<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='upperRoman'/><w:lvlText w:val='%1.'/><w:rPr>{face}<w:sz w:val='32'/></w:rPr></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.%2.'/><w:isLgl/><w:rPr>{face}<w:sz w:val='32'/></w:rPr></w:lvl></w:abstractNum><w:num w:numId='7'><w:abstractNumId w:val='1'/></w:num>");
+    let paragraph = |level| {
+        format!("<w:p><w:pPr><w:numPr><w:ilvl w:val='{level}'/><w:numId w:val='7'/></w:numPr><w:spacing w:line='360'/><w:rPr>{face}<w:sz w:val='28'/></w:rPr></w:pPr><w:r><w:rPr>{face}<w:sz w:val='22'/></w:rPr><w:t>A</w:t></w:r></w:p>")
+    };
+    let mut body: String = (0..16_384).map(|i| paragraph(1 - i % 2)).collect();
+    body.push_str(&paragraph(1));
+    body.push_str(&paragraph(0));
+    let bytes = docx::package_with_numbering(&body, &defs);
+    let d = hwpforge::docx::decode_docx(&bytes).unwrap();
+    assert_eq!(d.registry.numberings.len(), 16_384);
+    assert!(d.warnings.iter().any(|w| w.loss() == "list_numbering_budget"));
+    for (index, expected_format, expected_text) in [
+        (16_384, hwpforge::foundation::NumberFormatType::Digit, "^1.^2."),
+        (16_385, hwpforge::foundation::NumberFormatType::RomanCapital, "^1."),
+    ] {
+        let p = &d.document.sections()[0].paragraphs[index];
+        let shape = &d.registry.para_shapes[p.para_shape_id.get()];
+        assert_eq!(shape.space_before.as_i32(), 399);
+        let Some(hwpforge::core::ParagraphListRef::Number { numbering_id, level }) = shape.list
+        else {
+            panic!("number");
+        };
+        let head = &d.registry.numberings[numbering_id.get()].levels[usize::from(level)];
+        assert_eq!(head.num_format, expected_format);
+        assert_eq!(head.text, expected_text);
+    }
+    let out = convert_docx(&bytes).unwrap();
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let section = xml::Element::parse(&package::section_xml(&out.bytes));
+    for p in section.descendants("hp:p").into_iter().skip(16_384) {
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        for (branch, value) in [("hp:case", "399"), ("hp:default", "798")] {
+            assert_eq!(
+                shape
+                    .child("hp:switch")
+                    .child(branch)
+                    .child("hh:margin")
+                    .child("hc:prev")
+                    .attr("value"),
+                Some(value)
+            );
+        }
+        let end = p.children.iter().rev().find(|r| r.name == "hp:run").unwrap();
+        assert_eq!(
+            h.descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == end.attr("charPrIDRef"))
+                .unwrap()
+                .attr("height"),
+            Some("1400")
+        );
+    }
+    let base = final_fact_input(28, "<w:t>A</w:t>", "", false);
+    let zero =
+        package::splice_part(&base, "numbering.xml", "w:start w:val='1'", "w:start w:val='0'");
+    let zero = package::splice_part(&zero, "body.xml", "w:line='240'", "w:line='360'");
+    let d = hwpforge::docx::decode_docx(&zero).unwrap();
+    let p = &d.document.sections()[0].paragraphs[0];
+    let shape = &d.registry.para_shapes[p.para_shape_id.get()];
+    let Some(hwpforge::core::ParagraphListRef::Number { numbering_id, level }) = shape.list else {
+        panic!("number");
+    };
+    assert_eq!(d.registry.numberings[numbering_id.get()].levels[usize::from(level)].text, "0.");
+    check_input(&zero, ["399", "798"], Some("approximate_space_before"));
+    let legal =
+        package::splice_part(&base, "numbering.xml", "w:val='decimal'", "w:val='upperRoman'");
+    let legal = package::splice_part(
+        &legal,
+        "numbering.xml",
+        "<w:lvlText w:val='%1.'/>",
+        "<w:lvlText w:val='%1.'/><w:isLgl/>",
+    );
+    assert_final_numbered(&legal, &[(258, 644, Some(1400), true)]);
+}
+
+// 이것을 실패시키는 것: 여러 소유 몫 누락/중복, 칸 max 뒤 가산 또는 중첩 표 몫을 바깥 칸에 합산.
+#[test]
+fn numbered_cell_minima_respect_competing_cells_merges_and_nested_tables() {
+    let base = final_fact_input(32, "<w:t>A</w:t>", "", true);
+    let doc = package::part(&base, "body.xml");
+    let p = doc.split("<w:tc>").nth(1).unwrap().split("</w:tc>").next().unwrap();
+    let plain = p.replace("<w:numPr><w:numId w:val='7'/></w:numPr>", "");
+    // Two numbered paragraphs: 2*(1902+644); competing unnumbered cell: 2*1902.
+    for (xml, expected) in [
+        (format!("<w:tr><w:tc>{p}{p}</w:tc><w:tc>{plain}{plain}</w:tc></w:tr>"),5092),
+        (format!("<w:tr><w:trPr><w:trHeight w:val='600' w:hRule='atLeast'/></w:trPr><w:tc>{p}</w:tc><w:tc>{plain}{plain}</w:tc></w:tr>"),3804),
+        (format!("<w:tr><w:trPr><w:trHeight w:val='600' w:hRule='exact'/></w:trPr><w:tc>{p}</w:tc></w:tr>"),3000),
+    ] {
+        let bytes=package::splice_part(&base,"body.xml",&format!("<w:tr><w:tc>{p}</w:tc></w:tr>"),&xml);
+        let d=hwpforge::docx::decode_docx(&bytes).unwrap();
+        let hwpforge::core::RunContent::Table(t)=&d.document.sections()[0].paragraphs[0].runs[0].content else {panic!("table")};
+        assert_eq!(t.rows[0].height.unwrap().as_i32(),expected);
+    }
+    let nested=package::splice_part(&base,"body.xml","</w:tc>",&format!("<w:tbl><w:tblPr><w:tblCellMar><w:top w:w='0'/><w:bottom w:w='0'/></w:tblCellMar></w:tblPr><w:tr><w:tc>{p}</w:tc></w:tr></w:tbl></w:tc>"));
+    let d = hwpforge::docx::decode_docx(&nested).unwrap();
+    let hwpforge::core::RunContent::Table(t) =
+        &d.document.sections()[0].paragraphs[0].runs[0].content
+    else {
+        panic!("table")
+    };
+    assert_eq!(t.rows[0].height.unwrap().as_i32(), 2546);
+    let inner = t.rows[0].cells[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.runs)
+        .find_map(|r| {
+            if let hwpforge::core::RunContent::Table(t) = &r.content {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert_eq!(inner.rows[0].height.unwrap().as_i32(), 2546);
+    let merged=package::splice_part(&base,"body.xml",&format!("<w:tr><w:tc>{p}</w:tc></w:tr>"),&format!("<w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr>{p}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>"));
+    let d = hwpforge::docx::decode_docx(&merged).unwrap();
+    let hwpforge::core::RunContent::Table(t) =
+        &d.document.sections()[0].paragraphs[0].runs[0].content
+    else {
+        panic!("table")
+    };
+    assert_eq!(t.rows[0].cells[0].row_span, 2);
+    assert_eq!(t.rows[0].cells[0].height.unwrap().as_i32(), 2546);
+}
+
+// 이것을 실패시키는 것: 240 미만/atLeast를 새 식에 포함, 혼합 크기 허용, 수치 표 밖 글꼴 포함.
+#[test]
+fn excluded_numbered_body_preserves_raw_height() {
+    // 300*2724/2048*(200/240) = 332.51953125 -> 333.
+    check(
+        28,
+        "맑은 고딕",
+        "<w:spacing w:line='200'/>",
+        ["333", "666"],
+        Some("approximate_space_before"),
+    );
+    check(
+        28,
+        "맑은 고딕",
+        "<w:spacing w:line='320' w:lineRule='atLeast'/>",
+        ["262", "524"],
+        Some("approximate_space_before"),
+    );
+    // The retained raw Batang line-height difference is 300*(879+145)/1024 = 300.
+    check(
+        28,
+        "바탕",
+        "<w:spacing w:line='240'/>",
+        ["300", "600"],
+        Some("approximate_space_before"),
+    );
+    let bytes = input(28, "맑은 고딕", "<w:spacing w:line='240'/>", &[22]);
+    let bytes = package::splice_part(&bytes,"body.xml","<w:t>본문 body</w:t>","<w:t>A</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='24'/></w:rPr><w:t>B</w:t>");
+    // Mixed body sizes remain on raw end/marker heights: 300*2724/2048 -> 399.
+    check_input(&bytes, ["399", "798"], Some("approximate_space_before"));
+}
+
+// 이것을 실패시키는 것: 칸 높이의 보수적 확장을 번호 본문 ascent로 사용.
+#[test]
+fn numbered_omitted_object_keeps_natural_ascent_and_conservative_cell_height() {
+    for omitted in [false, true] {
+        for cell in [false, true] {
+            let content =
+                if omitted { "<w:drawing/><w:br/><w:t>B</w:t>" } else { "<w:br/><w:t>B</w:t>" };
+            let bytes = final_fact_input(25, content, "", cell);
+            let bytes = package::splice_part(&bytes, "body.xml", "맑은 고딕", "Cambria");
+            let bytes = package::splice_part(&bytes, "numbering.xml", "맑은 고딕", "Cambria");
+            assert_final_numbered(&bytes, &[(333, 355, Some(1250), true)]);
+            let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+            let p = if cell {
+                let hwpforge::core::RunContent::Table(t) =
+                    &decoded.document.sections()[0].paragraphs[0].runs[0].content
+                else {
+                    panic!("table")
+                };
+                let expected = if omitted { 3441 } else { 3055 };
+                assert_eq!(t.rows[0].height.unwrap().as_i32(), expected);
+                let out = convert_docx(&bytes).unwrap();
+                let section = xml::Element::parse(&package::section_xml(&out.bytes));
+                assert_eq!(
+                    section.find("hp:cellSz").attr("height"),
+                    Some(expected.to_string().as_str())
+                );
+                &t.rows[0].cells[0].paragraphs[0]
+            } else {
+                &decoded.document.sections()[0].paragraphs[0]
+            };
+            assert_eq!(
+                p.runs.iter().filter_map(|r| r.content.as_text()).collect::<String>(),
+                "\nB"
+            );
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 글자 없는 최종 번호 조각의 기존 높이 식 보류 제거.
+#[test]
+fn textless_numbered_fragment_retains_whole_height_difference() {
+    let bytes = final_fact_input(22, "<w:br w:type='page'/><w:t>B</w:t>", "", false);
+    let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+    let p = &decoded.document.sections()[0].paragraphs[0];
+    assert_eq!(p.runs[0].content.as_text(), Some(""));
+    assert_eq!(decoded.registry.char_shapes[p.runs[0].char_shape_id.get()].size.as_i32(), 1100);
+    assert_eq!(decoded.registry.para_shapes[p.para_shape_id.get()].space_before.as_i32(), 665);
+    check_input(&bytes, ["665", "1330"], Some("approximate_space_before"));
+}
