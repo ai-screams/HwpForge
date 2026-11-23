@@ -1215,14 +1215,31 @@ fn build_paragraph(
     // Resolve against original definitions before consulting generated IDs.
     let original_para_id = sink.output_id("paraPr", para.para_shape_id.get())?;
     let in_body = crate::word_line_spacing::body_scope(&sink.path);
-    let para_pr_id_ref = if let Some(projection) = &mut sink.spacing_projection {
-        projection.output_id(para, in_body)?.unwrap_or(original_para_id)
+    let spacing_id = if let Some(projection) = &mut sink.spacing_projection {
+        projection.output_id(para, in_body)?
     } else {
-        original_para_id
+        None
+    };
+    let marker_position = if let Some(projection) = &mut sink.paragraph_mark_projection {
+        projection.paragraph_shape(para, &sink.projection_path)?
+    } else {
+        None
+    };
+    if spacing_id.is_some() && marker_position.is_some() {
+        return Err(HwpxError::InvalidStructure {
+            detail: "Paragraph spacing projections overlap".into(),
+        });
+    }
+    let para_pr_id_ref = if let Some(position) = marker_position {
+        u32::try_from(position.get()).map_err(|_| HwpxError::InvalidStructure {
+            detail: "Paragraph position overflow".into(),
+        })?
+    } else {
+        spacing_id.unwrap_or(original_para_id)
     };
     Ok(HxParagraph {
         list_marker: if let Some(ledger) = &mut sink.list_ledger {
-            ledger.record(para, &sink.path)?
+            ledger.record(para, marker_position.unwrap_or(para.para_shape_id), &sink.path)?
         } else {
             None
         },

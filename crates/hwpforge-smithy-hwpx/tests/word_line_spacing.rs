@@ -72,6 +72,7 @@ fn values(bytes: &[u8]) -> Vec<i32> {
 fn word_line_spacing_ascii_sizes_faces_and_fractional_percentages() {
     for (family, percent, expected) in [
         ("Cambria", 100., 87),
+        ("Cambria", 105., 92),
         ("Cambria", 115., 100),
         ("Cambria", 150., 131),
         ("Calibri", 100., 85),
@@ -423,7 +424,7 @@ fn word_line_spacing_excluded_containers_keep_original_references() {
 #[test]
 fn word_line_spacing_lists_families_and_end_colors() {
     use hwpforge_foundation::{Color, FontIndex, HeadingType};
-    for family in ["Arial", "Cambria Math", "cambria", "Calibri Light"] {
+    for family in ["Arial", "Cambria Math", "cambria", "Calibri Light", "맑은 고딕"] {
         let (d, s) = fixture(family, 1100, 100., "ASCII");
         assert_eq!(values(&encode(d, &s).bytes), [100]);
     }

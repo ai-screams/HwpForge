@@ -166,8 +166,13 @@ impl ListLedger {
         self.table_sequence += 1;
         id
     }
-    pub fn record(&mut self, p: &Paragraph, path: &[crate::PathSeg]) -> HwpxResult<Option<usize>> {
-        let shape = self.source.para_shape(p.para_shape_id)?;
+    pub fn record(
+        &mut self,
+        p: &Paragraph,
+        position: ParaShapeIndex,
+        path: &[crate::PathSeg],
+    ) -> HwpxResult<Option<usize>> {
+        let shape = self.source.para_shape(position)?;
         if !self.targets.contains(&DefinitionKey {
             bullet: shape.heading_type == HeadingType::Bullet,
             position: shape.heading_id_ref,
@@ -175,7 +180,7 @@ impl ListLedger {
         {
             return Ok(None);
         }
-        let Some(requirement) = paragraph_requirement(&self.source, p)? else {
+        let Some(requirement) = paragraph_requirement(&self.source, p, position)? else {
             return Ok(None);
         };
         // 이것을 실패시키는 것: 안쪽 지원 자리로 바깥 미지원 상속을 덮음.
@@ -202,13 +207,7 @@ impl ListLedger {
             }
         });
         let id = self.uses.len();
-        self.uses.push(ListUse {
-            original: p.para_shape_id,
-            requirement,
-            unsupported,
-            cells,
-            caption,
-        });
+        self.uses.push(ListUse { original: position, requirement, unsupported, cells, caption });
         Ok(Some(id))
     }
     fn starts(&self, key: DefinitionKey) -> [u32; 10] {

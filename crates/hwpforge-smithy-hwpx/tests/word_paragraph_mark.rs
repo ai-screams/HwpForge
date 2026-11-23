@@ -629,3 +629,203 @@ fn first_replacement_location_follows_parent_entry_before_children() {
     let w = o.warnings.iter().find(|w| w.code() == "PARAGRAPH_END_MARK_REPLACED").unwrap();
     assert_eq!(w.location().as_deref(), Some("section[0].para[0]"));
 }
+
+fn numbered_fixture(
+    family: &str,
+    mark: i32,
+    marker: i32,
+    percent: f64,
+    before: i32,
+) -> (Document<Draft>, HwpxStyleStore) {
+    use hwpforge_blueprint::{
+        EastAsianAutoSpacing, ListMarkerAlign, ListMarkerLayout, ListTextStart,
+    };
+    use hwpforge_core::{NumberingDef, ParaHead, ParagraphListRef};
+    use hwpforge_foundation::{NumberFormatType, NumberingIndex};
+    let mut r: StyleRegistry = serde_json::from_value(
+        serde_json::json!({"fonts":[family],"char_shapes":[],"para_shapes":[],"style_entries":{}}),
+    )
+    .unwrap();
+    for size in [1100, mark, marker] {
+        let mut c = PartialCharShape::default();
+        c.font = Some(family.into());
+        c.size = Some(unit(size));
+        r.char_shapes.push(c.resolve("body").unwrap());
+    }
+    r.numberings.push(NumberingDef {
+        id: 1,
+        start: 1,
+        levels: vec![ParaHead {
+            level: 1,
+            start: 1,
+            num_format: NumberFormatType::Digit,
+            text: "^1.".into(),
+            checkable: false,
+        }],
+    });
+    let mut layout =
+        ListMarkerLayout::new(ListMarkerAlign::Left, ListTextStart::FromAnchor(unit(1800)))
+            .unwrap();
+    layout.char_shape = Some(CharShapeIndex::new(2));
+    let mut shape = ParaShape::default();
+    shape.line_spacing_value = percent;
+    shape.space_before = unit(before);
+    shape.indent_left = unit(3600);
+    shape.indent_first_line = unit(-1800);
+    shape.east_asian_auto_spacing = Some(EastAsianAutoSpacing::new(false, true));
+    shape.list_marker = Some(layout);
+    shape.list = Some(ParagraphListRef::Number { numbering_id: NumberingIndex::new(0), level: 0 });
+    r.para_shapes.push(shape);
+    let mut d = Document::new();
+    d.set_layout_profile(LayoutProfile::WordCompatible);
+    d.add_section(Section::with_paragraphs(vec![paragraph("A")], PageSettings::a4()));
+    let b = HwpxRegistryBridge::from_registry_for_import(&r, Default::default()).unwrap().value;
+    (b.rebind_draft_document(d).unwrap(), b.into_style_store())
+}
+fn previous(out: &EncodeOutcome) -> Vec<[i32; 2]> {
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    tree(out)
+        .descendants("hp:p")
+        .iter()
+        .map(|p| {
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            ["hp:case", "hp:default"].map(|branch| {
+                shape
+                    .child("hp:switch")
+                    .child(branch)
+                    .child("hh:margin")
+                    .child("hc:prev")
+                    .attr("value")
+                    .unwrap()
+                    .parse()
+                    .unwrap()
+            })
+        })
+        .collect()
+}
+
+// 이것을 실패시키는 것: 치환/가산 누락, 상자 성장분 누락, 원래 배수 사용, clamp/양수 경계 제거.
+#[test]
+fn numbered_mark_rise_subtracts_box_growth_once() {
+    for (font, mark, marker, percent, before, expected) in [
+        ("맑은 고딕", 1600, 1600, 100., 0, 644),
+        ("Cambria", 1400, 1400, 100., 0, 285),
+        ("Cambria", 1600, 1600, 100., 0, 354),
+        ("Cambria", 1600, 1600, 115., 0, 336),
+        ("Cambria", 1600, 1600, 275. / 240. * 100., 0, 336),
+        ("Cambria", 2000, 2000, 100., 0, 334),
+        ("Calibri", 1600, 1600, 100., 0, 462),
+        ("맑은 고딕", 2000, 2000, 100., 0, 1062),
+        ("맑은 고딕", 2400, 2400, 100., 0, 1177),
+        ("Cambria", 9600, 9600, 100., 0, 0),
+        ("Cambria", 8000, 8000, 100., 0, 36),
+        ("맑은 고딕", 1400, 1600, 100., 0, 386),
+        ("맑은 고딕", 1600, 1100, 100., 0, 0),
+        ("맑은 고딕", 1600, 1600, 100., 600, 1244),
+    ] {
+        let (d, s) = numbered_fixture(font, mark, marker, percent, before);
+        let original = d.clone();
+        let source = s.clone();
+        let out = encode(&d, &s);
+        assert_eq!(previous(&out), [[expected, expected * 2]], "{font}/{mark}/{marker}/{percent}");
+        assert_eq!(count(&out), 1);
+        assert_eq!(
+            end(tree(&out).descendants("hp:p")[0]),
+            d.sections()[0].paragraphs[0].runs[0].char_shape_id.get().to_string()
+        );
+        assert_eq!(d, original);
+        assert_eq!(s, source);
+        assert_eq!(out.bytes, encode(&d, &s).bytes);
+        if expected == 0 {
+            assert_eq!(
+                tree(&out).descendants("hp:p")[0].attr("paraPrIDRef"),
+                Some(d.sections()[0].paragraphs[0].para_shape_id.get().to_string().as_str())
+            );
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 공유 원본을 제자리 변경, auto_spacing 복사 누락, 요청/장부 원본 위치 누락.
+#[test]
+fn numbered_rise_preserves_shared_shape_and_automatic_spacing() {
+    let (mut d, s) = numbered_fixture("맑은 고딕", 1600, 1600, 100., 0);
+    let mut deferred = d.sections()[0].paragraphs[0].clone();
+    deferred.runs[0].content = hwpforge_core::RunContent::Text("A ".into());
+    d.sections_mut()[0].paragraphs.push(deferred);
+    let out = encode(&d, &s);
+    assert_eq!(previous(&out), [[644, 1288], [0, 0]]);
+    assert_eq!(count(&out), 1);
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    for p in tree(&out).descendants("hp:p") {
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        let auto = shape.find("hh:autoSpacing");
+        assert_eq!([auto.attr("eAsianEng"), auto.attr("eAsianNum")], [Some("0"), Some("1")]);
+        assert_eq!(shape.child("hh:heading").attr("type"), Some("NUMBER"));
+    }
+    let decoded = HwpxDecoder::decode(&out.bytes).unwrap();
+    let again = HwpxEncoder::encode_with_diagnostics(
+        &decoded.document.validate().unwrap(),
+        &decoded.style_store,
+        &decoded.image_store,
+        EncodeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(previous(&again), [[644, 1288], [0, 0]]);
+    assert_eq!(count(&again), 0);
+}
+
+// 이것을 실패시키는 것: 표 칸을 보정 범위에서 빼기 또는 번호 치환을 기존 경고에 세지 않기.
+#[test]
+fn numbered_marks_in_cells_share_the_existing_replacement_warning() {
+    let (mut d, s) = numbered_fixture("맑은 고딕", 1600, 1600, 100., 0);
+    let p = d.sections()[0].paragraphs[0].clone();
+    let mut host = p.clone();
+    host.runs = vec![Run::table(table(vec![p.clone()]), p.runs[0].char_shape_id)];
+    host.end_char_shape = None;
+    d.sections_mut()[0].paragraphs.push(host);
+    let out = encode(&d, &s);
+    assert_eq!(count(&out), 2);
+    assert_eq!(previous(&out), [[644, 1288], [0, 0], [644, 1288]]);
+}
+
+// 이것을 실패시키는 것: 머리말의 번호 문단을 본문으로 취급하거나 번호 치환을 경고 집계에서 누락.
+#[test]
+fn numbered_header_marks_stay_original_and_body_warning_counts_all_replacements() {
+    use hwpforge_foundation::{ApplyPageType, HeadingType};
+    let (mut d, mut s) = numbered_fixture("맑은 고딕", 1600, 1600, 100., 0);
+    let p = d.sections()[0].paragraphs[0].clone();
+    d.sections_mut()[0]
+        .headers
+        .push(hwpforge_core::section::HeaderFooter::new(vec![p.clone()], ApplyPageType::Both));
+    d.sections_mut()[0].paragraphs.push(p.clone());
+    let mut plain = p;
+    let mut shape = s.para_shape(plain.para_shape_id).unwrap().clone();
+    shape.heading_type = HeadingType::None;
+    shape.heading_id_ref = 0;
+    plain.para_shape_id = s.push_para_shape(shape);
+    d.sections_mut()[0].paragraphs.push(plain);
+    let out = encode(&d, &s);
+    assert_eq!(count(&out), 3);
+    let xml = tree(&out);
+    let header_paragraph = xml.find("hp:header").descendants("hp:p")[0];
+    assert_eq!(
+        end(header_paragraph),
+        d.sections()[0].headers[0].paragraphs[0].end_char_shape.unwrap().get().to_string()
+    );
+    let warning = out
+        .warnings
+        .iter()
+        .find(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ParagraphEndMarkReplaced { .. }))
+        .unwrap();
+    assert!(
+        matches!(warning, hwpforge_smithy_hwpx::EncodeWarning::ParagraphEndMarkReplaced { path, count: 3 } if path.0 == vec![hwpforge_smithy_hwpx::PathSeg::Section(0), hwpforge_smithy_hwpx::PathSeg::BodyParagraph(0)])
+    );
+}

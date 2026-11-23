@@ -226,8 +226,16 @@ impl HwpxRegistryBridge {
     /// This explicit import bridge enables nonserialized output projections when encoding a
     /// WordCompatible document without a base; it does not verify DOCX provenance. Eligible
     /// paragraphs in every emitted container replace an oversized paragraph-end mark with the
-    /// final text run's existing character shape. Numbered, bulleted and outline paragraphs,
-    /// empty paragraphs, trailing empty lines and ambiguous endings retain their source marks.
+    /// final text run's existing character shape. Empty paragraphs, trailing empty lines
+    /// and ambiguous endings retain their source marks.
+    /// Bulleted and outline paragraphs retain their source marks. An eligible numbered paragraph
+    /// in the body or a table cell replaces its oversized end mark with the body character shape.
+    /// Eligibility uses the assigned digit format and its single own-level reference, the
+    /// original percentage of at least 100, an explicit marker character shape, and uniform
+    /// measured body text. The rise supplied by the replaced mark is added to output space
+    /// before, less the height Hancom adds for the marker itself. The Hancom line heights were
+    /// measured with fonts shipped with Hancom on macOS; other font versions can give a different
+    /// numbered-line height.
     /// Equal-size marks permit eligible Latin percentage-spacing correction when they use the
     /// body's Latin font family. Smaller marks with matching fonts and conservative layout
     /// attributes on the final nonempty text run also permit it, including bold or italic

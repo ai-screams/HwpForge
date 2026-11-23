@@ -15,14 +15,34 @@ use std::{
 
 type Key = (u32, i32);
 
-// Font metrics from the measured Hancom Cambria 6.82m and Calibri 5.87m.
-// The denominator includes hhea lineGap; apply the ratio before rounding.
-fn ratio(family: &str) -> Option<(f64, f64)> {
-    match family {
-        "Cambria" => Some((2401., 2754.)),
-        "Calibri" => Some((2500., 2952.)),
-        _ => None,
+// Hancom line heights were measured with fonts shipped with Hancom on macOS.
+// Other font versions, including unmeasured Windows Hancom fonts, can produce
+// numbered lines with heights different from Word's.
+#[derive(Clone, Copy)]
+pub(crate) struct FontMetrics {
+    ascent: f64,
+    descent: f64,
+    expanded: bool,
+    pub(crate) hancom_height: f64,
+}
+impl FontMetrics {
+    pub(crate) fn word_ascent(self, size: i32) -> f64 {
+        let extra = if self.expanded { 0.15 * (self.ascent + self.descent) } else { 0.0 };
+        f64::from(size) * (self.ascent + extra) / 2048.0
     }
+}
+pub(crate) fn font_metrics(family: &str) -> Option<FontMetrics> {
+    let (ascent, descent, expanded, hancom_height) = match family {
+        "Cambria" => (1946.0, 455.0, false, 2754.0),
+        "Calibri" => (1950.0, 550.0, false, 2952.0),
+        "맑은 고딕" | "Malgun Gothic" => (2229.0, 495.0, true, 3543.0),
+        _ => return None,
+    };
+    Some(FontMetrics { ascent, descent, expanded, hancom_height })
+}
+fn ratio(family: &str) -> Option<(f64, f64)> {
+    let metrics = font_metrics(family)?;
+    (!metrics.expanded).then_some((metrics.ascent + metrics.descent, metrics.hancom_height))
 }
 fn text_shape<'a>(store: &'a HwpxStyleStore, shape: &HwpxCharShape) -> Option<(&'a str, i32)> {
     if shape.vertical_position != VerticalPosition::Normal

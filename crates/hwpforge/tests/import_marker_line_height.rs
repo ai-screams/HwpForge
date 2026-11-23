@@ -403,7 +403,7 @@ fn marker_height_uses_unscaled_ascent_for_larger_markers() {
 fn marker_height_subtracts_actual_end_and_body_ascent() {
     use std::io::{Cursor, Read, Write};
     for (mark, expected, action) in
-        [(32, ["0", "0"], None), (18, ["644", "1288"], Some("approximate_space_before"))]
+        [(32, ["644", "1288"], None), (18, ["644", "1288"], Some("approximate_space_before"))]
     {
         let source = input(32, "맑은 고딕", "<w:spacing w:line='240'/>", &[22]);
         let mut source = zip::ZipArchive::new(Cursor::new(source)).unwrap();
@@ -457,7 +457,7 @@ fn numbering_budget_uses_final_decimal_definition() {
         .into_iter()
         .find(|p| p.attr("id") == paragraphs.last().unwrap().attr("paraPrIDRef"))
         .unwrap();
-    for (branch, expected) in [("hp:case", "258"), ("hp:default", "516")] {
+    for (branch, expected) in [("hp:case", "644"), ("hp:default", "1288")] {
         assert_eq!(
             shape
                 .child("hp:switch")

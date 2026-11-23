@@ -1,4 +1,7 @@
 //! Deferred, per-output projection of marker formatting onto shared HWPX heads.
+//! When splitting cannot preserve requests, the first use supplies each shared head.
+//! Later uses keep their requested marker's paragraph rise even when the output head
+//! differs; the existing marker-conflict warning reports this approximation.
 use crate::encoder::wire_rules::{marker_base_width, marker_metrics, marker_unit};
 use crate::paragraph_measure::invalid;
 use crate::style_store::{fidelity::HeadMetrics, HwpxParaShape};
@@ -15,7 +18,7 @@ pub(crate) struct MarkerKey {
     pub position: u32,
     pub level: u32,
 }
-fn target<'a>(
+pub(crate) fn target<'a>(
     store: &'a HwpxStyleStore,
     shape: &HwpxParaShape,
 ) -> HwpxResult<(MarkerKey, &'a ParaHead)> {
@@ -205,15 +208,16 @@ pub(crate) struct MarkerRequirement {
 pub(crate) fn paragraph_requirement(
     store: &HwpxStyleStore,
     paragraph: &Paragraph,
+    position: ParaShapeIndex,
 ) -> HwpxResult<Option<MarkerRequirement>> {
-    let shape = store.para_shape(paragraph.para_shape_id)?;
+    let shape = store.para_shape(position)?;
     if !matches!(shape.heading_type, HeadingType::Number | HeadingType::Bullet) {
         return Ok(None);
     }
     let request = store
         .list_marker_layouts
         .get(
-            &u32::try_from(paragraph.para_shape_id.get())
+            &u32::try_from(position.get())
                 .map_err(|_| invalid("marker paragraph reference overflow"))?,
         )
         .copied();
@@ -327,7 +331,7 @@ pub(crate) fn prepare<'a>(
     let mut requirements = Vec::new();
     let mut error = None;
     for section in document.sections() {
-        section.for_each_paragraph(|p| match paragraph_requirement(store, p) {
+        section.for_each_paragraph(|p| match paragraph_requirement(store, p, p.para_shape_id) {
             Ok(Some(r)) => requirements.push((p.para_shape_id, r)),
             Ok(None) => {}
             Err(e) => {
@@ -566,7 +570,8 @@ mod tests {
         layout.char_shape = Some(CharShapeIndex::new(0));
         store.list_marker_layouts.insert(0, layout);
         let paragraph = Paragraph::new(ParaShapeIndex::new(0));
-        let requirement = paragraph_requirement(&store, &paragraph).unwrap().unwrap();
+        let requirement =
+            paragraph_requirement(&store, &paragraph, paragraph.para_shape_id).unwrap().unwrap();
         let mut effective = requirement.metrics.clone();
         effective.width_adjust = 960;
         let coordinates = final_coordinates(&requirement, &effective).unwrap();

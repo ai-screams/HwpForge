@@ -1588,7 +1588,8 @@ impl HwpxEncoder {
         let (spacing_store, projection) = crate::word_line_spacing::prepare(document, style_store)?;
         let table_projection = crate::word_table_border_space::prepare(document, style_store)?;
         let table_changed = table_projection.changed;
-        let paragraph_mark_projection = crate::word_paragraph_mark::prepare(document, style_store)?;
+        let (marker_store, paragraph_mark_projection) =
+            crate::word_paragraph_mark::prepare(document, spacing_store.as_ref())?;
         let mark_changed = paragraph_mark_projection.changed();
         let suppress_spacing_cache =
             (projection.is_some() || table_changed || mark_changed) && requested_layout_cache;
@@ -1597,7 +1598,7 @@ impl HwpxEncoder {
         } else {
             options
         };
-        let style_store = spacing_store.as_ref();
+        let style_store = marker_store.as_ref();
         let mut context = section::DocumentEncodeContext::for_document(document, image_store);
         context.table_projection = Some(table_projection);
         context.paragraph_mark_projection = Some(paragraph_mark_projection);
