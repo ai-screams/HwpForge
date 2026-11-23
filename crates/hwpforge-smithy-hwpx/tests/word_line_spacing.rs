@@ -100,9 +100,9 @@ fn word_line_spacing_ascii_sizes_faces_and_fractional_percentages() {
         }
     }
 }
-// 이것을 실패시키는 것: 허용 문자 상하한 제거, 비ASCII 예외 추가, 빈 줄 또는 제어문자 허용.
+// 이것을 실패시키는 것: 허용 문자 상하한 제거, 비ASCII 예외 추가, 제어문자 허용.
 #[test]
-fn word_line_spacing_rejects_non_ascii_and_empty_lines() {
+fn word_line_spacing_rejects_non_ascii_and_controls() {
     for family in ["Cambria", "Calibri"] {
         for text in [
             "2009–2013",
@@ -121,12 +121,6 @@ fn word_line_spacing_rejects_non_ascii_and_empty_lines() {
             "Ａ",
             "漢",
             "😀",
-            "",
-            " ",
-            "\na",
-            "a\n",
-            "a\n\nb",
-            "a\n  \nb",
         ] {
             let (d, s) = fixture(family, 1100, 100., text);
             assert_eq!(values(&encode(d, &s).bytes), [100], "{family}: {text:?}");
@@ -578,7 +572,7 @@ fn projected_spacing_edits_cell_and_patch_preserve_spacing_and_latin_fonts() {
         }
     }
 }
-// 이것을 실패시키는 것: 누름틀 fill/stamper 출력에서 간격 재보정 또는 한글 입력의 LATIN family 제거.
+// 이것을 실패시키는 것: 빈 칸 최초 보정 생략, 누름틀 fill/stamper 출력에서 간격 재보정 또는 한글 입력의 LATIN family 제거.
 #[test]
 fn projected_spacing_edits_fill_and_stamper_keep_dates_and_projected_values() {
     use hwpforge_core::table::grid::GridCoord;
@@ -604,12 +598,12 @@ fn projected_spacing_edits_fill_and_stamper_keep_dates_and_projected_values() {
     };
     let stamped = HwpxStamper::stamp_v2(&empty, &request).unwrap().bytes;
     assert_latin(&stamped, "날짜", "Cambria");
-    assert_eq!(values(&stamped), [100, 100]);
+    assert_eq!(values(&stamped), [100, 87]);
     let filled =
         HwpxFiller::fill(&stamped, &BTreeMap::from([("date".into(), "2026-11-18".into())]))
             .unwrap()
             .bytes;
-    assert_eq!(values(&filled), [100, 100]);
+    assert_eq!(values(&filled), [100, 87]);
     assert_eq!(paragraph_count(&filled), paragraph_count(&empty));
     assert_latin(&filled, "2026-11-18", "Cambria");
     for (family, expected) in [("Cambria", 87), ("Calibri", 85)] {
@@ -891,5 +885,360 @@ fn mixed_body_geometry_keeps_spacing_with_absent_retained_and_replaced_marks() {
             let expected = if replaced { body_id } else { mark_id.unwrap_or(first_id) };
             assert_eq!(last.attr("charPrIDRef").unwrap(), expected.get().to_string());
         }
+    }
+}
+
+fn supplier_shape(
+    store: &mut HwpxStyleStore,
+    body: CharShapeIndex,
+    family: &str,
+    height: i32,
+) -> CharShapeIndex {
+    let mut shape = store.char_shape(body).unwrap().clone();
+    let existing =
+        store.iter_fonts().filter(|f| f.lang == "LATIN").position(|f| f.face_name == family);
+    let family_index = existing.unwrap_or_else(|| {
+        let index = store.iter_fonts().filter(|f| f.lang == "LATIN").count();
+        store.push_font(hwpforge_smithy_hwpx::HwpxFont::new(index as u32, family, "LATIN"));
+        index
+    });
+    shape.font_ref.latin = hwpforge_foundation::FontIndex::new(family_index);
+    shape.height = HwpUnit::new(height).unwrap();
+    store.push_char_shape(shape)
+}
+
+// 이것을 실패시키는 것: 글자 없는 문단 조기 탈락 복구, 끝 표시 대신 첫 run 글꼴 선택.
+#[test]
+fn empty_paragraphs_use_end_supplier_face() {
+    for (family, percent, expected) in [
+        ("Cambria", 100., 87),
+        ("Calibri", 100., 85),
+        ("Cambria", 115., 100),
+        ("Calibri", 115., 97),
+        ("Cambria", 259. / 240. * 100., 94),
+        ("Calibri", 259. / 240. * 100., 91),
+        ("Cambria", 150., 131),
+        ("Calibri", 150., 127),
+    ] {
+        for explicit in [false, true] {
+            let (mut d, mut s) = fixture(family, 1100, percent, "");
+            let p = &mut d.sections_mut()[0].paragraphs[0];
+            let body = p.runs[0].char_shape_id;
+            if explicit {
+                p.end_char_shape = Some(supplier_shape(&mut s, body, family, 2000));
+                s.char_shape_mut(body).unwrap().font_ref.latin =
+                    hwpforge_foundation::FontIndex::new(0);
+            }
+            assert_eq!(values(&encode(d, &s).bytes), [expected], "{family}/{percent}/{explicit}");
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 빈 run을 글자로 셈, 끝 표시보다 첫 run을 공급자로 선택.
+#[test]
+fn empty_run_before_mark_does_not_decide_face() {
+    for (run, mark, expected) in [
+        ("맑은 고딕", Some("Cambria"), 87),
+        ("Cambria", Some("맑은 고딕"), 100),
+        ("맑은 고딕", None, 100),
+    ] {
+        let (mut d, mut s) = fixture(run, 1100, 100., "");
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        p.end_char_shape =
+            mark.map(|family| supplier_shape(&mut s, p.runs[0].char_shape_id, family, 1100));
+        assert_eq!(values(&encode(d, &s).bytes), [expected]);
+    }
+}
+
+// 이것을 실패시키는 것: 빈 마지막 줄에 크기/호환 조건 적용, 공급자 글꼴 비교나 text_shape 검사 생략.
+#[test]
+fn trailing_empty_line_accepts_same_face_mark_of_any_size() {
+    for (family, expected) in [("Cambria", 87), ("Calibri", 85)] {
+        for height in [900, 1100, 2000] {
+            for change in ["same", "family", "vertical", "relative", "offset", "geometry"] {
+                let (mut d, mut s) = fixture(family, 1100, 100., "A\n");
+                let p = &mut d.sections_mut()[0].paragraphs[0];
+                let mark = supplier_shape(&mut s, p.runs[0].char_shape_id, family, height);
+                let other = supplier_shape(
+                    &mut s,
+                    p.runs[0].char_shape_id,
+                    if family == "Cambria" { "Calibri" } else { "Cambria" },
+                    1100,
+                );
+                let other_font = s.char_shape(other).unwrap().font_ref.latin;
+                let c = s.char_shape_mut(mark).unwrap();
+                match change {
+                    "family" => c.font_ref.latin = other_font,
+                    "vertical" => c.vertical_position = VerticalPosition::Superscript,
+                    "relative" => c.rel_sz = 99,
+                    "offset" => c.char_offset = 1,
+                    "geometry" => c.spacing = 1,
+                    _ => {}
+                }
+                p.end_char_shape = Some(mark);
+                let out = encode(d, &s);
+                assert_eq!(
+                    values(&out.bytes),
+                    [if ["same", "geometry"].contains(&change) { expected } else { 100 }],
+                    "{family}/{height}/{change}"
+                );
+                let tree = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+                let last = tree.descendants("hp:p")[0]
+                    .children
+                    .iter()
+                    .rev()
+                    .find(|r| r.name == "hp:run")
+                    .unwrap();
+                assert_eq!(last.attr("charPrIDRef").unwrap(), mark.get().to_string());
+                assert!(!out.warnings.iter().any(|w| w.code() == "PARAGRAPH_END_MARK_REPLACED"));
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 마지막 줄 대신 문단 전체 개행으로 분기, 공백 마지막 줄을 빈 줄로 판단.
+#[test]
+fn populated_last_line_keeps_mark_limits() {
+    for (text, expected) in [("A", 87), ("A ", 100), ("A\nB", 87), ("A\n ", 100)] {
+        let (mut d, mut s) = fixture("Cambria", 1100, 100., text);
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        p.end_char_shape = Some(supplier_shape(&mut s, p.runs[0].char_shape_id, "Cambria", 2000));
+        assert_eq!(values(&encode(d, &s).bytes), [expected], "{text:?}");
+    }
+}
+
+// 이것을 실패시키는 것: 공백을 뺀 빈 줄이 있으면 탈락하는 조건 복구.
+#[test]
+fn inner_and_leading_empty_lines_are_corrected() {
+    for (family, expected) in [("Cambria", 87), ("Calibri", 85)] {
+        for text in ["\nA", "A\n\nB", "A\n  \nB", " "] {
+            let (d, s) = fixture(family, 1100, 100., text);
+            assert_eq!(values(&encode(d, &s).bytes), [expected], "{family}/{text:?}");
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 빈 문단에서 목록/물리 간격/공급자 글꼴/비텍스트/비ASCII 제외를 건너뜀.
+#[test]
+fn empty_lines_keep_existing_exclusions() {
+    use hwpforge_foundation::HeadingType;
+    for heading in [HeadingType::Number, HeadingType::Bullet, HeadingType::Outline] {
+        let (d, mut s) = fixture("Cambria", 1100, 100., "");
+        s.push_bullet(hwpforge_core::BulletDef {
+            id: 1,
+            bullet_char: "•".into(),
+            checked_char: None,
+            use_image: false,
+            para_head: hwpforge_core::ParaHead {
+                start: 0,
+                level: 1,
+                num_format: hwpforge_foundation::NumberFormatType::Digit,
+                text: String::new(),
+                checkable: false,
+            },
+        });
+        let id = d.sections()[0].paragraphs[0].para_shape_id;
+        s.para_shape_mut(id).unwrap().heading_type = heading;
+        s.para_shape_mut(id).unwrap().heading_id_ref = 1;
+        assert_eq!(values(&encode(d, &s).bytes), [100]);
+    }
+    for kind in [LineSpacingType::AtLeast, LineSpacingType::Fixed] {
+        let (d, mut s) = fixture("Cambria", 1100, 100., "");
+        s.para_shape_mut(d.sections()[0].paragraphs[0].para_shape_id).unwrap().line_spacing_type =
+            kind;
+        let out = encode(d, &s);
+        let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+        let shape = decoded
+            .style_store
+            .para_shape(decoded.document.sections()[0].paragraphs[0].para_shape_id)
+            .unwrap();
+        assert_eq!((shape.line_spacing_type, shape.line_spacing), (kind, 100));
+    }
+    for family in ["맑은 고딕", "Arial"] {
+        let (mut d, mut s) = fixture("Cambria", 1100, 100., "");
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        p.end_char_shape = Some(supplier_shape(&mut s, p.runs[0].char_shape_id, family, 1100));
+        assert_eq!(values(&encode(d, &s).bytes), [100]);
+    }
+    let (mut d, s) = fixture("Cambria", 1100, 100., "");
+    let p = &mut d.sections_mut()[0].paragraphs[0];
+    p.runs.push(Run::control(hwpforge_core::Control::field("value"), p.runs[0].char_shape_id));
+    assert_eq!(values(&encode(d, &s).bytes), [100]);
+    let (d, s) = fixture("Cambria", 1100, 100., "한글A\n");
+    assert_eq!(values(&encode(d, &s).bytes), [100]);
+    let (mut d, mut s) = fixture("Cambria", 1100, 100., "A\n");
+    let p = &mut d.sections_mut()[0].paragraphs[0];
+    let other = supplier_shape(&mut s, p.runs[0].char_shape_id, "Calibri", 1100);
+    p.runs.push(Run::text("B\n", other));
+    assert_eq!(values(&encode(d, &s).bytes), [100]);
+    let (mut d, mut s) = fixture("Cambria", 1100, 100., "A\n");
+    let p = &mut d.sections_mut()[0].paragraphs[0];
+    let other = supplier_shape(&mut s, p.runs[0].char_shape_id, "Cambria", 2000);
+    p.runs.push(Run::text("B\n", other));
+    assert_eq!(values(&encode(d, &s).bytes), [100]);
+}
+
+// 이것을 실패시키는 것: 빈 run의 모양을 글자 자격에 포함하거나 빈 run 개수로 탈락.
+#[test]
+fn zero_length_runs_never_change_eligibility() {
+    for count in [1, 3] {
+        let (mut d, mut s) = fixture("Cambria", 1100, 100., "");
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        let body = p.runs[0].char_shape_id;
+        let other = supplier_shape(&mut s, body, "Arial", 2000);
+        p.end_char_shape = Some(body);
+        p.runs = (0..count).map(|i| Run::text("", [other, body][i % 2])).collect();
+        assert_eq!(values(&encode(d, &s).bytes), [87]);
+    }
+}
+
+// 이것을 실패시키는 것: 빈 문단용 정의 분리, 준비만 빈 문단 제외, JSON 왕복 시 상태 유지, base 왕복 출력 보존 실패.
+#[test]
+fn widened_paragraphs_share_existing_derived_shape() {
+    let (mut d, s) = fixture("Cambria", 1100, 100., "A");
+    let p = d.sections()[0].paragraphs[0].clone();
+    for text in ["", "A\n"] {
+        let mut extra = p.clone();
+        extra.runs[0].content = hwpforge_core::RunContent::Text(text.into());
+        d.sections_mut()[0].paragraphs.push(extra);
+    }
+    let mut only_empty = d.clone();
+    only_empty.sections_mut()[0].paragraphs = vec![d.sections()[0].paragraphs[1].clone()];
+    assert_eq!(values(&encode(only_empty, &s).bytes), [87]);
+    let before = s.clone();
+    let doc = d.validate().unwrap();
+    let out = encode_valid(&doc, &s, EncodeOptions::default());
+    assert_eq!(values(&out.bytes), [87, 87, 87]);
+    assert_eq!(paragraph_count(&out.bytes), s.para_shape_count() + 1);
+    let section = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+    let refs: Vec<_> =
+        section.descendants("hp:p").into_iter().map(|p| p.attr("paraPrIDRef")).collect();
+    assert_eq!(refs, [refs[0]; 3]);
+    assert_eq!(out.bytes, encode_valid(&doc, &s, EncodeOptions::default()).bytes);
+    assert_eq!(s, before);
+    let restored: HwpxStyleStore =
+        serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    assert_eq!(
+        values(&encode_valid(&doc, &restored, EncodeOptions::default()).bytes),
+        [100, 100, 100]
+    );
+    let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    assert_eq!(values(&encode(decoded.document.clone(), &decoded.style_store).bytes), [87, 87, 87]);
+    let base = HwpxEncoder::encode_with_base(
+        &out.bytes,
+        &decoded.document.validate().unwrap(),
+        &decoded.style_store,
+        &ImageStore::new(),
+        EncodeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(base.bytes, out.bytes);
+}
+
+// 이것을 실패시키는 것: 끝 표시 없는 공급자로 첫 run/마지막 비빈 run 선택, 공급자 크기 제한.
+#[test]
+fn end_supplier_is_the_last_run_when_no_mark() {
+    for (first, last, expected) in [("Calibri", "Cambria", 87), ("Cambria", "Calibri", 85)] {
+        let (mut d, mut s) = fixture(first, 1100, 100., "");
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        let other = supplier_shape(&mut s, p.runs[0].char_shape_id, last, 1100);
+        p.runs.push(Run::text("", other));
+        assert_eq!(values(&encode(d, &s).bytes), [expected]);
+    }
+    for (family, height, expected) in [("Calibri", 1100, 100), ("Cambria", 2000, 87)] {
+        let (mut d, mut s) = fixture("Cambria", 1100, 100., "A\n");
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        let other = supplier_shape(&mut s, p.runs[0].char_shape_id, family, height);
+        p.runs.push(Run::text("", other));
+        assert_eq!(values(&encode(d, &s).bytes), [expected]);
+    }
+}
+
+// 이것을 실패시키는 것: 제외 범위의 빈 문단 보정, 본문 칸 보정 누락, 보정 개수를 유지한 본문 문단과 표 호스트의 자리 교환.
+#[test]
+fn empty_paragraphs_in_cells_and_excluded_containers() {
+    use hwpforge_core::{
+        caption::{Caption, CaptionSide},
+        section::{HeaderFooter, MasterPage},
+        Control, Table, TableCell, TableRow,
+    };
+    use hwpforge_foundation::{ApplyPageType, VerticalAlign};
+    let (mut d, s) = fixture("Cambria", 1100, 100., "");
+    let p = d.sections()[0].paragraphs[0].clone();
+    let id = p.runs[0].char_shape_id;
+    let t = Table::new(vec![TableRow::new(vec![TableCell::new(
+        vec![p.clone()],
+        HwpUnit::new(10000).unwrap(),
+    )])]);
+    let host = Paragraph::with_runs(vec![Run::table(t.clone(), id)], p.para_shape_id);
+    let section = &mut d.sections_mut()[0];
+    section.headers.push(HeaderFooter::new(vec![p.clone(), host.clone()], ApplyPageType::Both));
+    section.footers.push(HeaderFooter::new(vec![p.clone()], ApplyPageType::Both));
+    section.master_pages = Some(vec![MasterPage::new(ApplyPageType::Both, vec![p.clone()])]);
+    for control in [
+        Control::Footnote { inst_id: None, paragraphs: vec![p.clone()] },
+        Control::Endnote { inst_id: None, paragraphs: vec![p.clone()] },
+        Control::TextBox {
+            frame: hwpforge_core::ObjectFrame::new(),
+            text_margin: None,
+            paragraphs: vec![p.clone()],
+            width: HwpUnit::new(10000).unwrap(),
+            height: HwpUnit::new(5000).unwrap(),
+            placement: None,
+            caption: None,
+            style: None,
+            text_vertical_align: VerticalAlign::Top,
+        },
+    ] {
+        section
+            .paragraphs
+            .push(Paragraph::with_runs(vec![Run::control(control, id)], p.para_shape_id));
+    }
+    let mut table = t;
+    table.caption = Some(Caption::new(vec![p.clone()], CaptionSide::Bottom));
+    section.paragraphs.push(Paragraph::with_runs(vec![Run::table(table, id)], p.para_shape_id));
+    let nested = Table::new(vec![TableRow::new(vec![TableCell::new(
+        vec![host.clone()],
+        HwpUnit::new(10000).unwrap(),
+    )])]);
+    section.paragraphs.push(Paragraph::with_runs(vec![Run::table(nested, id)], p.para_shape_id));
+    let out = encode(d, &s);
+    let tree = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+    let header = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let body: Vec<_> = tree.children.iter().filter(|c| c.name == "hp:p").collect();
+    let cell = body[4].find("hp:tc").child("hp:subList").child("hp:p");
+    let nested_cell = body[5]
+        .find("hp:tc")
+        .child("hp:subList")
+        .child("hp:p")
+        .find("hp:tc")
+        .child("hp:subList")
+        .child("hp:p");
+    for (location, paragraph) in [("본문", body[0]), ("칸", cell), ("중첩 칸", nested_cell)] {
+        let id = paragraph.attr("paraPrIDRef").unwrap();
+        let shape =
+            header.descendants("hh:paraPr").into_iter().find(|p| p.attr("id") == Some(id)).unwrap();
+        let lines = shape.descendants("hh:lineSpacing");
+        assert_eq!(lines.len(), 2, "{location}");
+        for line in lines {
+            assert_eq!(line.attr("type"), Some("PERCENT"), "{location}");
+            assert_eq!(line.attr("value"), Some("87"), "{location}");
+        }
+    }
+    let original = p.para_shape_id.get().to_string();
+    for container in
+        ["hp:header", "hp:footer", "hp:footNote", "hp:endNote", "hp:drawText", "hp:caption"]
+    {
+        let containers = tree.descendants(container);
+        assert!(!containers.is_empty(), "{container}");
+        for c in containers {
+            for p in c.descendants("hp:p") {
+                assert_eq!(p.attr("paraPrIDRef"), Some(original.as_str()), "{container}");
+            }
+        }
+    }
+    let master = xml::Element::parse(&package::part(&out.bytes, "Contents/masterpage0.xml"));
+    for p in master.descendants("hp:p") {
+        assert_eq!(p.attr("paraPrIDRef"), Some(original.as_str()));
     }
 }

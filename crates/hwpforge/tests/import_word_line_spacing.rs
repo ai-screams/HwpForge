@@ -234,3 +234,44 @@ fn fragment_diagnostics_keep_source_minimum_in_xml() {
         }
     }
 }
+
+// 이것을 실패시키는 것: import에서 빈 문단/빈 마지막 줄 탈락, 원본 끝 표시 치환.
+#[test]
+fn imported_empty_lines_follow_docx_marks() {
+    let props = |size| {
+        format!("<w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='{size}'/></w:rPr>")
+    };
+    let empty = format!(
+        "<w:p><w:pPr><w:spacing w:line='240' w:lineRule='auto'/>{}</w:pPr></w:p>",
+        props(22)
+    );
+    let trailing = format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='auto'/>{}</w:pPr><w:r>{}<w:t>A</w:t><w:br/></w:r></w:p>",props(40),props(22));
+    let source = docx::package(&format!("{empty}{trailing}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='3000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w='3000' w:type='dxa'/></w:tcPr>{empty}{trailing}</w:tc></w:tr></w:tbl>"));
+    let out = convert_docx(&source).unwrap();
+    assert!(!out.meta().warnings.iter().any(|w| w.code == "PARAGRAPH_END_MARK_REPLACED"));
+    let header = tree(&out.bytes, "Contents/header.xml");
+    let section = tree(&out.bytes, "Contents/section0.xml");
+    let ps = section.descendants("hp:p");
+    assert_eq!(ps.len(), 5);
+    for (index, height) in [(0, "1100"), (1, "2000"), (3, "1100"), (4, "2000")] {
+        let p = ps[index];
+        let shape = header
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        for branch in ["hp:case", "hp:default"] {
+            let spacing = shape.child("hp:switch").child(branch).child("hh:lineSpacing");
+            assert_eq!(spacing.attr("type"), Some("PERCENT"));
+            assert_eq!(spacing.attr("value"), Some("87"));
+        }
+        let end = p.children.iter().rev().find(|r| r.name == "hp:run").unwrap();
+        let mark = header
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|c| c.attr("id") == end.attr("charPrIDRef"))
+            .unwrap();
+        assert_eq!(mark.attr("height"), Some(height));
+        assert_eq!(fonts(&header, end.attr("charPrIDRef").unwrap()), vec!["Cambria"; 7]);
+    }
+}

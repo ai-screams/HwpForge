@@ -1,6 +1,10 @@
 //! Output-only projection of imported percentage spacing for measured Latin faces.
+//! It covers printable ASCII text in one measured face and size, empty paragraphs,
+//! and paragraphs with empty lines whose height the same face supplies.
 //! The correction is calibrated to the font versions measured with Hancom on macOS.
 //! With other font versions, it can make lines narrower than Word's line spacing.
+//! Text in another face typed later into a corrected empty paragraph keeps the
+//! corrected percentage and can also be narrower than in Word.
 use crate::{HwpxCharShape, HwpxError, HwpxResult, HwpxStyleStore, PathSeg};
 use hwpforge_core::{Document, LayoutProfile, Paragraph, RunContent, Validated};
 use hwpforge_foundation::{HeadingType, LineSpacingType, ParaShapeIndex, VerticalPosition};
@@ -77,26 +81,35 @@ fn candidate(
 
         text.push_str(value);
     }
-    let (family, body_height) = first?;
-    if !text.chars().all(|c| (' '..='~').contains(&c) || c == '\n')
-        || text.split('\n').any(|line| line.trim_matches(' ').is_empty())
-    {
+    if !text.chars().all(|c| (' '..='~').contains(&c) || c == '\n') {
         return None;
     }
-    if let Some(id) = crate::word_paragraph_mark::output_end_char_shape(p, store, profile).ok()? {
-        let mark = store.char_shape(id).ok()?;
-        let (mark_family, mark_height) = text_shape(store, mark)?;
-        if mark_family != family
-            || mark_height > body_height
-            // After the common text_shape checks, equal-size marks require a matching Latin
-            // family. Only smaller marks additionally require conservative compatibility
-            // with the final nonempty text run.
-            || (mark_height < body_height
-                && !crate::word_paragraph_mark::compatible(last_body?, mark))
-        {
+    let end = crate::word_paragraph_mark::output_end_char_shape(p, store, profile).ok()?;
+    let family = if text.is_empty() || text.ends_with('\n') {
+        let supplier = end.or_else(|| p.runs.last().map(|run| run.char_shape_id))?;
+        let (supplier_family, _) = text_shape(store, store.char_shape(supplier).ok()?)?;
+        if first.is_some_and(|(family, _)| family != supplier_family) {
             return None;
         }
-    }
+        supplier_family
+    } else {
+        let (family, body_height) = first?;
+        if let Some(id) = end {
+            let mark = store.char_shape(id).ok()?;
+            let (mark_family, mark_height) = text_shape(store, mark)?;
+            if mark_family != family
+                || mark_height > body_height
+                // After the common text_shape checks, equal-size marks require a matching Latin
+                // family. Only smaller marks additionally require conservative compatibility
+                // with the final nonempty text run.
+                || (mark_height < body_height
+                    && !crate::word_paragraph_mark::compatible(last_body?, mark))
+            {
+                return None;
+            }
+        }
+        family
+    };
     let (numerator, denominator) = ratio(family)?;
     let value = (original * numerator / denominator).round() as i32;
     (value != para.line_spacing).then_some((position, value))
@@ -223,6 +236,16 @@ mod tests {
             PageSettings::a4(),
         ));
         (d.validate().unwrap(), s)
+    }
+    // 이것을 실패시키는 것: 공급자가 없으면 기본 모양으로 대체, 빈 run 없는 문단 조기 탈락.
+    #[test]
+    fn empty_supplier_requires_a_mark_or_run() {
+        let (d, s) = fixture();
+        let mut p = d.sections()[0].paragraphs[0].clone();
+        p.runs.clear();
+        assert_eq!(candidate(&p, &s, d.layout_profile(), true), None);
+        p.end_char_shape = Some(CharShapeIndex::new(0));
+        assert_eq!(candidate(&p, &s, d.layout_profile(), true), Some((0, 87)));
     }
     // 이것을 실패시키는 것: 비유한/비양수/범위/상태 검사 제거, LATIN 대신 전체 벡터나 HANGUL 조회.
     #[test]

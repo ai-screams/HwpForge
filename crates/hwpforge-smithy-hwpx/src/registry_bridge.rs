@@ -205,7 +205,8 @@ impl HwpxRegistryBridge {
     ///
     /// Unlike the general bridge, this retains original percentage spacing in
     /// nonserialized import state. Direct encoding without a base can project
-    /// eligible ASCII Cambria/Calibri body and table-cell paragraphs under the
+    /// eligible ASCII Cambria/Calibri body and table-cell paragraphs, including empty
+    /// paragraphs and empty lines whose height the same face supplies, under the
     /// WordCompatible profile. JSON round trips discard this state; encoding
     /// with a base ignores it and preserves the current output spacing.
     ///
