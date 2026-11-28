@@ -1950,7 +1950,7 @@ mod tests {
 
     // Shape 15 denotes no visible strike even when the raw presence field is set.
     // 이것을 실패시키는 것: `15 => None` 갈래 삭제 · 모양 15에서 has_strikeout을 거짓으로 변경.
-    // presence 1..=7 각각 무시 · 모양 마스크에 kerning 비트 포함.
+    // presence 1..=7 각각 무시 · 모양 마스크에 kerning 비트 또는 bit 31 포함.
     #[test]
     fn strikeout_shape_3d_reads_as_none_with_presence_set() {
         for presence in 1..=7 {
@@ -1961,12 +1961,16 @@ mod tests {
         }
         let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 30));
         assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
+        let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
+        let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 30) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
     }
 
     // Keep the other line families, the unconfirmed fallback, and the presence gate.
     // 이것을 실패시키는 것: fallback을 None으로 변경 · `15`를 `12..=15`로 확대 ·
     // raw가 0이 아니면 모두 None으로 변경 · `15 => None`을 `7 => None`으로 변경.
-    // raw 0..=11 각 갈래를 None으로 변경 · presence 검사 삭제 · 모양 마스크에 kerning 비트 포함.
+    // raw 0..=11 각 갈래를 None으로 변경 · presence 검사 삭제 · 모양 마스크에 kerning 비트 또는 bit 31 포함.
     #[test]
     fn strikeout_shape_keeps_every_other_raw_value() {
         for (raw, expected) in [
@@ -1994,6 +1998,10 @@ mod tests {
             assert_eq!(shape.strikeout_shape(), StrikeoutShape::None, "no presence, raw {raw}");
         }
         let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 30));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
+        let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
+        let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 30) | (1 << 31));
         assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
     }
 
