@@ -607,6 +607,36 @@ fn hwp5_char_shape_maps_supported_style_surface() {
     assert_eq!(hwpx.border_fill_id, Some(7));
 }
 
+// An invisible strike must not carry a strike color into the shared style.
+// 이것을 실패시키는 것: HWP5의 `15 => None` 갈래 삭제 · 취소선이 None이어도 색 유지.
+#[test]
+fn hwp5_char_shape_strikeout_3d_carries_no_strike_and_no_color() {
+    let mut raw = default_char_shape();
+    raw.property = (1 << 18) | (15 << 26);
+    raw.strike_color = Some(0x00332211);
+
+    let hwpx = hwp5_char_shape_to_hwpx(&raw);
+
+    assert_eq!(hwpx.strikeout_shape, StrikeoutShape::None);
+    assert_eq!(hwpx.strikeout_color, None);
+}
+
+// Hancom's single and double strikes retain their shape and explicit color.
+// 이것을 실패시키는 것: raw가 0이 아니면 모두 None으로 변경 · 모든 취소선 색을 None으로 변경.
+#[test]
+fn hwp5_char_shape_real_strikeouts_keep_shape_and_color() {
+    for (shape, expected) in [(0, StrikeoutShape::Solid), (7, StrikeoutShape::DoubleSlim)] {
+        let mut raw = default_char_shape();
+        raw.property = (1 << 18) | (shape << 26);
+        raw.strike_color = Some(0x00332211);
+
+        let hwpx = hwp5_char_shape_to_hwpx(&raw);
+
+        assert_eq!(hwpx.strikeout_shape, expected, "shape {shape}");
+        assert_eq!(hwpx.strikeout_color, Some(bgr_colorref_to_color(0x00332211)), "shape {shape}");
+    }
+}
+
 #[test]
 fn hwp5_char_shape_maps_engrave_and_subscript() {
     let mut raw = default_char_shape();

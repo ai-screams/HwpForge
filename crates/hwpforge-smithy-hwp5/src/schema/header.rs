@@ -894,10 +894,16 @@ impl Hwp5RawCharShape {
 
     /// Returns the strikethrough shape encoded in bits 26-29.
     ///
-    /// the shared IR mirrors the full OWPML strike-shape
-    /// vocabulary, so HWP5 raw values 0..=12 carry directly. Out-of-range
-    /// values still fall back to `Solid` so the "struck through" semantic
-    /// survives.
+    /// Raw values 0..=11 carry directly into the shared strike-shape
+    /// vocabulary. Raw 15 reads as [`StrikeoutShape::None`] even when the
+    /// presence bits (18-20) are set: Hancom writes presence 1 with shape 15
+    /// on plain text that it does not strike through, and saves the same
+    /// character shape to HWPX as `<hh:strikeout shape="3D">`, which the HWPX
+    /// decoder also reads as no strikeout.
+    ///
+    /// Raw 12..=14 have no confirmed Hancom-saved example, so no mapping is
+    /// guessed for them; they stay `Solid` so that a set presence field still
+    /// reads as struck through.
     pub fn strikeout_shape(&self) -> StrikeoutShape {
         if !self.has_strikeout() {
             return StrikeoutShape::None;
@@ -916,11 +922,14 @@ impl Hwp5RawCharShape {
             9 => StrikeoutShape::ThickSlim,
             10 => StrikeoutShape::ThickSlimThick,
             11 => StrikeoutShape::Wave,
+            15 => StrikeoutShape::None,
             _ => StrikeoutShape::Solid,
         }
     }
 
-    /// Returns `true` if any strikethrough family is enabled in bits 18-20.
+    /// Returns `true` if the strikethrough presence field (bits 18-20) is
+    /// non-zero. This is the raw field only: [`Self::strikeout_shape`] decides
+    /// whether a strike line is drawn and reads shape 15 as no strikeout.
     pub fn has_strikeout(&self) -> bool {
         ((self.property >> 18) & 0b111) != 0
     }
@@ -1931,6 +1940,61 @@ mod tests {
             Hwp5RawCharShape::parse(&data).unwrap_err(),
             Hwp5Error::RecordParse { .. }
         ));
+    }
+
+    fn char_shape_with_property(property: u32) -> Hwp5RawCharShape {
+        let mut data = vec![0u8; 68];
+        data[46..50].copy_from_slice(&property.to_le_bytes());
+        Hwp5RawCharShape::parse(&data).unwrap()
+    }
+
+    // Shape 15 denotes no visible strike even when the raw presence field is set.
+    // 이것을 실패시키는 것: `15 => None` 갈래 삭제 · 모양 15에서 has_strikeout을 거짓으로 변경.
+    // presence 1..=7 각각 무시 · 모양 마스크에 kerning 비트 포함.
+    #[test]
+    fn strikeout_shape_3d_reads_as_none_with_presence_set() {
+        for presence in 1..=7 {
+            let raw = char_shape_with_property((presence << 18) | (15 << 26));
+            assert_eq!(raw.strikeout_shape(), StrikeoutShape::None, "presence {presence}");
+            assert!(raw.has_strikeout(), "presence {presence}");
+            assert_eq!(raw.strike_shape_raw(), 15, "presence {presence}");
+        }
+        let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 30));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
+    }
+
+    // Keep the other line families, the unconfirmed fallback, and the presence gate.
+    // 이것을 실패시키는 것: fallback을 None으로 변경 · `15`를 `12..=15`로 확대 ·
+    // raw가 0이 아니면 모두 None으로 변경 · `15 => None`을 `7 => None`으로 변경.
+    // raw 0..=11 각 갈래를 None으로 변경 · presence 검사 삭제 · 모양 마스크에 kerning 비트 포함.
+    #[test]
+    fn strikeout_shape_keeps_every_other_raw_value() {
+        for (raw, expected) in [
+            (0, StrikeoutShape::Solid),
+            (1, StrikeoutShape::Dash),
+            (2, StrikeoutShape::Dot),
+            (3, StrikeoutShape::DashDot),
+            (4, StrikeoutShape::DashDotDot),
+            (5, StrikeoutShape::LongDash),
+            (6, StrikeoutShape::Circle),
+            (7, StrikeoutShape::DoubleSlim),
+            (8, StrikeoutShape::SlimThick),
+            (9, StrikeoutShape::ThickSlim),
+            (10, StrikeoutShape::ThickSlimThick),
+            (11, StrikeoutShape::Wave),
+            (12, StrikeoutShape::Solid),
+            (13, StrikeoutShape::Solid),
+            (14, StrikeoutShape::Solid),
+        ] {
+            let shape = char_shape_with_property((1 << 18) | (raw << 26));
+            assert_eq!(shape.strikeout_shape(), expected, "raw {raw}");
+        }
+        for raw in [0, 7, 15] {
+            let shape = char_shape_with_property(raw << 26);
+            assert_eq!(shape.strikeout_shape(), StrikeoutShape::None, "no presence, raw {raw}");
+        }
+        let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 30));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
     }
 
     #[test]
