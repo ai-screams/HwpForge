@@ -15,9 +15,7 @@
 //!
 //! A few variants carry another error and delegate the classification
 //! (`HwpxError::Core`, `StamperError::Stamp`, …). For those the table
-//! records the code of the *sample this test builds*, and
-//! `core_error_gets_the_same_code_through_either_wrapper` pins the
-//! delegation itself.
+//! records the code of the *sample this test builds*.
 //!
 //! Regenerate after an intentional upstream change:
 //! `UPDATE_INVENTORY=1 cargo nextest run -p hwpforge --all-features`.

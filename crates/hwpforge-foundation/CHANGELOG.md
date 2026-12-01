@@ -111,7 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers
 
-- *(foundation)* split enums.rs into domain submodules (E7 #1)
+- *(foundation)* split enums.rs into domain submodules
 
 
 ### Documentation
@@ -135,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(hwpx)* task #124 — SUMMERY editable per FieldType + visual gate + fmt fallout
+- *(hwpx)* SUMMERY editable per FieldType
 
 - *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (regression 수정)
 

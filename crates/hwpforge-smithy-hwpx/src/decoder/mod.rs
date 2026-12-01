@@ -59,9 +59,8 @@ pub(crate) const XML_MAX_NAMESPACE_BINDINGS: usize = 128;
 
 /// Maximum events buffered while replaying interleaved serde lists.
 ///
-/// On 2026-10-24, a SHA-256-deduplicated full corpus scan measured a maximum
-/// of 90 events across 3,671 HWPX documents and 7,717 header/section/master-page
-/// parts (3,999 paths, 3,757 unique files; 86 non-HWPX/invalid inputs excluded).
+/// A scan of the header, section and master-page parts of real HWPX
+/// documents measured a maximum of 90 events.
 /// Binary search found each part's minimum accepted positive limit using the
 /// production DTOs and whitespace preprocessing with quick-xml 0.42.0.
 /// 65,536 is over 728x that maximum; empty elements consume two events.

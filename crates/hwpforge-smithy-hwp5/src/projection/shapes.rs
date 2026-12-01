@@ -104,11 +104,11 @@ pub(super) fn offset_placement(x: i32, y: i32) -> Option<ObjectPlacement> {
 }
 
 /// Object common property bit 20 (표 70): the size is locked (HWPX
-/// `<hp:sz protect>`; HWP5 ↔ Hancom twins 1,806/1,806).
+/// `<hp:sz protect>`; every HWP5 ↔ Hancom twin examined).
 pub(super) const CTRL_PROPERTY_SIZE_PROTECT_BIT: u32 = 1 << 20;
 
 /// an HWP 5.0 object's original box from its `ShapeComponent` initial
-/// size (bytes 20–28, HWPX `orgSz` — twins 1,806/1,806), `None` when it is
+/// size (bytes 20–28, HWPX `orgSz` — every twin examined), `None` when it is
 /// the displayed size or cannot be one: out of the signed range (reported),
 /// or an axis of 0 under a nonzero displayed axis (reported).
 /// 이것을 실패시키는 것: 이 변환을 지우기(`top_level_shapes_carry_their_frame`) /
@@ -676,7 +676,7 @@ mod tests {
         crate::schema::section::Hwp5ShapePoint { x, y }
     }
 
-    fn r6_ellipse(original: Option<(u32, u32)>, props: u32) -> Hwp5EllipseControl {
+    fn shape_ellipse(original: Option<(u32, u32)>, props: u32) -> Hwp5EllipseControl {
         let pt = shape_point;
         Hwp5EllipseControl {
             standalone_render: None,
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn top_level_shapes_carry_their_frame() {
         let mut w = Vec::new();
-        let c = control_of(project_ellipse_run(&r6_ellipse(Some((560, 560)), 1 << 20), &mut w));
+        let c = control_of(project_ellipse_run(&shape_ellipse(Some((560, 560)), 1 << 20), &mut w));
         assert!(w.is_empty(), "{w:?}");
         let Control::Ellipse { center, axis1, width, frame, .. } = &c else { panic!("{c:?}") };
         assert_eq!((center.x, center.y, axis1.x, axis1.y), (280, 280, 280, 0));
@@ -732,7 +732,7 @@ mod tests {
         let u = |v| HwpUnit::new(v).unwrap();
         assert_eq!(frame.original_size, Some(hwpforge_foundation::Size::new(u(560), u(560))));
         assert!(frame.size_protect);
-        let c = control_of(project_ellipse_run(&r6_ellipse(Some((560, 560)), 1 << 19), &mut w));
+        let c = control_of(project_ellipse_run(&shape_ellipse(Some((560, 560)), 1 << 19), &mut w));
         assert!(!c.frame().unwrap().size_protect);
 
         let line = crate::decoder::section::Hwp5LineControl {
@@ -785,7 +785,7 @@ mod tests {
     fn unusable_initial_size_is_reported() {
         for original in [(u32::MAX, 560), (0, 560)] {
             let mut w = Vec::new();
-            let c = control_of(project_ellipse_run(&r6_ellipse(Some(original), 0), &mut w));
+            let c = control_of(project_ellipse_run(&shape_ellipse(Some(original), 0), &mut w));
             assert_eq!(w.len(), 1, "{w:?}");
             let Control::Ellipse { center, frame, .. } = &c else { panic!() };
             assert_eq!(center.x, 425);

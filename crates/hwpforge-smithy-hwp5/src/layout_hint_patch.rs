@@ -174,7 +174,7 @@ fn collect_flow_paragraph_layout_hints(
             }
             Hwp5Control::TextBox(textbox) => collect_scope_paragraphs(&textbox.paragraphs, body),
             // 이것을 실패시키는 것: 이 갈래를 지우기(타원 글 hint 가 빠져 캐시 켠
-            // 변환이 hint 부족으로 실패 — `ellipse_and_polygon_keep_their_text`).
+            // 변환이 hint 부족으로 실패).
             Hwp5Control::Ellipse(_) | Hwp5Control::Polygon(_) => {
                 collect_scope_paragraphs(crate::projection::written_shape_text(control), body);
             }
@@ -217,8 +217,7 @@ fn collect_flow_paragraph_layout_hints(
 /// in the header/footer scope rather than the body.
 ///
 /// 이것을 실패시키는 것: 칸 문단을 `collect_scope_paragraphs(.., body)` 로
-/// 되돌리기 — 칸 안 꼬리말 문단의 hint 가 사라져 문단 hint 수가 모자란다
-/// (`cell_footer_converts_with_and_without_the_layout_cache`).
+/// 되돌리기 — 칸 안 꼬리말 문단의 hint 가 사라져 문단 hint 수가 모자란다.
 fn collect_flow_table_layout_hints(
     table: &Hwp5Table,
     body: &mut ScopeLayoutHints,
@@ -229,7 +228,7 @@ fn collect_flow_table_layout_hints(
     // D: the caption's paragraphs are written inside `<hp:tbl>` before the
     // rows (`<hp:caption>` precedes `<hp:tr>`), so their hints come first.
     // 이것을 실패시키는 것: 캡션 hint 를 빼거나 칸 뒤로(캡션 표 변환이
-    // hint 수 부족으로 실패 — `table_caption_converts_with_its_line_cache`).
+    // hint 수 부족으로 실패).
     for paragraph in crate::projection::written_caption_paragraphs(table) {
         collect_flow_paragraph_layout_hints(paragraph, body, header, footer);
     }
@@ -318,7 +317,7 @@ fn collect_table_layout_hints(table: &Hwp5Table, scope: &mut ScopeLayoutHints) {
 }
 
 /// The table's `sz height`: the height Hancom saved in the table's own
-/// `CtrlHeader` (Hancom twins: 5,130 of 5,131 tables), else the old
+/// `CtrlHeader` (nearly every Hancom twin table examined), else the old
 /// derivation from row heights.
 ///
 /// 이것을 실패시키는 것: `CtrlHeader` 높이를 건너뛰기
@@ -467,8 +466,8 @@ mod tests {
         assert_eq!(empty.paragraphs.len(), 1);
     }
 
-    /// The table height hint is the table `CtrlHeader` height (법무부
-    /// 본문 표 43643, not the cell-height derived 102508).
+    /// The table height hint is the table `CtrlHeader` height (a real
+    /// body table: 43643, not the cell-height derived 102508).
     /// 이것을 실패시키는 것: `CtrlHeader` 높이를 건너뛰기.
     #[test]
     fn table_height_hint_is_the_ctrl_header_height() {

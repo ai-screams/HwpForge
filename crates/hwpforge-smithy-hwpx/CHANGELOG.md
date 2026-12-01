@@ -148,9 +148,9 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 - 표·subList·묶음 파서 가드(E4006)는 열려던 층을 1부터 세고 실제 part 경로를 메시지에 포함한다. 파서 가드(E4006)·XML(E4003) leaf는 유지하며 편집기에서도 연산 코드는 `DECODE_FAILED`다.
 - 줄바꿈·묶음 빈칸·고정폭 빈칸이 든 글 칸을 `patch`·`fill`로 고칠 수 있다. 한컴에서 Tab 키로 넣은 탭은 너비 정보가 있어 계속 거부한다.
 - 본문 run, 글 칸(`<hp:t>`), 컨트롤(`<hp:ctrl>`), `<hp:subList>` 안에서 읽지 못해 조용히 버리던 내용을 `CONTENT_LOST` 경고로 알린다. 종류는 OLE 개체 `ole`, 모르는 요소 `unknown_element`, 차트가 아닌 `switch`, 되살리지 못한 차트 `chart`(차트 XML 이 없는 본문 차트 포함), run 바로 아래 글 `run_text`, 글 칸 안 모르는 요소 `inline_element`, 컨트롤 안 모르는 내용 `ctrl_content`, subList 안 문단 아닌 내용 `sublist_content` 다. 본문 최상위뿐 아니라 머리말·꼬리말·표 칸·각주·미주·글상자에서도 알린다. 미지 내용 때문에 각주·미주 번호 머리 인식에서 빠진 경우(이때 번호 뒤 간격 글이 남는다)를 제외하면 읽은 문서 내용은 같다.
-- 이 경고가 있는 문서는 내용을 다시 쓰는 편집(`restyle`·`set-cell`·`stamp`)이 문서 전체를 거부한다. 원문을 보존하는 `fill`·`patch` 와 `insert-para`·`delete-para` 는 전과 같다. 측정한 HWPX 372개 중 새 경고가 생긴 문서는 5개(`ole` 4개, `unknown_element` 1개)이고, 그중 새로 거부되는 문서는 1개다.
+- 이 경고가 있는 문서는 내용을 다시 쓰는 편집(`restyle`·`set-cell`·`stamp`)이 문서 전체를 거부한다. 원문을 보존하는 `fill`·`patch` 와 `insert-para`·`delete-para` 는 전과 같다. 측정한 HWPX 문서 가운데 새 경고가 생긴 문서는 드물고(`ole`, `unknown_element`), 그중 일부만 새로 거부된다.
 - patch 의 깊이 거부·보호 필드 거부 메시지에서 앞에 붙던 `Invalid HWPX structure:` 가 빠지고, 내부 불변식 실패 메시지는 `internal invariant violated:` 로 시작한다. 그 밖의 거부·decode 메시지는 그대로다.
-- 구역(`<hs:sec>`) 바로 아래의 글·모르는 요소·`<hp:t>` 처럼 문단이 아닌 내용도 `CONTENT_LOST` 경고(종류 `section_content`, 위치는 그 구역)로 알리고, 위 편집기들은 그런 문서를 거부한다. 문단 사이의 들여쓰기 공백은 알리지 않는다. 측정한 HWPX 372개 중 이 경고가 새로 생긴 문서는 없다.
+- 구역(`<hs:sec>`) 바로 아래의 글·모르는 요소·`<hp:t>` 처럼 문단이 아닌 내용도 `CONTENT_LOST` 경고(종류 `section_content`, 위치는 그 구역)로 알리고, 위 편집기들은 그런 문서를 거부한다. 문단 사이의 들여쓰기 공백은 알리지 않는다. 측정한 HWPX 문서 중 이 경고가 새로 생긴 문서는 없다.
 - 각주·미주 첫 문단의 번호 머리 run 에 위 내용이 섞이면 번호 머리로 보고 떼어 내지 않고, 경고와 함께 일반 run 으로 읽는다. 형광펜·제목 표지만 섞인 번호 머리는 전처럼 떼어 낸다.
 
 - stamp `apply`·`apply_cells`, 격자 주소 함수 네 개, registry rebind는 중첩이 32단계를 넘는 문서를 순회하기 전에 기존 오류 variant로 거부한다. 오류를 반환할 수 없는 `stamp::plan`은 대신 반복 방식으로 순회한다.
@@ -163,14 +163,14 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Changed
 
-- HWPX 파트(`header.xml`·`section*.xml`)를 읽을 때 XML 이벤트 재생 버퍼가 65,536 이벤트를 넘게 필요하면 `more than 65536 buffered XML events; HwpForge does not read documents that require more` 로 거부한다. 흩어진 목록 항목을 모으느라 쌓는 버퍼에 한도가 없어, 조작한 파트 하나가 디코드 한 번에 이벤트 수백만 개를 붙잡을 수 있었다. 측정한 실제 HWPX 3,671개 중 가장 많이 필요한 문서가 90 이벤트라 해당하는 문서는 없다. 보존형 `patch` 경로는 기존 오류 코드 `PATCH_FAILED` 를 낸다 (#254, #205)
+- HWPX 파트(`header.xml`·`section*.xml`)를 읽을 때 XML 이벤트 재생 버퍼가 65,536 이벤트를 넘게 필요하면 `more than 65536 buffered XML events; HwpForge does not read documents that require more` 로 거부한다. 흩어진 목록 항목을 모으느라 쌓는 버퍼에 한도가 없어, 조작한 파트 하나가 디코드 한 번에 이벤트 수백만 개를 붙잡을 수 있었다. 측정한 실제 HWPX 문서 중 가장 많이 필요한 문서가 90 이벤트라 해당하는 문서는 없다. 보존형 `patch` 경로는 기존 오류 코드 `PATCH_FAILED` 를 낸다 (#254, #205)
 - 보존형 patch, preservation export, 셀 편집(`apply_set_cells`), provenance 확인·복원이 사용자가 넘긴 `Section` 의 중첩 깊이를 먼저 검사해 32단계를 넘으면 각 입구의 기존 오류로 거부한다. 전에는 수천 단계 이상 중첩한 값에서 스택이 넘쳐 프로세스가 죽을 수 있었다 (#267)
 
 ### Fixed
 
 - 이미지 자산을 잃은 채 저장된 그림(`binaryItemIDRef=""`)을 버리지 않고 빈 그림 틀로 읽고 다시 쓴다. 한컴은 이런 그림을 원래 크기의 빈 틀로 보여 준다. 크기·위치·감싸기·자르기 같은 틀 속성은 그대로이고, 매니페스트에 가짜 항목을 만들지 않으며, 새 경고도 없다. `<hc:img>` 자체가 없는 그림과 비어 있지 않은 끊긴 참조는 전과 같다 (#266)
 - 글꼴을 하나만 등록한 템플릿으로 HWPX 를 만들면 기본 글자 모양이 존재하지 않는 글꼴 슬롯 1을 가리켜 인코드가 멈추던 문제를 고친다. 글꼴이 하나뿐이면 그 글꼴을 쓴다. 글꼴이 둘 이상인 템플릿과 프리셋의 출력은 바이트까지 그대로다 (#255)
-- `<hp:p>` 바로 아래에 `<hp:run>` 밖으로 놓인 `<hp:t>`·글·모르는 요소를 조용히 버리던 것을 `CONTENT_LOST` (`paragraph_content`) 경고로 알린다. 읽은 문서 내용은 바뀌지 않고, 버려진 글을 추측해 읽지도 않는다. 측정한 HWPX 372개에는 새 경고가 생긴 문서가 없다 (#263)
+- `<hp:p>` 바로 아래에 `<hp:run>` 밖으로 놓인 `<hp:t>`·글·모르는 요소를 조용히 버리던 것을 `CONTENT_LOST` (`paragraph_content`) 경고로 알린다. 읽은 문서 내용은 바뀌지 않고, 버려진 글을 추측해 읽지도 않는다. 측정한 HWPX 문서에는 새 경고가 생긴 문서가 없다 (#263)
 - `<hp:run>`·`<hp:t>` 없이 줄 조판 정보(`<hp:linesegarray>`)만 든 빈 문단이 있는 section 도 보존형 `patch` 로 편집할 수 있다. 전에는 `to-json --section` 이 "no original slot" 경고를 내고 그 section 전체에서 보존형 patch 를 쓸 수 없었다. 편집하지 않은 patch 는 패키지를 바이트 그대로 돌려주고, 다른 문단을 고치면 빈 문단의 줄 캐시도 함께 지워 자식 없는 `<hp:p ...></hp:p>` 로 나간다. 그런 빈 문단에 글자를 넣는 편집은 구조 변경이라 기존 `InvalidStructure` 로 거부한다 (#260)
 - 본문 글자의 CR(`\r`)을 모든 text 경로에서 `&#13;` 로 쓴다. 탭·줄바꿈이 섞인 run, InlineText 조각, 필드·메모 본문, `patch` 로 고친 칸이 쓰던 공유 경로는 날 CR 바이트를 써서, 읽을 때 LF 로 바뀌어 같은 글자가 경로에 따라 `\r` 또는 `\n` 으로 돌아왔다. 이 때문에 한 run 에 CR 과 탭이 함께 든 문서를 `set-cell` 이 거부하던 문제도 풀린다. 편집하지 않은 칸은 원본 바이트를 그대로 둔다 (#262, Refs #207)
 
@@ -386,7 +386,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(core)* 쪽번호 전용 CHAR 스타일 조회 char_style_shape 추가
 
-- *(smithy-hwpx)* char_shape_mut 추가 + 머리말·쪽번호 시각 게이트 fixture
+- *(smithy-hwpx)* char_shape_mut 추가 + 머리말·쪽번호 확인용 예제
 
 
 ## [0.13.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.12.1...hwpforge-smithy-hwpx-v0.13.0) - 2026-08-09
@@ -607,7 +607,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Documentation
 
-- *(example)* author footnote/endnote inline in full_report (gotcha #12)
+- *(example)* author footnote/endnote inline in full_report
 
 - sync README/mdbook/CLAUDE for hwpforge-convert + refresh metrics
 
@@ -639,7 +639,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(core)* **BREAKING** foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
 
-- *(hwpx)* **BREAKING** %pat PATH 필드 lossless HWPX carry (#120 핵심 해소)
+- *(hwpx)* **BREAKING** %pat PATH 필드 lossless HWPX carry (복구 경고의 주된 원인 해소)
 
 - *(hwpx)* **BREAKING** content.hpf metadata decoder + XXE/DoS 방어
 
@@ -664,20 +664,20 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(hwpx)* remove orphaned days_to_ymd date-synthesis helper
 
-- *(hwpx)* task #92 — split section_pr/header_footer out of encoder/section.rs
+- *(hwpx)* split section_pr/header_footer out of encoder/section.rs
 
-- *(hwpx)* task #92 — split field family out of encoder/section.rs
+- *(hwpx)* split field family out of encoder/section.rs
 
-- *(hwpx)* task #92 — split memo/picture out of encoder/section.rs
+- *(hwpx)* split memo/picture out of encoder/section.rs
 
-- *(hwpx)* task #92 — split equation/typography/chart out of encoder/section.rs
+- *(hwpx)* split equation/typography/chart out of encoder/section.rs
 
 
 ### Documentation
 
-- *(refactor)* task #92 — module-layout doc + CHANGELOG + CLAUDE.md sync
+- *(refactor)* module-layout doc + CHANGELOG + CLAUDE.md sync
 
-- *(metadata)* CHANGELOG + probe_date_carry example
+- *(metadata)* CHANGELOG update
 
 - 문서 현황 갱신 (README 등)
 
@@ -688,21 +688,21 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(blueprint)* carry underline_shape through Blueprint char styles
 
-- *(hwp5)* carry SUMMERY/PATH field cached value to close 한컴 recovery warning (#120/#136)
+- *(hwp5)* carry SUMMERY/PATH field cached value to close 한컴 recovery warning
 
 - *(hwpx)* chart custom title mirrors 한컴-native form
 
-- *(hwp5)* task #73 — carry dutmal sz_ratio + align from pinned tail offsets
+- *(hwp5)* carry dutmal sz_ratio + align from pinned tail offsets
 
-- *(hwp5)* task #122 — apply outline level overrides from Style 개요 N
+- *(hwp5)* apply outline level overrides from Style 개요 N
 
-- *(hwpx)* task #124 — SUMMERY editable per FieldType + visual gate + fmt fallout
+- *(hwpx)* SUMMERY editable per FieldType
 
 - *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (regression 수정)
 
 - *(hwpx)* **BREAKING** fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
 
-- *(hwpx)* #87 hardening — escape_xml에 C0/illegal-char strip 통합
+- *(hwpx)* hardening — escape_xml에 C0/illegal-char strip 통합
 
 - *(hwpx)* SUMMERY body 빈 emit (한컴 "복구" 경고 우회)
 

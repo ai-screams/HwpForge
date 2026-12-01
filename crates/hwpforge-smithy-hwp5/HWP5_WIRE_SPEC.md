@@ -1,6 +1,6 @@
 # HWP5 Wire Spec (HwpForge-internal)
 
-> Code-grounded snapshot: 2026-06-11 (#86 hardening)
+> Code-grounded snapshot: 2026-06-11
 >
 > Scope: only what HwpForge's HWP5 decoder/projection currently reads and writes.
 > Not a substitute for the official KS X 6101 / Hancom HWP 5.0 reference —
@@ -19,11 +19,10 @@ for round-trip fidelity:
   gso/tbl/eqed at 36) — undocumented.
 - Outline heading level bits cap at 3-bit ordinal (0..=6); levels 7~9 live in
   `Style` record name "개요 N".
-- ParaShape `property1` outline bits 25-27 are **zero-based** (#121).
-- Auto-field SUMMERY `editable` attribute is per-FieldType, not universally `1`
-  (#124).
+- ParaShape `property1` outline bits 25-27 are **zero-based**.
+- Auto-field SUMMERY `editable` attribute is per-FieldType, not universally `1`.
 - HWPTAG_BEGIN offset (+16) for BodyText tags is in the spec but the most common
-  parser-side mistake (gotcha #1).
+  parser-side mistake.
 
 This file captures those discoveries with their **source file + line** so future
 contributors can verify rather than rediscover.
@@ -67,7 +66,7 @@ Implementation: `schema/record.rs::RecordHeader::parse`.
 
 ---
 
-## 3. Tag ID +16 Offset (Gotcha #1)
+## 3. Tag ID +16 Offset
 
 The KS X 6101 spec documents BodyText tags as `HWPTAG_BEGIN + offset`, where
 `HWPTAG_BEGIN = 0x10` (16 decimal). For example:
@@ -152,9 +151,9 @@ After the `ctrl_id`, the payload layout **depends on the family**:
 
 Source: `decoder/section.rs::extract_ctrl_header_instance_id`.
 
-**This was not in any reference** — we discovered it by hex-searching
-BodyText for HWPX `target_id` values, then dumping `±32` bytes around
-each match (`HWPFORGE_DEBUG_TRAILER=1` probe).
+**The spec does not document this** — it was found by hex-searching
+BodyText for HWPX `target_id` values and dumping `±32` bytes around
+each match.
 
 ### 6.2 Practical implication
 
@@ -213,7 +212,7 @@ currently reads:
 | 23-24 | list family (`numbered`/`bullet`/`outline`/`none`) | 2-bit                                |
 | 25-27 | outline level                                      | **3-bit ZERO-BASED ordinal (cap 6)** |
 
-### Outline level off-by-1 (#121)
+### Outline level off-by-1
 
 `Hwp5RawParaShape::heading_level()` originally applied `saturating_sub(1)`,
 treating bits 25-27 as 1-based. **Native fixtures prove bits 25-27 are
@@ -226,7 +225,7 @@ pub fn heading_level(&self) -> u8 {
 }
 ```
 
-### Outline levels 7~9 via Style "개요 N" (#122)
+### Outline levels 7~9 via Style "개요 N"
 
 3 bits can only express ordinals 0..=6 — so HWP5 cannot store levels 7,
 8, or 9 in `property1` directly. **Native 한컴 represents level 7~9 in
@@ -311,7 +310,7 @@ instance ID. The schema crate stores them as `u32` (BE-ASCII numeric value).
 | `CTRL_ID_MEMO_INLINE`     | `0x2525_6D65` | `%%me` |
 
 **Note**: these constants live in `crate::ctrl_ids` (single source of
-truth as of task #94). Names are canonicalised to wire-name-first
+truth). Names are canonicalised to wire-name-first
 (`SECD`, `ATNO`) or `FIELD_*` family for `%`-class auto fields; the
 backward-compat aliases (`SECTION_DEF`, `CROSSREF`,
 `FIELD_INLINE_PAGE`, `INDEXMARK_INLINE`, `INLINE_AUTONUM`) were
@@ -458,7 +457,7 @@ initial size (= HWPX `orgSz`), `[24..32]` current size (`curSz`), `[32..36]`
 flags, `[36..38]` angle (i16), `[38..46]` rotation centre, `[46..48]` pair
 count (u16), then `transMatrix` and `(scaMatrix, rotMatrix)` × pair count,
 each 6 × f64 — the same chain as HWPX `<hp:renderingInfo>`. Every group child
-in the HWP5 corpus has pair count = group level + 1 (3,936/3,936). The
+in the HWP5 documents examined has pair count = group level + 1. The
 component right under a top-level `gso` CtrlHeader writes its type tag twice
 (`[0..4]` = `[4..8]`), shifting every field by four bytes; children write it
 once. A local point lands in the outermost group's space at
@@ -476,10 +475,10 @@ single-shape `InlineGsoContext`; when its first `ShapeComponent` right under
 the control header is `$con` (type tag written twice), the same
 `GsoGroupBuilder` as in body paragraphs takes every deeper record. Before,
 the single-shape path folded such a group into one shape the size of the
-group (when one payload kind appeared) or dropped it as `Unknown` (corpus:
-259 groups in 83 documents' table cells). A group in a text box that itself
-sits in a cell or header is still not reached (the inline context keeps no
-paragraphs), nor one on a master page.
+group (when one payload kind appeared) or dropped it as `Unknown` (such
+groups occur in table cells of Hancom-saved documents). A group in a text
+box that itself sits in a cell or header is still not reached (the inline
+context keeps no paragraphs), nor one on a master page.
 
 **Child record levels.** A child's own shape sub-records and `LIST_HEADER` /
 `PARA_HEADER` sit one level below its `ShapeComponent`; its paragraphs'
@@ -543,9 +542,9 @@ length-prefixed UTF-16LE strings** sometimes called "split-leader BSTR":
 ClickHere (`%clk`) additionally pairs with a sub-record
 `0x57` (`CtrlData`) at `lvl=2` for trailing metadata. The same BSTR
 encoding is used by Compose (`tcps`), Dutmal (`tdut`), and IndexMark
-(`idxm`) — refactor task #95 (split-leader BSTR helper).
+(`idxm`) through a shared split-leader BSTR helper.
 
-### Dutmal (`tdut`) tail words (task #73)
+### Dutmal (`tdut`) tail words
 
 After the split-leader `main_text` + length-prefixed `sub_text`, the
 `tdut` payload carries five u32 LE tail words. Offsets pinned by the
@@ -563,7 +562,7 @@ one-knob-per-paragraph phonetic-guide document saved by Hancom
 Unknown align codes project to CENTER with a `ProjectionFallback`
 warning. Source: `schema/section.rs::Hwp5DutmalControl`.
 
-### Compose (`tcps`) layouts + decoration glyph (task #74)
+### Compose (`tcps`) layouts + decoration glyph
 
 The full 14-circleType × 2-composeType matrix
 (overlapping-character shapes saved by Hancom) observed
@@ -586,7 +585,7 @@ glyph contributes one unit). Existing 2/3 behavior is preserved;
 inconsistent longer lengths still fall back to Unknown.
 Source: `schema/section.rs::Hwp5ComposeControl`.
 
-### IndexMark (`idxm`) surrogate split + trailer (task #75)
+### IndexMark (`idxm`) surrogate split + trailer
 
 The split-leader packing **does split surrogate pairs**: an
 emoji-leading primary stores the high surrogate alone in
@@ -603,7 +602,7 @@ hand-authored native) — no varied information, no HWPX carrier
 element, and no HWP5 re-encoder to feed; raw carry stays deferred
 until a re-encoder exists (YAGNI, now backed by observation).
 
-### Allocation caps (defensive, #86)
+### Allocation caps (defensive)
 
 Length prefixes are `u16` (0..65535). Without a cap, a malicious file
 could trigger 128KB allocations per BSTR. HwpForge enforces:
@@ -722,7 +721,7 @@ Source: `schema/summary_info.rs`.
 
 ---
 
-## 17. SUMMERY Field `editable` (#124)
+## 17. SUMMERY Field `editable`
 
 The HWPX `<hp:fieldBegin>` element has an `editable` attribute. Earlier
 HwpForge emitted `"1"` universally; **native 한컴 emits per-FieldType**:
@@ -742,7 +741,7 @@ Note: SUMMERY (a typo in the original spec — meant "SUMMARY") is the
 HWPX `type=` attribute for these document-metadata fields. We preserve
 the misspelling for byte-identical compatibility.
 
-### Field body cached value (#120/#136)
+### Field body cached value
 
 SUMMERY/PATH fields carry their **resolved value** in the body between
 `<hp:fieldBegin>` and `<hp:fieldEnd>` (e.g. `<hp:t>SoeBuri</hp:t>`, the
@@ -760,8 +759,8 @@ HWPX encoder emits it as the body `<hp:t>`.
 > **Supersedes the earlier empty-body emit.** That version emitted an _empty_ body
 > after observing a _synthesized_ ISO date (`2026-06-06`) — locale-
 > mismatched against 한컴's `2026년 6월 …` — get rejected as corrupted
-> content. But an empty body **also** triggers the warning (#120 stayed
-> open). Byte-diff + 한컴 실측 (2026-06-13) proved native 한컴 carries the
+> content. But an empty body **also** triggers the warning (the warning
+> remained). Byte-diff + 한컴 실측 (2026-06-13) proved native 한컴 carries the
 > verbatim locale value and opens cleanly; carrying the HWP5 source's own
 > cached render (NOT a synthesized value) reproduces that. A trailing
 > `<hp:t/>` _after_ `fieldEnd` is a separate, still-required element.
@@ -772,7 +771,7 @@ HWP5 save time — exactly what native 한컴 HWPX itself stores.
 
 ---
 
-## 18. `linesegarray` Synthesis (#123)
+## 18. `linesegarray` Synthesis
 
 HWPX expects every paragraph to have a `<hp:linesegarray>` element.
 HWP5 paragraphs that lack a `ParaLineSeg` (`0x45`) sub-record (common
@@ -810,7 +809,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 | Memo cluster                     | `decoder/section.rs` (`Hwp5MemoControl`) + `projection.rs`           |
 | ClickHere BSTR + allocation caps | `schema/section.rs::Hwp5ClickHereControl`                            |
 | SUMMERY auto fields              | `schema/section.rs::Hwp5FieldSummeryControl` + `Hwp5DateCodeControl` |
-| Dutmal / Compose / IndexMark     | `schema/section.rs` (split-leader BSTR — task #95)                   |
+| Dutmal / Compose / IndexMark     | `schema/section.rs` (split-leader BSTR)                              |
 | CrossRef structured              | `schema/section.rs::Hwp5CrossRefControl`                             |
 | Style outline name override      | `style_store.rs::apply_outline_style_level_overrides`                |
 | SummaryInformation PropertySet   | `schema/summary_info.rs`                                             |
@@ -855,17 +854,17 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 | SUMMERY `editable` per-FieldType                                                                                  |
 | Style "개요 N" override for outline levels 7~9                                                                    |
 | BORDER_FILL alpha-less color trailer, shared parser, contextual diagnostics (§22.6)                               |
-| 옵션 전수조사: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 enum 정렬 (§22)                                   |
+| 옵션별 enum 정렬: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 (§22)                                          |
 
 ---
 
-## 22. Enum Value Tables — 옵션 단위 carry (2026-06-17 전수조사)
+## 22. Enum Value Tables — 옵션 단위 carry
 
-옵션 단위 audit(코드 정독)으로 발견한 enum 매핑 갭들. **핵심 교훈**: audit이
-"코드가 일부 값만 처리 → 나머지 누락"으로 플래그한 것 중 상당수가 **오탐**
-(그 값이 스펙에 실재하지 않음)이었다. 따라서 unhandled enum value 는 반드시
-공식 스펙 또는 한컴이 저장한 문서로 **그 값이 실재하는지**
-먼저 확인할 것. 실재하면 진짜 버그, 아니면 `_ => default` 가 옳은 동작.
+옵션 단위 enum 매핑 표. **규칙**: 코드가 enum 의 일부 값만 처리한다는 것만으로는
+나머지 값이 누락이라고 볼 수 없다. unhandled enum value 는 공식 스펙 또는
+한컴이 저장한 문서에 **그 값이 실재할 때만** 진짜 갭이다. 실재하면 버그이고,
+실재하지 않으면 `_ => default` 가 옳은 동작이다. 값을 매핑하기 전에 실재 여부를
+먼저 확인한다.
 
 ### 22.1 문단 번호 형식 (`numbering_attr_num_format`, schema/header.rs)
 
@@ -885,7 +884,7 @@ Wire = `(attribute >> 5) & 0x1F`. OWPML `NumberType1` enum 과 ordinal 1:1.
 | 7    | CIRCLED_LATIN_SMALL       | —    | —                                              |
 
 `CIRCLED_LATIN_CAPTION` 은 스펙 오타(CAPITAL 아님), `CIRCLED_LATIN_SMALL` 과
-짝. 가/나/다 는 원래 정상(code 8) — audit "아라비아로 나간다"는 오탐.
+짝. 가/나/다 는 원래 정상(code 8)이며 아라비아 숫자로 나가지 않는다.
 
 ### 22.2 쪽 번호 형식 (`parse_page_number_control`, projection.rs)
 
@@ -916,12 +915,12 @@ Wire raw u8 0-15. OWPML `ImageBrushMode` enum 과 ordinal 1:1.
 native fixture (raw 1/7/10/14) 일치 확인. `*Middle→*_CENTER`,
 `Resize→TOTAL` 명칭 주의.
 
-### 22.4 대각선 모양 (`hwp5_diagonal_shape_to_hwpx`, style_store_border_fill.rs) — **오탐**
+### 22.4 대각선 모양 (`hwp5_diagonal_shape_to_hwpx`, style_store_border_fill.rs) — **갭 아님**
 
 HWP5 `HWPSlashDiagonalShape`/`HWPBackSlashDiagonalShape` 는 bit 패턴이라
 **유효 값이 `{0,2,3,6,7}` 뿐** (000/010/011/110/111). 우리 매핑이 이 5개를
 모두 처리(NONE/CENTER/CENTER_BELOW/CENTER_ABOVE/ALL). **1/4/5 는 양쪽 포맷
-모두에 존재하지 않는 값** → `_ => "NONE"` 이 옳음. audit "1/4/5 누락"은 오탐.
+모두에 존재하지 않는 값** → `_ => "NONE"` 이 옳음. 1/4/5 미매핑은 누락이 아니다.
 HWP5·HWPX 둘 다 동일 5종, 기능 갭 없음. native fixture 로
 value 2(CENTER) byte-identical 확인.
 
@@ -952,7 +951,7 @@ value 2(CENTER) byte-identical 확인.
 | 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                     |
 
 - **오프셋** (속성 DWORD 직후 `[8..12]` vertOffset · `[12..16]` horzOffset)
-  은 이미 `read_i32` (signed) — corpus 에 음수 실재(문단 위 돌출), u32 로
+  은 이미 `read_i32` (signed) — 실제 문서에 음수 실재(문단 위 돌출), u32 로
   읽지 말 것 (기존 디코드 정상, 정정 불요).
 - **textWrap 은 한컴 4값이다**: 공식 스펙 rev1.3 표 70 은
   6값(Square·Tight·Through·TopAndBottom·
@@ -961,8 +960,8 @@ value 2(CENTER) byte-identical 확인.
   배치 방식별 도형(사각형 4 개 속성 word
   `0x040a4000`·`0x042a4000`·`0x046a4000`·`0x044a4000`, bit 21–23 = 0·1·3·2,
   HWPX 짝 `SQUARE`·`TOP_AND_BOTTOM`·`IN_FRONT_OF_TEXT`·`BEHIND_TEXT`)과
-  한컴 `.hwp`/`.hwpx` 짝의 떠 있는 개체는 모두 이 4값만 쓴다. 코퍼스의 떠 있는 개체 값은
-  0–3 뿐이다.
+  확인한 한컴 `.hwp`/`.hwpx` 짝의 떠 있는 개체는 모두 이 4값만 쓴다. 살펴본
+  한컴 저장 문서의 떠 있는 개체 값도 0–3 뿐이다.
 - **미정의 값 폴백 (typed 경고 + 보수 기본값)**: `vertRelTo`=3 은 정의되지
   **않은 값**,
   `textWrap`∈{4..7} 은 한컴이 쓰지 않는 값 — 유효 HWP5 에는 나타나지
@@ -970,7 +969,7 @@ value 2(CENTER) byte-identical 확인.
   typed 경고 + 보수 기본값(Paper/Square) 폴백으로 처리한다 (§13 Dutmal
   의 unknown align → CENTER + `ProjectionFallback` 관례와 동일). 추측
   **매핑**을 발명하지 않는 것이 house rule 의 요지이고 (§22.4 대각선
-  1/4/5 오탐 선례 = 감사가 미매핑 arm 을 갭으로 오판한 사례), 런타임
+  1/4/5 = 실재하지 않는 값이라 미매핑 arm 이 갭이 아닌 사례), 런타임
   불가능값 출현의 무음 정규화는 warning-first / no-fake-support
   ("unknown semantic 을 조용히 임의 기본값으로 정규화 금지") 위반이다.
 - `align`(5-7·10-12)·`width/heightRelTo`(15-19)·`protect`(20)·
@@ -997,30 +996,24 @@ fill flags u32 `[32..36]`. Bits 0/1/2 mean color/image/gradation; they are flags
 not mutually exclusive enum ordinals (§19.5). All numbers below are payload
 lengths, excluding the TLV header.
 
-Raw scans: the full source corpus directory has 2,247 `.hwp` paths, of which
-2,231 are CFB files with 92,576 BORDER_FILL records. Excluded: 14 ZIP files
-and two non-CFB files with `SCDS` magic.
-The 2026-10-16 stratified HWP5 sample has 258 CFB files / 10,725 records plus one
-ZIP/HWPX file. Full-corpus counts are by path, without SHA deduplication; these
-two sets overlap. Counts below are definitions (files), and file counts overlap
-between rows.
+The table lists the `(flags, payload length)` pairs observed in the BORDER_FILL
+records of the Hancom-saved HWP5 documents examined.
 
-| Flags | Payload bytes | Wire payload after flags                                                                 |    Full corpus |      Sample |
-| ----- | ------------- | ---------------------------------------------------------------------------------------- | -------------: | ----------: |
-| 0     | 40            | zero u32 extra length                                                                    | 59,569 (2,231) | 6,907 (258) |
-| 1     | 52            | background u32, pattern color u32, hatch i32, **four zero bytes; no alpha byte**         |     1,095 (78) |     187 (8) |
-| 1     | 53            | same 12 color bytes, five zero trailer bytes                                             | 30,522 (2,153) | 3,446 (250) |
-| 2     | 47            | mode u8, brightness i8, contrast i8, effect u8, BinData ID u16, five zero trailer bytes  |      611 (169) |     92 (24) |
-| 3     | 60            | 12 color bytes + 6 image bytes + six zero trailer bytes                                  |         11 (7) |       3 (1) |
-| 4     | 70            | type u8, angle u32, center x/y i32, blur u32, count u32=2, two COLORREFs, u32=1, byte=50 |        30 (15) |       6 (2) |
-| 4     | 71            | same gradation fields, variable blur-center byte, then zero byte                         |      738 (398) |     84 (51) |
+| Flags | Payload bytes | Wire payload after flags                                                                 |
+| ----- | ------------- | ---------------------------------------------------------------------------------------- |
+| 0     | 40            | zero u32 extra length                                                                    |
+| 1     | 52            | background u32, pattern color u32, hatch i32, **four zero bytes; no alpha byte**         |
+| 1     | 53            | same 12 color bytes, five zero trailer bytes                                             |
+| 2     | 47            | mode u8, brightness i8, contrast i8, effect u8, BinData ID u16, five zero trailer bytes  |
+| 3     | 60            | 12 color bytes + 6 image bytes + six zero trailer bytes                                  |
+| 4     | 70            | type u8, angle u32, center x/y i32, blur u32, count u32=2, two COLORREFs, u32=1, byte=50 |
+| 4     | 71            | same gradation fields, variable blur-center byte, then zero byte                         |
 
-The full-corpus 71-byte gradations have blur-center values 15, 20, 47, 48, 49,
-50, 51, 80, 85, 90, 99 or 100; the existing parser carries this byte. All 768
-full-corpus gradients have two colors. No additional length/flag pair appeared
-outside the stratified sample. The 1,095 alpha-less color records all have the
-exact zero trailer and version 5.0.1.7; only the 187 sample definitions were
-reconverted and compared in the A/B check.
+The observed 71-byte gradations have blur-center values 15, 20, 47, 48, 49,
+50, 51, 80, 85, 90, 99 or 100; the existing parser carries this byte. All
+observed gradients have two colors. The observed alpha-less color records all
+have the exact zero trailer and version 5.0.1.7; only a subset of them was
+reconverted and compared before and after the parser change.
 
 This exhausts the observed `(flags, payload length)` pairs, not every possible
 HWP5 file. Flags 5/6/7 and unknown high bits were not observed. The combination
@@ -1031,7 +1024,7 @@ omitted, and `decoder/header.rs::parse_doc_info` emits `ParserFallback` with
 The 52-byte color form is recognized **only** by flags=1 and exactly four
 remaining zero bytes after the colors/hatch. The zero word is consumed as extra
 length; missing alpha means opaque (`alpha=0`, the existing shape-fill contract).
-All 1,095 full-corpus definitions have this exact trailer (version 5.0.1.7); version
+Every observed 52-byte definition has this exact trailer (version 5.0.1.7); version
 is not used to select a layout. The former shape-only rescue path is removed:
 both callers use `parse_fill_payload` directly.
 
@@ -1171,8 +1164,8 @@ properties (u32), outline (u8), after the shape matrix chain. Standalone
 shapes and group children use the same parser and projection function.
 Group children also use the standalone fill and corner-ratio projection.
 Gradient, pattern and picture values are carried unchanged; their
-drawn direction under group transforms awaits the PDF visual gate. Unsupported fill
-details and missing picture assets retain the existing warnings.
+drawn direction under group transforms is not yet checked against Hancom's
+PDF output. Unsupported fill details and missing picture assets retain the existing warnings.
 
 | Bits          | Meaning                                                      |
 | ------------- | ------------------------------------------------------------ |
@@ -1246,13 +1239,13 @@ pair of little-endian i32 HWPUNIT values. The three Hancom arc-border buttons
 
 Hancom-saved shape-fill documents add the following evidence:
 
-- No fill has two HWP5 forms: the existing fill kind 0, and
+- No fill has two HWP5 forms: the existing fill kind 0, and, in these documents,
   kind 1 (solid) with face COLORREF `0xFFFFFFFF` and pattern −1.
   Both mean Core `Fill::None`.
   Hancom writes `winBrush faceColor="none"`; our existing writer omits
   `fillBrush`. The spelling stays unchanged pending Hancom editing-UI checks.
-- Pattern value 2 means HWPX `SLASH` (Hancom UI `\`). Other pattern values
-  are not confirmed.
+- Pattern value 2 means HWPX `SLASH` (Hancom UI `\`). These documents did not
+  show other pattern values, so they are not confirmed.
 - The first byte of `ShapeComponentRect` is the corner ratio in percent
   (`20` in the rounded rectangle, both groups).
 - Group B stores horizontal flip 1 and rotation 30 on the group, plus

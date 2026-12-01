@@ -544,7 +544,7 @@ pub(crate) fn hwp5_style_store_to_hwpx_with_image_ids(
             }
         }
     }
-    // task #122: HWP5 wire 의 outline level 은 3 bits (cap 6) 만
+    // HWP5 wire 의 outline level 은 3 bits (cap 6) 만
     // 표현 가능하지만 한컴 native 는 paragraph Style ("개요 N") 의 N-1 을
     // 진정한 outline level 로 사용합니다. ParaShape 변환이 끝난 후 Style
     // 테이블의 "개요 N" / "Outline N" 패턴을 찾아 그 Style 의 para_shape_id
@@ -643,7 +643,7 @@ fn empty_placeholder_tab_def(id: u32) -> hwpforge_core::TabDef {
     hwpforge_core::TabDef { id, auto_tab_left: false, auto_tab_right: false, stops: Vec::new() }
 }
 
-/// task #122: apply outline-level overrides from Style records.
+/// Applies outline-level overrides from Style records.
 ///
 /// HWP5 `ParaShape.property1` bit 25-27 only carries 3 bits (cap 6), but
 /// Hancom HWP5 의 native outline 정의는 Style record 의 한국어 이름 "개요 N"
@@ -663,8 +663,7 @@ fn apply_outline_style_level_overrides(
 ) -> hwpforge_smithy_hwpx::HwpxResult<()> {
     // The override is intentional, expected, and lossless — it recovers
     // outline level 7~9 that the HWP5 wire (3-bit, cap 6) cannot represent.
-    // Emitting a warning here would pollute audit counts (cf. failing test
-    // `audit_hwp5_rect_fixture_now_matches_after_carry`) without surfacing a
+    // Emitting a warning here would pollute audit counts without surfacing a
     // real lossy projection. Keep the function silent.
     for style in styles.iter() {
         if style.kind != 0 {

@@ -34,7 +34,7 @@ fn chart(title: &str) -> Control {
 /// 이것을 실패시키는 것: 구역 경계 차트/OLE 번호 초기화, 일반 Chart 중첩 수집 누락,
 /// 이미지 id와 OLE 할당 충돌, 중첩 경고 폐기/part 경로 오염.
 #[test]
-fn r3_document_context_spans_sections_and_reports_nested_losses() {
+fn scope_document_context_spans_sections_and_reports_nested_losses() {
     let mut document = Document::new();
     for n in 0..2 {
         let nested = para(vec![
@@ -46,7 +46,7 @@ fn r3_document_context_spans_sections_and_reports_nested_losses() {
                 height: HwpUnit::new(4000).unwrap(),
                 placement: None,
             },
-            Control::Unknown { tag: format!("r3-loss-{n}"), data: None },
+            Control::Unknown { tag: format!("context-loss-{n}"), data: None },
         ]);
         document.add_section(Section::with_paragraphs(
             vec![para(vec![chart(&format!("body{n}")), Control::footnote(vec![nested])])],
@@ -73,7 +73,7 @@ fn r3_document_context_spans_sections_and_reports_nested_losses() {
         };
         assert_eq!(part, &format!("Contents/section{n}.xml"));
         assert!(path.to_string().contains("footnote"), "{path}");
-        assert!(reason.contains(&format!("r3-loss-{n}")));
+        assert!(reason.contains(&format!("context-loss-{n}")));
     }
     let mut zip = crate::PackageReader::new(&outcome.bytes).unwrap();
     let charts = zip.read_chart_xmls().unwrap();
@@ -97,11 +97,11 @@ fn r3_document_context_spans_sections_and_reports_nested_losses() {
     }
 }
 
-fn r4_text(s: &str) -> Paragraph {
+fn nest_text(s: &str) -> Paragraph {
     Paragraph::with_runs(vec![Run::text(s, CharShapeIndex::new(0))], ParaShapeIndex::new(0))
 }
 
-fn r4_encode(document: Document, images: &ImageStore) -> EncodeOutcome {
+fn nest_encode(document: Document, images: &ImageStore) -> EncodeOutcome {
     let mut styles = HwpxStyleStore::with_default_fonts("함초롬돋움");
     styles.push_char_shape(crate::style_store::HwpxCharShape::default());
     styles.push_para_shape(crate::style_store::HwpxParaShape::default());
@@ -114,7 +114,7 @@ fn r4_encode(document: Document, images: &ImageStore) -> EncodeOutcome {
     .unwrap()
 }
 
-fn r4_attribute(head: &str, name: &str) -> String {
+fn nest_attribute(head: &str, name: &str) -> String {
     head.split_once(&format!("{name}=\"")).unwrap().1.split('"').next().unwrap().into()
 }
 
@@ -159,7 +159,7 @@ fn document_context_reserves_later_fields_before_nested_objects() {
         start.kind = "CLICK_HERE".into();
         if id == "1100000000" {
             start.kind = "MEMO".into();
-            start.annotation = Some(vec![para(vec![Control::footnote(vec![r4_text("note")])])]);
+            start.annotation = Some(vec![para(vec![Control::footnote(vec![nest_text("note")])])]);
         }
         boundaries.push(Control::FieldBoundary { boundary: FieldBoundary::Start(Box::new(start)) });
         boundaries.push(Control::FieldBoundary {
@@ -169,19 +169,19 @@ fn document_context_reserves_later_fields_before_nested_objects() {
     doc.add_section(Section::with_paragraphs(vec![para(boundaries)], PageSettings::a4()));
     let mut images = ImageStore::new();
     images.insert("ole1.png", vec![89, 1]);
-    let out = r4_encode(doc.clone(), &images);
-    assert_eq!(r4_encode(doc, &images).bytes, out.bytes);
+    let out = nest_encode(doc.clone(), &images);
+    assert_eq!(nest_encode(doc, &images).bytes, out.bytes);
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     let mut zip = crate::PackageReader::new(&out.bytes).unwrap();
     let first = zip.read_section_xml(0).unwrap();
     let second = zip.read_section_xml(1).unwrap();
-    assert_eq!(r4_numbers(&first, "footNote"), [1]);
-    assert_eq!(r4_numbers(&second, "footNote"), [2]);
+    assert_eq!(nest_numbers(&first, "footNote"), [1]);
+    assert_eq!(nest_numbers(&second, "footNote"), [2]);
     let mut ids = std::collections::HashSet::new();
     for xml in [&first, &second] {
         for tag in ["fieldBegin", "pic"] {
             for head in xml.split(&format!("<hp:{tag} ")).skip(1) {
-                let id = r4_attribute(head.split('>').next().unwrap(), "id");
+                let id = nest_attribute(head.split('>').next().unwrap(), "id");
                 assert!(ids.insert(id.clone()), "duplicate {tag} id {id}");
                 if tag == "fieldBegin" {
                     assert!(xml.contains(&format!("beginIDRef=\"{id}\"")));
@@ -195,13 +195,13 @@ fn document_context_reserves_later_fields_before_nested_objects() {
     }
 }
 
-fn r4_numbers(xml: &str, tag: &str) -> Vec<u32> {
+fn nest_numbers(xml: &str, tag: &str) -> Vec<u32> {
     xml.split(&format!("<hp:{tag} "))
         .skip(1)
         .map(|s| {
             let head = s.split('>').next().unwrap();
-            assert_eq!(r4_attribute(head, "suffixChar"), "41");
-            r4_attribute(head, "number").parse().unwrap()
+            assert_eq!(nest_attribute(head, "suffixChar"), "41");
+            nest_attribute(head, "number").parse().unwrap()
         })
         .collect()
 }
@@ -209,7 +209,7 @@ fn r4_numbers(xml: &str, tag: &str) -> Vec<u32> {
 /// 이것을 실패시키는 것: run 순서 대신 문단 전체 우선 방문, caption/cell 순서 뒤집기,
 /// 그림 캡션/바탕쪽 방문 누락, 그룹 fallback 복제 재연결 누락, 구역 경계 번호 리셋.
 #[test]
-fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
+fn nest_note_plan_covers_emission_order_captions_fallback_and_parts() {
     use hwpforge_core::{
         caption::Caption,
         control::{GroupChild, ShapePoint},
@@ -222,9 +222,9 @@ fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
         for fallback in [false, true] {
             let note = |name: &str| {
                 if endnote {
-                    Control::endnote(vec![r4_text(name)])
+                    Control::endnote(vec![nest_text(name)])
                 } else {
-                    Control::footnote(vec![r4_text(name)])
+                    Control::footnote(vec![nest_text(name)])
                 }
             };
             let cap = |name: &str| {
@@ -260,7 +260,7 @@ fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
                 }));
             }
             children.push(GroupChild::Picture(
-                Image::new("BinData/r4.png", hu(2000), hu(2000), ImageFormat::Png)
+                Image::new("BinData/caption.png", hu(2000), hu(2000), ImageFormat::Png)
                     .with_caption(cap("group-picture-caption")),
             ));
             let mut rect = Control::rect(hu(2000), hu(2000)).unwrap();
@@ -287,7 +287,7 @@ fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
                 hu(5000),
             )])]);
             table.caption = Some(cap("table-caption"));
-            let image = Image::new("BinData/r4.png", hu(2000), hu(2000), ImageFormat::Png)
+            let image = Image::new("BinData/caption.png", hu(2000), hu(2000), ImageFormat::Png)
                 .with_caption(cap("picture-caption"));
             let mut p = para(vec![note("A"), group, note("C")]);
             p.runs.insert(1, Run::table(table, CharShapeIndex::new(0)));
@@ -309,8 +309,8 @@ fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
                 PageSettings::a4(),
             ));
             let mut images = ImageStore::new();
-            images.insert("r4.png", vec![1, 2, 3]);
-            let out = r4_encode(doc, &images);
+            images.insert("caption.png", vec![1, 2, 3]);
+            let out = nest_encode(doc, &images);
             let losses: Vec<_> = out.warnings.iter().filter(|w| w.is_semantic_loss()).collect();
             assert!(losses.iter().all(|w| matches!(w, EncodeWarning::ContentLost { kind, .. } if fallback && kind == "shape_emission")), "{:?}", out.warnings);
             let mut zip = crate::PackageReader::new(&out.bytes).unwrap();
@@ -321,11 +321,11 @@ fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
                 zip.read_text_entry("Contents/masterpage0.xml").unwrap(),
                 zip.read_section_xml(1).unwrap(),
             ] {
-                let numbers = r4_numbers(&xml, tag);
+                let numbers = nest_numbers(&xml, tag);
                 let autos: Vec<u32> = xml
                     .split("<hp:autoNum ")
                     .skip(1)
-                    .map(|s| r4_attribute(s.split('>').next().unwrap(), "num").parse().unwrap())
+                    .map(|s| nest_attribute(s.split('>').next().unwrap(), "num").parse().unwrap())
                     .collect();
                 assert_eq!(numbers, autos, "note heads: {xml}");
                 all.extend(numbers);
@@ -338,9 +338,9 @@ fn r4_note_plan_covers_emission_order_captions_fallback_and_parts() {
 /// 이것을 실패시키는 것: 중첩 restart 방문 생략, 비텍스트 메모 앵커 무경고 폐기,
 /// 버리는 앵커의 각주가 실제 본문 번호를 소비하게 하기.
 #[test]
-fn r4_nested_restart_and_unsupported_anchor_have_explicit_semantics() {
+fn nest_nested_restart_and_unsupported_anchor_have_explicit_semantics() {
     use hwpforge_core::control::NewNumberKind;
-    let note = || Control::footnote(vec![r4_text("note")]);
+    let note = || Control::footnote(vec![nest_text("note")]);
     let memo = Control::memo_with_anchor(
         vec![para(vec![Control::NewNumber { kind: NewNumberKind::Footnote, number: 7 }, note()])],
         vec![Run::control(note(), CharShapeIndex::new(0))],
@@ -350,18 +350,18 @@ fn r4_nested_restart_and_unsupported_anchor_have_explicit_semantics() {
         vec![para(vec![note(), memo, note()])],
         PageSettings::a4(),
     ));
-    let out = r4_encode(doc, &ImageStore::new());
+    let out = nest_encode(doc, &ImageStore::new());
     let losses: Vec<_> = out.warnings.iter().filter(|w| w.is_semantic_loss()).collect();
     assert_eq!(losses.len(), 1, "{:?}", out.warnings);
     assert!(matches!(losses[0], EncodeWarning::ContentLost { kind, .. } if kind == "memo_anchor"));
     let xml = crate::PackageReader::new(&out.bytes).unwrap().read_section_xml(0).unwrap();
-    assert_eq!(r4_numbers(&xml, "footNote"), [1, 7, 8]);
+    assert_eq!(nest_numbers(&xml, "footNote"), [1, 7, 8]);
 }
 
 /// 이것을 실패시키는 것: 문단마다 span 상태 초기화, 자식 호스트 상태 누출,
 /// 치환 목록 길이로 memo와 내부 field에 같은 ID 배정, 문서/part 경계 ID 리셋.
 #[test]
-fn r4_field_ids_and_bookmark_scopes_survive_nested_builds() {
+fn nest_field_ids_and_bookmark_scopes_survive_nested_builds() {
     use hwpforge_foundation::BookmarkType;
     let mark = |kind| Control::Bookmark { name: "span".into(), bookmark_type: kind };
     let link = || Control::Hyperlink { text: "link".into(), url: "https://example.org".into() };
@@ -381,7 +381,7 @@ fn r4_field_ids_and_bookmark_scopes_survive_nested_builds() {
             PageSettings::a4(),
         ));
     }
-    let out = r4_encode(doc, &ImageStore::new());
+    let out = nest_encode(doc, &ImageStore::new());
     let losses: Vec<_> = out.warnings.iter().filter(|w| w.is_semantic_loss()).collect();
     assert_eq!(losses.len(), 2, "{:?}", out.warnings);
     assert!(losses.iter().all(|w| matches!(w, EncodeWarning::ContentLost { kind, reason, .. } if kind == "bookmark_span" && reason.contains("unmatched"))));
@@ -392,12 +392,12 @@ fn r4_field_ids_and_bookmark_scopes_survive_nested_builds() {
         let begins: Vec<_> = xml
             .split("<hp:fieldBegin ")
             .skip(1)
-            .map(|s| r4_attribute(s.split('>').next().unwrap(), "id"))
+            .map(|s| nest_attribute(s.split('>').next().unwrap(), "id"))
             .collect();
         let ends: Vec<_> = xml
             .split("<hp:fieldEnd ")
             .skip(1)
-            .map(|s| r4_attribute(s.split('>').next().unwrap(), "beginIDRef"))
+            .map(|s| nest_attribute(s.split('>').next().unwrap(), "beginIDRef"))
             .collect();
         assert_eq!(begins.len(), 4, "{xml}");
         assert_eq!(ends.len(), 4, "{xml}");
@@ -411,8 +411,8 @@ fn r4_field_ids_and_bookmark_scopes_survive_nested_builds() {
 /// 이것을 실패시키는 것: 호스트 종료 시 unclosed span 손실 경고 생략,
 /// 출력하지 않는 group child 각주에 번호 배정.
 #[test]
-fn r4_unclosed_span_and_unencodable_group_note_are_reported() {
-    let note = || Control::footnote(vec![r4_text("note")]);
+fn nest_unclosed_span_and_unencodable_group_note_are_reported() {
+    let note = || Control::footnote(vec![nest_text("note")]);
     let group = Control::Group {
         children: vec![hwpforge_core::control::GroupChild::Shape(note())],
         width: HwpUnit::new(5000).unwrap(),
@@ -444,5 +444,5 @@ fn r4_unclosed_span_and_unencodable_group_note_are_reported() {
     assert!(losses.iter().any(|w| matches!(w, EncodeWarning::ContentLost { kind, reason, .. } if kind == "bookmark_span" && reason.contains("unclosed"))));
     assert!(losses.iter().any(|w| matches!(w, EncodeWarning::ContentLost { kind, reason, .. } if kind == "footnote" && reason.contains("group child"))));
     let xml = out.xml;
-    assert_eq!(r4_numbers(&xml, "footNote"), [1, 2]);
+    assert_eq!(nest_numbers(&xml, "footNote"), [1, 2]);
 }

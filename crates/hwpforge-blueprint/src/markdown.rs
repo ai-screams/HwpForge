@@ -355,7 +355,7 @@ pub fn apply_markdown_list_levels(
             let (entry, para) = role(registry, "numbered_item", &names.numbered_item)?;
             // The first numbering is the outline's (headings refer to it), so
             // a numbered item there would number with the headings.
-            // 이것을 실패시키는 것: 이 검사 삭제(`numbered_item_may_not_use_the_outline_slot`).
+            // 이것을 실패시키는 것: 이 검사 삭제.
             match para.list {
                 Some(ParagraphListRef::Number { numbering_id, .. }) if numbering_id.get() != 0 => {
                     numbering_levels(registry, &names.numbered_item, numbering_id)?;

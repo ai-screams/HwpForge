@@ -122,7 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(md)* `to-md` 의 수식 변환이 깊게 중첩된 수식에서 스택을 넘쳐 프로세스가 죽던 문제를 고친다. 중첩 32단에서 멈추고, 그보다 깊은 수식은 `[수식 변환 생략: 중첩 깊이 초과] ` 뒤에 공백을 접은 원문을 그 자리의 일반 텍스트처럼 이스케이프해 쓴다. 실제 문서 수식(측정 코퍼스 최대 3단)의 출력은 그대로다
+- *(md)* `to-md` 의 수식 변환이 깊게 중첩된 수식에서 스택을 넘쳐 프로세스가 죽던 문제를 고친다. 중첩 32단에서 멈추고, 그보다 깊은 수식은 `[수식 변환 생략: 중첩 깊이 초과] ` 뒤에 공백을 접은 원문을 그 자리의 일반 텍스트처럼 이스케이프해 쓴다. 실제 문서 수식(측정한 문서에서 최대 3단)의 출력은 그대로다
 
 
 ## [0.16.8](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.16.7...hwpforge-smithy-md-v0.16.8) - 2026-10-01
@@ -278,7 +278,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(md)* capture GFM table header row (was silently dropped)
 
-- *(hwpx)* task #124 — SUMMERY editable per FieldType + visual gate + fmt fallout
+- *(hwpx)* SUMMERY editable per FieldType
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.4.0...hwpforge-smithy-md-v0.5.0) - 2026-03-22

@@ -170,7 +170,7 @@ fn append_spaced(out: &mut String, piece: &str) {
 /// Every recursion path (`over` chains, `{` groups, `matrix`/`cases` rows,
 /// `_`/`^` groups, `from`/`to` limits, accents) passes through
 /// `parse_one`, so this single counter bounds the parser's stack use.
-/// The 34 equations of the measured corpus nest at most 3 deep. 32 keeps
+/// The equations of the documents measured nest at most 3 deep. 32 keeps
 /// every path within a 256 KiB caller stack in unoptimized builds, where 64
 /// overflowed it on the `matrix`, `cases` and `from` paths.
 const MAX_EQN_DEPTH: usize = 32;

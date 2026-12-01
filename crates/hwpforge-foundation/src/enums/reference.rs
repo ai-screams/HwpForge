@@ -144,7 +144,7 @@ impl FieldType {
     }
 
     /// Returns the HWPX `<hp:fieldBegin editable="…">` value for this
-    /// field type (task #124).
+    /// field type.
     ///
     /// Native document-summary field behavior:
     /// - `Author`, `Title` → `false` (stable user metadata; Hancom keeps

@@ -832,8 +832,8 @@ pub(crate) struct Hwp5ShapeLook {
 /// | then (drawing shapes) | line information (13 bytes), fill kind (u32), fill payload … |
 ///
 /// Checked against the Hancom HWPX twins of the same documents: every group
-/// child in the HWP5 corpus (3,936) has `pair count = group level + 1`, and
-/// the HWPX resave of a corpus document carries the same matrices.
+/// child in the HWP5 documents examined has `pair count = group level + 1`, and
+/// the HWPX resave of one such document carries the same matrices.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Hwp5ShapeRender {
     /// Owning CtrlHeader instance ID, set for independent objects.
@@ -1264,8 +1264,8 @@ impl Hwp5ShapeComponentEllipse {
 
     /// Whether this record describes an arc rather than a plain ellipse:
     /// property bit 1 ("changed into an arc"). Hancom leaves uninitialised
-    /// values in a plain ellipse's arc-point fields (all 102
-    /// ellipse records in the corpus have property 0, 95 of them with such
+    /// values in a plain ellipse's arc-point fields (every
+    /// ellipse record in the documents examined has property 0, most of them with such
     /// points, and the Hancom HWPX files available for them write no arc),
     /// so the points do not decide it.
     ///
@@ -1695,7 +1695,7 @@ pub(crate) struct Hwp5MemoCommand {
 }
 
 // ---------------------------------------------------------------------------
-// UTF-16 BSTR helpers (shared — task #95)
+// UTF-16 BSTR helpers (shared)
 // ---------------------------------------------------------------------------
 
 /// Decodes a "split-leader" UTF-16 string: the first code unit lives in
@@ -1796,10 +1796,10 @@ fn parse_length_prefixed_utf16(
 /// | next 2 bytes | `sub_len` | LE u16 |
 /// | next `2 * sub_len` bytes | `sub_text` | LE UTF-16 |
 /// | tail `[0..4]` | `pos_type_raw` | LE u32 (0 = TOP, 1 = BOTTOM, …) |
-/// | tail `[4..8]` | `sz_ratio` | LE u32 percent, 0 = auto (task #73) |
+/// | tail `[4..8]` | `sz_ratio` | LE u32 percent, 0 = auto |
 /// | tail `[8..12]` | `option_raw` | LE u32, mirrored verbatim |
 /// | tail `[12..16]` | reserved | constant 0 on every observed fixture (styleIDRef candidate) |
-/// | tail `[16..20]` | `align_raw` | LE u32: 1 = LEFT, 2 = RIGHT, 3 = CENTER (task #73) |
+/// | tail `[16..20]` | `align_raw` | LE u32: 1 = LEFT, 2 = RIGHT, 3 = CENTER |
 ///
 /// The first `main_text` char is folded into the same 32-bit word as the
 /// length on the wire — packing them together saves a u16 over the more
@@ -1812,7 +1812,7 @@ fn parse_length_prefixed_utf16(
 /// reserved word stays un-promoted per the "carry wire metadata only
 /// when the source actually populates it" rule.
 /// Defence-in-depth allocation cap for the `tdut` dutmal main/sub text
-/// payloads (task #86 hardening). The dutmal feature is decorative
+/// payloads (hardening). The dutmal feature is decorative
 /// (위/아래 작은 글자) and realistic Korean strings rarely exceed
 /// dozens of code units; 1024 leaves ample headroom while limiting a
 /// single hostile record to ≤ 4 KB per slot.
@@ -1830,8 +1830,8 @@ pub(crate) struct Hwp5DutmalControl {
     /// Raw `pos_type` word from the wire — meaning is mapped on the
     /// projection side (`0 = Top`, `1 = Bottom`, others reserved).
     pub pos_type_raw: u32,
-    /// Annotation size as a percentage of the main text (tail `[4..8]`,
-    /// task #73). `0` = auto (한컴 renders auto at ≈50%). Carried into
+    /// Annotation size as a percentage of the main text (tail
+    /// `[4..8]`). `0` = auto (한컴 renders auto at ≈50%). Carried into
     /// HWPX `<hp:dutmal szRatio=…>`.
     pub sz_ratio: u32,
     /// Raw `option` word from the wire. Mirrored verbatim into the
@@ -1839,7 +1839,7 @@ pub(crate) struct Hwp5DutmalControl {
     /// not pinned down, but mirroring it
     /// preserves fidelity round-trip without needing to know.
     pub option_raw: u32,
-    /// Raw `align` word from the wire (tail `[16..20]`, task #73):
+    /// Raw `align` word from the wire (tail `[16..20]`):
     /// `1` = LEFT, `2` = RIGHT, `3` = CENTER. Mapped to a typed
     /// `DutmalAlign` on the projection side; unknown codes fall back
     /// to CENTER with a `ProjectionFallback` warning. Truncated tails
@@ -1849,7 +1849,7 @@ pub(crate) struct Hwp5DutmalControl {
 }
 
 /// Wire code for dutmal CENTER alignment (tail `[16..20]` — note the
-/// wire treats `3`, not `0`, as the default/center value; task #73).
+/// wire treats `3`, not `0`, as the default/center value).
 pub(crate) const DUTMAL_ALIGN_WIRE_CENTER: u32 = 3;
 
 impl Hwp5DutmalControl {
@@ -1864,20 +1864,20 @@ impl Hwp5DutmalControl {
         // `main_text` is a split-leader BSTR: `properties.low` (data[4..6])
         // carries the unit count; `properties.high` (data[6..8]) carries
         // text[0]; data[8..] carries text[1..]. Defence-in-depth cap
-        // (task #86) is `MAX_DUTMAL_TEXT_UNITS`. Helper sits at the top
-        // of this file (task #95 — shared with IndexMark `primary`).
+        // is `MAX_DUTMAL_TEXT_UNITS`. Helper sits at the top
+        // of this file (shared with IndexMark `primary`).
         let main_len = u16::from_le_bytes([data[4], data[5]]) as usize;
         let main_first = u16::from_le_bytes([data[6], data[7]]);
         let (main_text, main_tail_end) =
             parse_split_leader_utf16(data, 8, main_len, main_first, MAX_DUTMAL_TEXT_UNITS)?;
 
-        // `sub_text` is a plain length-prefixed BSTR (task #86 cap shared
+        // `sub_text` is a plain length-prefixed BSTR (cap shared
         // with main). Empty wire (`sub_len == 0`) yields `String::new()`.
         let (sub_text, sub_end) =
             parse_length_prefixed_utf16(data, main_tail_end, MAX_DUTMAL_TEXT_UNITS)?;
 
-        // Tail words (see the struct doc offset table; task #73 pinned
-        // sz_ratio/align via the variants fixture). Missing or truncated
+        // Tail words (see the struct doc offset table; the variants
+        // fixture pins sz_ratio/align). Missing or truncated
         // tails fall back to the per-field default so legacy/minimal
         // payloads still carry their body text.
         let tail_word = |off: usize, default: u32| -> u32 {
@@ -1953,8 +1953,8 @@ impl Hwp5ComposeControl {
     /// keeps round-tripping.
     ///
     /// The wire has two observed layouts discriminated by the
-    /// `properties` low half (`data[4..6]` as LE u16). Task #74 ran the
-    /// full 14-circleType × 2-composeType matrix and
+    /// `properties` low half (`data[4..6]` as LE u16). A probe of the
+    /// full 14-circleType × 2-composeType matrix
     /// observed the following layouts with two-character inputs:
     ///
     /// - **`0x0003` (unpacked)** — `composeText` is fully in the body
@@ -1969,7 +1969,7 @@ impl Hwp5ComposeControl {
     ///   →U+2672 ♲ / U+267A ♺ / U+267B ♻). Because the glyph carries no
     ///   independent information, the decoder rightly ignores it and
     ///   reads the authoritative `circleType` from the body trailer —
-    ///   resolved-by-observation, not assumption (task #74).
+    ///   resolved-by-observation, not assumption.
     /// - **`0x0002` (packed)** — `composeText[0]` is in
     ///   `properties[2..4]` (LE u16), the rest in the body, and the
     ///   low half (`0x0002`) doubles as `composeText.len()`. Observed
@@ -2084,7 +2084,7 @@ impl Hwp5ComposeControl {
 /// HWPX carry only. Their presence is still required (a truncated
 /// trailer means we no longer know the record boundary).
 ///
-/// Defence-in-depth allocation cap (task #86 hardening). Index keys
+/// Defence-in-depth allocation cap (hardening). Index keys
 /// are short search strings; 1024 units accommodates the longest
 /// realistic content while keeping a hostile record under 4 KB.
 const MAX_INDEXMARK_KEY_UNITS: usize = 1024;
@@ -2117,7 +2117,7 @@ impl Hwp5IndexMarkControl {
         // `primary` is a split-leader BSTR — same wire shape as Dutmal
         // `main_text`. `properties.low` (data[4..6]) is the UTF-16
         // code-unit count (not Unicode scalar count); the high half
-        // (data[6..8]) carries `primary[0]`. Helper shared via task #95.
+        // (data[6..8]) carries `primary[0]`. Shared helper.
         let primary_units_len = usize::from(u16::from_le_bytes([data[4], data[5]]));
         let primary_first = u16::from_le_bytes([data[6], data[7]]);
         let (primary, primary_end) = parse_split_leader_utf16(
@@ -2214,9 +2214,9 @@ const MAX_CLICKHERE_COMMAND_UNITS: usize = 32 * 1024;
 const MAX_CLICKHERE_NAME_UNITS: usize = 2 * 1024;
 
 /// Why a `%clk` CtrlHeader payload was rejected by
-/// [`Hwp5ClickHereControl::parse`] (task #89 — observability).
+/// [`Hwp5ClickHereControl::parse`] (observability).
 ///
-/// Pre-#89 every reject collapsed into a single `None`, so the decoder
+/// Before, every reject collapsed into a single `None`, so the decoder
 /// could only emit one generic "malformed %clk" warning. Distinct
 /// variants let `audit-hwp5` baselines attribute a dropped press-field
 /// to a concrete wire defect instead of a catch-all bucket.
@@ -2226,7 +2226,7 @@ pub(crate) enum ClickHereParseError {
     /// (ctrl_id + properties + flag + count + trailer).
     TruncatedHeader,
     /// Declared command length exceeds `MAX_CLICKHERE_COMMAND_UNITS`
-    /// (allocation-cap guard, task #86).
+    /// (allocation-cap guard).
     CommandTooLong,
     /// Declared command length + 8-byte trailer overruns the payload
     /// (including arithmetic overflow on hostile lengths).
@@ -2255,7 +2255,7 @@ impl Hwp5ClickHereControl {
     /// defect on truncation or malformed command string — the decoder
     /// embeds it in a targeted
     /// `Hwp5Warning::DroppedControl { control: "clickhere", … }` so
-    /// the lossy path is auditable per-defect (task #89).
+    /// the lossy path is auditable per-defect.
     ///
     /// `name` is left `None`; the dispatcher merges it from the
     /// following `0x57` sub-record once parsed.
@@ -2357,7 +2357,7 @@ impl Hwp5ClickHereControl {
 }
 
 /// Outcome of parsing the `%clk` trailing `0x57 lvl=2` name sub-record
-/// (task #88 — replaces the earlier `Option<Option<String>>` shape so
+/// (replaces the earlier `Option<Option<String>>` shape so
 /// the three-way semantics carry their own names).
 ///
 /// `Some("")` and `None` are wire-indistinguishable (length 0), so there
@@ -4769,7 +4769,7 @@ mod tests {
     #[test]
     fn clickhere_parse_rejects_short_header() {
         // Below the 19-byte fixed minimum — distinct reason from a
-        // declared-length overrun (task #89).
+        // declared-length overrun.
         let data = vec![0u8; 18];
         assert_eq!(
             Hwp5ClickHereControl::parse(CLK_CTRL_ID, &data).unwrap_err(),
@@ -4780,7 +4780,7 @@ mod tests {
     #[test]
     fn clickhere_parse_rejects_command_over_allocation_cap() {
         // Declared command length above MAX_CLICKHERE_COMMAND_UNITS
-        // must be refused before any allocation (tasks #86/#89).
+        // must be refused before any allocation.
         let mut data = vec![0u8; 8];
         data.push(0x09);
         data.extend_from_slice(&u16::MAX.to_le_bytes());

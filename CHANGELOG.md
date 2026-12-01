@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > 아래 항목들은 이미 crates.io 로 릴리스된 `v0.6.0`~`v0.9.0` 누적분이다 (루트 CHANGELOG 를
 > 버전별 섹션으로 컷하지 못해 오랫동안 `[Unreleased]` 에 쌓여 있던 것 — IR 와이어-누출
-> 상환, HWP5→HWPX carry, 문서 메타데이터 등). 정확한 **버전별 대응**은
+> 정리, HWP5→HWPX carry, 문서 메타데이터 등). 정확한 **버전별 대응**은
 > release-plz 가 소유하는 per-crate CHANGELOG (`crates/*/CHANGELOG.md`) 를 참조.
 
 ### Changed — BREAKING — cross-ref `inst_id` 누출을 `ObjectId` 로
@@ -83,7 +83,7 @@ notes(u32)/shapes(u64) 폭 불일치 해소.
   `default()`+필드설정 으로 생성. (성장형이나 외부 구성이 많은 `core::{Section,
   Paragraph}` 등은 builder/Default 선행이 필요해 보류.)
 
-### Fixed — HWP5→HWPX 채우기 "색 없음" → `faceColor="none"` (옵션 전수조사)
+### Fixed — HWP5→HWPX 채우기 "색 없음" → `faceColor="none"`
 
 HWP5 는 "배경색 없음" 을 None fill 이 아니라 **Color fill + `background_color =
 0xFFFFFFFF`** (Windows COLORREF null sentinel)로 인코딩한다. `colorref_to_hwpx_color`
@@ -97,7 +97,7 @@ HWP5 는 "배경색 없음" 을 None fill 이 아니라 **Color fill + `backgrou
   변환 결과가 `faceColor="none"` 으로 일치, 출력에서 `#FFFFFFFF` 완전 제거.
 - 테스트: `fill_color_maps_no_color_sentinel_to_none`.
 
-### Changed — 미상 무늬/그러데이션 type warning-first (옵션 전수조사)
+### Changed — 미상 무늬/그러데이션 type warning-first
 
 `border_fill` 의 채우기 무늬·그러데이션 type 이 알 수 없는 raw 값일 때 조용히
 기본값(무늬→솔리드, 그러데이션→LINEAR)으로 떨어지던 것을 `ProjectionFallback`
@@ -110,7 +110,7 @@ HWP5 는 "배경색 없음" 을 None fill 이 아니라 **Color fill + `backgrou
 - 테스트: `unknown_hatch_pattern_warns_but_known_and_none_stay_silent`,
   `unknown_gradation_type_warns_but_known_stays_silent`.
 
-### Fixed — HWP5→HWPX 이미지 채우기 모드 12종 (옵션 전수조사)
+### Fixed — HWP5→HWPX 이미지 채우기 모드 12종
 
 배경 그림 채우기(`<hc:imgBrush mode>`)의 16개 모드 중 4개(TILE/TOTAL/CENTER/
 ZOOM)만 매핑되고 **나머지 12개가 무음으로 투명 처리(fill 드롭)** 되던 문제.
@@ -124,7 +124,7 @@ ZOOM)만 매핑되고 **나머지 12개가 무음으로 투명 처리(fill 드�
   와 일치, 변환 경고 4→0.
 - 테스트: `image_fill_mode_maps_all_16_ks_x_6101_modes` (전 모드 단위).
 
-### Fixed — HWP5→HWPX 쪽 번호 형식 carry (옵션 전수조사)
+### Fixed — HWP5→HWPX 쪽 번호 형식 carry
 
 `pgnp`(쪽 번호 위치) 컨트롤의 **번호 모양 바이트를 전혀 읽지 않아** 모든 쪽
 번호가 `formatType="DIGIT"` 로만 나가던 문제. 로마자/한글/알파벳 쪽 번호가
@@ -138,13 +138,12 @@ ZOOM)만 매핑되고 **나머지 12개가 무음으로 투명 처리(fill 드�
   한컴 native 와 byte-identical — `<hp:pageNum pos="INSIDE_TOP"
   formatType="ROMAN_CAPITAL" sideChar="-"/>`.
 - 테스트: `parse_page_number_control_reads_number_shape_from_property` (단위),
-  `..._user_sample_page_number_format_matches_native` (native e2e).
+  한컴 저장 문서 대조 (native e2e).
 
-### Fixed — HWP5→HWPX 문단 번호매기기 형식 5종 (옵션 전수조사)
+### Fixed — HWP5→HWPX 문단 번호매기기 형식 5종
 
 문단 번호 형식(`<hh:paraHead numFormat>`) 디코딩 매핑이 KS X 6101 OWPML
-`NumberType1` enum 과 어긋나 일부 형식이 손실/오변환됐다. 옵션 단위 전수조사
-중 발견.
+`NumberType1` enum 과 어긋나 일부 형식이 손실/오변환됐다.
 
 - **code 11**: `"HANJA_DIGIT"` (OWPML 에 없는 무효 문자열) → `CIRCLED_HANGUL_JAMO`
   (원 ㄱ,ㄴ,ㄷ) 로 정정. 한자 숫자는 실제로 code 13 = `IDEOGRAPH`.
@@ -155,14 +154,14 @@ ZOOM)만 매핑되고 **나머지 12개가 무음으로 투명 처리(fill 드�
   9형식)로 byte 단위 일치 확인 — 가/나/다(`HANGUL_SYLLABLE`), ㄱ/ㄴ/ㄷ
   (`HANGUL_JAMO`) 등 정상 carry 회귀 잠금.
 - 테스트: `numbering_num_format_covers_full_ks_x_6101_enum` (전 코드 단위),
-  `..._user_sample_numbering_formats_match_native` (native e2e 게이트).
+  한컴 저장 문서 대조 (native e2e).
 
-### Verified — HWP5→HWPX 빗금무늬(hatch fill) carry + gotcha #21 방향 스왑
+### Verified — HWP5→HWPX 빗금무늬(hatch fill) carry + 빗금 방향 스왑
 
 빗금/역빗금 등 무늬 채우기(`<hc:winBrush hatchStyle>`)의 HWP5→HWPX carry 를
 native 한컴 fixture 로 실측 검증. **코드 변경 없음** — 디코드/projection/인코더
 경로는 이미 완성돼 있었고, 한컴 HWPX writer 의 빗금↔역빗금 문자열 스왑
-(gotcha #21: 시각 빗금(/) → `"BACK_SLASH"`, 시각 역빗금(\) → `"SLASH"`) 도
+(시각 빗금(/) → `"BACK_SLASH"`, 시각 역빗금(\) → `"SLASH"`) 도
 이미 올바르게 반영돼 있었음.
 
 - **fixture**: 사용자 작성 native 빗금·역빗금 fixture
@@ -193,7 +192,7 @@ native 한컴 fixture 로 실측 검증. **코드 변경 없음** — 디코드/
 - **검증**: 사용자 작성 native fixture (2단) 변환 결과 colPr 가
   native 와 byte-identical (`colCount="2" sameSz="1" sameGap="2268"`),
   0 warnings. 디코더 단위 테스트(`ctrl_header_cold_captures_column_def`)
-  추가. nextest/clippy clean, 한컴 시각 게이트 PASS.
+  추가. nextest/clippy clean, 한컴에서 열어 확인했다.
 
 ### Fixed — Blueprint 저작 시 밑줄 선종류(underline shape) 손실
 
@@ -213,10 +212,10 @@ Blueprint(YAML 템플릿 / 빌더 API)로 만든 문서의 밑줄이 선종류�
   `UnderlineShape`/`StrikeoutShape` + HWP5 decoder + HWPX encoder/decoder
   모두 완비). 이번 수정은 Blueprint 저작 경로 전용.
 - **검증**: nextest 통과 (+ 비-Solid 밑줄 carry 회귀 테스트 +
-  serde round-trip 테스트). 생성기 `examples/underline_shapes.rs` 산출물이
+  serde round-trip 테스트). 생성기 예제의 산출물이
   SOLID/DASH/DOT/DASH_DOT/DASH_DOT_DOT/LONG_DASH/DOUBLE_SLIM/WAVE 밑줄 +
-  SOLID/DASH/DOUBLE_SLIM/WAVE 취소선을 distinct 하게 emit, 한컴 시각 게이트
-  PASS (이중선 2줄, 물결 곡선 정상 렌더링).
+  SOLID/DASH/DOUBLE_SLIM/WAVE 취소선을 distinct 하게 emit, 한컴에서 열어
+  확인했다 (이중선 2줄, 물결 곡선 정상 렌더링).
 
 ### Added — HWP5↔HWPX TextArt(글맵시 / `<hp:textart>`) carry
 
@@ -276,7 +275,7 @@ vert_offset, inst_id }` 신설 + `validate.rs` 가 비-도형 자식을
 - **HWPX 디코더**: `<hp:container>` → `Control::Group` round-trip.
 - **검증**: workspace nextest 통과, clippy clean, 변환 산출물 geometry 가
   native fixture 와 byte 일치 (offset/transMatrix/orgSz/
-  curSz/container sz·pos), 한컴 시각 게이트 PASS (직사각형+타원 나란히,
+  curSz/container sz·pos), 한컴에서 열어 확인했다 (직사각형+타원 나란히,
   텍스트 "사각형"/"타원" 보존, 겹침 없음). 중첩 그룹 재귀는 후속 작업.
 
 ### Added — HWP5↔HWPX 중첩 묶음 객체(`$con`-in-`$con`) 재귀 carry
@@ -308,7 +307,7 @@ flat 그룹만 보존하던 데 이어, 그룹 안의 그룹(`$con` 이 `$con` �
   e3=525/e6=13422, 전 자식 curSz 0×0 + top-level sz/pos 없음). 한컴 시각
   게이트 PASS.
 
-### Fixed — SUMMERY/PATH 필드 빈 본문 → 한컴 "낮은 보안 수준 복구" 경고 (#120/#136)
+### Fixed — SUMMERY/PATH 필드 빈 본문 → 한컴 "낮은 보안 수준 복구" 경고
 
 HWP5 → HWPX 변환 시 문서정보(SUMMERY: `$author`/`$title`/`$createtime`/
 `$modifiedtime`/`$lastsaveby`)·경로(PATH: `$P$F`) 필드의
@@ -333,8 +332,8 @@ HWP5 → HWPX 변환 시 문서정보(SUMMERY: `$author`/`$title`/`$createtime`/
 - **HWPX encoder/decoder**: 본문에 캐싱값 emit + round-trip 복원
   (디코더가 run body 텍스트를 `display_text` 로 환원).
 - **검증**: workspace nextest 2,469 통과, 변환 산출물 field body 가 native
-  안정값과 일치 (날짜/경로는 출처 파일 차이만), 한컴 시각 게이트
-  (경고 없음 + 첫 열기 값 표시) PASS.
+  안정값과 일치 (날짜/경로는 출처 파일 차이만), 한컴에서 열어
+  확인했다 (경고 없음 + 첫 열기 값 표시).
 
 ### Fixed — HWP5→HWPX 차트 편집 시나리오 (크기 + custom title)
 
@@ -345,7 +344,7 @@ HWP5 → HWPX 변환본의 차트를 `to-json` → 값 편집 → `from-json` �
   캔버스, 상수 7200×7200) 를 `hp:sz` 로 사용해 변환 차트가 ≈2.5cm 로
   축소되던 버그. 표시 프레임은 `gso ` CtrlHeader geometry `[16..24]`
   (HWPUNIT) — 한컴 native HWPX 쌍의 `hp:sz 32250×18750` 과 byte 일치
-  (`probe_chart_geometry` 로 확정). geometry 우선 + extent fallback 으로
+  (probe 로 확정). geometry 우선 + extent fallback 으로
   수정; encoder 의 `orgSz`/`extent` 7200 hardcode 는 native 와 일치라
   유지. e2e 게이트에 native 크기 단언 추가.
 - **custom title 형태**: `write_title` 의 최소형
@@ -361,32 +360,32 @@ HWP5 → HWPX 변환본의 차트를 `to-json` → 값 편집 → `from-json` �
 추가 → 재생성본이 한컴에서 정상 크기 프레임 + 제목 + 분리형 파이
 (explosion 25% 보존) 로 렌더링 확인.
 
-### Refactor (tasks #88/#89/#90/#91/#92/#94/#95) — 누적 부채 정리
+### Refactor — 누적 부채 정리
 
 기능 영향 0 (모든 step 에서 workspace nextest 전체 통과로 검증),
 코드 구조만 개선:
 
-- **#94** CTRL_ID 상수 33개 선언 (4개 파일, 9개 중복 그룹) →
+- CTRL_ID 상수 33개 선언 (4개 파일, 9개 중복 그룹) →
   `smithy-hwp5/src/ctrl_ids.rs` 단일 모듈 25개 canonical 상수.
   drift 이름 정리: `SECTION_DEF`→`SECD`, `CROSSREF`→`FIELD_CROSSREF`,
   `FIELD_INLINE_PAGE`/`INLINE_AUTONUM`→`ATNO`,
   `INDEXMARK_INLINE`→`INDEXMARK`.
-- **#95** Dutmal/IndexMark 공유 split-leader / length-prefixed UTF-16 BSTR
+- Dutmal/IndexMark 공유 split-leader / length-prefixed UTF-16 BSTR
   파서를 `parse_split_leader_utf16` / `parse_length_prefixed_utf16`
   helper 로 통합 (Dutmal main/sub, IndexMark primary/secondary).
   Compose 는 length prefix 가 없는 다른 wire 라 의도적으로 제외.
-- **#88** `parse_name_subrecord` 의 `Option<Option<String>>` →
+- `parse_name_subrecord` 의 `Option<Option<String>>` →
   `ClickHereNameSubrecord { Named / Unnamed / Malformed }` named enum.
-- **#89** `Hwp5ClickHereControl::parse` → `Result<_, ClickHereParseError>`
+- `Hwp5ClickHereControl::parse` → `Result<_, ClickHereParseError>`
   (`TruncatedHeader` / `CommandTooLong` / `TruncatedCommand` /
   `CommandSyntax`) — DroppedControl warning 에 구체 사유 표기.
-- **#90** `handle_top_level_record` ~425줄 → 71줄 dispatcher + 4 helper
+- `handle_top_level_record` ~425줄 → 71줄 dispatcher + 4 helper
   (`try_intercept_memo_cluster`, `try_attach_clickhere_name`,
   `handle_ctrl_header`, `handle_eqedit_record`).
-- **#91** `project_paragraph_with_images_structural` ~225줄 → 135줄 +
+- `project_paragraph_with_images_structural` ~225줄 → 135줄 +
   3 helper (`project_visible_text_segment`, `start_field_from_marker`,
   `drain_unconsumed_paragraph_queues`).
-- **#92** `smithy-hwpx/encoder/section.rs` 5,481줄 → 3,765줄 (잔여 중
+- `smithy-hwpx/encoder/section.rs` 5,481줄 → 3,765줄 (잔여 중
   ~2,760줄은 root 테스트 모듈). 기존 `section/table.rs` 선례 패턴
   (`mod X;` + `use super::*;` + `pub(super) fn`) 으로 8개 family 모듈
   신설: `field`(694) / `section_pr`(280) / `header_footer`(245) /
@@ -394,7 +393,7 @@ HWP5 → HWPX 변환본의 차트를 `to-json` → 값 편집 → `from-json` �
   `typography`(64). root 재수입으로 호출처/테스트 무변경, 본문
   verbatim 이동. 같은 crate 내 모듈 분리라 runtime 성능 영향 0.
 
-### Docs (task #72) — HWP5 wire spec (HwpForge-internal)
+### Docs — HWP5 wire spec (HwpForge-internal)
 
 Added `crates/hwpforge-smithy-hwp5/HWP5_WIRE_SPEC.md` — code-grounded
 HWP5 binary format documentation capturing discoveries
@@ -404,16 +403,13 @@ that the public KS X 6101 / Hancom spec omits:
 - Family-aware CtrlHeader `instance_id` offsets (fn/en at 16,
   gso/tbl/eqed at 36)
 - ParaShape `property1` bits 25-27 are **zero-based ordinal** cap=6
-  (#121)
 - Style "개요 N" / "Outline N" outline-level override for levels 7~9
-  (#122)
 - Default `linesegarray` synthesis values for paragraphs lacking
-  `ParaLineSeg` (#123)
-- `editable` attribute per `FieldType` (#124)
-- BSTR length-prefix allocation caps (`MAX_*_UNITS` family,
-  task #86)
+  `ParaLineSeg`
+- `editable` attribute per `FieldType`
+- BSTR length-prefix allocation caps (`MAX_*_UNITS` family)
 - CTRL_ID magic constant inventory across 24 entries (3 source files,
-  prelude to task #94 consolidation)
+  prelude to their consolidation)
 - SummaryInformation OLE2 PropertySet layout incl. Hancom custom PIDs
   `0x14`/`0x15`
 - Cross-reference Command 8-parameter Hancom-canonical wire
@@ -421,7 +417,7 @@ that the public KS X 6101 / Hancom spec omits:
 Each topic links back to the canonical source file/symbol so future
 contributors can grep this file before re-running probes.
 
-### Outline level 7~9 recovery via Style "개요 N" linkage (task #122)
+### Outline level 7~9 recovery via Style "개요 N" linkage
 
 HWP5 `ParaShape.property1` bit 25-27 은 3 bits 만 표현 가능 (cap=6).
 한컴 native 는 outline level 7~9 를 Style record 의 한국어 이름
@@ -453,9 +449,9 @@ HWP5 `ParaShape.property1` bit 25-27 은 3 bits 만 표현 가능 (cap=6).
 - paraPr id 자체에 의존 안 함, heading_type
   이 Outline 인 paraPr 만 override.
 
-### tasks #121/#123/#124 — outline/linesegarray/editable fidelity
+### outline/linesegarray/editable fidelity
 
-#### Fixed (#121) — `hwpforge-smithy-hwp5`
+#### Fixed (outline level) — `hwpforge-smithy-hwp5`
 
 - `Hwp5RawParaShape::heading_level()` 이 `saturating_sub(1)` 로 wire 를
   1-based 로 잘못 가정 → 0-based 그대로 사용. HWP5 spec bit 25-27 (3
@@ -464,7 +460,7 @@ HWP5 `ParaShape.property1` bit 25-27 은 3 bits 만 표현 가능 (cap=6).
 - 검증: native fixture 의 paraPr id 2~8 level
   0~6 가 우리 emit 와 완전 일치.
 
-#### Fixed (#123) — `hwpforge-smithy-hwp5`
+#### Fixed (linesegarray) — `hwpforge-smithy-hwp5`
 
 - `layout_hint_patch::write_linesegarray()`: HWP5 source 의
   `ParaLineSeg` (tag 0x45) record 가 없는 paragraph 도 default lineseg
@@ -474,7 +470,7 @@ HWP5 `ParaShape.property1` bit 25-27 은 3 bits 만 표현 가능 (cap=6).
   `baseline=850`, `spacing=600`, `horzsize=42520` (A4 content width),
   `flags=393216`. `vertpos=0` — 한컴이 paragraph 순서 따라 재계산.
 
-#### Fixed (#124) — `hwpforge-foundation` + `hwpforge-smithy-hwpx`
+#### Fixed (editable) — `hwpforge-foundation` + `hwpforge-smithy-hwpx`
 
 - `FieldType::hwpx_editable()` 신규 method — `Author`/`Title` → `false`,
   `LastSavedBy`/`CreatedTime`/`ModifiedTime` → `true` (한컴 native
@@ -530,7 +526,7 @@ table/equation cross-ref 가 한컴에서 `?` 표시) 해소 작업. **instance 
 
 #### Deferred (후속 작업)
 
-Probe 결과 (`crates/hwpforge-smithy-hwp5/examples/probe_instance_id.rs`):
+Probe 결과:
 HWP5 binary 의 footnote/endnote CtrlHeader payload 는 **자기 자신의
 instance ID 를 carry 하지 않음** (한컴이 save 시 session counter 로
 synthesize). cross-ref Command 는 target ID 를 carry 하지만 target
@@ -550,10 +546,9 @@ target ID 매칭 알고리즘 (plan):
 
 이 알고리즘이 land 하면 HWP5 conversion path 도 cross-ref 정상 동작.
 
-#### 신규 examples / probe
+#### 신규 probe
 
-- `crates/hwpforge-smithy-hwp5/examples/probe_instance_id.rs` — debug:
-  HWP5 fixture 의 projection inst_id 확인
+- HWP5 fixture 의 projection inst_id 를 확인하는 debug probe
 
 #### 검증
 
@@ -565,8 +560,7 @@ target ID 매칭 알고리즘 (plan):
 ### fieldid `%xrf` magic constant + `RefContentType::BookmarkName` 폐기 (BREAKING)
 
 `Control::CrossRef` 구조화 뒤 시각 검증 (한컴오피스 한글) 에서 cross-ref body 가 `?`
-로 표시되는 회귀 발견 → 2단계 research (1차 + 재검증) 후 두 결정적
-차이 fix.
+로 표시되는 회귀 발견 → 두 결정적 차이 fix.
 
 #### Breaking — `hwpforge-foundation`
 
@@ -619,13 +613,13 @@ Point bookmark 의 Contents reference 는 본문이 없어 한컴이 `?` 표시 
   cross-ref target 이 될 수 있는 elements 에 `instId` attribute 가
   emit 되지 않음. 한컴 cross-ref Command 의 `?#<id>` target lookup 이
   실패하여 endnote/footnote/caption cross-ref 가 `?` 표시. 이 변경의
-  범위 밖 — task #134 로 분리.
+  범위 밖 — 별도 작업으로 분리.
 
-#### 새 examples (시각 검증용)
+#### 확인용 문서
 
-- `crossref_matrix.rs` — RefType × ContentType 8-permutation HWPX
-- `crossref_with_target.rs` — Point bookmark + cross-ref 4종
-- `crossref_span_bookmark.rs` — Span bookmark + Contents reference 검증
+- RefType × ContentType 8가지 조합 HWPX
+- Point bookmark + cross-ref 4종
+- Span bookmark + Contents reference
 
 #### 검증
 
@@ -730,8 +724,7 @@ e2e 회귀 게이트 동반.
 - 신규: fixture parse 회귀 게이트
   (`schema::section::tests::crossref_parse_*`) — 모든 wire 변형의
   Command 파싱 검증.
-- 신규: `hwp5_to_hwpx_crossref_12_fixture_matrix_emits_typed_control_and_canonical_wire`
-  — 한컴 native fixture 의 end-to-end 변환 검증
+- 신규: 한컴 native fixture 의 end-to-end 변환 검증
   (RefType / Hancom-canonical 8-param form / fieldid 양수).
 
 #### 검증
@@ -745,8 +738,8 @@ e2e 회귀 게이트 동반.
 ### `%pat` PATH 필드 lossless HWPX carry
 
 placeholder 로 남겨두었던 `Control::PathField` 의
-HWPX wire 매핑을 native 형식으로 완성. #120 (한컴 "낮은 보안수준 복구"
-경고의 가장 강한 트리거) 해소.
+HWPX wire 매핑을 native 형식으로 완성. 한컴 "낮은 보안수준 복구"
+경고의 가장 강한 트리거 해소.
 
 #### Fixed — HWPX encoder
 
@@ -787,16 +780,16 @@ HWPX wire 매핑을 native 형식으로 완성. #120 (한컴 "낮은 보안수�
   가 한컴 native HWPX 와 byte-identical
   (single field id 카운터 차이만 존재).
 
-#### Note — #120 보안 경고 보조 트리거 잔존
+#### Note — 보안 경고 보조 트리거 잔존
 
-PATH 필드 오분류는 #120 의 가장 강한 트리거이나 #121 (outline level
-off-by-1), #123 (linesegarray 누락), #124 (editable bit 강제) 등 다른
+PATH 필드 오분류는 복구 경고의 가장 강한 트리거이나 outline level
+off-by-1, linesegarray 누락, editable bit 강제 등 다른
 트리거가 잔존. 이 변경만으로 보안 경고가 완전 사라지는지는 사용자
 시각 검증 (한컴 열기 후 확인) 에 의존.
 
 ### Known Issues — 잔존
 
-#### #120 — "낮은 보안 수준 복구" 경고 (HWP5 → HWPX SUMMERY 필드)
+#### "낮은 보안 수준 복구" 경고 (HWP5 → HWPX SUMMERY 필드)
 
 **증상** (2026-06-09 시각 검증):
 
@@ -844,7 +837,7 @@ native 와 우리 emit 모두 `<hp:fieldBegin>` 와 `<hp:fieldEnd>` 사이의
 상태: **investigation deferred** — 후속 작업에서 byte-level diff 진단
 필요.
 
-#### #33 — 별도 `<hm:masterPage>` element carry
+#### 별도 `<hm:masterPage>` element carry
 
 **상태**: **investigation deferred** — Windows 한컴 fixture 필요.
 
@@ -861,7 +854,7 @@ macOS 한컴은 페이지 테두리 / 머리말 / 꼬리말 / 쪽 배경 등을 
 (BOTH/EVEN/ODD), `<hp:header applyPageType="BOTH">`, `<hp:footer ...>`
 모두 native parity (id 번호만 +1 차이).
 
-#33 의 진짜 scope 인 **별도 `<hm:masterPage>` element** (페이지별로
+남은 scope 인 **별도 `<hm:masterPage>` element** (페이지별로
 다른 master template 같은 advanced 기능) 는 macOS 한컴이 만들지 못해
 fixture 확보 불가. Windows 한컴 환경에서 `<hm:masterPage>` 정의된
 .hwp + native .hwpx fixture 확보 후 진단/구현 가능.
@@ -1347,8 +1340,8 @@ existed in the shared model; only the HWP5 leg was missing.
 - Any other `properties.low` value falls through to
   `Hwp5Control::Unknown`. No clamp; no guessing.
 - The packed variant was discovered only through a 14 × 2 = 28
-  `circleType × composeType` combinatorial fixture
-  (`gen_compose_variants` example) — single-shape native fixtures
+  `circleType × composeType` combinatorial fixture —
+  single-shape native fixtures
   never trigger it. The lesson:
   HWP5's CtrlHeader `properties` word is **not** a generic bitfield —
   each ctrl_id can repurpose it for ctrl-specific data, and the same
@@ -1460,32 +1453,30 @@ encode/decode paths were already verified by existing golden tests.
 - Carry `secd` ctrl property bits (0/1/2/5/19) into
   `Section.visibility.hide_first_header / footer / page_num /
   empty_line / master_page`. Verified against
-  a truth fixture. New
-  `crates/hwpforge-smithy-hwp5/examples/probe_secd.rs` reusable probe.
+  a truth fixture. A reusable `secd` probe was added.
 - `masterPage` carry: **deferred**. Diagnosed as
   fixture-asymmetric on macOS 한컴 (truth HWPX has `masterpage0.xml`
   but the paired HWP5 has no master-page sub-records).
   Resume when a PC-한컴 fixture is available.
 
-#### Fixed — corpus-driven conversion robustness
+#### Fixed — conversion robustness on real documents
 
 Measured by extending the `audit-hwp5` signal source from synthetic
-fixtures to the real government-document corpus and clustering the
-pre-categorized conversion failures. The two real bugs recovered all
-29 `hwp5_convert_failed` documents (plus one more from `탈락`); the
+fixtures to real public-sector documents and clustering the
+conversion failures. The two real bugs recovered the
+`hwp5_convert_failed` documents observed; the
 remaining failures are inputs that are genuinely not HWP5.
 
 - Schemeless hyperlink URLs (e.g. `www.motie.go.kr`) are normalized to
   `http://` instead of aborting the whole conversion. The HWPX encoder
   previously rejected any URL outside the `http://` / `https://` /
   `mailto:` allowlist; explicit unsafe schemes (`javascript:`, `data:`,
-  `file:`, …) are still rejected. (16 corpus docs)
+  `file:`, …) are still rejected.
 - Non-leading table header rows are demoted to normal rows (with a
   warning) in HWP5 projection instead of failing Core validation with
   `NonLeadingTableHeaderRow`. Real 한글 tables sometimes restate a
   header row mid-table; the leading header block is preserved and the
   stray header row is demoted so the document still converts.
-  (14 corpus docs)
 - `.hwp` inputs that are actually ZIP (`PK..`, i.e. an HWPX saved with a
   `.hwp` extension) or a Hancom secured/DRM container (`SCDS..`) now
   fail with an actionable message instead of a raw CFB byte dump.
@@ -1564,7 +1555,7 @@ remaining failures are inputs that are genuinely not HWP5.
   semantic; ordered task lists intentionally drop numbering on the way
   in.
 - Tighten bullet semantics: paragraph `heading_level` is no longer a
-  catch-all for list semantics (see gotcha #7 in `CLAUDE.md`).
+  catch-all for list semantics.
 
 ### Added
 

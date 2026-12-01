@@ -2031,7 +2031,7 @@ mod tests {
 
     /// A paragraph's vertical alignment, border offsets and border flags
     /// survive a header round trip (before, every paraPr
-    /// came back BASELINE with zero offsets: 2,875 + 686 Hancom documents);
+    /// came back BASELINE with zero offsets, Hancom documents included);
     /// a default paraPr writes what it did before.
     ///
     /// 이것을 실패시키는 것: 인코더가 `vertical` 을 BASELINE 으로 고정하는 것 /

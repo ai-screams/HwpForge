@@ -15,8 +15,8 @@
 //!
 //! - 입력 domain = inclusive `[0, wire_end]` / `[0, core_end]`, 밖은 Err.
 //! - `to_core(0) = 0` · `to_wire(0) = 0` 무조건 성립 (canonicalization —
-//!   native 291파일·13,598 linesegarray 전수에서 첫 lineseg textpos=0
-//!   100% 실측).
+//!   살펴본 native 파일의 모든 linesegarray 에서 첫 lineseg textpos=0
+//!   실측).
 //! - 1:1 **열린 구간에서만** 양방향 합성이 identity.
 //! - 비-1:1 span 의 wire strict interior 는 `to_core = Err`.
 //! - 동일 core 좌표에 wire preimage 2개 이상이면 `to_wire = Err`
@@ -25,8 +25,8 @@
 //! ⚠️ smithy-hwpx 의 동명 모듈과 **to_core 방향 동형** — conformance
 //! vector 테스트를 양쪽에 복제해 drift 를 방지한다 (Core 승격은 계층
 //! 누수라 기각). **`to_wire` 는 이 crate 에
-//! 없다**: HWP5 writer 가 없어 역변환 수요가 없음 (v4 disposition #10
-//! YAGNI — 필요해지는 시점에 hwpx 모듈에서 conformance 와 함께 복제).
+//! 없다**: HWP5 writer 가 없어 역변환 수요가 없음 (YAGNI
+//! — 필요해지는 시점에 hwpx 모듈에서 conformance 와 함께 복제).
 
 use std::fmt;
 

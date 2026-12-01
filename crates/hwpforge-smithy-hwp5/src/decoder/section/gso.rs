@@ -22,9 +22,9 @@ use super::{
 /// The property word of a shape's text `LIST_HEADER`: a u32
 /// paragraph count, then the property word at bytes 4..8 — not the cell
 /// layout (u16 count) the three readers used before, which put the vertical
-/// align two bytes off. Every shape text list in the corpus is 20, 28, 33 or
-/// 45 bytes long (2,139 records); in the Hancom twin pairs the 33- and
-/// 45-byte forms match `vertAlign` 348/348. `None` when shorter than 8 bytes.
+/// align two bytes off. Every shape text list in the documents examined is
+/// 20, 28, 33 or 45 bytes long; in the Hancom twin pairs examined the 33- and
+/// 45-byte forms always match `vertAlign`. `None` when shorter than 8 bytes.
 ///
 /// 이것을 실패시키는 것: 오프셋을 2..6 으로(`shape_text_list_header_reads_its_own_layout`).
 pub(super) fn shape_text_list_properties(data: &[u8]) -> Option<u32> {
@@ -32,8 +32,8 @@ pub(super) fn shape_text_list_properties(data: &[u8]) -> Option<u32> {
 }
 
 /// The inner margin of a shape's text `LIST_HEADER`: bytes
-/// 8..16, left, right, top, bottom (Hancom twins match `textMargin` in all
-/// 348 text boxes). `None` when shorter than 16 bytes.
+/// 8..16, left, right, top, bottom (Hancom twins match `textMargin` in every
+/// text box examined). `None` when shorter than 16 bytes.
 ///
 /// 이것을 실패시키는 것: 오프셋을 바꾸기(`text_margins_are_read`).
 pub(super) fn shape_text_list_margin(data: &[u8]) -> Option<super::Hwp5TableCellMargin> {

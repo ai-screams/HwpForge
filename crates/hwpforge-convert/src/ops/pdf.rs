@@ -25,8 +25,8 @@ enum SourceFormat {
 
 /// Detects the container by **content**, never by extension.
 ///
-/// This repo's own corpus study found 79 HWP5 binaries shipped with a
-/// `.hwpx` extension, so the name is not evidence. ZIP is only a candidate
+/// HWP5 binaries shipped with a `.hwpx` extension occur among real
+/// documents, so the name is not evidence. ZIP is only a candidate
 /// here — the HWPX decoder verifies the `mimetype` entry itself.
 fn detect_format(bytes: &[u8]) -> Option<SourceFormat> {
     if bytes.starts_with(&CFB_MAGIC) {
@@ -271,8 +271,7 @@ pub fn to_pdf(data: &[u8], opts: &ToPdfOptions) -> Result<ToPdfOutput, ConvertOp
 /// an HWPX `picture_crop_order`/`picture_crop` loss, or an HWP5 crop that
 /// could not be carried (`picture.crop_lost`).
 ///
-/// 이것을 실패시키는 것: 이 검사를 지우기(자르기를 모르는 그림이 통째로 그려짐 —
-/// `crop_order_loss_is_refused`).
+/// 이것을 실패시키는 것: 이 검사를 지우기(자르기를 모르는 그림이 통째로 그려짐).
 fn unreadable_crop(warnings: &[ConvertOpsWarning]) -> Option<String> {
     use hwpforge_smithy_hwp5::Hwp5Warning;
     use hwpforge_smithy_hwpx::DecodeWarning;

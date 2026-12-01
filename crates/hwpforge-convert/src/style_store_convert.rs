@@ -67,8 +67,8 @@ fn hwp5_font_type(code: u8) -> Option<HwpxFontType> {
 
 /// One HWP5 face as an HWPX font: name, kind (property bits 0-1), the
 /// substitute (property 0x80) and the classification (PANOSE, 0x40 — byte 0
-/// is the family type, bytes 2-9 the eight numbers; Hancom twins match
-/// 36,332/36,332 kinds, 4,492/4,492 substitutes, 32,577/32,755 numbers).
+/// is the family type, bytes 2-9 the eight numbers; in the Hancom twins
+/// examined every kind and substitute matches, and nearly every number).
 /// 이것을 실패시키는 것: 하위 비트 대신 0x80 비트 읽기 · 대체 유형 1·2 뒤바꿈 ·
 /// PANOSE 바이트 하나 밀림 · 계열 표 한 칸 밀림(`hwp5_face_metadata_maps`).
 fn hwp5_face_to_hwpx_font(id: u32, face: &Hwp5RawFaceName, lang: &str) -> HwpxFont {
@@ -322,8 +322,8 @@ pub(crate) fn hwp5_para_shape_to_hwpx_with_tab_id(
     shape.tab_pr_id_ref = tab_pr_id_ref;
     shape.condense = raw.condense();
     // PARA_SHAPE bits 20–21 (Hancom twins: per-document value multisets equal
-    // in 452 of 477 pairs; the rest differ in the HWPX, not in another byte)
-    // and bytes 34–42, bits 28–29 (42,599 / 36 / 11 twin matches).
+    // in most pairs examined; the rest differ in the HWPX, not in another
+    // byte) and bytes 34–42, bits 28–29 (matched against the same twins).
     shape.vertical_align = match raw.vertical_align_raw() {
         1 => "TOP",
         2 => "CENTER",
@@ -341,7 +341,7 @@ pub(crate) fn hwp5_para_shape_to_hwpx_with_tab_id(
     shape.border_connect = raw.border_connect();
     shape.border_ignore_margin = raw.border_ignore_margin();
     // property2 bits 0-1 "한 줄로 입력": Hancom twins write 1 as SQUEEZE and
-    // 0 as BREAK (133/133 definitions). 2 and 3 are undefined and stay
+    // 0 as BREAK (every definition examined). 2 and 3 are undefined and stay
     // BREAK, reported by `warn_on_para_line_wrap`.
     if raw.line_wrap_raw() == 1 {
         shape.line_wrap = "SQUEEZE".to_string();

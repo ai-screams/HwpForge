@@ -15,8 +15,8 @@
 //!
 //! - 입력 domain = inclusive `[0, wire_end]` / `[0, core_end]`, 밖은 Err.
 //! - `to_core(0) = 0` · `to_wire(0) = 0` 무조건 성립 (canonicalization —
-//!   native 291파일·13,598 linesegarray 전수에서 첫 lineseg textpos=0
-//!   100% 실측).
+//!   살펴본 native 파일의 모든 linesegarray 에서 첫 lineseg textpos=0
+//!   실측).
 //! - 1:1 **열린 구간에서만** 양방향 합성이 identity.
 //! - 비-1:1 span 의 wire strict interior 는 `to_core = Err`.
 //! - 동일 core 좌표에 wire preimage 2개 이상이면 `to_wire = Err`
@@ -165,8 +165,8 @@ impl WireTextMap {
     ///
     /// **축약점(영-core span 경계, preimage ≥ 2)은 earliest preimage**
     /// (marker 시작) — 한컴 실측: native 셀 fixture
-    /// 2건의 raw tp 가 모두 marker 시작이고, 첫 lineseg tp=0 전수
-    /// 불변식(13,598건)도 동일 규약이다 (Err 는 미측정 시점의
+    /// 2건의 raw tp 가 모두 marker 시작이고, 살펴본 native 파일의 첫 lineseg
+    /// tp=0 불변식도 동일 규약이다 (Err 는 미측정 시점의
     /// fail-closed — 측정이 규약을 확정함). `AmbiguousPreimage` 는
     /// 다중-core span 내부(현 span 종류엔 없음 — 방어)에만 남는다.
     pub(crate) fn to_wire(&self, core: u32) -> Result<u32, CacheMapError> {
@@ -393,11 +393,11 @@ impl TokenLedger {
     /// Core 좌표가 전진하므로 이 거부 구간에 넣지 않는다.
     ///
     /// 시작과 끝이 이 문단에 다 있는 필드만 본다. 문단을 가로지르는 필드(한컴
-    /// 보도자료 서식의 "본문" 누름틀 — 한컴 저장 HWPX 3,517 문서 중 858)는
+    /// 보도자료 서식의 "본문" 누름틀 — 한컴 저장 HWPX 에 흔하다)는
     /// 시작·끝 토큰만 영-core 이고 본문 글자가 1:1 이라 줄 자리가 Core 글자와
-    /// 맞는다(실측: 시작·끝이 든 문단 1,719 개의 둘째 줄부터 3,199 줄 중
-    /// 불일치 10, 모두 필드와 무관 — 보조 평면 글자 8, `<hp:fwSpace/>` 뒤
-    /// 공백뿐인 꼬리 2). 시작과 같은 run 에서 접힌 본문 안의 줄은 좌표 맵이
+    /// 맞는다(실측: 살펴본 문서에서 시작·끝이 든 문단의 둘째 줄부터 불일치는
+    /// 드물고 모두 필드와 무관 — 보조 평면 글자, `<hp:fwSpace/>` 뒤
+    /// 공백뿐인 꼬리). 시작과 같은 run 에서 접힌 본문 안의 줄은 좌표 맵이
     /// 수축 안쪽으로 거부한다.
     pub(crate) fn inside_field(&self, wire: u32) -> bool {
         let index = self.field_index.get_or_init(|| {

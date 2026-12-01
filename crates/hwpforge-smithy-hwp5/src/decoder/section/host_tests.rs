@@ -1,11 +1,11 @@
 // The same wire controls must mean the same thing in every host.
-const R1_GROUP: u32 = u32::MAX;
-const R1_NESTED_GROUP: u32 = u32::MAX - 1;
-const R1_CAPTION: u32 = u32::MAX - 2;
-const R1_ELLIPSE: u32 = u32::MAX - 3;
-const R1_POLYGON: u32 = u32::MAX - 4;
+const HOST_GROUP: u32 = u32::MAX;
+const HOST_NESTED_GROUP: u32 = u32::MAX - 1;
+const HOST_CAPTION: u32 = u32::MAX - 2;
+const HOST_ELLIPSE: u32 = u32::MAX - 3;
+const HOST_POLYGON: u32 = u32::MAX - 4;
 
-fn r1_shift(stream: &mut Vec<u8>, bytes: &[u8], delta: u16) {
+fn host_shift(stream: &mut Vec<u8>, bytes: &[u8], delta: u16) {
     for record in Record::parse_stream(&mut Cursor::new(bytes)).unwrap() {
         stream.extend(make_record(
             TagId::from(record.header.tag_id),
@@ -15,47 +15,47 @@ fn r1_shift(stream: &mut Vec<u8>, bytes: &[u8], delta: u16) {
     }
 }
 
-fn r1_paragraph(text: &str) -> Vec<u8> {
+fn host_paragraph(text: &str) -> Vec<u8> {
     let mut bytes = make_record(TagId::ParaHeader, 0, &para_header_data(0, 0));
     bytes.extend(make_record(TagId::ParaText, 1, &para_text_data(text)));
     bytes
 }
 
-fn r1_wrap(kind: u32, inner: &[u8]) -> Vec<u8> {
+fn host_wrap(kind: u32, inner: &[u8]) -> Vec<u8> {
     let paragraph_count = Record::parse_stream(&mut Cursor::new(inner))
         .unwrap()
         .iter()
         .filter(|r| r.header.level == 0 && TagId::from(r.header.tag_id) == TagId::ParaHeader)
         .count() as u32;
-    let mut bytes = r1_paragraph("outer");
+    let mut bytes = host_paragraph("outer");
     let base = match kind {
-        R1_CAPTION => {
+        HOST_CAPTION => {
             bytes.extend(make_record(TagId::CtrlHeader, 1, &CTRL_ID_TABLE.to_le_bytes()));
             bytes.extend(make_record(
                 TagId::ListHeader,
                 2,
                 &caption_list_header(paragraph_count as u16, 3, 0, 0, 0),
             ));
-            r1_shift(&mut bytes, inner, 2);
+            host_shift(&mut bytes, inner, 2);
             bytes.extend(make_record(TagId::Table, 2, &basic_table_data(1, 1)));
             return bytes;
         }
         CTRL_ID_TABLE => {
             let mut table = Vec::new();
             one_cell_table(&mut table, paragraph_count);
-            r1_shift(&mut bytes, &table, 1);
+            host_shift(&mut bytes, &table, 1);
             2
         }
-        CTRL_ID_GSO | R1_GROUP | R1_NESTED_GROUP | R1_ELLIPSE | R1_POLYGON => {
+        CTRL_ID_GSO | HOST_GROUP | HOST_NESTED_GROUP | HOST_ELLIPSE | HOST_POLYGON => {
             bytes.extend(make_record(
                 TagId::CtrlHeader,
                 1,
                 &gso_ctrl_header_data(0, 0, 9000, 3000),
             ));
-            let group = matches!(kind, R1_GROUP | R1_NESTED_GROUP);
+            let group = matches!(kind, HOST_GROUP | HOST_NESTED_GROUP);
             let shape_tag = match kind {
-                R1_ELLIPSE => b"lle$",
-                R1_POLYGON => b"lop$",
+                HOST_ELLIPSE => b"lle$",
+                HOST_POLYGON => b"lop$",
                 _ => b"cer$",
             };
             bytes.extend(make_record(
@@ -70,7 +70,7 @@ fn r1_wrap(kind: u32, inner: &[u8]) -> Vec<u8> {
                 ),
             ));
             let mut component = 2;
-            if kind == R1_NESTED_GROUP {
+            if kind == HOST_NESTED_GROUP {
                 component += 1;
                 bytes.extend(make_record(
                     TagId::ShapeComponent,
@@ -93,10 +93,10 @@ fn r1_wrap(kind: u32, inner: &[u8]) -> Vec<u8> {
                 ));
             }
             match kind {
-                R1_ELLIPSE => {
+                HOST_ELLIPSE => {
                     bytes.extend(make_record(TagId::ShapeComponentEllipse, component + 1, &[0; 60]))
                 }
-                R1_POLYGON => bytes.extend(make_record(
+                HOST_POLYGON => bytes.extend(make_record(
                     TagId::ShapeComponentPolygon,
                     component + 1,
                     &shape_component_polygon_data(&[(0, 0), (100, 0), (50, 80)]),
@@ -116,11 +116,11 @@ fn r1_wrap(kind: u32, inner: &[u8]) -> Vec<u8> {
             2
         }
     };
-    r1_shift(&mut bytes, inner, base);
+    host_shift(&mut bytes, inner, base);
     bytes
 }
 
-fn r1_paths() -> Vec<Vec<u32>> {
+fn host_paths() -> Vec<Vec<u32>> {
     vec![
         vec![],
         vec![CTRL_ID_TABLE],
@@ -129,22 +129,22 @@ fn r1_paths() -> Vec<Vec<u32>> {
         vec![CTRL_ID_FOOTNOTE],
         vec![CTRL_ID_ENDNOTE],
         vec![CTRL_ID_GSO],
-        vec![R1_GROUP],
-        vec![R1_NESTED_GROUP],
-        vec![R1_CAPTION],
-        vec![R1_ELLIPSE],
-        vec![R1_POLYGON],
+        vec![HOST_GROUP],
+        vec![HOST_NESTED_GROUP],
+        vec![HOST_CAPTION],
+        vec![HOST_ELLIPSE],
+        vec![HOST_POLYGON],
         vec![CTRL_ID_TABLE, CTRL_ID_FOOTER],
-        vec![R1_GROUP, CTRL_ID_GSO, CTRL_ID_TABLE],
+        vec![HOST_GROUP, CTRL_ID_GSO, CTRL_ID_TABLE],
         vec![CTRL_ID_GSO, CTRL_ID_TABLE, CTRL_ID_FOOTNOTE],
     ]
 }
 
-fn r1_at_path<'a>(mut paragraphs: &'a [Hwp5Paragraph], path: &[u32]) -> &'a [Hwp5Paragraph] {
+fn host_at_path<'a>(mut paragraphs: &'a [Hwp5Paragraph], path: &[u32]) -> &'a [Hwp5Paragraph] {
     for kind in path {
         assert_eq!(paragraphs.len(), 1, "host paragraphs must not absorb nested bodies");
         paragraphs = match &paragraphs[0].controls[0] {
-            Hwp5Control::Table(t) if *kind == R1_CAPTION => &t.caption.as_ref().unwrap().paragraphs,
+            Hwp5Control::Table(t) if *kind == HOST_CAPTION => &t.caption.as_ref().unwrap().paragraphs,
             Hwp5Control::Table(t) => &t.cells[0].paragraphs,
             Hwp5Control::Ellipse(t) => &t.paragraphs,
             Hwp5Control::Polygon(t) => &t.paragraphs,
@@ -154,7 +154,7 @@ fn r1_at_path<'a>(mut paragraphs: &'a [Hwp5Paragraph], path: &[u32]) -> &'a [Hwp
             | Hwp5Control::Endnote(t) => &t.paragraphs,
             Hwp5Control::TextBox(t) => &t.paragraphs,
             Hwp5Control::Memo(t) => &t.paragraphs,
-            Hwp5Control::Group(g) if *kind == R1_NESTED_GROUP => {
+            Hwp5Control::Group(g) if *kind == HOST_NESTED_GROUP => {
                 let Hwp5Control::Group(inner) = &g.children[0].control else {
                     panic!("nested group")
                 };
@@ -167,12 +167,12 @@ fn r1_at_path<'a>(mut paragraphs: &'a [Hwp5Paragraph], path: &[u32]) -> &'a [Hwp
     paragraphs
 }
 
-fn r1_in_path(payload: &[u8], path: &[u32]) -> Vec<u8> {
-    path.iter().rev().fold(payload.to_vec(), |inner, &kind| r1_wrap(kind, &inner))
+fn host_in_path(payload: &[u8], path: &[u32]) -> Vec<u8> {
+    path.iter().rev().fold(payload.to_vec(), |inner, &kind| host_wrap(kind, &inner))
 }
 
 fn memo_control() -> Vec<u8> {
-    r4_command(CTRL_ID_MEMO, "MEMO/65535/7/1/2/test/;")
+    nest_command(CTRL_ID_MEMO, "MEMO/65535/7/1/2/test/;")
 }
 
 fn equation_control() -> Vec<u8> {
@@ -190,9 +190,9 @@ fn equation_control() -> Vec<u8> {
 /// Unknown으로 돌리거나, 자식 레코드를 부모 문단으로 보내기(각 경로별 변이).
 #[test]
 // 이것을 실패시키는 것: 수식 제어를 Unknown으로 교체 (실제 음성 대조 실행).
-fn r1_subtree_controls_use_the_body_interpreter_in_every_host() {
+fn host_subtree_controls_use_the_body_interpreter_in_every_host() {
     let mut payloads = Vec::new();
-    let mut equation = r1_paragraph("equation host");
+    let mut equation = host_paragraph("equation host");
     equation.extend(equation_control());
     payloads.push(equation);
     for kind in [
@@ -202,19 +202,19 @@ fn r1_subtree_controls_use_the_body_interpreter_in_every_host() {
         CTRL_ID_FOOTNOTE,
         CTRL_ID_ENDNOTE,
         CTRL_ID_GSO,
-        R1_GROUP,
+        HOST_GROUP,
     ] {
-        payloads.push(r1_wrap(kind, &r1_paragraph("inner body")));
+        payloads.push(host_wrap(kind, &host_paragraph("inner body")));
     }
     for payload in payloads {
         let body = parse_body_text(&payload, &version()).unwrap();
         assert_eq!(body.paragraphs[0].controls.len(), 1);
         assert!(!matches!(body.paragraphs[0].controls[0], Hwp5Control::Unknown { .. }));
-        let expected = r3_semantic_snapshot(&body.paragraphs);
-        for path in r1_paths() {
-            let nested = parse_body_text(&r1_in_path(&payload, &path), &version()).unwrap();
+        let expected = scope_semantic_snapshot(&body.paragraphs);
+        for path in host_paths() {
+            let nested = parse_body_text(&host_in_path(&payload, &path), &version()).unwrap();
             assert_eq!(
-                r3_semantic_snapshot(&r1_at_path(&nested.paragraphs, &path)),
+                scope_semantic_snapshot(&host_at_path(&nested.paragraphs, &path)),
                 expected,
                 "path {path:x?}"
             );
@@ -222,11 +222,11 @@ fn r1_subtree_controls_use_the_body_interpreter_in_every_host() {
     }
 }
 
-fn r1_clickhere() -> Vec<u8> {
-    r1_clickhere_with_direction("힌")
+fn host_clickhere() -> Vec<u8> {
+    host_clickhere_with_direction("힌")
 }
 
-fn r1_clickhere_with_direction(direction: &str) -> Vec<u8> {
+fn host_clickhere_with_direction(direction: &str) -> Vec<u8> {
     let command = format!(
         "Clickhere:set:0:Direction:wstring:{}:{direction} HelpState:wstring:0:  ",
         direction.encode_utf16().count()
@@ -244,20 +244,20 @@ fn r1_clickhere_with_direction(direction: &str) -> Vec<u8> {
 /// 이것을 실패시키는 것: %clk 이름 깊이를 고정 2로 / 현재 문단 깊이로 판정 /
 /// 열린 제어가 아닌 다음 문단 또는 잘못된 깊이의 CtrlData를 이름으로 사용하기.
 #[test]
-fn r1_clickhere_name_tracks_the_control_depth_and_owner() {
+fn host_clickhere_name_tracks_the_control_depth_and_owner() {
     let mut name = vec![0x1B, 0x02, 0x01, 0, 0, 0, 0, 0x40, 0x01, 0, 1, 0];
     name.extend_from_slice(&('명' as u16).to_le_bytes());
-    for path in r1_paths() {
+    for path in host_paths() {
         for name_level in [0, 2, 3] {
-            let mut payload = r1_paragraph("owner");
-            payload.extend(make_record(TagId::CtrlHeader, 1, &r1_clickhere()));
+            let mut payload = host_paragraph("owner");
+            payload.extend(make_record(TagId::CtrlHeader, 1, &host_clickhere()));
             if name_level > 0 {
                 payload.extend(make_record(TagId::CtrlData, name_level, &name));
             }
-            payload.extend(r1_paragraph("next"));
+            payload.extend(host_paragraph("next"));
             payload.extend(make_record(TagId::CtrlData, 2, &name));
-            let nested = parse_body_text(&r1_in_path(&payload, &path), &version()).unwrap();
-            let paragraphs = r1_at_path(&nested.paragraphs, &path);
+            let nested = parse_body_text(&host_in_path(&payload, &path), &version()).unwrap();
+            let paragraphs = host_at_path(&nested.paragraphs, &path);
             assert_eq!(paragraphs.len(), 2);
             let Hwp5Control::ClickHere(control) = &paragraphs[0].controls[0] else {
                 panic!("clickhere")
@@ -276,20 +276,20 @@ fn r1_clickhere_name_tracks_the_control_depth_and_owner() {
 /// 중첩 Group control 순회를 생략 / 실제 본문 대신 빈 메모끼리 비교하기.
 #[test]
 // 이것을 실패시키는 것: 메모의 중첩 각주 글자 누락 (실제 음성 대조 실행).
-fn r1_group_memo_bodies_join_only_after_the_section_is_complete() {
+fn host_group_memo_bodies_join_only_after_the_section_is_complete() {
     let memo_wire = memo_control();
-    let mut payload = r1_paragraph("anchor");
+    let mut payload = host_paragraph("anchor");
     payload.extend(memo_wire);
     let parsed = parse_body_text(&payload, &version()).unwrap();
     let Hwp5Control::Memo(memo) = &parsed.paragraphs[0].controls[0] else { panic!("memo") };
     let id = memo.command.memo_id;
-    for path in r1_paths() {
-        let mut bytes = r1_in_path(&payload, &path);
+    for path in host_paths() {
+        let mut bytes = host_in_path(&payload, &path);
         bytes.extend(make_record(TagId::MemoList, 1, &id.to_le_bytes()));
         bytes.extend(make_record(TagId::ListHeader, 1, &1u32.to_le_bytes()));
-        r1_shift(&mut bytes, &r1_wrap(CTRL_ID_FOOTNOTE, &r1_paragraph("memo note body")), 1);
+        host_shift(&mut bytes, &host_wrap(CTRL_ID_FOOTNOTE, &host_paragraph("memo note body")), 1);
         let result = parse_body_text(&bytes, &version()).unwrap();
-        let Hwp5Control::Memo(memo) = &r1_at_path(&result.paragraphs, &path)[0].controls[0] else {
+        let Hwp5Control::Memo(memo) = &host_at_path(&result.paragraphs, &path)[0].controls[0] else {
             panic!("memo")
         };
         assert_eq!(memo.paragraphs.len(), 1);
@@ -312,11 +312,11 @@ fn r1_group_memo_bodies_join_only_after_the_section_is_complete() {
 /// 이것을 실패시키는 것: 묶음 텍스트 진입 때 예산 초기화 / 전체 깊이 조건 삭제 /
 /// 같은 종류만 세기 / 레코드 복제 / record마다 이전 prefix를 재처리하기.
 #[test]
-fn r1_cross_container_depth_and_record_work_are_bounded() {
+fn host_cross_container_depth_and_record_work_are_bounded() {
     let run = |depth: usize, count: usize, payload_size: usize| {
-        let kinds = [R1_GROUP, CTRL_ID_GSO, CTRL_ID_TABLE, CTRL_ID_FOOTNOTE, CTRL_ID_HEADER];
+        let kinds = [HOST_GROUP, CTRL_ID_GSO, CTRL_ID_TABLE, CTRL_ID_FOOTNOTE, CTRL_ID_HEADER];
         let path: Vec<_> = (0..depth).map(|i| kinds[i % kinds.len()]).collect();
-        let bytes = r1_in_path(&r1_paragraph("deep leaf"), &path);
+        let bytes = host_in_path(&host_paragraph("deep leaf"), &path);
         let mut records = Record::parse_stream(&mut Cursor::new(&bytes)).unwrap();
         let deep_level = records.last().unwrap().header.level;
         records.push(Record {
@@ -339,10 +339,10 @@ fn r1_cross_container_depth_and_record_work_are_bounded() {
         let result = parser.finish();
         assert_eq!(result.paragraphs.len(), count);
         let capped = result.warnings.iter().any(|w| matches!(w, Hwp5Warning::DroppedControl { reason, .. } if reason.contains("depth cap")));
-        let cost = depth + path.iter().filter(|&&k| k == R1_GROUP).count();
+        let cost = depth + path.iter().filter(|&&k| k == HOST_GROUP).count();
         assert_eq!(capped, cost > MAX_CONTROL_NESTING);
         if cost <= MAX_CONTROL_NESTING {
-            assert_eq!(r1_at_path(&result.paragraphs, &path)[0].text, "deep leaf");
+            assert_eq!(host_at_path(&result.paragraphs, &path)[0].text, "deep leaf");
         } else {
             assert!(!format!("{:?}", result.paragraphs).contains("deep leaf"));
         }
@@ -355,46 +355,46 @@ fn r1_cross_container_depth_and_record_work_are_bounded() {
     let (many, m) = run(200, 32, 1);
     assert_eq!(m, n * 32);
     assert_eq!(many, one * 32);
-    eprintln!("r1 work: {n} records/{one} visits (64 MiB borrowed); {m} records/{many} visits; max container depth {MAX_CONTROL_NESTING}");
+    eprintln!("nesting work: {n} records/{one} visits (64 MiB borrowed); {m} records/{many} visits; max container depth {MAX_CONTROL_NESTING}");
 }
 
 /// 이것을 실패시키는 것: gso CtrlHeader와 $con 자식 사이에서 그룹 예산 초기화 /
 /// 그룹 경계의 >, >= 혼동 / 그룹 자식의 전역 예산 차감을 생략하기.
 #[test]
-fn r1_group_components_and_text_share_the_cumulative_budget() {
+fn host_group_components_and_text_share_the_cumulative_budget() {
     for groups in [16, 17] {
-        let mut path = vec![R1_NESTED_GROUP; groups / 2];
+        let mut path = vec![HOST_NESTED_GROUP; groups / 2];
         if groups % 2 == 1 {
-            path.insert(0, R1_GROUP);
+            path.insert(0, HOST_GROUP);
         }
         let result =
-            parse_body_text(&r1_in_path(&r1_paragraph("group leaf"), &path), &version()).unwrap();
+            parse_body_text(&host_in_path(&host_paragraph("group leaf"), &path), &version()).unwrap();
         let capped = result
             .warnings
             .iter()
             .any(|w| matches!(w, Hwp5Warning::DroppedControl { control: "gso_group", .. }));
         assert_eq!(capped, groups > 16);
         if groups == 16 {
-            assert_eq!(r1_at_path(&result.paragraphs, &path)[0].text, "group leaf");
+            assert_eq!(host_at_path(&result.paragraphs, &path)[0].text, "group leaf");
         }
     }
-    let mut path = vec![R1_NESTED_GROUP; 8];
-    path.push(R1_GROUP);
+    let mut path = vec![HOST_NESTED_GROUP; 8];
+    path.push(HOST_GROUP);
     let result =
-        parse_body_text(&r1_in_path(&r1_paragraph("over group cap"), &path), &version()).unwrap();
+        parse_body_text(&host_in_path(&host_paragraph("over group cap"), &path), &version()).unwrap();
     assert!(result.warnings.iter().any(|w| matches!(w, Hwp5Warning::DroppedControl { control: "gso_group", reason } if reason == "shared group depth cap exceeded")));
     for total in [32, 33] {
         let mut path = vec![CTRL_ID_FOOTNOTE; total - 2];
-        path.push(R1_GROUP); // group + its child text consume the last two slots
+        path.push(HOST_GROUP); // group + its child text consume the last two slots
         let result =
-            parse_body_text(&r1_in_path(&r1_paragraph("last child"), &path), &version()).unwrap();
+            parse_body_text(&host_in_path(&host_paragraph("last child"), &path), &version()).unwrap();
         let capped = result
             .warnings
             .iter()
             .any(|w| matches!(w, Hwp5Warning::DroppedControl { control: "group_child_text", .. }));
         assert_eq!(capped, total > 32);
         if total == 32 {
-            assert_eq!(r1_at_path(&result.paragraphs, &path)[0].text, "last child");
+            assert_eq!(host_at_path(&result.paragraphs, &path)[0].text, "last child");
         }
     }
 }
@@ -403,8 +403,8 @@ fn r1_group_components_and_text_share_the_cumulative_budget() {
 /// 제한을 지워 얕은 MEMO_LIST 200개가 무제한 재귀 트리를 만들게 하기.
 #[test]
 // 이것을 실패시키는 것: 메모 연결 사슬 축소 (실제 음성 대조 실행).
-fn r1_memo_list_join_cannot_bypass_the_container_budget() {
-    let mut bytes = r1_paragraph("anchor");
+fn host_memo_list_join_cannot_bypass_the_container_budget() {
+    let mut bytes = host_paragraph("anchor");
     bytes.extend(memo_control());
     let prototype = parse_body_text(&bytes, &version()).unwrap().paragraphs.remove(0);
     let memo_para = |id: u32| {
@@ -413,11 +413,11 @@ fn r1_memo_list_join_cannot_bypass_the_container_budget() {
         memo.command.memo_id = id;
         p
     };
-    for path in [vec![], vec![R1_GROUP, CTRL_ID_TABLE]] {
+    for path in [vec![], vec![HOST_GROUP, CTRL_ID_TABLE]] {
         let mut parser = BodyTextParserState::default();
-        let mut root = r1_paragraph("anchor");
+        let mut root = host_paragraph("anchor");
         root.extend(memo_control());
-        for record in Record::parse_stream(&mut Cursor::new(r1_in_path(&root, &path))).unwrap() {
+        for record in Record::parse_stream(&mut Cursor::new(host_in_path(&root, &path))).unwrap() {
             parser.handle_record(&record);
         }
         // Close the owning scopes before section-wide joining.
@@ -432,7 +432,7 @@ fn r1_memo_list_join_cannot_bypass_the_container_budget() {
             parser.memo_contents.insert(i, vec![memo_para(i + 1)]);
         }
         let result = parser.finish();
-        let mut paragraphs = r1_at_path(&result.paragraphs, &path);
+        let mut paragraphs = host_at_path(&result.paragraphs, &path);
         let mut filled = 0;
         while let Some(Hwp5Control::Memo(memo)) =
             paragraphs.first().and_then(|p| p.controls.first())
@@ -452,26 +452,26 @@ fn r1_memo_list_join_cannot_bypass_the_container_budget() {
     }
 }
 
-fn r2_paths() -> Vec<Vec<u32>> {
-    let mut paths = r1_paths();
+fn join_paths() -> Vec<Vec<u32>> {
+    let mut paths = host_paths();
     paths.push(vec![CTRL_ID_MEMO]);
     paths
 }
 
-fn r2_in_path(payload: &[u8], path: &[u32]) -> Vec<u8> {
+fn join_in_path(payload: &[u8], path: &[u32]) -> Vec<u8> {
     path.iter().rev().fold(payload.to_vec(), |inner, &kind| {
         if kind == CTRL_ID_MEMO {
-            let mut wire = r1_paragraph("memo host");
+            let mut wire = host_paragraph("memo host");
             wire.extend(memo_control());
             let parsed = parse_body_text(&wire, &version()).unwrap();
             let Hwp5Control::Memo(m) = &parsed.paragraphs[0].controls[0] else { panic!("memo") };
             wire.extend(make_record(TagId::MemoList, 1, &m.command.memo_id.to_le_bytes()));
             wire.extend(make_record(TagId::ListHeader, 1, &1u32.to_le_bytes()));
-            r1_shift(&mut wire, &inner, 1);
+            host_shift(&mut wire, &inner, 1);
             wire
         } else {
-            let mut wire = r1_wrap(kind, &inner);
-            if kind == R1_CAPTION {
+            let mut wire = host_wrap(kind, &inner);
+            if kind == HOST_CAPTION {
                 // A supported caption needs a real cell; the earlier parser-only
                 // fixture deliberately ended before the table's cell list.
                 let mut table = Vec::new();
@@ -479,15 +479,15 @@ fn r2_in_path(payload: &[u8], path: &[u32]) -> Vec<u8> {
                 let records = Record::parse_stream(&mut Cursor::new(table)).unwrap();
                 let list = records.last().unwrap();
                 wire.extend(make_record(TagId::ListHeader, 2, &list.data));
-                r1_shift(&mut wire, &r1_paragraph("caption host cell"), 2);
+                host_shift(&mut wire, &host_paragraph("caption host cell"), 2);
             }
             wire
         }
     })
 }
 
-fn r2_xml(doc: hwpforge_core::Document<hwpforge_core::Draft>) -> String {
-    let outcome = r3_encode(doc, &hwpforge_core::ImageStore::new());
+fn join_xml(doc: hwpforge_core::Document<hwpforge_core::Draft>) -> String {
+    let outcome = scope_encode(doc, &hwpforge_core::ImageStore::new());
     assert!(
         outcome.warnings.iter().all(|w| !w.is_semantic_loss()),
         "encode warnings: {:?}",
@@ -500,8 +500,8 @@ fn r2_xml(doc: hwpforge_core::Document<hwpforge_core::Draft>) -> String {
 /// 연결 위치 예산 초기화, retain 결과 무시, 마지막 유효 깊이까지 잘라 버리기.
 #[test]
 // 이것을 실패시키는 것: 허용된 메모 leaf 글자 누락 (실제 음성 대조 실행).
-fn r2_memo_join_trims_preparsed_container_bodies() {
-    let mut anchor = r1_paragraph("memo anchor");
+fn join_memo_join_trims_preparsed_container_bodies() {
+    let mut anchor = host_paragraph("memo anchor");
     anchor.extend(memo_control());
     let prototype = parse_body_text(&anchor, &version()).unwrap();
     let Hwp5Control::Memo(memo) = &prototype.paragraphs[0].controls[0] else { panic!("memo") };
@@ -509,13 +509,13 @@ fn r2_memo_join_trims_preparsed_container_bodies() {
     for host_depth in [0, 1, 30, 31] {
         for body_depth in [0, 1, 2, 31] {
             let path = vec![CTRL_ID_FOOTNOTE; host_depth];
-            let mut wire = r1_in_path(&anchor, &path);
+            let mut wire = host_in_path(&anchor, &path);
             wire.extend(make_record(TagId::MemoList, 1, &id.to_le_bytes()));
             wire.extend(make_record(TagId::ListHeader, 1, &1u32.to_le_bytes()));
-            let body = r1_in_path(&r1_paragraph("R2깊은본문"), &vec![CTRL_ID_FOOTNOTE; body_depth]);
-            r1_shift(&mut wire, &body, 1);
+            let body = host_in_path(&host_paragraph("깊은본문"), &vec![CTRL_ID_FOOTNOTE; body_depth]);
+            host_shift(&mut wire, &body, 1);
             let parsed = parse_body_text(&wire, &version()).unwrap();
-            let Hwp5Control::Memo(memo) = &r1_at_path(&parsed.paragraphs, &path)[0].controls[0]
+            let Hwp5Control::Memo(memo) = &host_at_path(&parsed.paragraphs, &path)[0].controls[0]
             else {
                 panic!("memo")
             };
@@ -529,7 +529,7 @@ fn r2_memo_join_trims_preparsed_container_bodies() {
             }
             assert_eq!(actual, body_depth.min(32 - host_depth - 1));
             let capped = host_depth + 1 + body_depth > 32;
-            assert_eq!(format!("{:?}", parsed.paragraphs).contains("R2깊은본문"), !capped);
+            assert_eq!(format!("{:?}", parsed.paragraphs).contains("깊은본문"), !capped);
             assert_eq!(
                 parsed
                     .warnings
@@ -545,7 +545,7 @@ fn r2_memo_join_trims_preparsed_container_bodies() {
     }
 }
 
-fn r2_package(section: &[u8]) -> Vec<u8> {
+fn join_package(section: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut cfb = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
     let mut header = vec![0; 256];
@@ -565,8 +565,8 @@ fn r2_package(section: &[u8]) -> Vec<u8> {
 /// 이것을 실패시키는 것: 구역 경고를 복사해 두 번 합류, 최종 문자열 dedup으로
 /// 서로 다른 동일 캡션 손실을 하나로 합치기, caption 경고 자체를 없애기.
 #[test]
-fn r2_caption_events_merge_once_without_deduplicating_equal_losses() {
-    let shape = r1_wrap(CTRL_ID_GSO, &r1_paragraph("shape body"));
+fn join_caption_events_merge_once_without_deduplicating_equal_losses() {
+    let shape = host_wrap(CTRL_ID_GSO, &host_paragraph("shape body"));
     let mut captioned = Vec::new();
     for record in Record::parse_stream(&mut Cursor::new(shape)).unwrap() {
         captioned.extend(make_record(
@@ -580,7 +580,7 @@ fn r2_caption_events_merge_once_without_deduplicating_equal_losses() {
                 2,
                 &caption_list_header(1, 3, 0, 0, 0),
             ));
-            r1_shift(&mut captioned, &r1_paragraph("same lost caption"), 2);
+            host_shift(&mut captioned, &host_paragraph("same lost caption"), 2);
         }
     }
     let captions = |warnings: &[Hwp5Warning]| {
@@ -592,7 +592,7 @@ fn r2_caption_events_merge_once_without_deduplicating_equal_losses() {
     for count in [1, 2, 9] {
         let wire = captioned.repeat(count);
         assert_eq!(captions(&parse_body_text(&wire, &version()).unwrap().warnings), count);
-        let bytes = r2_package(&wire);
+        let bytes = join_package(&wire);
         let intermediate = crate::decoder::decode_intermediate(&bytes).unwrap();
         assert_eq!(captions(&intermediate.warnings), count);
         assert_eq!(captions(&intermediate.sections[0].warnings), 0);
@@ -602,7 +602,7 @@ fn r2_caption_events_merge_once_without_deduplicating_equal_losses() {
     }
 }
 
-pub(crate) fn r3_asset_wire(id: u16) -> Vec<u8> {
+pub(crate) fn scope_asset_wire(id: u16) -> Vec<u8> {
     let mut wire = make_record(TagId::ParaHeader, 0, &para_header_data(0, 0));
     // Real inline anchors, with two distinct assets in the same paragraph.
     let mut text = para_text_with_control_ref("", "");
@@ -628,7 +628,7 @@ pub(crate) fn r3_asset_wire(id: u16) -> Vec<u8> {
     wire
 }
 
-pub(crate) fn r3_chart_asset(id: u16) -> (String, Vec<u8>, Vec<u8>) {
+pub(crate) fn scope_chart_asset(id: u16) -> (String, Vec<u8>, Vec<u8>) {
     use std::io::Write;
     let xml = format!(
         r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:title>R3chart{id}</c:title></c:chart></c:chartSpace>"#
@@ -641,7 +641,7 @@ pub(crate) fn r3_chart_asset(id: u16) -> (String, Vec<u8>, Vec<u8>) {
     (xml, ole, inflated)
 }
 
-fn r3_encode(
+fn scope_encode(
     doc: hwpforge_core::Document<hwpforge_core::Draft>,
     images: &hwpforge_core::ImageStore,
 ) -> hwpforge_smithy_hwpx::EncodeOutcome {
@@ -667,7 +667,7 @@ fn r3_encode(
     .unwrap()
 }
 
-fn r3_refs(xml: &str, attribute: &str) -> Vec<String> {
+fn scope_refs(xml: &str, attribute: &str) -> Vec<String> {
     xml.split(&format!("{attribute}=\""))
         .skip(1)
         .map(|s| s.split('"').next().unwrap().to_string())
@@ -678,10 +678,10 @@ fn r3_refs(xml: &str, attribute: &str) -> Vec<String> {
 /// 이미지 저장소 누락, 경고 폐기. 각 XML 참조를 manifest→실제 ZIP 바이트로 역추적한다.
 #[test]
 // 이것을 실패시키는 것: 중첩 자산 reference를 본문 자산으로 치환 (실제 음성 대조 실행).
-fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
+fn scope_asset_matrix_nested_only_and_distinct_body_pairs() {
     use crate::{Hwp5JoinedImageAsset, Hwp5JoinedImageAssetPlan, Hwp5OleAssetPlan};
     use std::collections::BTreeMap;
-    let charts = [r3_chart_asset(1), r3_chart_asset(2)];
+    let charts = [scope_chart_asset(1), scope_chart_asset(2)];
     let assets: Vec<_> = (1..=2)
         .map(|id| Hwp5JoinedImageAsset {
             payload: crate::Hwp5SemanticImagePayload {
@@ -712,10 +712,10 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
             .collect(),
         reference_ambiguities: BTreeMap::new(),
     };
-    for path in r2_paths() {
+    for path in join_paths() {
         for paired in [false, true] {
-            let mut wire = if paired { r3_asset_wire(1) } else { Vec::new() };
-            wire.extend(r2_in_path(&r3_asset_wire(2), &path));
+            let mut wire = if paired { scope_asset_wire(1) } else { Vec::new() };
+            wire.extend(join_in_path(&scope_asset_wire(2), &path));
             let parsed = parse_body_text(&wire, &version()).unwrap();
             let (doc, images, projection_warnings) =
                 crate::projection::project_to_core_with_images_and_ole(
@@ -727,8 +727,8 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
                     ),
                 )
                 .unwrap();
-            r4_assert_projection_warnings(&projection_warnings, &[]);
-            let outcome = r3_encode(doc, &images);
+            nest_assert_projection_warnings(&projection_warnings, &[]);
+            let outcome = scope_encode(doc, &images);
             assert!(
                 outcome.warnings.iter().all(|w| !w.is_semantic_loss()),
                 "{path:x?} paired={paired}: {:?}",
@@ -738,8 +738,8 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
             let xml = zip.read_section_xml(0).unwrap();
             let manifest = zip.read_text_entry("Contents/content.hpf").unwrap();
             let bindata = zip.read_all_bindata().unwrap();
-            let chart_refs = r3_refs(&xml, "chartIDRef");
-            let binary_refs = r3_refs(&xml, "binaryItemIDRef");
+            let chart_refs = scope_refs(&xml, "chartIDRef");
+            let binary_refs = scope_refs(&xml, "binaryItemIDRef");
             let expected_ids = if paired { vec![1usize, 2] } else { vec![2] };
             assert_eq!(chart_refs.len(), expected_ids.len(), "{path:x?}");
             let mut seen_charts = Vec::new();
@@ -761,7 +761,7 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
                     .split("<opf:item ")
                     .find(|item| item.starts_with(&format!("id=\"{reference}\"")))
                     .expect("manifest id");
-                let href = r3_refs(item.split('>').next().unwrap(), "href").remove(0);
+                let href = scope_refs(item.split('>').next().unwrap(), "href").remove(0);
                 let actual = bindata
                     .get(&href)
                     .or_else(|| bindata.get(href.strip_prefix("BinData/").unwrap()))
@@ -788,7 +788,7 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
             assert_eq!(seen_images, expected_ids, "{path:x?}: image");
             for picture in xml.split("<hp:pic ").skip(1) {
                 let fragment = picture.split("</hp:pic>").next().unwrap();
-                let image_ref = r3_refs(fragment, "binaryItemIDRef").remove(0);
+                let image_ref = scope_refs(fragment, "binaryItemIDRef").remove(0);
                 let id =
                     expected_ids.iter().find(|&&id| image_ref == format!("R3image{id}")).unwrap();
                 assert!(
@@ -799,7 +799,7 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
             // Pair each switch's chart and OLE, not just their unordered sets.
             for switch in xml.split("<hp:switch>").skip(1) {
                 let fragment = switch.split("</hp:switch>").next().unwrap();
-                let refs = r3_refs(fragment, "chartIDRef");
+                let refs = scope_refs(fragment, "chartIDRef");
                 if refs.is_empty() {
                     continue;
                 }
@@ -809,7 +809,7 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
                     fragment.contains(&format!("width=\"{}\"", 7201 + id)),
                     "chart bound to the wrong source object"
                 );
-                let ole_ref = r3_refs(fragment, "binaryItemIDRef").remove(0);
+                let ole_ref = scope_refs(fragment, "binaryItemIDRef").remove(0);
                 assert_eq!(bindata.get(&format!("{ole_ref}.ole")).unwrap(), charts[id].1);
             }
         }
@@ -818,9 +818,9 @@ fn r3_asset_matrix_nested_only_and_distinct_body_pairs() {
 
 /// 이것을 실패시키는 것: 표 면적 사전 검사 제거·문서 누적 예산 초기화·오류 누락.
 #[test]
-fn r3_table_cell_budget_rejects_amplification_before_allocation() {
+fn scope_table_cell_budget_rejects_amplification_before_allocation() {
     fn table(rows: u16, cols: u16) -> Vec<u8> {
-        let mut wire = r1_paragraph("budget");
+        let mut wire = host_paragraph("budget");
         wire.extend(make_record(TagId::CtrlHeader, 1, &CTRL_ID_TABLE.to_le_bytes()));
         let mut payload = vec![0; 8];
         payload[4..6].copy_from_slice(&rows.to_le_bytes());
@@ -842,15 +842,14 @@ fn r3_table_cell_budget_rejects_amplification_before_allocation() {
         let sections = (0..count)
             .map(|i| {
                 let path = if i % 2 == 0 { vec![] } else { vec![CTRL_ID_GSO] };
-                parse_body_text(&r2_in_path(&table(256, 256), &path), &version()).unwrap()
+                parse_body_text(&join_in_path(&table(256, 256), &path), &version()).unwrap()
             })
             .collect();
         assert_eq!(crate::projection::project_to_core(sections).is_ok(), succeeds);
     }
 }
 
-// Source provenance is tested separately by r3_header_footer_sibling_hosts_keep_wire_order.
-fn r3_semantic_snapshot(value: &impl std::fmt::Debug) -> String {
+fn scope_semantic_snapshot(value: &impl std::fmt::Debug) -> String {
     let debug = format!("{value:?}");
     let mut output = String::new();
     let mut rest = debug.as_str();
@@ -865,8 +864,8 @@ fn r3_semantic_snapshot(value: &impl std::fmt::Debug) -> String {
 /// 이것을 실패시키는 것: 실제 셀이 있으면 면적 예산 우회, declared 크기만 검사,
 /// 중복 셀의 생성 개수 무시. 거부된 표는 Core 셀을 만들지 않아야 한다.
 #[test]
-fn r3_explicit_cells_and_inferred_extents_obey_the_budget() {
-    let wire = r1_wrap(CTRL_ID_TABLE, &r1_paragraph("cell"));
+fn scope_explicit_cells_and_inferred_extents_obey_the_budget() {
+    let wire = host_wrap(CTRL_ID_TABLE, &host_paragraph("cell"));
     let original = parse_body_text(&wire, &version()).unwrap();
     for case in 0..4 {
         let mut parsed = original.clone();
@@ -895,7 +894,7 @@ fn r3_explicit_cells_and_inferred_extents_obey_the_budget() {
     }
 }
 
-fn r4_marker(code: u16, id: u32) -> Vec<u8> {
+fn nest_marker(code: u16, id: u32) -> Vec<u8> {
     let mut b = code.to_le_bytes().to_vec();
     b.extend(id.to_le_bytes());
     b.extend([0; 8]);
@@ -903,7 +902,7 @@ fn r4_marker(code: u16, id: u32) -> Vec<u8> {
     b
 }
 
-fn r4_para(text: &[u8], controls: &[u8], cache: bool) -> Vec<u8> {
+fn nest_para(text: &[u8], controls: &[u8], cache: bool) -> Vec<u8> {
     let mut b = make_record(TagId::ParaHeader, 0, &para_header_data(0, 0));
     b.extend(make_record(TagId::ParaText, 1, text));
     if cache {
@@ -913,7 +912,7 @@ fn r4_para(text: &[u8], controls: &[u8], cache: bool) -> Vec<u8> {
     b
 }
 
-fn r4_assert_projection_warnings(warnings: &[Hwp5Warning], expected: &[&str]) {
+fn nest_assert_projection_warnings(warnings: &[Hwp5Warning], expected: &[&str]) {
     for w in warnings {
         match w {
             Hwp5Warning::ProjectionFallback { subject, reason }
@@ -935,7 +934,7 @@ fn r4_assert_projection_warnings(warnings: &[Hwp5Warning], expected: &[&str]) {
     }
 }
 
-fn r4_bookmark(name: &str, span: bool) -> (u32, Vec<u8>) {
+fn nest_bookmark(name: &str, span: bool) -> (u32, Vec<u8>) {
     let id = if span {
         crate::ctrl_ids::CTRL_ID_BOOKMARK_SPAN
     } else {
@@ -949,7 +948,7 @@ fn r4_bookmark(name: &str, span: bool) -> (u32, Vec<u8>) {
     (id, b)
 }
 
-fn r4_command(id: u32, command: &str) -> Vec<u8> {
+fn nest_command(id: u32, command: &str) -> Vec<u8> {
     let mut data = id.to_le_bytes().to_vec();
     data.extend([0; 4]);
     if id == CTRL_ID_FIELD_CROSSREF {
@@ -968,19 +967,19 @@ fn r4_command(id: u32, command: &str) -> Vec<u8> {
 
 /// 이것을 실패시키는 것: 채워진 누름틀의 display_text를 비우거나 빈 필드 힌트를 본문으로 미리 복사.
 #[test]
-fn r5_clickhere_preserves_body_and_only_empty_uses_hint() {
+fn field_clickhere_preserves_body_and_only_empty_uses_hint() {
     for body in ["", " ", "가상시 가상로 2 가상청사", "a😀\t나\n끝"] {
-        let mut text = r4_marker(3, CTRL_ID_CLICK_HERE);
+        let mut text = nest_marker(3, CTRL_ID_CLICK_HERE);
         for ch in body.chars() {
             if ch == '\t' {
-                text.extend(r4_marker(9, 0));
+                text.extend(nest_marker(9, 0));
             } else {
                 text.extend(para_text_data(&ch.to_string()));
             }
         }
-        text.extend(r4_marker(4, 0));
-        let control = make_record(TagId::CtrlHeader, 1, &r1_clickhere());
-        let parsed = parse_body_text(&r4_para(&text, &control, false), &version()).unwrap();
+        text.extend(nest_marker(4, 0));
+        let control = make_record(TagId::CtrlHeader, 1, &host_clickhere());
+        let parsed = parse_body_text(&nest_para(&text, &control, false), &version()).unwrap();
         let (doc, _) = crate::projection::project_to_core(vec![parsed]).unwrap();
         let field = doc.sections()[0].paragraphs[0]
             .runs
@@ -995,7 +994,7 @@ fn r5_clickhere_preserves_body_and_only_empty_uses_hint() {
             })
             .unwrap_or_else(|| panic!("body={body:?} doc={doc:?}"));
         assert_eq!(field, body);
-        let xml = r2_xml(doc);
+        let xml = join_xml(doc);
         if body.is_empty() {
             assert!(xml.contains("<hp:t>힌</hp:t>"));
         } else {
@@ -1011,12 +1010,12 @@ fn synthetic_contact_fields_preserve_filled_clickhere() {
     {
         let mut payload = Vec::new();
         for body in &expected {
-            payload.extend(r4_marker(3, CTRL_ID_CLICK_HERE));
+            payload.extend(nest_marker(3, CTRL_ID_CLICK_HERE));
             payload.extend(para_text_data(body));
-            payload.extend(r4_marker(4, 0));
+            payload.extend(nest_marker(4, 0));
         }
-        let controls = make_record(TagId::CtrlHeader, 1, &r1_clickhere()).repeat(expected.len());
-        let parsed = parse_body_text(&r4_para(&payload, &controls, false), &version()).unwrap();
+        let controls = make_record(TagId::CtrlHeader, 1, &host_clickhere()).repeat(expected.len());
+        let parsed = parse_body_text(&nest_para(&payload, &controls, false), &version()).unwrap();
         let (doc, _) = crate::projection::project_to_core(vec![parsed]).unwrap();
         let actual: Vec<_> = doc.sections()[0].paragraphs[0]
             .runs
@@ -1032,7 +1031,7 @@ fn synthetic_contact_fields_preserve_filled_clickhere() {
             })
             .collect();
         assert_eq!(actual, expected);
-        let xml = r2_xml(doc);
+        let xml = join_xml(doc);
         for body in expected {
             assert_eq!(xml.matches(body).count(), 1);
         }
@@ -1059,17 +1058,17 @@ fn ck_encode_with_images(
 
 fn ck_mixed_wire() -> Vec<u8> {
     let mut text = para_text_data("앞");
-    text.extend(r4_marker(3, CTRL_ID_CLICK_HERE));
+    text.extend(nest_marker(3, CTRL_ID_CLICK_HERE));
     text.extend(para_text_data("가😀나끝"));
-    text.extend(r4_marker(4, 0));
+    text.extend(nest_marker(4, 0));
     text.extend(para_text_data("뒤"));
     let shapes: Vec<u8> = [(0u32, 9u32), (9, 1), (12, 2), (13, 1), (22, 9)]
         .into_iter()
         .flat_map(|(p, s)| p.to_le_bytes().into_iter().chain(s.to_le_bytes()))
         .collect();
     let mut controls = make_record(TagId::ParaCharShape, 1, &shapes);
-    controls.extend(make_record(TagId::CtrlHeader, 1, &r1_clickhere()));
-    r4_para(&text, &controls, true)
+    controls.extend(make_record(TagId::CtrlHeader, 1, &host_clickhere()));
+    nest_para(&text, &controls, true)
 }
 
 fn ck_body_shapes(runs: &[hwpforge_core::Run]) -> Vec<(usize, String)> {
@@ -1141,9 +1140,9 @@ fn ck_mixed_clickhere_ids_avoid_preserved_picture_id() {
         let starts: Vec<_> = fields
             .split("<hp:fieldBegin ")
             .skip(1)
-            .map(|head| r3_refs(head.split('>').next().unwrap(), "id")[0].clone())
+            .map(|head| scope_refs(head.split('>').next().unwrap(), "id")[0].clone())
             .collect();
-        let ends = r3_refs(&fields, "beginIDRef");
+        let ends = scope_refs(&fields, "beginIDRef");
         assert_eq!(starts, ends);
         assert_eq!(starts, ["3", "2"]); // 2 was reserved before relocating 1.
         let decoded = HwpxDecoder::decode(&bytes).unwrap();
@@ -1167,7 +1166,7 @@ const SYNTHETIC_FIELD_SPANS: [(u32, &str); 6] = [
 ];
 
 fn synthetic_unclosed_clickhere() -> Vec<u8> {
-    let mut text = r4_marker(3, CTRL_ID_CLICK_HERE);
+    let mut text = nest_marker(3, CTRL_ID_CLICK_HERE);
     let mut shapes = Vec::new();
     for (i, (shape, body)) in SYNTHETIC_FIELD_SPANS.iter().enumerate() {
         let position = if i == 0 { 0 } else { (text.len() / 2) as u32 };
@@ -1178,19 +1177,19 @@ fn synthetic_unclosed_clickhere() -> Vec<u8> {
     shapes.extend(((text.len() / 2) as u32).to_le_bytes());
     shapes.extend(9u32.to_le_bytes());
     let page_id = u32::from_be_bytes(*b"pgnp");
-    text.extend(r4_marker(0x15, page_id)); // deliberately no field-end marker
-    let mut header = r1_clickhere_with_direction("가상 안내문을 입력");
+    text.extend(nest_marker(0x15, page_id)); // deliberately no field-end marker
+    let mut header = host_clickhere_with_direction("가상 안내문을 입력");
     header[4..8].copy_from_slice(&0x8001u32.to_le_bytes());
     let mut controls = make_record(TagId::ParaCharShape, 1, &shapes);
     controls.extend(make_record(TagId::CtrlHeader, 1, &header));
-    let name = Record::parse_stream(&mut Cursor::new(r4_bookmark("가상필드", false).1)).unwrap();
+    let name = Record::parse_stream(&mut Cursor::new(nest_bookmark("가상필드", false).1)).unwrap();
     controls.extend(make_record(TagId::CtrlData, 2, &name[1].data));
     let mut page = page_id.to_le_bytes().to_vec();
     page.extend(0x500u32.to_le_bytes());
     page.extend([0; 6]);
     page.extend(('-' as u16).to_le_bytes());
     controls.extend(make_record(TagId::CtrlHeader, 1, &page));
-    r4_para(&text, &controls, true)
+    nest_para(&text, &controls, true)
 }
 
 /// 합성 레코드의 바이트와 비교하여 투영 결과를 정답으로 재사용하지 않는다.
@@ -1344,7 +1343,7 @@ fn synthetic_clickhere_preserves_six_spans_and_projection_warnings() {
     let wire = synthetic_unclosed_clickhere();
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, warnings) = crate::projection::project_to_core(vec![parsed]).unwrap();
-    r4_assert_projection_warnings(&warnings, &["field.unclosed", "field.object"]);
+    nest_assert_projection_warnings(&warnings, &["field.unclosed", "field.object"]);
     let runs = &doc.sections()[0].paragraphs[0].runs;
     assert!(matches!(
         runs.last().unwrap().content.as_control(),
@@ -1388,9 +1387,9 @@ fn ck_single_shape_keeps_legacy_core_and_bytes() {
     use hwpforge_core::{Control, Run};
     for body in ["", "가😀나끝"] {
         let mut text = para_text_data("앞");
-        text.extend(r4_marker(3, CTRL_ID_CLICK_HERE));
+        text.extend(nest_marker(3, CTRL_ID_CLICK_HERE));
         text.extend(para_text_data(body));
-        text.extend(r4_marker(4, 0));
+        text.extend(nest_marker(4, 0));
         text.extend(para_text_data("뒤"));
         let end = 9 + body.encode_utf16().count() as u32;
         let shapes: Vec<u8> = [(0u32, 9u32), (9, 1), (end + 8, 9)]
@@ -1398,8 +1397,8 @@ fn ck_single_shape_keeps_legacy_core_and_bytes() {
             .flat_map(|(p, s)| p.to_le_bytes().into_iter().chain(s.to_le_bytes()))
             .collect();
         let mut controls = make_record(TagId::ParaCharShape, 1, &shapes);
-        controls.extend(make_record(TagId::CtrlHeader, 1, &r1_clickhere()));
-        let parsed = parse_body_text(&r4_para(&text, &controls, false), &version()).unwrap();
+        controls.extend(make_record(TagId::CtrlHeader, 1, &host_clickhere()));
+        let parsed = parse_body_text(&nest_para(&text, &controls, false), &version()).unwrap();
         let (doc, _) = crate::projection::project_to_core(vec![parsed]).unwrap();
         let expected = Run::control(
             Control::Field {
@@ -1458,11 +1457,11 @@ fn body_style_references_check_original_definitions_in_every_container() {
         CTRL_ID_ENDNOTE,
         CTRL_ID_GSO,
         CTRL_ID_MEMO,
-        R1_CAPTION,
-        R1_ELLIPSE,
-        R1_POLYGON,
-        R1_GROUP,
-        R1_NESTED_GROUP,
+        HOST_CAPTION,
+        HOST_ELLIPSE,
+        HOST_POLYGON,
+        HOST_GROUP,
+        HOST_NESTED_GROUP,
     ];
     for host in hosts {
         for kind in ["charPr", "paraPr", "style"] {
@@ -1479,7 +1478,7 @@ fn body_style_references_check_original_definitions_in_every_container() {
                     &(if kind == "charPr" { u32::from(id) } else { 0 }).to_le_bytes(),
                 );
                 leaf.extend(make_record(TagId::ParaCharShape, 1, &run));
-                let bytes = r1_in_path(&leaf, &[CTRL_ID_TABLE, host]);
+                let bytes = host_in_path(&leaf, &[CTRL_ID_TABLE, host]);
                 let result = validate_body_style_references(&bytes, &definitions);
                 if id == 0 {
                     result.unwrap();
@@ -1575,7 +1574,7 @@ fn unturned_native_arc_is_read_without_arrows() {
 /// 이것을 실패시키는 것: 묶음 자식 rect 레코드의 곡률 byte를 수집하지 않기.
 #[test]
 fn group_rectangle_collects_its_corner_byte() {
-    let source = r1_wrap(R1_GROUP, &r1_paragraph("corner"));
+    let source = host_wrap(HOST_GROUP, &host_paragraph("corner"));
     let mut wire = Vec::new();
     for mut record in Record::parse_stream(&mut Cursor::new(source)).unwrap() {
         if TagId::from(record.header.tag_id) == TagId::ShapeComponentRect {
@@ -1599,10 +1598,10 @@ fn group_rectangle_collects_its_corner_byte() {
 fn group_corner_ratio_without_a_look_is_reported() {
     use crate::schema::section::Hwp5ShapeRender;
 
-    for host in [R1_GROUP, R1_NESTED_GROUP] {
+    for host in [HOST_GROUP, HOST_NESTED_GROUP] {
         for truncated in [false, true] {
             for ratio in [0, 25] {
-                let source = r1_wrap(host, &r1_paragraph("corner"));
+                let source = host_wrap(host, &host_paragraph("corner"));
                 let mut wire = Vec::new();
                 for mut record in Record::parse_stream(&mut Cursor::new(source)).unwrap() {
                     let tag = TagId::from(record.header.tag_id);
@@ -1732,10 +1731,10 @@ fn partial_look_preserves_lines_and_reports_each_loss_in_every_host() {
             other => panic!("unexpected {other:?}"),
         }
     }
-    for host in [CTRL_ID_GSO, R1_GROUP, R1_NESTED_GROUP] {
+    for host in [CTRL_ID_GSO, HOST_GROUP, HOST_NESTED_GROUP] {
         // Every truncation boundary, complete no-fill, and a broken fill body.
         for len in 0..=18 {
-            let source = r1_wrap(host, &r1_paragraph("look"));
+            let source = host_wrap(host, &host_paragraph("look"));
             let mut wire = Vec::new();
             for mut record in Record::parse_stream(&mut Cursor::new(source)).unwrap() {
                 let tag = TagId::from(record.header.tag_id);
@@ -1797,8 +1796,8 @@ fn partial_look_preserves_lines_and_reports_each_loss_in_every_host() {
 #[test]
 fn fspan_pairing_keeps_siblings_nested_markers_and_unclosed_fallback() {
     use hwpforge_core::field_inventory::FieldInventory;
-    let marker = |code| r4_marker(code, CTRL_ID_CLICK_HERE);
-    let control = make_record(TagId::CtrlHeader, 1, &r1_clickhere());
+    let marker = |code| nest_marker(code, CTRL_ID_CLICK_HERE);
+    let control = make_record(TagId::CtrlHeader, 1, &host_clickhere());
     let mut first = marker(4); // unmatched end must not consume a later start
     first.extend(marker(3));
     first.extend(para_text_data("외부시작"));
@@ -1817,10 +1816,10 @@ fn fspan_pairing_keeps_siblings_nested_markers_and_unclosed_fallback() {
     last.extend(marker(4));
     last.extend(marker(3));
     last.extend(para_text_data("미종료값"));
-    let mut wire = r4_para(&first, &control.repeat(2), false);
-    wire.extend(r4_para(&middle, &control.repeat(2), false));
-    wire.extend(r4_para(&last, &control, false));
-    wire.extend(r1_paragraph("미종료뒤문단"));
+    let mut wire = nest_para(&first, &control.repeat(2), false);
+    wire.extend(nest_para(&middle, &control.repeat(2), false));
+    wire.extend(nest_para(&last, &control, false));
+    wire.extend(host_paragraph("미종료뒤문단"));
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, _) = crate::projection::project_to_core(vec![parsed]).unwrap();
     let fields = FieldInventory::from_sections(doc.sections());
@@ -1830,7 +1829,7 @@ fn fspan_pairing_keeps_siblings_nested_markers_and_unclosed_fallback() {
     );
     // A same-paragraph inner field and the existing unclosed fallback stay folded.
     assert_eq!(fields.fields().iter().filter(|f| f.id().is_none()).count(), 3);
-    let bytes = r3_encode(doc, &hwpforge_core::ImageStore::new()).bytes;
+    let bytes = scope_encode(doc, &hwpforge_core::ImageStore::new()).bytes;
     let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&bytes).unwrap();
     let fields = FieldInventory::from_sections(decoded.document.sections());
     assert_eq!(
@@ -1843,16 +1842,16 @@ fn fspan_pairing_keeps_siblings_nested_markers_and_unclosed_fallback() {
 #[test]
 fn fspan_folded_outer_keeps_nested_cross_paragraph_fallback() {
     use crate::ctrl_ids::CTRL_ID_HYPERLINK;
-    let mut first = r4_marker(3, CTRL_ID_HYPERLINK);
-    first.extend(r4_marker(3, CTRL_ID_CLICK_HERE));
+    let mut first = nest_marker(3, CTRL_ID_HYPERLINK);
+    first.extend(nest_marker(3, CTRL_ID_CLICK_HERE));
     first.extend(para_text_data("가상앞"));
     let mut last = para_text_data("가상뒤");
-    last.extend(r4_marker(4, 0));
-    last.extend(r4_marker(4, 0));
-    let mut controls = r4_command(CTRL_ID_HYPERLINK, "https\\://example.org/");
-    controls.extend(make_record(TagId::CtrlHeader, 1, &r1_clickhere()));
-    let mut wire = r4_para(&first, &controls, false);
-    wire.extend(r4_para(&last, &[], false));
+    last.extend(nest_marker(4, 0));
+    last.extend(nest_marker(4, 0));
+    let mut controls = nest_command(CTRL_ID_HYPERLINK, "https\\://example.org/");
+    controls.extend(make_record(TagId::CtrlHeader, 1, &host_clickhere()));
+    let mut wire = nest_para(&first, &controls, false);
+    wire.extend(nest_para(&last, &[], false));
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, _) = crate::projection::project_to_core(vec![parsed]).unwrap();
     let mut boundaries = 0;
@@ -1872,17 +1871,17 @@ fn fspan_folded_outer_keeps_nested_cross_paragraph_fallback() {
 #[test]
 fn fspan_empty_start_does_not_invent_hint_text() {
     use hwpforge_core::field_inventory::FieldInventory;
-    let control = make_record(TagId::CtrlHeader, 1, &r1_clickhere_with_direction("가상 빈칸 안내"));
-    let mut wire = r4_para(&r4_marker(3, CTRL_ID_CLICK_HERE), &control, false);
+    let control = make_record(TagId::CtrlHeader, 1, &host_clickhere_with_direction("가상 빈칸 안내"));
+    let mut wire = nest_para(&nest_marker(3, CTRL_ID_CLICK_HERE), &control, false);
     let mut last = para_text_data("가상 입력값");
-    last.extend(r4_marker(4, 0));
-    wire.extend(r4_para(&last, &[], false));
+    last.extend(nest_marker(4, 0));
+    wire.extend(nest_para(&last, &[], false));
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, _) = crate::projection::project_to_core(vec![parsed]).unwrap();
     for doc in [
         doc.clone(),
         hwpforge_smithy_hwpx::HwpxDecoder::decode(
-            &r3_encode(doc, &hwpforge_core::ImageStore::new()).bytes,
+            &scope_encode(doc, &hwpforge_core::ImageStore::new()).bytes,
         )
         .unwrap()
         .document,
@@ -1897,22 +1896,22 @@ fn fspan_empty_start_does_not_invent_hint_text() {
 #[test]
 fn fspan_nested_cross_paragraph_clicks_keep_both_ranges() {
     use hwpforge_core::field_inventory::FieldInventory;
-    let mut first = r4_marker(3, CTRL_ID_CLICK_HERE);
-    first.extend(r4_marker(3, CTRL_ID_CLICK_HERE));
+    let mut first = nest_marker(3, CTRL_ID_CLICK_HERE);
+    first.extend(nest_marker(3, CTRL_ID_CLICK_HERE));
     first.extend(para_text_data("가"));
     let mut last = para_text_data("나");
-    last.extend(r4_marker(4, 0));
+    last.extend(nest_marker(4, 0));
     last.extend(para_text_data("다"));
-    last.extend(r4_marker(4, 0));
-    let control = make_record(TagId::CtrlHeader, 1, &r1_clickhere());
-    let mut wire = r4_para(&first, &control.repeat(2), false);
-    wire.extend(r4_para(&last, &[], false));
+    last.extend(nest_marker(4, 0));
+    let control = make_record(TagId::CtrlHeader, 1, &host_clickhere());
+    let mut wire = nest_para(&first, &control.repeat(2), false);
+    wire.extend(nest_para(&last, &[], false));
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, warnings) = crate::projection::project_to_core(vec![parsed]).unwrap();
     for doc in [
         doc.clone(),
         hwpforge_smithy_hwpx::HwpxDecoder::decode(
-            &r3_encode(doc, &hwpforge_core::ImageStore::new()).bytes,
+            &scope_encode(doc, &hwpforge_core::ImageStore::new()).bytes,
         )
         .unwrap()
         .document,
@@ -1936,12 +1935,12 @@ fn fspan_nested_cross_paragraph_clicks_keep_both_ranges() {
 #[test]
 fn fspan_unmatched_markers_and_metadata_keep_fallbacks() {
     use hwpforge_core::field_inventory::FieldInventory;
-    let click = make_record(TagId::CtrlHeader, 1, &r1_clickhere());
-    let mut first = r4_marker(4, 0);
+    let click = make_record(TagId::CtrlHeader, 1, &host_clickhere());
+    let mut first = nest_marker(4, 0);
     first.extend(para_text_data("앞"));
-    first.extend(r4_marker(3, CTRL_ID_CLICK_HERE));
+    first.extend(nest_marker(3, CTRL_ID_CLICK_HERE));
     first.extend(para_text_data("미종료"));
-    let wire = r4_para(&first, &click.repeat(2), true);
+    let wire = nest_para(&first, &click.repeat(2), true);
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, warnings) = crate::projection::project_to_core(vec![parsed]).unwrap();
     assert_eq!(FieldInventory::from_sections(doc.sections()).fields()[0].current(), "미종료");
@@ -1964,12 +1963,12 @@ fn fspan_unmatched_markers_and_metadata_keep_fallbacks() {
     );
     assert!(warnings.iter().any(|w| matches!(w, Hwp5Warning::LayoutCacheDropped { .. })));
 
-    let mut first = r4_marker(3, CTRL_ID_CLICK_HERE);
+    let mut first = nest_marker(3, CTRL_ID_CLICK_HERE);
     first.extend(para_text_data("무메타"));
     let mut last = para_text_data("후속");
-    last.extend(r4_marker(4, 0));
-    let mut wire = r4_para(&first, &[], false);
-    wire.extend(r4_para(&last, &[], false));
+    last.extend(nest_marker(4, 0));
+    let mut wire = nest_para(&first, &[], false);
+    wire.extend(nest_para(&last, &[], false));
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, warnings) = crate::projection::project_to_core(vec![parsed]).unwrap();
     assert!(FieldInventory::from_sections(doc.sections()).fields().is_empty());
@@ -1984,18 +1983,18 @@ fn fspan_unmatched_markers_and_metadata_keep_fallbacks() {
 fn fspan_folded_parent_from_previous_paragraph_has_no_local_accumulator() {
     use crate::ctrl_ids::CTRL_ID_HYPERLINK;
     use hwpforge_core::field_inventory::FieldInventory;
-    let mut first = r4_marker(3, CTRL_ID_HYPERLINK);
+    let mut first = nest_marker(3, CTRL_ID_HYPERLINK);
     first.extend(para_text_data("앞"));
-    let mut wire = r4_para(&first, &r4_command(CTRL_ID_HYPERLINK, "https\\://example.org/"), false);
-    let mut middle = r4_marker(3, CTRL_ID_CLICK_HERE);
+    let mut wire = nest_para(&first, &nest_command(CTRL_ID_HYPERLINK, "https\\://example.org/"), false);
+    let mut middle = nest_marker(3, CTRL_ID_CLICK_HERE);
     middle.extend(para_text_data("가"));
-    let click = make_record(TagId::CtrlHeader, 1, &r1_clickhere());
-    wire.extend(r4_para(&middle, &click, false));
+    let click = make_record(TagId::CtrlHeader, 1, &host_clickhere());
+    wire.extend(nest_para(&middle, &click, false));
     let mut last = para_text_data("나");
-    last.extend(r4_marker(4, 0));
+    last.extend(nest_marker(4, 0));
     last.extend(para_text_data("뒤"));
-    last.extend(r4_marker(4, 0));
-    wire.extend(r4_para(&last, &[], false));
+    last.extend(nest_marker(4, 0));
+    wire.extend(nest_para(&last, &[], false));
     let parsed = parse_body_text(&wire, &version()).unwrap();
     let (doc, warnings) = crate::projection::project_to_core(vec![parsed]).unwrap();
     assert_eq!(
@@ -2014,7 +2013,7 @@ fn fspan_folded_parent_from_previous_paragraph_has_no_local_accumulator() {
     for doc in [
         doc.clone(),
         hwpforge_smithy_hwpx::HwpxDecoder::decode(
-            &r3_encode(doc, &hwpforge_core::ImageStore::new()).bytes,
+            &scope_encode(doc, &hwpforge_core::ImageStore::new()).bytes,
         )
         .unwrap()
         .document,

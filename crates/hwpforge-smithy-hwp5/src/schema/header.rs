@@ -1092,7 +1092,7 @@ impl Hwp5RawParaShape {
     /// Both ends are zero-based, so this helper returns the wire value
     /// verbatim.
     ///
-    /// Task #121: an earlier implementation applied
+    /// An earlier implementation applied
     /// `.saturating_sub(1)` under the (incorrect) assumption that the wire
     /// was 1-based, which produced an off-by-1 emit (level 1~6 became 0~5).
     /// Verified against the Hancom HWP5 PDF spec
@@ -1329,7 +1329,7 @@ fn parse_numbering_para_head(
     // flag. It is only meaningful for BULLET records — NUMBERING records leave
     // it clear — so reading it unconditionally is safe: numbering and
     // non-checkable bullets simply yield `false`. Verified against real Hancom
-    // BULLET records (`sample-checkable-bullet-*.hwp` carry attribute 0x28 with
+    // BULLET records (checkable bullets carry attribute 0x28 with
     // bit 5 set; a plain bullet carries 0x08 with bit 5 clear).
     let checkable = (attribute >> 5) & 1 != 0;
     let width_adjust = cur.read_i16::<LittleEndian>()?;
@@ -2194,7 +2194,7 @@ mod tests {
     fn parse_bullet_def_checkable_bit_is_decoded() {
         // Bit 5 of the paragraph-head attribute is the checkable flag.
         // Attribute 0x28 = bit 3 (auto-indent) + bit 5 (checkable), matching
-        // real `sample-checkable-bullet-*.hwp` records.
+        // real Hancom checkable-bullet records.
         let checkable = Hwp5RawBulletDef::parse(&make_bullet_def_bytes_full(false, 0x2611, 0x28))
             .expect("bullet parse should succeed");
         assert!(checkable.paragraph_head.checkable);

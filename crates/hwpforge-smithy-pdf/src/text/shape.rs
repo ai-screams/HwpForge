@@ -38,7 +38,7 @@ pub struct ShapedText {
     pub descent: f64,
     /// 폰트에 글리프가 없는(notdef, glyph_id 0) 입력 문자 수.
     ///
-    /// 조용한 tofu(□) 방출 방지 신호 (corpus 실측: 한자/특수기호가
+    /// 조용한 tofu(□) 방출 방지 신호 (실제 문서 실측: 한자/특수기호가
     /// 폴백 폰트에 없으면 무음으로 □ 가 찍혔다). 소비자가 Fatal/Degraded
     /// 정책으로 처리한다.
     pub missing_glyphs: usize,

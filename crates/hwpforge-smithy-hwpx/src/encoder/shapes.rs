@@ -23,7 +23,7 @@ fn dropcap_str(style: &Option<ShapeStyle>) -> String {
 ///
 /// For geometric shapes (Diamond, Oval, Open), 한글 only recognises the `EMPTY_*`
 /// form and uses the separate `headfill`/`tailfill` attribute to control fill.
-/// Reference: `SimpleLine.hwpx` uses `EMPTY_BOX` + `headfill="1"` for a filled box.
+/// A filled box is written as `EMPTY_BOX` + `headfill="1"`.
 fn resolve_arrow_type_str(arrow_type: &ArrowType) -> String {
     match arrow_type {
         ArrowType::None => "NORMAL",
@@ -361,7 +361,7 @@ pub(crate) fn build_shape_common(
                     // does not carry is reported by the reference check
                     // (`ImageReferenceUnresolved`), not dropped here.
                     // 이것을 실패시키는 것: 이 갈래를 빈 갈래로 되돌리기(그림
-                    // 채우기가 흰 칠로, `picture_fill_round_trips`).
+                    // 채우기가 흰 칠로).
                     let without_prefix = image_id.strip_prefix("BinData/").unwrap_or(image_id);
                     let binary_ref = without_prefix
                         .rfind('.')
@@ -431,7 +431,7 @@ pub(crate) fn build_shape_common(
         }
     };
     // the original box and the scale to the displayed one.
-    // 이것을 실패시키는 것: `orgSz` 를 현재 크기로 되돌리기(`r6_circle_keeps_its_original_box`).
+    // 이것을 실패시키는 것: `orgSz` 를 현재 크기로 되돌리기(`shape_circle_keeps_its_original_box`).
     let sca_matrix = scale_matrix(plan.scale());
     let trans_matrix = HxMatrix::identity();
     let (org_w, org_h) = plan.original_size();
@@ -573,8 +573,7 @@ pub(crate) fn encode_textbox_to_rect(
             editable: 0,
             sub_list,
             // The box's own margin; `None` = 283 on every side.
-            // 이것을 실패시키는 것: 상수 복귀 / 왼·오, 위·아래 맞바꿈
-            // (`shape_text_margins_round_trip`).
+            // 이것을 실패시키는 것: 상수 복귀 / 왼·오, 위·아래 맞바꿈.
             text_margin: Some(match text_margin {
                 Some(m) => HxTableMargin {
                     left: m.left.as_i32(),
@@ -1744,8 +1743,8 @@ fn with_node_chain(xml: String, node: Option<&GroupNodePlan>) -> String {
 
 /// Encodes a group picture as Hancom writes one: a `<hp:pic>` placed by its
 /// matrix (no `<hp:sz>`/`<hp:pos>`/`<hp:outMargin>`), `numberingType`
-/// NONE (every group picture in the corpus) and `textWrap` TOP_AND_BOTTOM
-/// (2,091 of the 2,162; the rest SQUARE), its offset written into
+/// NONE (every group picture in the documents examined) and `textWrap`
+/// TOP_AND_BOTTOM (most of them; the rest SQUARE), its offset written into
 /// `<hp:offset>` and the `transMatrix` translation like a shape child's.
 fn encode_group_picture_xml(
     image: &hwpforge_core::image::Image,
@@ -1932,8 +1931,7 @@ fn encode_group_at(
 /// The `<hp:outMargin>` of a drawn object or picture: its placement's outer
 /// margin, 0 on every side without one — what every object wrote
 /// before.
-/// 이것을 실패시키는 것: 개체 종류 하나라도 0 상수로 되돌리기
-/// (`object_out_margins_round_trip`).
+/// 이것을 실패시키는 것: 개체 종류 하나라도 0 상수로 되돌리기.
 pub(crate) fn object_out_margin(placement: Option<&ObjectPlacement>) -> HxTableMargin {
     placement.and_then(|p| p.out_margin).map_or(
         HxTableMargin { left: 0, right: 0, top: 0, bottom: 0 },
@@ -2877,7 +2875,7 @@ mod tests {
     }
 
     /// Hancom writes a negative `<hp:curSz>` side or `<hp:offset>` as its
-    /// unsigned wrap (44 curSz and 2,076 offset attributes in 485
+    /// unsigned wrap (seen in `curSz` and offset attributes of
     /// Hancom-saved files, never as a negative literal).
     ///
     /// 이것을 실패시키는 것: `HxSizeAttr` 의 `width`·`height`, `HxOffset` 의

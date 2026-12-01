@@ -26,7 +26,7 @@ mod model;
 use gso::*;
 pub(crate) use model::*;
 // ---------------------------------------------------------------------------
-// ctrl_id constants — consolidated in `crate::ctrl_ids` (#94)
+// ctrl_id constants — consolidated in `crate::ctrl_ids`
 // ---------------------------------------------------------------------------
 
 use crate::ctrl_ids::{
@@ -399,7 +399,7 @@ enum NestedSubtreeKind {
     TextBox,
 }
 
-/// (#134): extract the CtrlHeader's `instance_id` field
+/// Extracts the CtrlHeader's `instance_id` field
 /// using ctrl_id-family-aware offsets.
 ///
 /// Earlier we tried `data[n-8..n-4]` as a uniform
@@ -420,7 +420,7 @@ enum NestedSubtreeKind {
 /// | `eqed` (equation)    | 58       | `data[36..40]`     |
 ///
 /// Other ctrl families (`head`, `foot`, `secd`, …) currently return 0 —
-/// they do not appear as cross-ref targets in the 12-fixture matrix.
+/// they do not appear as cross-ref targets in the cross-reference documents examined.
 ///
 /// Returns `0` when the payload is too short to carry the field at the
 /// expected offset, or when the family is unrecognized.
@@ -585,8 +585,7 @@ impl NestedSubtreeContext {
             // caption is not carried — its paragraphs must not become the
             // shape's text (a polygon showed its
             // "[그림 3]" caption as its own text).
-            // 이것을 실패시키는 것: 이 분리를 지우기
-            // (`ellipse_and_polygon_keep_their_text`).
+            // 이것을 실패시키는 것: 이 분리를 지우기.
             self.caption_paragraphs += self.paragraphs.len();
             self.paragraphs.clear();
             self.saw_list_header = false;
@@ -1887,8 +1886,8 @@ impl BodyTextParserState {
     }
 
     fn handle_top_level_record(&mut self, record: &Record, tag: TagId, level: u16) {
-        // Pending-state guards run before the normal arms (task #90 —
-        // extracted helpers; see each method for its rationale).
+        // Pending-state guards run before the normal arms (extracted
+        // helpers; see each method for its rationale).
         if self.try_intercept_memo_cluster(record, tag, level) {
             return;
         }
@@ -1958,7 +1957,7 @@ impl BodyTextParserState {
         }
     }
 
-    /// Memo content-cluster state machine (task #90 extract).
+    /// Memo content-cluster state machine.
     ///
     /// `HWPTAG_MEMO_LIST` clusters appear at the end of the section's
     /// last body paragraph as a sequence of (MemoList, ListHeader,
@@ -2014,7 +2013,7 @@ impl BodyTextParserState {
         false
     }
 
-    /// ClickHere name sub-record pairing (task #90 extract).
+    /// ClickHere name sub-record pairing.
     ///
     /// A `%clk` CtrlHeader is always followed by a `0x57 lvl=2`
     /// sub-record carrying the form-mode `name`. The sub-record is
@@ -2140,7 +2139,7 @@ impl BodyTextParserState {
             // Header is 4 bytes, so falling back to 0 keeps
             // pre-spec defaults consistent.
             let properties_raw = ctrl_header_properties_raw(&record.data);
-            // (#134): CtrlHeader instance_id lives at
+            // CtrlHeader instance_id lives at
             // a family-specific offset. fn/en use data[16..20], gso
             // uses data[36..40]. See `extract_ctrl_header_instance_id`
             // for offset table. HWPX cross-ref Command 의 target ID
@@ -2281,7 +2280,7 @@ impl BodyTextParserState {
 
     /// Finalizes the equation started by the preceding `eqed` ctrl
     /// using its paired `HWPTAG_EQEDIT` (`0x58`) script record
-    /// (task #90 — extracted from `handle_top_level_record`).
+    /// (extracted from `handle_top_level_record`).
     fn handle_eqedit_record(&mut self, record: &Record) {
         // Finalize the equation started by the preceding `eqed` ctrl.
         if let Some((geometry, instance_id)) = self.eqed_pending.take() {
@@ -2758,7 +2757,7 @@ fn parse_table_header(data: &[u8]) -> ParsedTableHeader {
     // 이것을 실패시키는 것: 오프셋 ±2 / 안쪽·바깥 맞바꿈
     // (`table_margins_and_cell_margin_flag_are_read`).
     let inner_margin = Hwp5TableCellMargin::read(data, 10);
-    // Property bit 3 is HWPX `noAdjust` (Hancom twins 6,061/6,061; 표 76
+    // Property bit 3 is HWPX `noAdjust` (every Hancom twin examined; 표 76
     // lists bits 0-2 only). 이것을 실패시키는 것: bit 2 읽기
     // (`table_property_bit_3_is_no_adjust`).
     let no_adjust = properties & 0b1000 != 0;
@@ -5036,8 +5035,8 @@ pub(crate) mod tests {
         assert_eq!(run_texts(para), [(1, "가\t나".to_string()), (2, "다라".to_string())]);
     }
 
-    /// The shape of an underlined phrase after an inline object (the
-    /// 법무부 rec260 form) covers exactly that phrase.
+    /// The shape of an underlined phrase after an inline object (a form
+    /// seen in a real document) covers exactly that phrase.
     ///
     /// 이것을 실패시키는 것: 개체를 wire 1 칸으로 세는 것.
     #[test]
@@ -6565,5 +6564,5 @@ pub(crate) mod tests {
             assert_eq!(warnings.len(), 1);
         }
     }
-    include!("review_tests.rs");
+    include!("host_tests.rs");
 }

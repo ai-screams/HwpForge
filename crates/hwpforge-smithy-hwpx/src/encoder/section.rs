@@ -12,7 +12,7 @@
 //! the **first paragraph**, not at the section level. This module reproduces
 //! that quirk so the output is compatible with the Hancom HWP editor.
 //!
-//! # Module Layout (task #92)
+//! # Module Layout
 //!
 //! This file holds the encode pipeline (`encode_section` → `build_section`
 //! → `build_paragraph` → `build_runs`), shared utilities
@@ -896,8 +896,7 @@ fn build_section(
     for (idx, para) in section.paragraphs.iter().enumerate() {
         let inject_sec_pr = idx == 0;
         let page_settings = if inject_sec_pr { Some(&section.page_settings) } else { None };
-        // 이것을 실패시키는 것: 뒤 문단에 0 을 넘기기
-        // (`anchored_footer_keeps_both_layout_caches`).
+        // 이것을 실패시키는 것: 뒤 문단에 0 을 넘기기.
         let leading = if inject_sec_pr { first_kinds.clone() } else { anchored_kinds[idx].clone() };
         sink.enter(crate::decoder::PathSeg::BodyParagraph(idx));
         let built = build_paragraph(
@@ -1682,9 +1681,9 @@ fn build_runs(
                         ledger.folded_field([display_text]);
                         let field_id = sink.next_field_id();
                         let marker = next_marker("HWPFD", field_id);
-                        // task #124: unknown token — assume Hancom
+                        // unknown token — assume Hancom
                         // recomputes (editable="1"). Matches pre-fix behavior.
-                        // #120/#136: carry the cached resolved value in the
+                        // Carry the cached resolved value in the
                         // body (empty body → 한컴 recovery warning).
                         let real_xml = build_summary_run_xml_raw(
                             token,
@@ -1709,11 +1708,11 @@ fn build_runs(
                         let marker = next_marker("HWPFD", field_id);
                         let token: &str =
                             if *is_time_mode { "$createtime" } else { "$modifiedtime" };
-                        // #120/#136: emit the cached resolved date/time as the
+                        // Emit the cached resolved date/time as the
                         // body (the raw format pattern was never a valid display
                         // value — an empty/garbage body triggers the 한컴
                         // recovery warning).
-                        // task #124: both $createtime / $modifiedtime
+                        // both $createtime / $modifiedtime
                         // are recomputed by Hancom (editable="1").
                         let real_xml = build_summary_run_xml_raw(
                             token,
@@ -1733,10 +1732,10 @@ fn build_runs(
                         // LOSSLESS emit. The prior SUMMERY
                         // surrogate (mapped %pat → type="SUMMERY") triggered the
                         // Hancom "low security level — content recovered"
-                        // warning (#120) because native files emit
+                        // warning because native files emit
                         // type="PATH" with `Format=` param, `fieldid=628121972`,
                         // and `editable="0"`. We now emit the wire shape
-                        // directly. #120/#136: the cached resolved path is
+                        // directly. The cached resolved path is
                         // carried in the body (an empty body still triggers the
                         // recovery warning); 한컴 recomputes `$P$F` on save.
                         let field_id = sink.next_field_id();
@@ -5186,7 +5185,7 @@ mod tests {
         assert!(xml.contains("$author"));
     }
 
-    /// #120/#136: a SUMMERY field with a cached value must emit it in the
+    /// A SUMMERY field with a cached value must emit it in the
     /// body between fieldBegin/fieldEnd (an empty `<hp:t/>` body triggers
     /// 한컴's "낮은 보안 수준 복구" warning), and the value must survive a
     /// Core → HWPX → Core round-trip.
@@ -5227,7 +5226,7 @@ mod tests {
         }
     }
 
-    /// #120/#136: a PATH field also carries its cached resolved path in the
+    /// A PATH field also carries its cached resolved path in the
     /// body (was hardcoded empty before the fix).
     #[test]
     fn path_field_cached_value_emitted_in_body() {
@@ -5324,8 +5323,7 @@ mod tests {
     fn pathfield_emits_native_path_wire() {
         // PathField now emits Hancom-native
         // `type="PATH"` with `Format=` param, distinct `fieldid`, and
-        // `editable="0"`. Replaces the prior LOSSY SUMMERY surrogate
-        // (`lossy_pathfield_emits_summary_with_raw_command`).
+        // `editable="0"`. Replaces the prior LOSSY SUMMERY surrogate.
         use hwpforge_core::control::{Control, PathFieldCommand};
         let ctrl = Control::PathField {
             command: PathFieldCommand::PathAndFileName,
@@ -5445,8 +5443,7 @@ mod tests {
 
     #[test]
     fn pathfield_roundtrip_preserves_command_lossless() {
-        // replaces the prior LOSSY round-trip
-        // (`lossy_roundtrip_pathfield_becomes_unknown_summary`). With
+        // replaces the prior LOSSY round-trip. With
         // the new `type="PATH"` builder + decoder arm, all three typed
         // PathFieldCommand variants round-trip without value loss.
         use hwpforge_core::control::{Control, PathFieldCommand};

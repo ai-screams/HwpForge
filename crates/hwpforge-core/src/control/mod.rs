@@ -688,7 +688,7 @@ pub enum Control {
         /// When empty, the HWPX encoder emits `hint_text` as the body.
         ///
         /// An empty body triggers 한컴's "낮은 보안 수준 복구" warning on
-        /// open for SUMMERY fields (#120/#136) — carrying the verbatim
+        /// open for SUMMERY fields — carrying the verbatim
         /// source value avoids it.
         display_text: String,
     },
@@ -783,7 +783,7 @@ pub enum Control {
         /// (the absolute path/file name 한컴 last evaluated). Same semantics
         /// as [`Self::Field::display_text`]; empty = none. 한컴 recomputes
         /// `$P`/`$F` against the file's on-disk path on save, but an empty
-        /// body on open triggers the recovery warning (#120).
+        /// body on open triggers the recovery warning.
         display_text: String,
     },
 
@@ -829,7 +829,7 @@ pub enum Control {
     /// HWP5 wire (native fixture 실측 2026-08-12): 10 bytes —
     /// `ctrl_id + 속성 u32(bits 0-3 = kind) + 번호 u16`, anchored in the
     /// paragraph text by a `0x15` inline marker. 한컴 \[쪽\]→\[새 번호로
-    /// 시작] 이 쓰는 경로다 (corpus: 407/2,231 문서). The restart applies
+    /// 시작] 이 쓰는 경로다. The restart applies
     /// from the **physical page containing the control** (PDF 실측:
     /// 1쪽 앵커 = 전문서 재번호, 2쪽 앵커 = `1, 7`).
     NewNumber {
@@ -850,8 +850,8 @@ pub enum Control {
     /// HWP5 wire (native fixture 실측 2026-08-12): 8 bytes — `ctrl_id +
     /// 속성 u32`, bits 0-5 = 머리말/꼬리말/바탕쪽/테두리/배경/쪽번호
     /// (secd 속성 word 와 동일 배열).
-    /// `0x15` inline marker 로 앵커. corpus: 403/2,231 문서, 87% 가
-    /// 쪽번호만 감춤 (표지 관행). 감춤은 쪽번호 **카운터 전진을 막지
+    /// `0x15` inline marker 로 앵커. 관측한 감추기 사용 사례는 대부분
+    /// 쪽번호만 감춘다 (표지 관행). 감춤은 쪽번호 **카운터 전진을 막지
     /// 않는다** (PDF 실측: `1, _, 3`).
     PageHiding {
         /// 머리말 감춤 (bit 0, `hideHeader`).
@@ -2404,7 +2404,7 @@ mod tests {
         assert_eq!(ph.to_string(), "PageHiding(header,fill,page_num)");
         assert_eq!(ph.kind_name(), "page_hiding");
 
-        // 빈 mask (corpus 실측 존재 — 렌더 no-op).
+        // 빈 mask (실제 문서 실측 존재 — 렌더 no-op).
         let empty = Control::PageHiding {
             hide_header: false,
             hide_footer: false,

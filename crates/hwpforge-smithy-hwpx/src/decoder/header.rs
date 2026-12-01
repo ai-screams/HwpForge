@@ -542,8 +542,8 @@ fn per_language_scalar_losses(
 /// (`<hh:substFont isEmbedded="1">` or a `binaryItemIDRef`): the style store
 /// keeps neither the flag nor the reference, so a re-encode writes the font
 /// as not embedded and its link to the package binary is cut. Reported as
-/// lost (editors then refuse the input); the Hancom corpus has none (3,828
-/// header parts, 59,531 substitutes, 0 embedded), so carrying the binary
+/// lost (editors then refuse the input); none was observed in the
+/// Hancom-saved documents examined, so carrying the binary
 /// link is left until one is seen.
 /// 이것을 실패시키는 것: 이 보고를 지우기 · 대체 글꼴 참조를 보지 않기
 /// (`embedded_fonts_are_reported_as_lost`).
@@ -787,7 +787,7 @@ fn collect_tab_items(
                 hx.id
             )));
         }
-        // 12 original HWPX/HWP5 twins, 24 direct definitions: positions equal
+        // In the HWPX/HWP5 twins examined, direct definitions' positions equal
         // HWP5 packed raw; preserve that unit conversion for direct definitions.
         normalized(
             warnings,
