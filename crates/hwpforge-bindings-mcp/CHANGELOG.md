@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.2...hwpforge-bindings-mcp-v0.20.3) - 2026-12-01
+
+### Changed
+
+- `hwpforge_convert`(Markdown → HWPX)의 출력에 `hwpforge` 0.20.3의 수정이 적용된다. 한컴 기본 스타일이 템플릿 본문 글꼴을 쓰고, 스타일마다 한컴에서 Enter 뒤에 이어질 스타일이 기록된다. 도구의 입력과 출력 형식은 바뀌지 않는다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.1...hwpforge-bindings-mcp-v0.20.2) - 2026-11-23
 
 ### Changed

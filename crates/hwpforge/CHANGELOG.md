@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/v0.20.2...v0.20.3) - 2026-12-01
+
+### Changed
+
+- `.hwp`를 읽을 때 구역 정의의 시작 번호 비트 20–21이 0이 아니면 내는 `PROJECTION_FALLBACK` 경고의 사유 문구가 `secd property bits 20-21 = … are unverified; continuing page numbering instead of restarting (…)`로 바뀌었다. Python `hwpforge.convert_hwp5`가 돌려주는 경고 메시지(`section.begin_num: …`)와 CLI `convert-hwp5 --json`의 `warning_details`에 이 문구가 들어간다. 경고가 나는 조건과 쪽 번호를 이어 매기는 동작은 그대로다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+- CLI `hwpforge schema`가 내는 JSON schema의 `description` 일부가 Core 타입의 rustdoc을 따라 바뀌었다. schema의 구조와 타입은 그대로다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+
+### Fixed
+
+- Markdown을 HWPX로 바꾼 문서(`ops::convert_md`)에서 한컴 기본 스타일(바탕글·본문·개요·각주·미주 등)이 템플릿 본문 글꼴을 쓴다. 0.20.2 출력에서는 이 스타일들이 두 번째 글꼴 칸(기본 템플릿에서는 코드용 D2Coding)을 가리켜, 한컴에서 Enter로 새로 쓴 문단과 새로 넣은 각주가 D2Coding으로 보였다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 이 문서를 한컴에서 고칠 때 제목 끝에 Enter를 치면 본문 스타일이 이어지고(제목이 코드·목록 같은 이어지는 역할이나 Markdown 예약 스타일과 같은 스타일을 쓰면 그 스타일), 본문·목록·코드 문단 끝에 Enter를 치면 같은 스타일이 이어진다. 0.20.2는 템플릿 스타일이 모두 바탕글로 이어졌고, 한컴에서 새로 쓴 문단을 다시 Markdown으로 바꾸면 코드 블록이 됐다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- Python `hwpforge.convert_md`도 같은 변환을 거치므로 같은 수정이 적용된다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 한컴이 저장한 HWP 문서(`.hwp`)를 HWPX로 바꿀 때, 취소선을 쓰지 않은 글자에 한컴이 기록해 두는 취소선 모양 15를 실선 취소선으로 읽던 문제를 고쳤다. 이 값은 한컴이 같은 문서를 HWPX로 저장할 때 쓰는 `3D`와 같으므로, 이제 취소선 없음으로 읽고 취소선 색도 남기지 않는다. 0.20.2에서는 변환한 문서를 한컴에서 열면 원본에 없던 취소선이 본문에 그어졌고, styled `to-md`·`to-json` 결과에도 취소선이 실렸다. 실선·이중선처럼 실제로 그은 취소선은 그대로다. `.hwp`를 읽는 CLI 명령(`convert-hwp5`, `to-md`, `to-json` 등)과 Python(`hwpforge.convert_hwp5`, `.hwp` 입력)에 적용된다 ([#369](https://github.com/ai-screams/HwpForge/pull/369))
+
+### 업그레이드 주의
+
+- 같은 Markdown과 템플릿이라도 HWPX 출력의 `header.xml`이 달라진다. 바뀌는 곳은 기본 글자 모양 0·3의 글꼴 칸과 스타일의 `nextStyleIDRef`다. 출력 바이트를 고정한 시험은 갱신해야 한다.
+- 취소선 모양 15를 쓰는 `.hwp`를 변환하거나 읽은 결과가 달라진다. HWPX `header.xml`의 취소선 모양(원래 색이 검정이 아니면 색도), `to-json`의 글자 모양, styled `to-md`의 `~~`·`<del>`가 바뀌므로 이 출력을 고정한 시험은 갱신해야 한다.
+- 위 `PROJECTION_FALLBACK` 경고 문구를 문자열로 비교하던 코드는 갱신해야 한다.
+
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/v0.20.1...v0.20.2) - 2026-11-23
 
 ### Added

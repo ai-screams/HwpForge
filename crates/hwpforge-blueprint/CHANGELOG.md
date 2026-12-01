@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.2...hwpforge-blueprint-v0.20.3) - 2026-12-01
+
+### Added
+
+- `StyleRegistry::body_style()`와 `StyleEntry::next_style()`를 더했다. 앞의 것은 이어지는 본문 글에 쓸 스타일을, 뒤의 것은 그 스타일의 문단 끝에서 새 문단이 받을 스타일을 돌려준다. `next_style()`이 `None`이면 그 스타일 자신이다. 직렬화한 JSON에는 값이 있을 때만 `body_style`·`next_style` 칸이 들어가므로, 0.20.2가 쓴 JSON도 그대로 읽힌다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
+### Fixed
+
+- `StyleRegistry::from_template`과 `markdown::apply_markdown_heading_levels`가 Markdown 역할에 따라 본문 스타일과 다음 스타일을 기록한다. 본문·코드·인용·목록 항목처럼 이어지는 역할과 Markdown 예약 스타일은 자기 자신으로 이어진다. 제목 1–6은 본문으로 이어지되, 제목이 이런 스타일과 같은 스타일을 쓰면 그 스타일 자신으로 이어진다. 0.20.2 레지스트리에는 이 정보가 없어서 HWPX 출력에서 템플릿 스타일이 모두 바탕글로 이어졌다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.1...hwpforge-blueprint-v0.20.2) - 2026-11-23
 
 ### Changed

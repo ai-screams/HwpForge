@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.2...hwpforge-smithy-md-v0.20.3) - 2026-12-01
+
+### Changed
+
+- 워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다. Markdown을 HWPX로 바꾼 결과의 변화는 `hwpforge-blueprint`와 `hwpforge-smithy-hwpx`의 수정에서 온다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.1...hwpforge-smithy-md-v0.20.2) - 2026-11-23
 
 ### Fixed
