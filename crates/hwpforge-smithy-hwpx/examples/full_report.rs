@@ -261,7 +261,7 @@ fn build_section_0() -> Section {
             Run::text("KS X 6101", CharShapeIndex::new(CS_BOLD)),
             Run::control(
                 Control::footnote_with_id(1, vec![
-                    p("KS X 6101은 한국산업표준(KS)으로 제정된 한글 문서 파일 포맷 규격입니다. 한국표준정보망(KSSN)을 통해 열람 가능하며, openhwp 프로젝트에 9,054줄 분량의 마크다운 사양이 공개되어 있습니다."),
+                    p("KS X 6101은 한국산업표준(KS)으로 제정된 한글 문서 파일 포맷 규격입니다. 한국표준정보망(KSSN)을 통해 열람할 수 있습니다."),
                 ]),
                 CharShapeIndex::new(CS_NORMAL),
             ),

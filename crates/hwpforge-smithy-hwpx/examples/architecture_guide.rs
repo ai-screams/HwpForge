@@ -236,7 +236,7 @@ fn build_section_0() -> Section {
         PS_JUSTIFY,
     ));
     paras.push(ctrl_para(
-        Control::hyperlink("openhwp GitHub", "https://github.com/nicokimmel/openhwp"),
+        Control::hyperlink("HwpForge GitHub", "https://github.com/ai-screams/HwpForge"),
         CS_LINK,
         PS_CENTER,
     ));
@@ -261,7 +261,7 @@ fn build_section_0() -> Section {
             Run::text("를 사용합니다.", CharShapeIndex::new(CS_NORMAL)),
             Run::control(
                 Control::footnote(vec![p(
-                    "1) KS X 6101은 한국산업표준(KS)으로 제정된 HWPX 문서 파일 포맷 규격입니다. openhwp 프로젝트에 9,054줄 분량의 마크다운 사양이 공개되어 있습니다.",
+                    "1) KS X 6101은 한국산업표준(KS)으로 제정된 HWPX 문서 파일 포맷 규격입니다. 한국표준정보망(KSSN)을 통해 열람할 수 있습니다.",
                 )]),
                 CharShapeIndex::new(CS_NORMAL),
             ),
