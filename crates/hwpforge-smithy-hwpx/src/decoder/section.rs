@@ -3065,11 +3065,15 @@ fn extract_line_number_shape(
 ) -> Option<hwpforge_core::section::LineNumberShape> {
     let hx = sec_pr.line_number_shape.as_ref()?;
 
-    // restart_type: CONTINUOUS=0, PAGE=1, SECTION=2
+    // Hancom writes the number of the chosen restart option: 1 = per page,
+    // 2 = per section, 3 = continue from the previous number (Windows Hangul
+    // 2024 saves). A number is kept as written so the encoder writes it back;
+    // the named forms keep their earlier meaning.
     let restart_type = match hx.restart_type.as_str() {
-        "PAGE" | "1" => 1,
-        "SECTION" | "2" => 2,
-        _ => 0, // CONTINUOUS
+        "PAGE" => 1,
+        "SECTION" => 2,
+        "CONTINUOUS" => 0,
+        other => other.parse::<u8>().unwrap_or(0),
     };
 
     Some(hwpforge_core::section::LineNumberShape {
@@ -6865,6 +6869,25 @@ mod tests {
         });
         let lns = extract_line_number_shape(&sec_pr).unwrap();
         assert_eq!(lns.restart_type, 0, "CONTINUOUS restart_type must be 0");
+    }
+
+    // Hancom saves "이전 번호에 이어서 매기기" as restartType="3" (and per page as "1",
+    // per section as "2").
+    // 이것을 실패시키는 것: 숫자 3 을 0 으로 접기(이전 동작) / 숫자를 해석하지 않고 기본값으로 두기.
+    #[test]
+    fn extract_line_number_shape_keeps_hancom_restart_numbers() {
+        use crate::schema::section::HxLineNumberShape;
+        for (wire, want) in [("1", 1), ("2", 2), ("3", 3), ("0", 0)] {
+            let mut sec_pr = make_empty_sec_pr();
+            sec_pr.line_number_shape = Some(HxLineNumberShape {
+                restart_type: wire.to_string(),
+                count_by: 1,
+                distance: 1417,
+                start_number: 1,
+            });
+            let lns = extract_line_number_shape(&sec_pr).unwrap();
+            assert_eq!(lns.restart_type, want, "restartType={wire}");
+        }
     }
 
     // ── PageBorderFillEntry decoding ─────────────────────────────
