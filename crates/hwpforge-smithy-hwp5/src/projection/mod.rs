@@ -320,8 +320,7 @@ fn project_to_core_internal(
                 all_warnings.push(Hwp5Warning::ProjectionFallback {
                     subject: "section.begin_num",
                     reason: format!(
-                        "secd property bits 20-21 = {restart_bits} are unverified \
-                         (reference implementations disagree); continuing page \
+                        "secd property bits 20-21 = {restart_bits} are unverified; continuing page \
                          numbering instead of restarting ({detail})"
                     ),
                 });
