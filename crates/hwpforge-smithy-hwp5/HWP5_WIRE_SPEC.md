@@ -1116,8 +1116,8 @@ whose level is lower than the `LIST_HEADER`, or equal to it and not a
 lists → EVEN (first list) then ODD (second). Hancom stores the two lists of
 scope 6 even-first whichever side was created first. Other combinations
 (3, 5, 7, other optional page numbers, unknown selectors) are not confirmed
-against Hancom output yet: they are reported as `ProjectionFallback` and
-never widened to BOTH. A `secd` that declares lists
+against Hancom output yet: the master page is dropped with a
+`DroppedControl` (`master_page`) warning and never widened to BOTH. A `secd` that declares lists
 but whose lists are missing is reported with the declaration's record index
 and raw payload.
 
