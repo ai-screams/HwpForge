@@ -933,22 +933,22 @@ value 2(CENTER) byte-identical 확인.
 관례 Flow=Paper/InFrontOfText·TextBox=Para/Square 로 채웠음). 비트 배치는
 아래 native fixture 바이트로 검증:
 
-| bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                             |
-| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| 0     | 글자처럼 취급 (treatAsChar)  | `1` → `treat_as_char`=true = `legacy_inline_defaults` (도형 `None`-collapse·이미지 inline). `0`(부유) 일 때만 아래 축 디코드 |
-| 2     | affectLSpacing (줄간격 영향) | treatAsChar=1 일 때만 유의 — **Core 미carry**                                                                                |
-| 3-4   | vertRelTo                    | `vert_rel_to`: `0`=Paper `1`=Page `2`=Para (`3` 미정의 → Paper)                                                              |
-| 5-7   | vertAlign (세로 배열)        | relTo-상대 정렬 — **Core 미carry**                                                                                           |
-| 8-9   | horzRelTo                    | `horz_rel_to`: `0`=Paper `1`=Page `2`=Column `3`=Para                                                                        |
-| 10-12 | horzAlign (가로 배열)        | relTo-상대 정렬 — **Core 미carry**                                                                                           |
-| 13    | flowWithText                 | `flow_with_text`: vertRelTo=Para 일 때만 유의, 그 외 false                                                                   |
-| 14    | allowOverlap                 | `allow_overlap`: flowWithText=1 이면 강제 false (표 70 규약)                                                                 |
-| 15-17 | widthRelTo                   | **Core 미carry**                                                                                                             |
-| 18-19 | heightRelTo                  | **Core 미carry**                                                                                                             |
-| 20    | protect (크기 보호)          | vertRelTo=Para 일 때만 — **Core 미carry**                                                                                    |
-| 21-23 | textWrap                     | `text_wrap`: `0`=Square `1`=TopAndBottom `2`=BehindText `3`=InFrontOfText — 한컴 4값 (스펙 6값 아님, 아래). `4`–`7` → Square |
-| 24-25 | textFlow                     | `text_flow`: `0`=BothSides `1`=LeftOnly `2`=RightOnly `3`=LargestOnly (wrap=Square 일 때만)                                  |
-| 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                     |
+| bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                                   |
+| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | 글자처럼 취급 (treatAsChar)  | `1` → `treat_as_char`=true = `legacy_inline_defaults` (도형 `None`-collapse·이미지 inline). `0`(부유) 일 때만 아래 축 디코드       |
+| 2     | affectLSpacing (줄간격 영향) | treatAsChar=1 일 때만 유의 — **Core 미carry**                                                                                      |
+| 3-4   | vertRelTo                    | `vert_rel_to`: `0`=Paper `1`=Page `2`=Para (`3` 미정의 → Paper)                                                                    |
+| 5-7   | vertAlign (세로 배열)        | `vert_align`: `0`=Top `1`=Center `2`=Bottom(한컴 짝으로 확인), `3`=Inside `4`=Outside 는 스펙 순서로 읽고 경고, `5`–`7` 경고 + Top |
+| 8-9   | horzRelTo                    | `horz_rel_to`: `0`=Paper `1`=Page `2`=Column `3`=Para                                                                              |
+| 10-12 | horzAlign (가로 배열)        | `horz_align`: `0`=Left `1`=Center `2`=Right `3`=Inside `4`=Outside(한컴 짝으로 확인), `5`–`7` 경고 + Left                          |
+| 13    | flowWithText                 | `flow_with_text`: vertRelTo=Para 일 때만 유의, 그 외 false                                                                         |
+| 14    | allowOverlap                 | `allow_overlap`: flowWithText=1 이면 강제 false (표 70 규약)                                                                       |
+| 15-17 | widthRelTo                   | **Core 미carry**                                                                                                                   |
+| 18-19 | heightRelTo                  | **Core 미carry**                                                                                                                   |
+| 20    | protect (크기 보호)          | vertRelTo=Para 일 때만 — **Core 미carry**                                                                                          |
+| 21-23 | textWrap                     | `text_wrap`: `0`=Square `1`=TopAndBottom `2`=BehindText `3`=InFrontOfText — 한컴 4값 (스펙 6값 아님, 아래). `4`–`7` → Square       |
+| 24-25 | textFlow                     | `text_flow`: `0`=BothSides `1`=LeftOnly `2`=RightOnly `3`=LargestOnly (wrap=Square 일 때만)                                        |
+| 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                           |
 
 - **오프셋** (속성 DWORD 직후 `[8..12]` vertOffset · `[12..16]` horzOffset)
   은 이미 `read_i32` (signed) — 실제 문서에 음수 실재(문단 위 돌출), u32 로
@@ -1050,10 +1050,10 @@ policy but use `ParserFallback` rather than `UnsupportedTag { offset: 0 }`.
 
 ### 22.7 Strikeout fields of the CHAR_SHAPE property word (`Hwp5RawCharShape::strikeout_shape`, schema/header.rs)
 
-| Bits  | Field    | Values                                                                                                                                                    |
-| ----- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 18–20 | Presence | 0 = no strikeout; non-zero = strikeout field set                                                                                                          |
-| 26–29 | Shape    | 0 SOLID, 1 DASH, 2 DOT, 3 DASH_DOT, 4 DASH_DOT_DOT, 5 LONG_DASH, 6 CIRCLE, 7 DOUBLE_SLIM, 8 SLIM_THICK, 9 THICK_SLIM, 10 THICK_SLIM_THICK, 11 WAVE, 15 3D |
+| Bits  | Field    | Values                                                                                                                                                                           |
+| ----- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 18–20 | Presence | 0 = no strikeout; non-zero = strikeout field set                                                                                                                                 |
+| 26–29 | Shape    | 0 SOLID, 1 DASH, 2 DOT, 3 DASH_DOT, 4 DASH_DOT_DOT, 5 LONG_DASH, 6 CIRCLE, 7 DOUBLE_SLIM, 8 SLIM_THICK, 9 THICK_SLIM, 10 SLIM_THICK_SLIM (Core `ThickSlimThick`), 11 WAVE, 15 3D |
 
 Presence alone does not mean a visible strike line. Hancom writes presence 1
 with shape 15 on plain text that is not struck through, and saves the same
@@ -1112,10 +1112,12 @@ whose level is lower than the `LIST_HEADER`, or equal to it and not a
 | u32 @22      | bit 0 = `pageDuplicate` (overlap the previous master), bit 1 = `pageFront` (print on top)            |
 
 **Ordinary scope.** `secd` property bits 29–31 = 1 with one list → BOTH;
-= 6 with two lists → EVEN (first list) then ODD (second). Other combinations
-(single EVEN or ODD, other optional page numbers, unknown selectors) are not
-confirmed against Hancom output yet: they are reported as
-`ProjectionFallback` and never widened to BOTH. A `secd` that declares lists
+= 2 with one list → EVEN only; = 4 with one list → ODD only; = 6 with two
+lists → EVEN (first list) then ODD (second). Hancom stores the two lists of
+scope 6 even-first whichever side was created first. Other combinations
+(3, 5, 7, other optional page numbers, unknown selectors) are not confirmed
+against Hancom output yet: they are reported as `ProjectionFallback` and
+never widened to BOTH. A `secd` that declares lists
 but whose lists are missing is reported with the declaration's record index
 and raw payload.
 
