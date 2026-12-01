@@ -1643,6 +1643,18 @@ mod tests {
         UnderlineType, WordBreakType,
     };
 
+    // HWPX 3D is the same value as HWP5 shape 15, so both decoders must yield
+    // the same Core value: no strikeout, while real single and double strikes survive.
+    // 이것을 실패시키는 것: `"3D" => StrikeoutShape::Solid` 갈래 추가.
+    // `3d`만 Solid로 처리 · `SOLID` 또는 `DOUBLE_SLIM`을 None으로 변경.
+    #[test]
+    fn parse_strikeout_shape_reads_3d_as_none() {
+        assert_eq!(parse_strikeout_shape("3D"), StrikeoutShape::None);
+        assert_eq!(parse_strikeout_shape("3d"), StrikeoutShape::None);
+        assert_eq!(parse_strikeout_shape("SOLID"), StrikeoutShape::Solid);
+        assert_eq!(parse_strikeout_shape("DOUBLE_SLIM"), StrikeoutShape::DoubleSlim);
+    }
+
     // 이것을 실패시키는 것: 손실 검사 전에 digest를 강제로 평가하기.
     #[test]
     fn lossless_document_does_not_hash_header_for_scalar_evidence() {

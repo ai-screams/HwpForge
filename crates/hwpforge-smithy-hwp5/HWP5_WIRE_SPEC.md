@@ -1059,6 +1059,23 @@ In-memory synthetic BORDER_FILL records cover all raw colors/five line slots,
 and diagnostic context. Parse failures preserve the original placeholder/ID
 policy but use `ParserFallback` rather than `UnsupportedTag { offset: 0 }`.
 
+### 22.7 Strikeout fields of the CHAR_SHAPE property word (`Hwp5RawCharShape::strikeout_shape`, schema/header.rs)
+
+| Bits  | Field    | Values                                                                                                                                                    |
+| ----- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 18–20 | Presence | 0 = no strikeout; non-zero = strikeout field set                                                                                                          |
+| 26–29 | Shape    | 0 SOLID, 1 DASH, 2 DOT, 3 DASH_DOT, 4 DASH_DOT_DOT, 5 LONG_DASH, 6 CIRCLE, 7 DOUBLE_SLIM, 8 SLIM_THICK, 9 THICK_SLIM, 10 THICK_SLIM_THICK, 11 WAVE, 15 3D |
+
+Presence alone does not mean a visible strike line. Hancom writes presence 1
+with shape 15 on plain text that is not struck through, and saves the same
+character shape to HWPX as `<hh:strikeout shape="3D">`. Both readers therefore
+map shape 15 / `3D` to no strikeout. Strikes applied in Hancom are saved as
+presence 1 with shape 0 (single line) or 7 (double line).
+
+Shapes 12–14 have no confirmed Hancom-saved example, so no mapping is guessed
+for them: they keep the `Solid` fallback (§22 rule: verify that a value exists
+before mapping it).
+
 ---
 
 ## 23. Update Protocol
