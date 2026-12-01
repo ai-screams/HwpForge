@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Markdown을 HWPX로 바꾼 문서(`ops::convert_md`)에서 한컴 기본 스타일(바탕글·본문·개요·각주·미주 등)이 템플릿 본문 글꼴을 쓴다. 0.20.2 출력에서는 이 스타일들이 두 번째 글꼴 칸(기본 템플릿에서는 코드용 D2Coding)을 가리켜, 한컴에서 Enter로 새로 쓴 문단과 새로 넣은 각주가 D2Coding으로 보였다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
-- 이 문서를 한컴에서 고칠 때 제목 끝에 Enter를 치면 본문 스타일이 이어지고, 본문·목록·코드 문단 끝에 Enter를 치면 같은 스타일이 이어진다. 0.20.2는 템플릿 스타일이 모두 바탕글로 이어졌고, 한컴에서 새로 쓴 문단을 다시 Markdown으로 바꾸면 코드 블록이 됐다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 이 문서를 한컴에서 고칠 때 제목 끝에 Enter를 치면 본문 스타일이 이어지고(제목이 코드·목록 같은 이어지는 역할이나 Markdown 예약 스타일과 같은 스타일을 쓰면 그 스타일), 본문·목록·코드 문단 끝에 Enter를 치면 같은 스타일이 이어진다. 0.20.2는 템플릿 스타일이 모두 바탕글로 이어졌고, 한컴에서 새로 쓴 문단을 다시 Markdown으로 바꾸면 코드 블록이 됐다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- Python `hwpforge.convert_md`도 같은 변환을 거치므로 같은 수정이 적용된다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
 
 ### 업그레이드 주의
 

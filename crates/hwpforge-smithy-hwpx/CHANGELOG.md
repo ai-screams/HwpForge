@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(hwp5)* read strikeout shape 3D as no strikeout ([#369](https://github.com/ai-screams/HwpForge/pull/369))
-- 레지스트리가 본문 스타일을 알려 주면(`StyleRegistry::body_style()`), 한컴 기본 스타일(바탕글·본문·개요·각주·미주 등)이 쓰는 기본 글자 모양 0·3이 본문 스타일과 같은 글꼴 칸을 쓴다. 0.20.2는 글꼴이 둘 이상인 레지스트리에서 이 자리에 칸 1을 썼다. 기본 템플릿의 Markdown 출력에서는 칸 1이 코드용 D2Coding이라, 한컴에서 새로 쓴 문단과 새로 넣은 각주가 D2Coding으로 보였다. 본문 표시가 없는 레지스트리(프리셋, 글꼴만 있는 레지스트리)는 전과 같다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
-- 템플릿 스타일의 `nextStyleIDRef`에 레지스트리의 다음 스타일 위치를 쓰고, 다음 스타일이 없으면 그 스타일 자신을 쓴다. 0.20.2는 모두 0(바탕글)이었다. 한컴은 문단 끝에서 Enter를 칠 때 이 값으로 새 문단의 스타일을 정한다. 문단 가운데에서 나눌 때는 원래 스타일이 앞뒤에 그대로 남는다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
-- `body_style`·`next_style`이 레지스트리에 없는 스타일을 가리키면 기존 오류로 거부한다. 이 두 값은 0.20.3 레지스트리에만 있으므로 0.20.2에서 읽히던 입력에는 해당하지 않는다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 레지스트리가 본문 스타일을 알려 주면(`StyleRegistry::body_style()`), 한컴 기본 스타일(바탕글·본문·개요·각주·미주 등)이 쓰는 기본 글자 모양 0·3이 본문 스타일과 같은 글꼴 칸을 쓴다. 0.20.2는 글꼴이 둘 이상인 레지스트리에서 이 자리에 칸 1을 썼다. 기본 템플릿의 Markdown 출력에서는 칸 1이 코드용 D2Coding이라, 한컴에서 새로 쓴 문단과 새로 넣은 각주가 D2Coding으로 보였다. 본문 표시가 없으면 이 글꼴 칸은 전과 같다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 레지스트리에 등록된 스타일의 `nextStyleIDRef`에 레지스트리의 다음 스타일 위치를 쓰고, 다음 스타일이 없으면 그 스타일 자신을 쓴다. 0.20.2는 모두 0(바탕글)이었다. 이 변경은 본문 표시가 없는 레지스트리에도 적용되고, 스타일을 등록하지 않는 프리셋 store의 출력은 그대로다. 한컴은 문단 끝에서 Enter를 칠 때 이 값으로 새 문단의 스타일을 정한다. 문단 가운데에서 나눌 때는 원래 스타일이 앞뒤에 그대로 남는다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- `body_style`·`next_style`이 레지스트리에 없는 스타일을 가리키면 기존 오류로 거부한다. 0.20.2가 만든 JSON에는 이 두 칸이 없고, 두 칸이 없는 입력에는 이 검사가 적용되지 않는다. 0.20.2는 이 이름의 칸이 있어도 무시했다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
 
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.1...hwpforge-smithy-hwpx-v0.20.2) - 2026-11-23
 
