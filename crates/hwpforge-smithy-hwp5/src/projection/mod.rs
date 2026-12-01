@@ -1230,16 +1230,18 @@ fn checked_text_wrap(bits: u32, warnings: &mut Vec<Hwp5Warning>) -> ObjectTextWr
     object_text_wrap_from_bits(bits)
 }
 
-/// 표 70 세로 정렬(bits 5-7). 한컴 짝으로 확인된 값은 0 = Top 뿐이다 —
-/// 1–4 는 스펙 순서(Center·Bottom·Inside·Outside)로 읽되 확인 전이라 경고하고
-/// 값은 보존한다(warn-and-preserve). 5–7 은 정의 밖 → 경고 + Top.
+/// 표 70 세로 정렬(bits 5-7). 0 = Top·1 = Center·2 = Bottom 은 한컴 짝으로
+/// 확인됐다(Windows 한글 2024 저장본에서 HWPX `TOP`·`CENTER`·`BOTTOM` 과 짝).
+/// 3·4 는 스펙 순서(Inside·Outside)로 읽되 확인 전이라 경고하고 값은 보존한다
+/// (warn-and-preserve). 한컴 개체 속성 창의 세로 정렬 목록에는 안쪽·바깥쪽이
+/// 없다. 5–7 은 정의 밖 → 경고 + Top.
 ///
-/// 이것을 실패시키는 것: 1–4 의 경고를 지우기 / 5–7 을 경고 없이 읽기.
+/// 이것을 실패시키는 것: 3·4 의 경고를 지우기 / 1·2 에 경고 / 5–7 을 경고 없이 읽기.
 fn vert_align_from_bits(bits: u32, warnings: &mut Vec<Hwp5Warning>) -> VertAlign {
     let value = match bits {
         0 => return VertAlign::Top,
-        1 => Some(VertAlign::Center),
-        2 => Some(VertAlign::Bottom),
+        1 => return VertAlign::Center,
+        2 => return VertAlign::Bottom,
         3 => Some(VertAlign::Inside),
         4 => Some(VertAlign::Outside),
         _ => None,
@@ -1249,19 +1251,20 @@ fn vert_align_from_bits(bits: u32, warnings: &mut Vec<Hwp5Warning>) -> VertAlign
 }
 
 /// 표 70 가로 정렬(bits 10-12). 0 = Left·1 = Center·2 = Right 는 한컴 짝으로
-/// 확인됐다(도형 8·표 10). 3·4 는 스펙 순서(Inside·Outside)로 읽되 경고,
-/// 5–7 은 경고 + Left.
+/// 확인됐다(도형 8·표 10). 3 = Inside·4 = Outside 도 Windows 한글 2024 저장본에서
+/// HWPX `INSIDE`·`OUTSIDE` 와 짝으로 확인됐다. 5–7 은 경고 + Left.
 fn horz_align_from_bits(bits: u32, warnings: &mut Vec<Hwp5Warning>) -> HorzAlign {
-    let value = match bits {
-        0 => return HorzAlign::Left,
-        1 => return HorzAlign::Center,
-        2 => return HorzAlign::Right,
-        3 => Some(HorzAlign::Inside),
-        4 => Some(HorzAlign::Outside),
-        _ => None,
-    };
-    align_warning(warnings, "horizontal", bits, value.is_some());
-    value.unwrap_or(HorzAlign::Left)
+    match bits {
+        0 => HorzAlign::Left,
+        1 => HorzAlign::Center,
+        2 => HorzAlign::Right,
+        3 => HorzAlign::Inside,
+        4 => HorzAlign::Outside,
+        _ => {
+            align_warning(warnings, "horizontal", bits, false);
+            HorzAlign::Left
+        }
+    }
 }
 
 fn align_warning(warnings: &mut Vec<Hwp5Warning>, axis: &str, bits: u32, kept: bool) {
@@ -7485,18 +7488,28 @@ mod tests {
         assert_eq!(projected_table_placement(table_with_ctrl(default_word, 0, 0)).0, None);
     }
 
-    /// HWP5 정렬: 가로 2 = Right 는 확인값(경고 없음), 세로 1 = Center 는
-    /// 스펙 순서로 읽되 미확인 경고, 가로 7 은 범위 밖 → 경고 + Left.
-    /// 이것을 실패시키는 것: 정렬 비트를 읽지 않기 / 미확인 경고 삭제 / 확인값
-    /// 2 에 경고.
+    /// HWP5 정렬: 가로 2 = Right·3 = Inside·4 = Outside 와 세로 1 = Center·
+    /// 2 = Bottom 은 확인값(경고 없음), 세로 3 = Inside 는 스펙 순서로 읽되
+    /// 미확인 경고, 가로 7 은 범위 밖 → 경고 + Left.
+    /// 이것을 실패시키는 것: 정렬 비트를 읽지 않기 / 미확인 경고 삭제 / 확인값에 경고.
     #[test]
     fn table_alignment_bits_are_read_and_unverified_values_reported() {
         let default_word: u32 = (2 << 3) | (2 << 8) | (1 << 13) | (1 << 21);
-        let (p, w) = projected_table_placement(table_with_ctrl(default_word | (2 << 10), 0, 0));
-        assert_eq!(p.expect("aligned").horz_align, HorzAlign::Right);
-        assert!(!w.iter().any(|w| w.contains("align_unverified")), "{w:?}");
-        let (p, w) = projected_table_placement(table_with_ctrl(default_word | (1 << 5), 0, 0));
-        assert_eq!(p.expect("aligned").vert_align, VertAlign::Center);
+        for (word, want) in [(2, HorzAlign::Right), (3, HorzAlign::Inside), (4, HorzAlign::Outside)]
+        {
+            let (p, w) =
+                projected_table_placement(table_with_ctrl(default_word | (word << 10), 0, 0));
+            assert_eq!(p.expect("aligned").horz_align, want);
+            assert!(!w.iter().any(|w| w.contains("align_unverified")), "{w:?}");
+        }
+        for (word, want) in [(1, VertAlign::Center), (2, VertAlign::Bottom)] {
+            let (p, w) =
+                projected_table_placement(table_with_ctrl(default_word | (word << 5), 0, 0));
+            assert_eq!(p.expect("aligned").vert_align, want);
+            assert!(!w.iter().any(|w| w.contains("align_unverified")), "{w:?}");
+        }
+        let (p, w) = projected_table_placement(table_with_ctrl(default_word | (3 << 5), 0, 0));
+        assert_eq!(p.expect("aligned").vert_align, VertAlign::Inside);
         assert_eq!(w.iter().filter(|w| w.contains("align_unverified")).count(), 1, "{w:?}");
         let (p, w) = projected_table_placement(table_with_ctrl(default_word | (7 << 10), 0, 0));
         assert_eq!(p, None, "out of range reads as the default");
