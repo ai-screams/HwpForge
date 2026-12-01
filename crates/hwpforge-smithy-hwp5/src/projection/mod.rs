@@ -94,7 +94,7 @@ const HWP5_CROSSREF_REF_TYPE_ENDNOTE: u8 = 4;
 const HWP5_CROSSREF_REF_TYPE_OUTLINE: u8 = 5;
 /// Wire code for the Bookmark `RefType` variant.
 const HWP5_CROSSREF_REF_TYPE_BOOKMARK: u8 = 6;
-// CTRL_ID constants moved to `crate::ctrl_ids` (#94).
+// CTRL_ID constants moved to `crate::ctrl_ids`.
 
 #[derive(Debug)]
 struct ProjectedParagraph {
@@ -187,7 +187,7 @@ enum ActiveField {
     /// `display_text` accumulates the body chars between `FieldBegin` and
     /// `FieldEnd` (the cached resolved value, e.g. the author name or the
     /// locale-formatted date) so the HWPX encoder can carry it — an empty
-    /// body triggers 한컴's "낮은 보안 수준 복구" warning (#120/#136).
+    /// body triggers 한컴's "낮은 보안 수준 복구" warning.
     SummaryField {
         start_utf16: u32,
         command_token: String,
@@ -292,14 +292,14 @@ fn project_to_core_internal(
         if let Some(properties) = section_result.section_def_properties {
             section.visibility = Some(hwp5_section_properties_to_visibility(properties));
             // 시작번호 fail-safe: secd 속성 bits 20-21 의 의미는
-            // 레퍼런스 3사가 서로 다르게 주장해 미확정 (corpus 0.12% 꼬리).
+            // 한컴 저장본으로 확인하지 못해 미확정 (실제 문서에서 드묾).
             // 실측 — bits==0 + 시작번호 필드 1 을 한컴 자신이
             // `<hp:startNum page="0">`(이어서) 로 변환하므로 begin_num 은
             // 만들지 않는다. bits≠0 은 재시작으로 날조하는 대신 raw 값과
             // 함께 경고로 표면화하고 이어서 처리한다.
             // `[20..28]` 절단은 bits 값과 무관하게
-            // all-or-none 규약 위반 신호 — 표면화한다 (corpus 전수에서 관측
-            // 0건이라 flood 위험 없음).
+            // all-or-none 규약 위반 신호 — 표면화한다 (살펴본 문서에서는
+            // 관측되지 않아 flood 위험 없음).
             if section_result.section_def_start_numbers.is_none() {
                 all_warnings.push(Hwp5Warning::ProjectionFallback {
                     subject: "section.begin_num",
@@ -320,8 +320,7 @@ fn project_to_core_internal(
                 all_warnings.push(Hwp5Warning::ProjectionFallback {
                     subject: "section.begin_num",
                     reason: format!(
-                        "secd property bits 20-21 = {restart_bits} are unverified \
-                         (reference implementations disagree); continuing page \
+                        "secd property bits 20-21 = {restart_bits} are unverified; continuing page \
                          numbering instead of restarting ({detail})"
                     ),
                 });
@@ -490,7 +489,7 @@ struct ProjectionImageState<'a> {
     warnings: Vec<Hwp5Warning>,
     /// 무음 드롭 종결: `project_control_run` 의 Unknown arm 에서 죽는
     /// ctrl_id 별 카운트. 문서 끝에서 **집계 경고**로 방출된다 (per-occurrence
-    /// 폭탄도 무경고도 금지 — corpus 실측: `%fmu` 531회·`pghd` 1,013회가
+    /// 폭탄도 무경고도 금지 — 실제 문서의 `%fmu`·`pghd` 가
     /// 이 지점에서 소리 없이 사라졌었다).
     dropped_unknown: std::collections::BTreeMap<u32, usize>,
     /// Document decompression budget continued from the OLE join; every chart
@@ -1056,17 +1055,16 @@ const CTRL_PROPERTY_TREAT_AS_CHAR_BIT: u32 = 0x1;
 /// bit0(글자처럼 취급)=1 이면 나머지 축 비트는 의미가 없으므로
 /// [`ObjectPlacement::legacy_inline_defaults`] 를 반환한다 (도형은 `None` 으로
 /// collapse, 이미지는 인라인 유지 — 계약 보존). bit0=0(부유)일 때만 축을
-/// 디코드한다 (비트 배치는 hwp-rs `common_properties.rs` 대조 및
-/// 한컴이 저장한 떠 있는 글상자·그림의 속성 word 와 HWPX `<hp:pos>`
-/// 바이트 대조로 검증):
+/// 디코드한다 (비트 배치는 한컴이 저장한 떠 있는 글상자·그림의 속성 word 와
+/// HWPX `<hp:pos>` 바이트 대조로 검증):
 ///
 /// - `vertRelTo` bits 3-4 (`0`=Paper `1`=Page `2`=Para)
 /// - `horzRelTo` bits 8-9 (`0`=Paper `1`=Page `2`=Column `3`=Para)
 /// - `flowWithText` bit 13 (`vertRelTo`=Para 일 때만 유의 — 그 외엔 false)
 /// - `allowOverlap` bit 14 (`flowWithText`=1 이면 표 70 규약상 강제 false)
 /// - `textWrap` bits 21-23 (`0`=Square `1`=TopAndBottom `2`=BehindText
-///   `3`=InFrontOfText — **한컴 저장본의 4값**이다. 공식 스펙 rev1.3 표 70·
-///   hwp-rs·hwp.js 의 6값(Square·Tight·Through·TopAndBottom·BehindText·
+///   `3`=InFrontOfText — **한컴 저장본의 4값**이다. 공식 스펙 rev1.3 표 70
+///   의 6값(Square·Tight·Through·TopAndBottom·BehindText·
 ///   InFrontOfText)은 한컴이 쓰는 값과 다르다: 배치 방식 실측
 ///   결과는 이 4값과 일치한다)
 /// - `textFlow` bits 24-25 (`0`=BothSides `1`=LeftOnly `2`=RightOnly
@@ -1077,8 +1075,8 @@ const CTRL_PROPERTY_TREAT_AS_CHAR_BIT: u32 = 0x1;
 /// `offset_y` 는 CtrlHeader 오프셋 필드(이미 signed `i32` 로 디코드됨 —
 /// corpus 의 음수 오프셋 실재)를 그대로 싣는다.
 ///
-/// **Fail-closed (no-fake-support)**: `vertRelTo`(bits 3-4)에서 레퍼런스 enum
-/// 범위 밖 값 `3`(hwp-rs `VerticalRelativeTo` 에 대응 variant 없음), 또는
+/// **Fail-closed (no-fake-support)**: `vertRelTo`(bits 3-4)에서 정의되지
+/// 않은 값 `3`, 또는
 /// `textWrap`(bits 21-23)에서 한컴이 쓰지 않는 `4`–`7` 이 나오면 임의 known
 /// 값으로 정규화하지 않고 [`Hwp5Warning::ProjectionFallback`] 를 방출한 뒤 가장
 /// 보수적인 기본값(Paper/Square)으로 폴백한다 — 코퍼스 HWP5 에는 없는 값이라
@@ -1148,7 +1146,7 @@ fn effective_placement(wire: &WirePlacement, warnings: &mut Vec<Hwp5Warning>) ->
     let horz_rel_to = horz_relative_to_from_bits(wire.horz_rel_bits);
     let text_wrap = checked_text_wrap(wire.wrap_bits, warnings);
     // 표 70: flowWithText 는 vertRelTo=Para 일 때만 정의된다. 그 외 기준에서는
-    // bit 13 을 읽지 않고 false 로 둔다 (hwp-rs 의 `Option` 조건과 동형).
+    // bit 13 을 읽지 않고 false 로 둔다.
     let flow_with_text = vert_rel_to == ObjectRelativeTo::Para && wire.flow_with_text;
     // 표 70: flowWithText 가 참이면 allowOverlap 은 무조건 false 로 간주한다.
     let allow_overlap = if flow_with_text { false } else { wire.allow_overlap };
@@ -1280,8 +1278,7 @@ fn align_warning(warnings: &mut Vec<Hwp5Warning>, axis: &str, bits: u32, kept: b
 /// 표 70 `vertRelTo`(bits 3-4)를 Core [`ObjectRelativeTo`] 로 매핑한다.
 ///
 /// 스펙 정의값은 `0`/`1`/`2` 뿐이다 — 2비트 필드의 미정의 값 `3` 은 유효
-/// 파일에 나타나지 않으므로(레퍼런스 `VerticalRelativeTo` 에 대응 variant
-/// 없음) 가장 보수적인 `Paper` 로 폴백한다 (날조 매핑이 아니라 안전 기본값).
+/// 파일에 나타나지 않으므로 가장 보수적인 `Paper` 로 폴백한다 (날조 매핑이 아니라 안전 기본값).
 /// 이 미정의 값의 경고 방출은 호출부
 /// [`object_placement_from_ctrl_properties`] 가 담당한다.
 fn vert_relative_to_from_bits(bits: u32) -> ObjectRelativeTo {
@@ -1309,8 +1306,8 @@ fn horz_relative_to_from_bits(bits: u32) -> ObjectRelativeTo {
 /// 표 70 `textWrap`(bits 21-23)을 Core [`ObjectTextWrap`] 로 매핑한다.
 ///
 /// 한컴이 쓰는 값은 `0` 어울림·`1` 자리 차지·`2` 글 뒤로·`3` 글 앞으로의
-/// 4값이다(스펙·hwp-rs·hwp.js 의 6값 순서가 아니다 — fixture 4/4, 한컴 짝
-/// 457/457). `4`–`7` 은 기본 `Square` 로 폴백한다 (경고 방출은 호출부
+/// 4값이다(스펙의 6값 순서가 아니다 — 한컴 저장본은 이 4값만
+/// 쓴다). `4`–`7` 은 기본 `Square` 로 폴백한다 (경고 방출은 호출부
 /// [`object_placement_from_ctrl_properties`] 담당).
 fn object_text_wrap_from_bits(bits: u32) -> ObjectTextWrap {
     match bits {
@@ -1399,7 +1396,7 @@ fn project_paragraph_with_masters(
     // audit baseline keeps a foothold on the silent loss.
     // The paragraph-end mark's char shape, kept only when
     // it differs from the last run written — Hancom writes an end run only
-    // then (3,385/3,385 and 6/6 in the twin pairs). Compared with the run,
+    // then (in every twin pair examined). Compared with the run,
     // not the last wire boundary, which may belong to something that writes
     // no run (a field end).
     // 이것을 실패시키는 것: 이 줄을 지우기 / 비교를 지우기 / 마지막 wire 경계와
@@ -2075,8 +2072,7 @@ fn project_paragraph_with_images_structural(
             }
             crate::schema::section::TextSegment::Tab { .. } => {
                 // Inline tab metadata is dropped here; `<hp:tab>`
-                // attribute carry is tracked separately by
-                // `warn_on_inline_tab_attributes` to cover both the
+                // attribute carry is tracked separately to cover both the
                 // flat and structural projection branches uniformly.
                 ledger.observe_tab();
                 append_visible_unit(
@@ -2468,7 +2464,7 @@ fn preserve_nested_memo(
     }
 }
 
-/// Projects a visible `TextSegment::Text` chunk (task #91 — extracted
+/// Projects a visible `TextSegment::Text` chunk (extracted
 /// from `project_paragraph_with_images_structural`).
 ///
 /// Inside an active field the text feeds the field's `display_text`
@@ -2490,7 +2486,7 @@ fn project_visible_text_segment(
         match active {
             ActiveField::Hyperlink { display_text, .. }
             | ActiveField::CrossRef { display_text, .. } => display_text.push_str(text),
-            // cached-value carry (#120/#136): SUMMERY/%dte/%pat
+            // cached-value carry: SUMMERY/%dte/%pat
             // accumulate the FieldBegin..FieldEnd body as the field's cached
             // resolved value (capped — see `push_field_display_text`).
             ActiveField::SummaryField { display_text, .. }
@@ -2514,8 +2510,8 @@ fn project_visible_text_segment(
     *visible_utf16 += len;
 }
 
-/// Opens the `ActiveField` for an inline `FieldBegin` marker (task #91
-/// — extracted from `project_paragraph_with_images_structural`).
+/// Opens the `ActiveField` for an inline `FieldBegin` marker
+/// (extracted from `project_paragraph_with_images_structural`).
 ///
 /// The marker's `extra[0..4]` ctrl_id picks which per-family queue
 /// supplies the typed payload (memo / summary / datecode /
@@ -2554,8 +2550,8 @@ fn start_field_from_marker(
     )
 }
 
-/// Drains queue entries that no inline marker consumed (task #91 —
-/// extracted from `project_paragraph_with_images_structural`).
+/// Drains queue entries that no inline marker consumed (extracted
+/// from `project_paragraph_with_images_structural`).
 ///
 /// Unanchored point bookmarks and object controls emit at paragraph end.
 /// Named point bookmarks with markers emit at their original position. Memo placeholders with body content
@@ -2866,8 +2862,8 @@ fn build_paragraph_projection_queues<'a>(
 // The optional carriers include 3 fields (summary/datecode/pathfield) on
 // top of the existing memo/clickhere set. Refactoring into a struct here
 // would add boilerplate without solving anything — each carrier is
-// independently `None` for every other CTRL_ID. Tracked as follow-up
-// backlog refactor #90 (handle_top_level_record helper extraction).
+// independently `None` for every other CTRL_ID. A follow-up refactor
+// (handle_top_level_record helper extraction) is left open.
 #[allow(clippy::too_many_arguments)]
 fn start_active_field(
     ctrl_id: u32,
@@ -3164,7 +3160,7 @@ fn finish_active_field(
             // future-compat raw carry. `display_text` is the cached
             // resolved value accumulated from the FieldBegin..FieldEnd
             // span — 한컴 native HWPX carries it in the body and an empty
-            // body triggers the "낮은 보안 수준 복구" warning (#120/#136).
+            // body triggers the "낮은 보안 수준 복구" warning.
             let char_shape_id = shape_starting_at(hwp_para, start_utf16);
             let _ = end_utf16;
             let control = match hwpforge_foundation::FieldType::from_summary_token(&command_token) {
@@ -3184,7 +3180,7 @@ fn finish_active_field(
             // Emit Control::DateCodeField with `is_time_mode` derived
             // from the `T` prefix convention. The raw HWP5 command pattern
             // is smithy-internal and not carried into the core IR.
-            // `display_text` is the cached resolved date/time (#120/#136).
+            // `display_text` is the cached resolved date/time.
             let char_shape_id = shape_starting_at(hwp_para, start_utf16);
             let _ = end_utf16;
             let is_time_mode = raw_command.starts_with('T');
@@ -3197,7 +3193,7 @@ fn finish_active_field(
         ActiveField::PathField { start_utf16, raw_command, display_text } => {
             // Map raw `$P`/`$F`/`$P$F` to a typed PathFieldCommand
             // (Unknown for forward compatibility). `display_text`
-            // is the cached resolved path accumulated from the span (#120).
+            // is the cached resolved path accumulated from the span.
             let char_shape_id = shape_starting_at(hwp_para, start_utf16);
             let _ = end_utf16;
             use hwpforge_core::control::PathFieldCommand;
@@ -3312,7 +3308,7 @@ fn nondefault_memo_shape_loss_is_explicit() {
 
 /// Projects a HWP5 dutmal (덧말) control into a Core `Run` carrying
 /// `Control::Dutmal`. Position, size ratio, and alignment map from the
-/// wire's raw words (offsets pinned by the task #73 variants fixture —
+/// wire's raw words (offsets pinned by the variants fixture —
 /// see `schema::section::Hwp5DutmalControl` for the tail table); the
 /// `option` word stays a verbatim mirror. Unknown align codes fall back
 /// to CENTER with a `ProjectionFallback` warning (warning-first — the
@@ -3722,9 +3718,9 @@ fn parse_page_number_control(header_data: &[u8]) -> Option<PageNumber> {
 /// Dispatches a queued object control into its Core `Run`.
 ///
 /// `char_shape_id` is the char shape at the control's visible anchor
-/// position (task #76) — applied uniformly on the dispatch result so
+/// position — applied uniformly on the dispatch result so
 /// the leaf `project_*_run` builders stay position-agnostic. Before
-/// #76 every control run was hardcoded to char shape 0, which lost
+/// that every control run was hardcoded to char shape 0, which lost
 /// the surrounding text style on paragraphs using non-default shapes.
 fn project_control_run(
     control: &Hwp5Control,
@@ -3832,7 +3828,7 @@ fn project_control_run(
         }
         // 무음 드롭 종결: 미지원 ctrl 은 여전히 드롭되지만 **집계 카운트**
         // 를 남겨 문서 끝에서 경고로 방출된다 (nwno/pghd 가 여기서 소리 없이
-        // 죽던 것이 corpus 18% 문서의 fake output 원인이었다).
+        // 죽던 것이 실제 문서의 fake output 원인이었다).
         Hwp5Control::Unknown { ctrl_id: CTRL_ID_PAGE_NUMBER, header_data } => Some(Run::control(
             Control::PageNumber {
                 number: page_number_from_pgnp_header(header_data, &mut projection_images.warnings),
@@ -3886,8 +3882,8 @@ fn project_control_run(
                 _ => InlinePageKind::Unknown,
             };
             // Bits 0–3 = 3·4·5 are a picture, table or
-            // equation number (HWPX `numType` PICTURE·TABLE·EQUATION). The
-            // corpus has none (`scan_atno.py`), so the record layout of its
+            // equation number (HWPX `numType` PICTURE·TABLE·EQUATION). None
+            // was observed in the documents examined, so the record layout of its
             // format is unmeasured: reported, not guessed. 이것을 실패시키는
             // 것: 이 경고를 지우기 (`atno_caption_number_is_reported`).
             if matches!(atno.raw_flag & 0xF, 3..=5) {
@@ -3976,8 +3972,8 @@ fn project_control_run(
     })
 }
 
-/// Resolves the char shape at a visible UTF-16 position (task #76 —
-/// shared by every `project_control_run` call site and the point
+/// Resolves the char shape at a visible UTF-16 position (shared by
+/// every `project_control_run` call site and the point
 /// bookmark / fallback memo drains).
 /// Projects a HWP5 IndexMark (찾아보기 표시) control into a Core
 /// `Run` carrying `Control::IndexMark`. The wire's `secondary_units_len
@@ -4389,7 +4385,7 @@ pub(crate) fn written_shape_text(control: &Hwp5Control) -> &[Hwp5Paragraph] {
 /// text vertical alignment, projected like a text box's. Before, the shape
 /// was written without its text.
 ///
-/// 이것을 실패시키는 것: 이 호출을 지우기(`ellipse_and_polygon_keep_their_text`).
+/// 이것을 실패시키는 것: 이 호출을 지우기.
 fn attach_shape_text(
     run: Option<&mut Run>,
     paragraphs: &[Hwp5Paragraph],
@@ -4418,7 +4414,7 @@ fn attach_shape_text(
 }
 
 /// A text box's inner margin from its text list header (Hancom
-/// twins match `textMargin` in all 348 text boxes), carried also when it is
+/// twins match `textMargin` in every text box examined), carried also when it is
 /// 283 on every side.
 pub(super) fn text_box_margin(
     margin: Option<crate::decoder::section::Hwp5TableCellMargin>,
@@ -5415,7 +5411,7 @@ mod tests {
 
     /// 이것을 실패시키는 것: 필드마다 인덱스 재생성·커서 초기화 또는 빈 범위에서 커서 진행.
     #[test]
-    fn r5_field_segment_visits_are_linear() {
+    fn field_field_segment_visits_are_linear() {
         use crate::schema::section::TextSegment;
         for n in [1_000, 10_000] {
             for filled in [false, true] {
@@ -5466,7 +5462,7 @@ mod tests {
 
     /// 이것을 실패시키는 것: 객체 제외·UTF-16 커서·서식 진행 또는 시작 서식 공백 처리 제거.
     #[test]
-    fn r5_field_cursor_preserves_styles_unicode_and_literal_object_char() {
+    fn field_field_cursor_preserves_styles_unicode_and_literal_object_char() {
         use crate::schema::section::TextSegment;
         let mut para = make_paragraph("앞a\u{fffc}😀\u{fffc}b끝", 0, 0);
         para.text_segments = vec![
@@ -5723,7 +5719,7 @@ mod tests {
 
     #[test]
     fn secd_restart_bits_nonzero_warns_with_raw_starts_and_keeps_begin_num_none() {
-        // corpus 실측 존재값 bits=2 (2건/2,468) — 의미 미확정이므로 재시작으로
+        // 실제 문서에 드물게 있는 값 bits=2 — 의미 미확정이므로 재시작으로
         // 날조하지 않고 raw 값과 함께 경고 후 이어서 처리한다.
         let mut section = make_section(vec![], None);
         section.section_def_properties = Some(2 << 20);
@@ -5808,7 +5804,7 @@ mod tests {
     #[test]
     fn unknown_control_drops_are_aggregated_into_one_warning_per_id() {
         // 무음 드롭 종결: 같은 미지원 ctrl 이 몇 번 죽든 경고는 id 당
-        // 1건 + count (per-occurrence 폭탄 금지 — corpus `%fmu` 531회).
+        // 1건 + count (per-occurrence 폭탄 금지 — 실제 문서에 `%fmu` 가 자주 나온다).
         let form_id = u32::from_be_bytes(*b"form"); // 기지 deferred ctrl
         let mk = || Hwp5Control::Unknown { ctrl_id: form_id, header_data: vec![] };
         let para = Hwp5Paragraph {
@@ -5963,8 +5959,8 @@ mod tests {
 
     /// An object takes the char shape that starts at its own
     /// position — here a boundary right at the object, after "A" (a
-    /// boundary sits at a control's start 3,724 times in 1,163 corpus
-    /// documents, `scan_cs_interior.py`) — not the shape of the character
+    /// boundary at a control's start is common in real
+    /// documents) — not the shape of the character
     /// before it.
     ///
     /// 이것을 실패시키는 것: 개체 조회를 앞 글자(`position - 1`) 조회로
@@ -6732,7 +6728,7 @@ mod tests {
 
     #[test]
     fn object_placement_from_ctrl_properties_fails_closed_on_out_of_range_bits() {
-        // fail-closed: 레퍼런스 범위 밖 relTo/wrap 값은 임의 known 값으로
+        // fail-closed: 정의되지 않은 relTo/wrap 값은 임의 known 값으로
         // 정규화하지 않고 typed 경고 + 보수 fallback(Paper/Square)으로 처리한다.
         // vertRelTo=3(미정의)·textWrap=6(미정의), bit0=0(부유).
         let word = (3u32 << 3) | (6u32 << 21);
@@ -7372,7 +7368,7 @@ mod tests {
     }
 
     /// object common property bit 20 is the size lock of a picture and
-    /// of a table (HWP5 ↔ Hancom twins 1,806/1,806).
+    /// of a table (every HWP5 ↔ Hancom twin examined).
     /// 이것을 실패시키는 것: 그림·표 잠금을 읽지 않기.
     #[test]
     fn size_lock_is_carried() {
@@ -7456,10 +7452,10 @@ mod tests {
         assert!(!lock(0x082a_4310));
     }
 
-    /// 법무부 실측 속성 word: 본문 표 `0x082a4310` = 떠 있음·PARA/PARA·
+    /// 실제 문서 실측 속성 word: 본문 표 `0x082a4310` = 떠 있음·PARA/PARA·
     /// overlap·offset (13, 27415); 머리 표 `0x082a2311` = 글자처럼 취급·PARA/PARA·
     /// flowWithText — 글자처럼 취급 표도 wire 기준·flow 를 그대로 싣는다(한컴
-    /// 짝 5,131/5,131). 기본 flow word 는 `None`.
+    /// 짝 중 살펴본 것 전부). 기본 flow word 는 `None`.
     ///
     /// 이것을 실패시키는 것: 표에 `effective_placement` 를 쓰기(머리 표가 inline
     /// 기본값) / 속성 word 를 표에 안 넘기기(둘 다 `None`) / 접기 기본값에서

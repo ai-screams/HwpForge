@@ -14,7 +14,7 @@ fn from_json_invalid_json() {
 fn from_json_syntax_error_reports_no_hint() {
     // the pre-`ops` classification of JSON_PARSE_FAILED —
     // a raw syntax error never carried a hint, only the schema-mismatch
-    // case did (`from_json_schema_mismatch_reports_the_legacy_hint`).
+    // case did.
     let tmp = test_tmp();
     let bad_json = tmp.join("bad.json");
     std::fs::write(&bad_json, "not valid json").unwrap();

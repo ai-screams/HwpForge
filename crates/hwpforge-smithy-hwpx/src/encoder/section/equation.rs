@@ -1,4 +1,4 @@
-//! Equation (`<hp:equation>`) run builder (task #92 split from
+//! Equation (`<hp:equation>`) run builder (split from
 //! `encoder/section.rs`; see HWP5_WIRE_SPEC.md §11 for the eqed
 //! pairing on the HWP5 side).
 

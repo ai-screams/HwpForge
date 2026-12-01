@@ -1,4 +1,4 @@
-//! Memo (annotation) run/sublist builders (task #92 split from
+//! Memo (annotation) run/sublist builders (split from
 //! `encoder/section.rs`; carry series).
 
 use super::*;

@@ -8,7 +8,7 @@
     "MD025": false,
     // Allow inline HTML (used in HWPX docs)
     "MD033": false,
-    // Allow emphasis as heading (AGENTS.md uses **Step N:** pattern)
+    // Allow emphasis as heading (**Step N:** labels)
     "MD036": false,
     // Allow bare URLs
     "MD034": false,

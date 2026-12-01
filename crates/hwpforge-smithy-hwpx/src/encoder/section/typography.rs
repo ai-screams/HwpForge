@@ -1,5 +1,5 @@
 //! Typography control builders — dutmal (덧말) and compose
-//! (글자겹침) (task #92 split from `encoder/section.rs`).
+//! (글자겹침) (split from `encoder/section.rs`).
 
 use super::*;
 

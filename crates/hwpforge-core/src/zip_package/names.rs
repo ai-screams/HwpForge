@@ -8,9 +8,9 @@ use zip::ZipArchive;
 use super::{directory, invalid_structure, normalize_part_name, zip_error, PackageEntry};
 use crate::CoreResult;
 
-/// Reference implementation's fixed name buffer boundary for opaque names:
-/// at most 259 bytes are accepted; 260 bytes or more are rejected.
-const OPAQUE_REFERENCE_NAME_BUFFER_SIZE: usize = 260;
+/// Fixed name buffer boundary for opaque names: at most 259 bytes are
+/// accepted; 260 bytes or more are rejected.
+const OPAQUE_NAME_BUFFER_SIZE: usize = 260;
 
 /// Original name from the central directory already framed by `directory::open`.
 /// Use the metadata's physical offset, not an assumed iterator/record order.
@@ -44,7 +44,7 @@ pub(super) fn display_name(name: &[u8]) -> String {
 // exactly when none of these operations applies; constructing a second path
 // is unnecessary. ASCII folding below is K because every name is T-invariant.
 fn invariant(name: &[u8]) -> bool {
-    // The Unicode reference indexes WCHARs after MultiByteToWideChar, not scalars.
+    // Index UTF-16 code units (WCHARs after MultiByteToWideChar), not scalars.
     !name.contains(&0)
         && String::from_utf8_lossy(name).encode_utf16().nth(1) != Some(u16::from(b':'))
         && !name.starts_with(b"/")
@@ -100,16 +100,14 @@ pub(super) fn classify(
         }
         let distinct = if pair[0] == pair[1] { &pair[..1] } else { &pair[..] };
         for name in distinct {
-            // Newly relaxed names need portable evidence. Existing unique
+            // Newly relaxed names must stay within the portable name limit. Existing unique
             // non-ASCII names keep their original encoding contract.
-            if opaque[index]
-                && (!name.is_ascii() || name.len() >= OPAQUE_REFERENCE_NAME_BUFFER_SIZE)
-            {
+            if opaque[index] && (!name.is_ascii() || name.len() >= OPAQUE_NAME_BUFFER_SIZE) {
                 return Err(invalid_structure(format!(
-                    "opaque ZIP name exceeds portable reference evidence: non-ASCII={}; length={} bytes, maximum={} bytes; raw/effective {}",
+                    "opaque ZIP name exceeds the portable name limit: non-ASCII={}; length={} bytes, maximum={} bytes; raw/effective {}",
                     !name.is_ascii(),
                     name.len(),
-                    OPAQUE_REFERENCE_NAME_BUFFER_SIZE - 1,
+                    OPAQUE_NAME_BUFFER_SIZE - 1,
                     display_name(name),
                 )));
             }

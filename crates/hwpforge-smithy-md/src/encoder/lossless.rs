@@ -67,7 +67,7 @@ pub(crate) fn encode_lossless(document: &Document<Validated>) -> MdResult<String
 /// frame writes nothing, so its output is unchanged.
 /// 이것을 실패시키는 것: 너비·높이·잠금 방출 중 하나를 지우기 / 기본 frame 에도
 /// 쓰기 / `Some(표시 크기)` 를 건너뛰기(`object_frame_round_trips`,
-/// `default_frame_writes_nothing`, `write_only_shapes_carry_the_frame`).
+/// `default_frame_writes_nothing`).
 fn frame_attrs(frame: &hwpforge_core::ObjectFrame) -> String {
     let mut out = String::new();
     if let Some(o) = frame.original_size {
@@ -554,8 +554,7 @@ fn encode_group(group: &Control, char_shape: Option<usize>) -> MdResult<String> 
             ) => out.push_str(&encode_shape(shape, None)?),
             // Drawing shapes as children come with their own grammar later;
             // until then the group is refused whole.
-            // 이것을 실패시키는 것: 이 거부를 지우고 자식을 건너뛰기
-            // (`group_with_a_shape_child_is_refused`).
+            // 이것을 실패시키는 것: 이 거부를 지우고 자식을 건너뛰기.
             GroupChild::Shape(shape) => {
                 return Err(MdError::UnsupportedStructure {
                     detail: format!(
@@ -651,7 +650,7 @@ fn encode_picture(image: &Image, char_shape: Option<usize>) -> MdResult<String> 
 
 /// STYLE: nothing for `None`; the marker and each `Some` field otherwise.
 /// 이것을 실패시키는 것: 표지 삭제 · 필드 방출 각각 삭제 · 채우기 종류 섞기
-/// (`shape_style_round_trips`, `shape_markup_spells_core_names`).
+/// (`shape_markup_spells_core_names`).
 fn style_attrs(style: Option<&ShapeStyle>) -> MdResult<String> {
     let Some(st) = style else { return Ok(String::new()) };
     let mut out = format!(" {}=\"true\"", g::STYLE);
@@ -733,7 +732,7 @@ fn style_attrs(style: Option<&ShapeStyle>) -> MdResult<String> {
         Some(Fill::None) => put(g::FILL_KIND, "None".to_string()),
         // An image fill refers to a picture the lossless view does not
         // carry (user decision 2026-10-15). 이것을 실패시키는 것: 이 거부를
-        // 지우기(`image_fill_is_refused`).
+        // 지우기.
         Some(_) => {
             return Err(MdError::UnsupportedStructure {
                 detail: "image fill is not carried by the lossless encoder".to_string(),
@@ -790,7 +789,7 @@ fn encode_shape(shape: &Control, char_shape: Option<usize>) -> MdResult<String> 
         }
         _ => unreachable!("encode_shape takes a drawing shape"),
     };
-    // 이것을 실패시키는 것: 이 거부를 지우기(`shape_caption_is_refused`).
+    // 이것을 실패시키는 것: 이 거부를 지우기.
     if caption.is_some() {
         return Err(MdError::UnsupportedStructure {
             detail: format!("{tag} caption is not carried by the lossless encoder"),

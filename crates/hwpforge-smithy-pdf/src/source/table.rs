@@ -35,7 +35,7 @@ use hwpforge_core::run::RunContent;
 
 /// 분할 조각 하단 예약 (HWPUNIT) — wire `outMargin.bottom` 에 더해지는
 /// 고정 여유는 실측상 불요 (한컴 저장 문서: 예약 = outMargin.bottom 만으로
-/// 44/49/48 분할 정확 재현). blank-HPC 게이트가 반증하면 여기서 재보정.
+/// 44/49/48 분할 정확 재현). 다른 한컴 저장 문서가 반증하면 여기서 재보정.
 const SPLIT_BOTTOM_EXTRA: i32 = 0;
 
 /// 재귀 중첩 표 깊이 상한 — 디코더 캡(32)과 무관하게 API 저작 문서 방어.
@@ -59,7 +59,7 @@ pub(crate) struct TableReplayOutcome {
     /// 표 다음 문단의 캐시 v 기대값 (마지막 조각이 놓인 쪽 기준).
     pub expected_next_v: i32,
     /// 앵커 허용 슬랙 — 다음 문단의 문단-위-간격(캐시 밖 속성)은 기대값에
-    /// 더해질 수 있다 (blank-HPC 실측 +214HU). 페이지네이션 오류는 행
+    /// 더해질 수 있다 (한컴 저장 정부 서식 실측 +214HU). 페이지네이션 오류는 행
     /// 단위로 어긋나므로 "마지막 조각 최소 행높이 미만의 양의 편차"만
     /// 허용하면 오류 포착력은 유지된다.
     pub anchor_slack: i32,
@@ -68,7 +68,7 @@ pub(crate) struct TableReplayOutcome {
     pub split: bool,
     /// 계산된 표 총높이 (Σ행높이, outMargin 미포함) — 미분할 표의 흐름 모델
     /// 판별용: host lineseg vertsize ≥ 이 값이면 글자취급(인라인) 표라
-    /// host 줄이 흐름 소비를 담고(기재부 corpus 실측), 미만이면 앵커형이라
+    /// host 줄이 흐름 소비를 담고(실제 문서 실측), 미만이면 앵커형이라
     /// 계산치(`expected_next_v`)가 흐름이다 (한컴 저장 문서 실측).
     pub total_height: i32,
 }
@@ -176,7 +176,7 @@ pub(crate) fn replay_table(
     };
     let total_height = row_tops[row_count];
     // 행 경계 절단 허용 여부 (TABLE 모드에서만 병합 블록 원자 — CELL 모드는
-    // 병합 셀도 관통 절단한다: blank-HPC r3..r10 병합 실측).
+    // 병합 셀도 관통 절단한다: 한컴 저장 정부 서식의 병합 셀 실측).
     let mut break_ok = vec![true; row_count + 1];
     for a in &anchors {
         let (ar, sp) = (a.anchor.row as usize, a.row_span as usize);
@@ -217,7 +217,7 @@ pub(crate) fn replay_table(
     let mut frags: Vec<Frag> = Vec::new();
     let mut y0 = 0i32;
     // D: 위 캡션은 첫 조각 위에 놓여 표를 `H_c + gap` 내린다.
-    // 이것을 실패시키는 것: 이 감산 생략(`top_caption_lowers_the_table`).
+    // 이것을 실패시키는 것: 이 감산 생략.
     let top_caption_room = caption.as_ref().filter(|c| c.top).map_or(0, |c| c.height + c.gap);
     let mut top = host_v + om_top + top_caption_room;
     loop {
@@ -262,7 +262,7 @@ pub(crate) fn replay_table(
 
     if frags.len() > 1 {
         // 분할 표 재저장 sz = 한컴의 **첫 조각 높이 실측치** —
-        // 캐시 우선 원칙대로 첫 절단을 그 값으로 교정한다 (blank-HPC 실측
+        // 캐시 우선 원칙대로 첫 절단을 그 값으로 교정한다 (한컴 저장 정부 서식 실측
         // Δ101HU 급 미세차). 크게 어긋나면 모델 모순 = fatal.
         if let Some(sz) = tlc.saved_sz_height {
             let saved = sz.as_i32();
@@ -385,7 +385,7 @@ pub(crate) fn replay_table(
     })?;
     // D: 아래 캡션은 마지막 조각 아래 gap 뒤. 같은 쪽 본문 끝을 넘으면 한컴
     // 동작 근거가 없어 거부(다음 쪽으로 몰래 보내지 않는다).
-    // 이것을 실패시키는 것: 거부 삭제(`bottom_caption_past_the_page_end_is_refused`).
+    // 이것을 실패시키는 것: 거부 삭제.
     let bottom_room = match caption.as_ref().filter(|c| !c.top) {
         Some(c) => {
             let caption_top = last.top_offset + (last.y1 - last.y0) + c.gap;
@@ -431,7 +431,7 @@ struct AdmittedCaption<'a> {
 
 /// 표 캡션 admission — 위·아래만, 캡션 번호 거부, 캡션 문단마다 줄
 /// 캐시 필수, 글자 밖 내용 거부. 이것을 실패시키는 것: 측 검사 삭제 · 캐시
-/// 검사 삭제 · 번호 거부 삭제(`unsupported_table_captions_are_refused`).
+/// 검사 삭제 · 번호 거부 삭제.
 fn admit_caption<'a>(caption: &'a Caption, location: &str) -> PdfResult<AdmittedCaption<'a>> {
     let top = match caption.side {
         CaptionSide::Top => true,
@@ -464,8 +464,7 @@ fn admit_caption<'a>(caption: &'a Caption, location: &str) -> PdfResult<Admitted
         // A line may not start inside a surrogate pair either: the halves
         // would be replaced without a word.
         // 이것을 실패시키는 것: 첫 줄 0 검사 삭제 · 끝 검사 삭제 · 끝 줄바꿈 뒤
-        // 빈 줄 거부 · 서로게이트 검사 삭제(`caption_lines_must_cover_the_text`,
-        // `caption_line_breaks_and_surrogates`).
+        // 빈 줄 거부 · 서로게이트 검사 삭제.
         let utf16: Vec<u16> = p.text_content().encode_utf16().collect();
         let len = utf16.len();
         let first = cache.lines.first().map_or(0, |seg| seg.textpos as usize);
@@ -490,8 +489,7 @@ fn admit_caption<'a>(caption: &'a Caption, location: &str) -> PdfResult<Admitted
         }
         // Line geometry within the unit range, so the
         // caption box sums below cannot overflow. 이것을 실패시키는 것: 범위
-        // 검사 삭제(`caption_geometry_out_of_range_is_invalid_cache` — debug
-        // 빌드 overflow panic).
+        // 검사 삭제(debug 빌드 overflow panic).
         for seg in &cache.lines {
             let fields = [seg.vertpos, seg.vertsize, seg.baseline, seg.horzpos, seg.horzsize];
             let bottom = seg.vertpos.checked_add(seg.vertsize);
@@ -619,7 +617,7 @@ fn effective_margin(table: &Table, cell: &TableCell) -> TableMargin {
 }
 
 /// 셀 콘텐츠 세로 범위 = 전 문단 max(마지막 lineseg.v + vertsize).
-/// (다문단 셀 v 는 셀 내 연속 누적 — blank-HPC 56셀 실측.)
+/// (다문단 셀 v 는 셀 내 연속 누적 — 한컴 저장 정부 서식의 다문단 셀 실측.)
 pub(crate) fn cell_content_extent(
     input: &PdfInput<'_>,
     cell: &TableCell,
@@ -850,7 +848,7 @@ fn compute_row_heights(
     // 흡수**한다 (한컴 저장 문서 실측 2026-08-07 — 표A 명시높이
     // 25000·표B 콘텐츠 30082 모두 행0..n-1 최소 유지 + 마지막 행 몰빵,
     // PDF 행 간격 12.8pt 균일 + 재저장 sz 체크섬 정합). 겹치는 스팬은
-    // end-row 오름차순 fixpoint — blank-HPC 표별 앵커 검산이 재검증한다.
+    // end-row 오름차순 fixpoint — 한컴 저장 정부 서식의 표별 앵커 검산이 재검증한다.
     let mut spans: Vec<(&&GridCell, usize, usize)> = anchors
         .iter()
         .filter(|a| a.row_span > 1)
@@ -889,7 +887,7 @@ fn compute_row_heights(
         }
     }
     if redistributed {
-        // 배분 규칙(마지막 스팬 행 몰빵)은 실측 1종 + blank-HPC 괘선 대조로
+        // 배분 규칙(마지막 스팬 행 몰빵)은 실측 1종 + 한컴 저장 정부 서식의 괘선 대조로
         // 확정 — 그래도 내부 기하가 검산 사각이므로 표면화한다.
         warnings.push(PdfWarning::TableDeficitDistributed { location: location.to_string() });
     }
@@ -939,7 +937,7 @@ fn emit_row(
 }
 
 /// [`emit_row`] 의 절단 판 — `clip = Some((from, to))` 이면 행-로컬 y 창
-/// `[from, to)` 만 그린다 (CELL 모드 행 내부 분할 — blank-HPC r10 실측).
+/// `[from, to)` 만 그린다 (CELL 모드 행 내부 분할 — 한컴 저장 정부 서식 실측).
 #[allow(clippy::too_many_arguments)]
 fn emit_row_clipped(
     input: &PdfInput<'_>,
@@ -1008,7 +1006,7 @@ fn emit_anchor_clipped(
         // F: 셀 영역(`Table::cell_zones`) 안의 칸은 채우기를 영역 borderFill 로
         // 그린다(뒤 영역이 이김). 영역의 선은 칸 선 위에 덧그리지 않는다 —
         // 한컴 동작 미확인이라 선이 있는 영역은 경고만.
-        // 이것을 실패시키는 것: 영역 무시(`cell_zone_fill_replaces_the_cell_fill`) /
+        // 이것을 실패시키는 것: 영역 무시 /
         // 선 있는 영역 경고 삭제.
         let zone = table.cell_zones.iter().rev().find(|z| {
             let (r, c) = (a.anchor.row, a.anchor.col);
@@ -1025,7 +1023,7 @@ fn emit_anchor_clipped(
             // A zone whose border fill is not in the store
             // would select nothing and erase the cell's own fill — the cell
             // keeps its fill and the gap is reported.
-            // 이것을 실패시키는 것: 이 분기 삭제(`cell_zone_with_a_missing_border_fill_keeps_the_cell_fill`).
+            // 이것을 실패시키는 것: 이 분기 삭제.
             if input.styles.border_fill_face(zone.border_fill_id).is_none() {
                 warnings.push(PdfWarning::UnsupportedTableStyle {
                     location: cell_loc.clone(),
@@ -1180,7 +1178,7 @@ fn emit_anchor_clipped(
             if utf16.is_empty() && line_atoms_override.is_none() {
                 // 빈 문단 — 기하(extent)만 행높이에 기여, 그릴 글리프 없음.
                 // 한컴 native 는 텍스트 삭제 후 stale textpos 가 남은 캐시를
-                // 쓰기도 한다 (blank-HPC r10c4 실측: <t/> + textpos=49).
+                // 쓰기도 한다 (한컴 저장 정부 서식 실측: <t/> + textpos=49).
                 continue;
             }
             validate_textpos(cache, utf16.len(), &para_loc)?;

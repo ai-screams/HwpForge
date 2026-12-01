@@ -118,7 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- *(hwpforge,bindings-cli,bindings-mcp)* 리뷰 상환 — 문서가 재는 것과 한도를 정확히 말한다
+- *(hwpforge,bindings-cli,bindings-mcp)* 문서가 재는 것과 한도를 정확히 말한다
 
 - *(bindings-mcp)* to_json 인라인 게이트가 재는 것과 실효 상한
 
@@ -133,11 +133,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(bindings-mcp)* 거부 힌트가 통하는 길을 말하게 한다
 
-- *(bindings-mcp,bindings-cli)* 리뷰 상환 — 동결 문구와 문맥 의존 힌트를 제자리에
+- *(bindings-mcp,bindings-cli)* 동결 문구와 문맥 의존 힌트를 제자리에
 
 - *(hwpforge,bindings-mcp)* 진단 정확화 — 거짓 NOTE 제거, Io 힌트 함정 수리, read 죽은 reason 단일화
 
-- *(bindings-cli,bindings-mcp)* 리뷰 상환 — convert-hwp5 단일 유계 읽기, to_json 게이트 무할당 측정, validate 종료코드 문구 통일, to_pdf 변형 전수 테스트
+- *(bindings-cli,bindings-mcp)* convert-hwp5 단일 유계 읽기, to_json 게이트 무할당 측정, validate 종료코드 문구 통일, to_pdf 변형 전수 테스트
 
 - *(bindings-mcp)* validate 가 디코드 실패를 오류로 보고하고, to_json 게이트가 warnings 를 포함해 재며, 이전으로 은퇴한 코드를 분리한다
 
@@ -145,9 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(hwpforge,bindings-mcp)* restyle 가 디코드 경고를 잇고, MCP 구조 편집 도구가 디코드 경고를 걸러내지 않는다
 
-- *(hwpforge,bindings-mcp)* 재평결 상환 — 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
+- *(hwpforge,bindings-mcp)* 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
 
-- *(hwpforge,bindings-mcp)* 리뷰 상환 — 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
+- *(hwpforge,bindings-mcp)* 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
 
 - *(bindings-mcp)* 호환 표 정정 — 결합 arm 복원, admission 오류 행, 힌트 오타, to_json 디코드 경고, read 검증 순서
 
@@ -170,16 +170,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(smithy-hwpx)* 각주 번호부여 6차 평결 상환 — 정확 일치 가드·경고 표면 확대
+- *(smithy-hwpx)* 각주 번호부여 — 정확 일치 가드·경고 표면 확대
 
-- *(smithy-hwpx)* 각주 번호부여 5차 평결 상환 — 마커 가드 전종화·경고 관통
+- *(smithy-hwpx)* 각주 번호부여 — 마커 가드 전종화·경고 관통
 
 
 ## [0.16.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.16.2...hwpforge-bindings-mcp-v0.16.3) - 2026-08-26
 
 ### Fixed
 
-- *(smithy-md)* 임베드 리뷰 상환 — 단독 문단 보존·bare 경로 base·BMP 구조검사
+- *(smithy-md)* 임베드 — 단독 문단 보존·bare 경로 base·BMP 구조검사
 
 - *(smithy-md)* md→hwpx 이미지 참조를 BinData 로 실제 임베드
 
@@ -195,24 +195,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- insert-para 배치·delete-para 경고를 CLI/MCP 표면에 노출 (E4 후속)
+- insert-para 배치·delete-para 경고를 CLI/MCP 표면에 노출
 
 
 ## [0.11.6](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.5...hwpforge-bindings-mcp-v0.11.6) - 2026-07-24
 
 ### Added
 
-- feat(mcp)+docs(skill): E4 W4b — insert_para/delete_para 툴 + 스킬
+- feat(mcp)+docs(skill): insert_para/delete_para 툴 + 스킬
 
 
 ### Changed
 
-- refactor(hwpx)+test: E4 구조 편집 admission/self-verify DRY + 안전망 커버
+- refactor(hwpx)+test: 구조 편집 admission/self-verify DRY + 안전망 커버
 
 
 ### Fixed
 
-- *(hwpx)* E4 독립 리뷰 상환 — 문단 id 재번호(H1) + strip depth-aware(M1) 외
+- *(hwpx)* 문단 id 재번호 + strip depth-aware 외
 
 
 ## [0.11.5](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.4...hwpforge-bindings-mcp-v0.11.5) - 2026-07-23
@@ -233,7 +233,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(hwpx)* diff 필드 스트립을 field 축 커버리지로 한정 + 리뷰 상환
+- *(hwpx)* diff 필드 스트립을 field 축 커버리지로 한정
 
 
 ## [0.11.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.3...hwpforge-bindings-mcp-v0.11.4) - 2026-07-22
@@ -247,7 +247,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- set-cell — 논리 격자 주소 기반 표 셀 편집 (E3 Wave 3)
+- set-cell — 논리 격자 주소 기반 표 셀 편집
 
 - JSON export 에 표 셀 논리 격자 주소(addr) 노출 + import 검증-후-폐기
 
@@ -261,9 +261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- 후속 검증 잔여 Low 상환 — MCP escape 일관성·manifest 경로 충돌 가드
+- MCP escape 일관성·manifest 경로 충돌 가드
 
-- 리뷰 확정 이슈 상환 — 탐지기 O(n²) DoS·부분 산출물·엔트리명 escape
+- 탐지기 O(n²) DoS·부분 산출물·엔트리명 escape
 
 
 ## [0.11.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.0...hwpforge-bindings-mcp-v0.11.1) - 2026-07-13
@@ -284,11 +284,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(mcp)* deny sensitive-path writes in write_output_file (E1 #4 HIGH-1)
+- *(mcp)* deny sensitive-path writes in write_output_file
 
-- *(hwp5,mcp)* address E1 audit findings
+- *(hwp5,mcp)* check that character-shape runs stay sorted and correct the output-path note
 
-- *(mcp)* reject path traversal in write_output_file (E1 #4)
+- *(mcp)* reject path traversal in write_output_file
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.4.0...hwpforge-bindings-mcp-v0.5.0) - 2026-03-22
@@ -349,7 +349,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(mcp)* Phase 7c MCP Extended — 3 tools + 4 resources + 3 prompts
+- *(mcp)* MCP Extended — 3 tools + 4 resources + 3 prompts
 
 
 ### Changed
@@ -359,9 +359,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(mcp)* address quality review — font contract docs, extension guard, range format
+- *(mcp)* font contract docs, extension guard, range format
 
-- *(mcp)* apply PR review fixes — TOCTOU comment, tests, error handling
+- *(mcp)* TOCTOU comment, tests, error handling
 
 - *(mcp)* fix restyle index mismatch and convert font override bugs
 
@@ -395,6 +395,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(mcp)* fix duplicate step comments and CLI-style hint text
 
-- *(mcp)* harden security and correctness from audit
+- *(mcp)* harden security and correctness
 
-- *(mcp)* address code review findings (P1-P3)
+- *(mcp)* validate the convert preset, mark the inspect styles parameter as reserved, and drop unused dependencies

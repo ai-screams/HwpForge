@@ -122,7 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(md)* `to-md` 의 수식 변환이 깊게 중첩된 수식에서 스택을 넘쳐 프로세스가 죽던 문제를 고친다. 중첩 32단에서 멈추고, 그보다 깊은 수식은 `[수식 변환 생략: 중첩 깊이 초과] ` 뒤에 공백을 접은 원문을 그 자리의 일반 텍스트처럼 이스케이프해 쓴다. 실제 문서 수식(측정 코퍼스 최대 3단)의 출력은 그대로다
+- *(md)* `to-md` 의 수식 변환이 깊게 중첩된 수식에서 스택을 넘쳐 프로세스가 죽던 문제를 고친다. 중첩 32단에서 멈추고, 그보다 깊은 수식은 `[수식 변환 생략: 중첩 깊이 초과] ` 뒤에 공백을 접은 원문을 그 자리의 일반 텍스트처럼 이스케이프해 쓴다. 실제 문서 수식(측정한 문서에서 최대 3단)의 출력은 그대로다
 
 
 ## [0.16.8](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.16.7...hwpforge-smithy-md-v0.16.8) - 2026-10-01
@@ -171,7 +171,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- 브랜치 전체 리뷰 반영 — 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
+- 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
 
 - 공개 문서를 0.16.4 실측에 맞게 정정 — CLI 22·MCP 19·smithy-pdf·설치 명령·정책 문서
 
@@ -185,25 +185,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(smithy-hwpx)* 각주/미주 본문 autoNum 번호 머리 방출 (W3.5)
+- *(smithy-hwpx)* 각주/미주 본문 autoNum 번호 머리 방출
 
-- *(smithy-md)* 각주 다문단 방출 + 행 시작 escape — 왕복 폐곡선 (W2)
+- *(smithy-md)* 각주 다문단 방출 + 행 시작 escape — 왕복 폐곡선
 
-- *(smithy-md)* 각주·미주 MD 디코딩 — [^N]/[^eN] 왕복 (W1)
+- *(smithy-md)* 각주·미주 MD 디코딩 — [^N]/[^eN] 왕복
 
-- *(smithy-md)* 인라인 서식 스택 — 굵게/기울임/취소선 왕복 (W0)
+- *(smithy-md)* 인라인 서식 스택 — 굵게/기울임/취소선 왕복
 
 
 ### Fixed
 
-- *(smithy-hwpx)* 각주 번호 머리 주입의 리뷰 지적 7건 상환
+- *(smithy-hwpx)* 각주 번호 머리 주입 수정 7건
 
 
 ## [0.16.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.16.2...hwpforge-smithy-md-v0.16.3) - 2026-08-26
 
 ### Fixed
 
-- *(smithy-md)* 임베드 리뷰 상환 — 단독 문단 보존·bare 경로 base·BMP 구조검사
+- *(smithy-md)* 임베드 — 단독 문단 보존·bare 경로 base·BMP 구조검사
 
 - *(smithy-md)* md→hwpx 이미지 참조를 BinData 로 실제 임베드
 
@@ -212,9 +212,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- pghd 감추기 carry + 명시적 쪽나눔 렌더 존중 (W3)
+- pghd 감추기 carry + 명시적 쪽나눔 렌더 존중
 
-- nwno 새 번호 지정 carry — HWP5→Core→HWPX→PDF 전 구간 (W2)
+- nwno 새 번호 지정 carry — HWP5→Core→HWPX→PDF 전 구간
 
 
 ## [0.11.5](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.11.4...hwpforge-smithy-md-v0.11.5) - 2026-07-23
@@ -228,7 +228,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- lossy MD 병합셀 평탄화 경고 + convert 병합 격자 회귀 잠금 (E3 Wave 4)
+- lossy MD 병합셀 평탄화 경고 + convert 병합 격자 회귀 잠금
 
 
 ## [0.11.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.10.0...hwpforge-smithy-md-v0.11.0) - 2026-07-12
@@ -247,38 +247,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- sync README/mdbook/CLAUDE for hwpforge-convert (E5) + refresh metrics
+- sync README/mdbook/CLAUDE for hwpforge-convert + refresh metrics
 
 
 ## [0.7.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.6.0...hwpforge-smithy-md-v0.7.0) - 2026-06-19
 
 ### Added
 
-- *(core)* **BREAKING** Wave 12p Step 2 — Core breaking: Image/Table/Equation 에 inst_id (cross-ref target carry)
+- *(core)* **BREAKING** Core breaking: Image/Table/Equation 에 inst_id (cross-ref target carry)
 
-- *(md)* Wave 12m Phase 2 Step 5 — Markdown CrossRef carry visible body text
+- *(md)* Markdown CrossRef carry visible body text
 
-- *(core)* **BREAKING** Wave 12m Phase 2 Step 3 — foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
+- *(core)* **BREAKING** foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
 
-- *(hwp5)* **BREAKING** Wave 12j — 글자겹침(compose) carry + char_pr_ids fidelity + packed-variant 지원
+- *(hwp5)* **BREAKING** 글자겹침(compose) carry + char_pr_ids fidelity + packed-variant 지원
 
-- *(hwp5)* **BREAKING** Wave 12i — 덧말(dutmal) option carry + flat-path control_iter 필터
+- *(hwp5)* **BREAKING** 덧말(dutmal) option carry + flat-path control_iter 필터
 
-- *(hwp5)* **BREAKING** Wave 12f-h — 메모 anchor 위치 수정 + 7 parameters wire 메타 carry 완성
+- *(hwp5)* **BREAKING** 메모 anchor 위치 수정 + 7 parameters wire 메타 carry 완성
 
-- *(hwp5)* **BREAKING** Wave 12e — 메모 본문 carry + 본문 텍스트 덮어쓰기 버그 수정
+- *(hwp5)* **BREAKING** 메모 본문 carry + 본문 텍스트 덮어쓰기 버그 수정
 
 
 ### Documentation
 
-- Wave 12l + Phase 12 series 완료 반영 (CLAUDE/MEMORY/README)
+- 문서 현황 갱신 (README 등)
 
 
 ### Fixed
 
 - *(md)* capture GFM table header row (was silently dropped)
 
-- *(hwpx)* Wave 12p task #124 — SUMMERY editable per FieldType + Wave 12p Step 4 visual gate + fmt fallout
+- *(hwpx)* SUMMERY editable per FieldType
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.4.0...hwpforge-smithy-md-v0.5.0) - 2026-03-22

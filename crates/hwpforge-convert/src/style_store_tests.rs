@@ -812,8 +812,8 @@ fn some(hex: &str) -> Option<String> {
     Some(hex.to_string())
 }
 
-/// 법무부 charPr 114 (kind 1, 0x00C0C0C0, gaps 5·5) — the shadow Hancom drew
-/// under 붙임 on page 3.
+/// A charPr from a real document (kind 1, 0x00C0C0C0, gaps 5·5) — a shadow
+/// Hancom draws.
 /// 이것을 실패시키는 것: 색·간격 하드코딩(`#B2B2B2` 10 10) 복귀.
 #[test]
 fn hwp5_discrete_shadow_keeps_color_and_offsets() {
@@ -1181,7 +1181,7 @@ fn hwp5_para_shape_single_line_input_maps_to_line_wrap() {
 
 #[test]
 fn hwp5_para_shape_heading_bits_map_to_kind_level_and_ref() {
-    // Task #121: HWP5 wire bit 25-27 is a 3-bit zero-based
+    // HWP5 wire bit 25-27 is a 3-bit zero-based
     // ordinal (`0..=7`) — the previous `saturating_sub(1)` assumption was
     // wrong: the first outline level is 0, the second is 1, and so on.
     let mut raw = default_para_shape();
@@ -1313,14 +1313,14 @@ fn hwp5_para_shape_preserves_custom_tab_ids() {
 #[test]
 fn hwp5_tab_def_maps_stops_and_auto_flags() {
     // Coverage matrix below mirrors what 한컴 actually writes.
-    // `position` is halved on the way through
-    // `hwp5_tab_position_to_hwp_unit` because the HWPX encoder treats
+    // `position` is halved on the way through the tab conversion
+    // because the HWPX encoder treats
     // `TabStop.position` as HwpUnitChar (= HWP5 raw HwpUnit / 2). The
     // leader mapping preserves each supported wire style.
     let raw = Hwp5RawTabDef {
         property: 0b11,
         tab_stops: vec![
-            // fill_type=2 → openhwp IR LongDash → HWPX "DASH_DOT_DOT"
+            // fill_type=2 → HWPX "DASH_DOT_DOT"
             hwpforge_smithy_hwp5::schema::header::Hwp5RawTabStop {
                 position: 4000,
                 tab_type: 0,
@@ -1389,7 +1389,7 @@ fn to_hwpx_style_store_carries_tab_defs() {
     assert!(tabs[0].auto_tab_left);
     assert_eq!(tabs[0].stops.len(), 1);
     assert_eq!(tabs[0].stops[0].align, TabAlign::Right);
-    // HWP5 fill_type=1 → openhwp IR Dot → HWPX "DOT".
+    // HWP5 fill_type=1 → HWPX "DOT".
     assert_eq!(tabs[0].stops[0].leader.as_hwpx_str(), "DOT");
     // HWP5 raw position 12000 HwpUnit halves to 6000 HwpUnitChar.
     assert_eq!(tabs[0].stops[0].position.as_hwp_unit().unwrap().as_i32(), 6000);

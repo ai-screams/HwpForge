@@ -2626,7 +2626,7 @@ mod tests {
     #[test]
     fn axis_names_distinct_across_language_groups() {
         // fontRef 는 그룹-로컬 인덱스 — (lang, id) 로 조회해 distinct
-        // 이름을 hangul-우선으로 돌려준다 (blank-HPC 실측: 한글=휴먼명조 +
+        // 이름을 hangul-우선으로 돌려준다 (한컴 저장 정부 서식 실측: 한글=휴먼명조 +
         // 영문=별도 폰트 구성이 국룰).
         let mut store = HwpxStyleStore::new();
         store.push_font(HwpxFont {

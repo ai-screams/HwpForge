@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- Wave 12l + Phase 12 series 완료 반영 (CLAUDE/MEMORY/README)
+- 문서 현황 갱신 (README 등)
 
 
 ### Fixed
@@ -152,12 +152,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(mcp)* Phase 7c MCP Extended — 3 tools + 4 resources + 3 prompts
+- *(mcp)* MCP Extended — 3 tools + 4 resources + 3 prompts
 
 
 ### Documentation
 
-- *(readme)* update stats and MCP tool list for Phase 7c
+- *(readme)* update stats and MCP tool list
 
 - *(readme)* simplify MCP setup and update AI tool list
 

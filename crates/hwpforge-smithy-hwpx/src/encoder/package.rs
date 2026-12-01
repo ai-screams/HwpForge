@@ -1027,7 +1027,7 @@ mod tests {
         ));
         // date is always self-closing (Hancom recomputes on save).
         assert!(hpf.contains(r#"<opf:meta name="date" content="text"/>"#));
-        // keywords semicolon-joined into a single element (architect ans).
+        // keywords semicolon-joined into a single element.
         assert!(hpf.contains(r#"<opf:meta name="keyword" content="text">alpha;beta</opf:meta>"#));
     }
 

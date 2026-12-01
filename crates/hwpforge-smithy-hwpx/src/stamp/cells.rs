@@ -6,19 +6,19 @@
 //!   its paragraphs is exactly one whitespace-only `Text` run — the shapes
 //!   native Hancom forms use for unfilled value cells (single empty run,
 //!   multi-empty-paragraph row-height padding, `U+3000` full-width-space
-//!   padding; blank-HPC exhibits all three across its 63 label→empty
-//!   pairs). Any authored text, extra run, or non-text content disqualifies
+//!   padding; a Hancom-saved government form exhibits all three among its
+//!   label→empty pairs). Any authored text, extra run, or non-text content disqualifies
 //!   the cell — the delta gate must be able to restore the original
 //!   losslessly, and apply only ever replaces the first paragraph's run.
 //! - **Shared-boundary adjacency**: a label annotates a target when their
 //!   merged regions share a full grid edge, not when a single probed
-//!   coordinate matches — 44.8% of corpus label→empty pairs involve merged
+//!   coordinate matches — label→empty pairs often involve merged
 //!   cells, and a merged target can touch several labels along one edge.
 //!
 //! Guards are evaluated **per label reference** (a guarded left label must
 //! not demote a clean above label), and `duplicate_count` carries the
 //! document-wide normalized-label tally so callers can see when a suggested
-//! name is ambiguous (94% of corpus documents repeat at least one label).
+//! name is ambiguous (most documents examined repeat at least one label).
 
 use std::collections::HashMap;
 
@@ -66,10 +66,10 @@ pub struct LabelRef {
 /// [`RunContent::Text`] run whose text is empty or Unicode whitespace.
 ///
 /// Native Hancom forms pad value cells with multiple empty paragraphs (row
-/// height) and full-width spaces (`U+3000`) — blank-HPC has 17 multi-empty-
-/// paragraph and 3 `U+3000` value cells among its 63 label→empty pairs, so
-/// the stricter "exactly one `Text(\"\")` run" predicate covers only 70% of
-/// the acceptance fixture. Whitespace padding is not authored content: the
+/// height) and full-width spaces (`U+3000`) — a Hancom-saved government
+/// form has both kinds of value cell among its label→empty pairs, so
+/// the stricter "exactly one `Text(\"\")` run" predicate covers only part of
+/// such a form. Whitespace padding is not authored content: the
 /// apply phase replaces only the FIRST paragraph's run (geometry preserved)
 /// and the delta records the original run text verbatim, so reversal stays
 /// exact. Multi-run paragraphs and non-text content remain excluded.
@@ -217,7 +217,7 @@ pub struct CellPlan {
 ///
 /// Read-only. A candidate is a stampable empty (`is_stampable_empty`) anchor
 /// cell with at least one adjacent label (`adjacent_labels`); orphan empty
-/// cells (53% in the government-form corpus — matrix interiors and spacers)
+/// cells (common in public-sector forms — matrix interiors and spacers)
 /// are NOT candidates and can only be targeted by explicit specs. Tables
 /// whose grid cannot be built are reported in
 /// [`skipped_tables`](CellPlan::skipped_tables).
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn stampable_empty_accepts_multi_empty_paragraph_cell() {
-        // blank-HPC 쌍 63개 중 17개가 이 모양 (빈 문단 여러 개 = 행 높이).
+        // 한컴 저장 정부 서식에서 관측한 모양 (빈 문단 여러 개 = 행 높이).
         let paragraph = |text: &str| {
             Paragraph::with_runs(
                 vec![Run::text(text, CharShapeIndex::new(0))],
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn plan_cells_whitespace_padded_cell_is_a_candidate() {
-        // 전각 공백 패딩 칸(blank-HPC t3 실물 패턴)도 자동 후보다.
+        // 전각 공백 패딩 칸(한컴 저장 정부 서식의 실물 패턴)도 자동 후보다.
         let doc =
             doc_with_tables(vec![table(vec![vec![text_cell("성명"), text_cell("\u{3000}")]])]);
         let plan = plan_cells(&doc);

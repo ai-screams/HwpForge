@@ -163,8 +163,8 @@ pub struct AutoNumberFormat {
 /// [`Control::NewNumber`]: crate::control::Control::NewNumber
 ///
 /// Maps 1:1 to HWPX `<hp:newNum numType>` and HWP5 `nwno` property
-/// bits 0-3 (native fixture 실측 2026-08-12: 쪽 번호 = `0`, corpus 613회 중
-/// 607회가 `Page`). Unmapped wire values are surfaced as [`Self::Unknown`]
+/// bits 0-3 (native fixture 실측 2026-08-12: 쪽 번호 = `0`, 살펴본 한컴 저장 문서에서는
+/// 대부분 `Page`). Unmapped wire values are surfaced as [`Self::Unknown`]
 /// — encoders must skip them instead of fabricating a type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]

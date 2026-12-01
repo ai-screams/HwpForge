@@ -1,7 +1,7 @@
 //! Render HWPX/HWP5 to PDF (layout-cache replay).
 //!
-//! Format dispatch is **content sniffing**, not extension: this repo's own
-//! corpus study found 79 HWP5 binaries shipped with `.hwpx` extensions.
+//! Format dispatch is **content sniffing**, not extension: HWP5 binaries
+//! shipped with `.hwpx` extensions occur among real documents.
 //! The extension is only a hint — a mismatch is surfaced as a warning.
 //!
 //! Warnings keep their provenance across the three pipeline stages
@@ -128,7 +128,7 @@ pub fn run(
     };
 
     let mut warnings: Vec<WarningDto> = Vec::new();
-    // 확장자는 힌트 — 실물과 다르면 경고 (corpus 실측: .hwpx 탈 HWP5 79건).
+    // 확장자는 힌트 — 실물과 다르면 경고 (실제 문서에 .hwpx 확장자의 HWP5 가 있다).
     let ext = input.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let ext_implies = match ext.as_deref() {
         Some("hwp") => Some("hwp5"),

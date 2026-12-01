@@ -85,7 +85,7 @@ pub(super) fn build_table(
     super::super::object_ids::move_since(caption_from, caption_at);
 
     // `None` = the placement this encoder has always written.
-    // 이것을 실패시키는 것: 고정값 복귀(`table_placement_round_trips`).
+    // 이것을 실패시키는 것: 고정값 복귀.
     let placement = table.placement.clone().unwrap_or_else(table_default_placement);
     Ok(HxTable {
         id,
@@ -259,7 +259,7 @@ fn build_table_cell(
                 sink,
             )?;
             // The cell's line wrap, not a fixed `BREAK`.
-            // 이것을 실패시키는 것: 고정 BREAK 복귀(`cell_line_wrap_round_trips`).
+            // 이것을 실패시키는 것: 고정 BREAK 복귀.
             sub_list.line_wrap = match cell.line_wrap {
                 hwpforge_core::table::CellLineWrap::Squeeze => "SQUEEZE",
                 hwpforge_core::table::CellLineWrap::Keep => "KEEP",
@@ -279,8 +279,7 @@ fn build_table_cell(
         }),
         // 셀 오버라이드 → (hasMargin=0 이면) 칸이 지닌 휴면 값(한컴은
         // HWP5 에서 온 칸의 자기 값을 그대로 둔다) → 표 inMargin → 기본값 순.
-        // 이것을 실패시키는 것: 휴면 값을 쓰지 않기
-        // (`dormant_cell_margins_round_trip`).
+        // 이것을 실패시키는 것: 휴면 값을 쓰지 않기.
         cell_margin: Some(
             cell.margin
                 .or(cell.dormant_margin)

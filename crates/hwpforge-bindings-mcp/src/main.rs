@@ -20,7 +20,7 @@ use server::HwpForgeServer;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Longest accepted stdin line (32 MiB). The largest `from_json` request
-/// measured over the stratified HWPX sample was 14.7 MiB once the document
+/// measured on real HWPX documents was 14.7 MiB once the document
 /// JSON is escaped into the request string, so this keeps twice that room
 /// while bounding what one line can hold. This is a line length limit, not a
 /// cap on buffer allocation or process memory (the read buffer may grow past

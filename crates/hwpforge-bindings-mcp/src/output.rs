@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn write_output_file_allows_absolute_path() {
         // Absolute paths remain legitimate (e.g. `to_md` writes next to an
-        // absolute input file). This is a regression guard for the #4 decision
+        // absolute input file). This is a regression guard for the decision
         // to reject only '..' traversal, not absolute paths.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abs-out.hwpx");

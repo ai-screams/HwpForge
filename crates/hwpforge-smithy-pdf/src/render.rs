@@ -1295,7 +1295,7 @@ mod atom_tests {
     /// 에서 반영되므로 렌더에 도달하는 `LineTextBox.height` 는 이미
     /// `max(선언, extent + 2×283)` 다 — clip 은 그 값을 그대로 쓰고,
     /// 박스 밖 잉크(여백 침범)만 억제한다. 잘림 게이트가 아니라 **비잘림**
-    /// 게이트다 (2026-08-21 시각 게이트가 놓친 실차이 — 재투어가 적발).
+    /// 게이트다.
     #[test]
     fn textbox_clip_height_is_expanded_box_height() {
         // 선언 4252 + extent 12200 → build_line_text_box 가 12766 으로 확장
