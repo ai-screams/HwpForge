@@ -5114,7 +5114,7 @@
       "type": "object",
       "properties": {
         "restart_type": {
-          "description": "Restart type: 0 = continuous, 1 = per page, 2 = per section.",
+          "description": "Restart type as Hancom writes it: 1 = per page, 2 = per section,\n3 = continue from the previous number. 0 is the value this crate writes\nfor continuous numbering when the source gives none.",
           "type": "integer",
           "format": "uint8",
           "minimum": 0,
