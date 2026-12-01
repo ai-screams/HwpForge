@@ -18,7 +18,7 @@ type Key = (u32, i32);
 // Hancom line heights were measured with fonts shipped with Hancom on macOS.
 // Other font versions, including unmeasured Windows Hancom fonts, can produce
 // numbered lines with heights different from Word's.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct FontMetrics {
     ascent: f64,
     descent: f64,
@@ -31,20 +31,39 @@ impl FontMetrics {
         f64::from(size) * (self.ascent + extra) / 2048.0
     }
 }
-pub(crate) fn font_metrics(family: &str) -> Option<FontMetrics> {
-    let (ascent, descent, expanded, hancom_height) = match family {
-        "Cambria" => (1946.0, 455.0, false, 2754.0),
-        "Calibri" => (1950.0, 550.0, false, 2952.0),
-        "맑은 고딕" | "Malgun Gothic" => (2229.0, 495.0, true, 3543.0),
-        _ => return None,
+pub(crate) struct MeasuredFont {
+    pub(crate) height: Option<FontMetrics>,
+    pub(crate) marker_width: bool,
+}
+pub(crate) fn measured_font(family: &str) -> MeasuredFont {
+    let (height, marker_width) = match family {
+        "Cambria" => (Some((1946.0, 455.0, false, 2754.0)), false),
+        "Calibri" => (Some((1950.0, 550.0, false, 2952.0)), false),
+        "맑은 고딕" | "Malgun Gothic" => (Some((2229.0, 495.0, true, 3543.0)), true),
+        _ => (None, false),
     };
-    Some(FontMetrics { ascent, descent, expanded, hancom_height })
+    MeasuredFont {
+        height: height.map(|(ascent, descent, expanded, hancom_height)| FontMetrics {
+            ascent,
+            descent,
+            expanded,
+            hancom_height,
+        }),
+        marker_width,
+    }
 }
-fn ratio(family: &str) -> Option<(f64, f64)> {
-    let metrics = font_metrics(family)?;
-    (!metrics.expanded).then_some((metrics.ascent + metrics.descent, metrics.hancom_height))
+pub(crate) fn font_metrics(family: &str) -> Option<FontMetrics> {
+    measured_font(family).height
 }
-fn text_shape<'a>(store: &'a HwpxStyleStore, shape: &HwpxCharShape) -> Option<(&'a str, i32)> {
+impl FontMetrics {
+    fn ratio(self) -> Option<(f64, f64)> {
+        (!self.expanded).then_some((self.ascent + self.descent, self.hancom_height))
+    }
+}
+fn text_shape<'a>(
+    store: &'a HwpxStyleStore,
+    shape: &HwpxCharShape,
+) -> Option<(&'a str, i32, FontMetrics)> {
     if shape.vertical_position != VerticalPosition::Normal
         || shape.rel_sz != 100
         || shape.char_offset != 0
@@ -57,8 +76,9 @@ fn text_shape<'a>(store: &'a HwpxStyleStore, shape: &HwpxCharShape) -> Option<(&
         .filter(|f| f.lang == "LATIN")
         .nth(shape.font_ref.latin.get())?
         .face_name;
-    ratio(family)?;
-    Some((family, shape.height.as_i32()))
+    let metrics = font_metrics(family)?;
+    metrics.ratio()?;
+    Some((family, shape.height.as_i32(), metrics))
 }
 fn candidate(
     p: &Paragraph,
@@ -105,18 +125,18 @@ fn candidate(
         return None;
     }
     let end = crate::word_paragraph_mark::output_end_char_shape(p, store, profile).ok()?;
-    let family = if text.is_empty() || text.ends_with('\n') {
+    let metrics = if text.is_empty() || text.ends_with('\n') {
         let supplier = end.or_else(|| p.runs.last().map(|run| run.char_shape_id))?;
-        let (supplier_family, _) = text_shape(store, store.char_shape(supplier).ok()?)?;
-        if first.is_some_and(|(family, _)| family != supplier_family) {
+        let (supplier_family, _, metrics) = text_shape(store, store.char_shape(supplier).ok()?)?;
+        if first.is_some_and(|(family, _, _)| family != supplier_family) {
             return None;
         }
-        supplier_family
+        metrics
     } else {
-        let (family, body_height) = first?;
+        let (family, body_height, metrics) = first?;
         if let Some(id) = end {
             let mark = store.char_shape(id).ok()?;
-            let (mark_family, mark_height) = text_shape(store, mark)?;
+            let (mark_family, mark_height, _) = text_shape(store, mark)?;
             if mark_family != family
                 || mark_height > body_height
                 // After the common text_shape checks, equal-size marks require a matching Latin
@@ -128,9 +148,9 @@ fn candidate(
                 return None;
             }
         }
-        family
+        metrics
     };
-    let (numerator, denominator) = ratio(family)?;
+    let (numerator, denominator) = metrics.ratio()?;
     let value = (original * numerator / denominator).round() as i32;
     (value != para.line_spacing).then_some((position, value))
 }

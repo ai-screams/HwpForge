@@ -163,7 +163,7 @@ fn font_context(
     };
     let latin = store.iter_fonts().filter(|f| f.lang == "LATIN").nth(context.font_ref.latin.get());
     let measured = latin
-        .is_some_and(|f| matches!(f.face_name.as_str(), "맑은 고딕" | "Malgun Gothic"))
+        .is_some_and(|f| crate::word_line_spacing::measured_font(&f.face_name).marker_width)
         && !context.bold
         && !context.italic
         && context.vertical_position == hwpforge_foundation::VerticalPosition::Normal

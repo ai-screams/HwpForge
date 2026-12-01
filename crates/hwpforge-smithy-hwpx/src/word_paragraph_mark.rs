@@ -132,7 +132,7 @@ fn body_identity<'a>(
     store: &'a HwpxStyleStore,
     shape: &HwpxCharShape,
     ascii: bool,
-) -> Option<(&'a str, i32)> {
+) -> Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)> {
     if !plain(shape) {
         return None;
     }
@@ -152,8 +152,8 @@ fn body_identity<'a>(
             }
         }
     }
-    crate::word_line_spacing::font_metrics(latin)?;
-    Some((latin, shape.height.as_i32()))
+    let metrics = crate::word_line_spacing::font_metrics(latin)?;
+    Some((latin, shape.height.as_i32(), metrics))
 }
 fn numbered(
     p: &Paragraph,
@@ -227,8 +227,7 @@ fn numbered(
         }
         identity = Some(current);
     }
-    let (family, size) = identity?;
-    let metrics = crate::word_line_spacing::font_metrics(family)?;
+    let (_, size, metrics) = identity?;
     // The scriptless end uses Latin. Replacement compatibility guarantees
     // its face equals the body; an absent end cannot request replacement.
     let mark_size = store.char_shape(p.end_char_shape?).ok()?.height.as_i32();
