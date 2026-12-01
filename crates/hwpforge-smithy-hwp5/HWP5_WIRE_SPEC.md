@@ -1,13 +1,11 @@
-<!-- Parent: AGENTS.md -->
-
 # HWP5 Wire Spec (HwpForge-internal)
 
-> Code-grounded snapshot: 2026-06-11 (Wave 12q + #86 hardening)
+> Code-grounded snapshot: 2026-06-11 (#86 hardening)
 >
 > Scope: only what HwpForge's HWP5 decoder/projection currently reads and writes.
 > Not a substitute for the official KS X 6101 / Hancom HWP 5.0 reference —
 > this document records the **deltas, gotchas, and field-layout discoveries**
-> that the Wave 12 series produced through hex-inspection of native 한컴 fixtures.
+> found through hex-inspection of native 한컴 fixtures.
 
 ---
 
@@ -16,14 +14,14 @@
 The published HWP 5.0 binary spec is incomplete in several places that matter
 for round-trip fidelity:
 
-- ParaHeader `[18..22]` carries an `instance_id` that the spec omits (Wave 12p).
+- ParaHeader `[18..22]` carries an `instance_id` that the spec omits.
 - CtrlHeader payload offset for instance ID is **family-dependent** (fn/en at 16,
-  gso/tbl/eqed at 36) — undocumented (Wave 12p Step 5).
+  gso/tbl/eqed at 36) — undocumented.
 - Outline heading level bits cap at 3-bit ordinal (0..=6); levels 7~9 live in
-  `Style` record name "개요 N" (Wave 12q).
-- ParaShape `property1` outline bits 25-27 are **zero-based** (Wave 12p #121).
+  `Style` record name "개요 N".
+- ParaShape `property1` outline bits 25-27 are **zero-based** (#121).
 - Auto-field SUMMERY `editable` attribute is per-FieldType, not universally `1`
-  (Wave 12p #124).
+  (#124).
 - HWPTAG_BEGIN offset (+16) for BodyText tags is in the spec but the most common
   parser-side mistake (gotcha #1).
 
@@ -114,11 +112,11 @@ collide because their value ranges are disjoint.
 [12..14] char_shape_count u16 LE
 [14..16] range_tag_count  u16 LE
 [16..18] line_seg_count   u16 LE
-[18..22] instance_id      u32 LE   # ← Wave 12p discovery
+[18..22] instance_id      u32 LE   # ← omitted by the spec
 [22..24] is_merged_by_track u16 LE # v5.0.3.2+ only (optional)
 ```
 
-### Wave 12p (Step 1) — `instance_id` at `[18..22]`
+### `instance_id` at `[18..22]`
 
 The spec docs treat `[18..22]` as reserved. **Native 한컴 fixtures carry
 a unique per-paragraph `instance_id` here** — used by HWPX cross-ref
@@ -141,7 +139,7 @@ as `"tbl "`).
 
 After the `ctrl_id`, the payload layout **depends on the family**:
 
-### 6.1 Family-aware `instance_id` offset (Wave 12p Step 5)
+### 6.1 Family-aware `instance_id` offset
 
 | `ctrl_id`              | Family                | `instance_id` offset |
 | ---------------------- | --------------------- | -------------------- |
@@ -215,7 +213,7 @@ currently reads:
 | 23-24 | list family (`numbered`/`bullet`/`outline`/`none`) | 2-bit                                |
 | 25-27 | outline level                                      | **3-bit ZERO-BASED ordinal (cap 6)** |
 
-### Wave 12p #121 — Outline level off-by-1
+### Outline level off-by-1 (#121)
 
 `Hwp5RawParaShape::heading_level()` originally applied `saturating_sub(1)`,
 treating bits 25-27 as 1-based. **Native fixtures prove bits 25-27 are
@@ -228,7 +226,7 @@ pub fn heading_level(&self) -> u8 {
 }
 ```
 
-### Wave 12q (#122) — Outline levels 7~9 via Style "개요 N"
+### Outline levels 7~9 via Style "개요 N" (#122)
 
 3 bits can only express ordinals 0..=6 — so HWP5 cannot store levels 7,
 8, or 9 in `property1` directly. **Native 한컴 represents level 7~9 in
@@ -242,8 +240,8 @@ override the paraPr's `heading_level` to `N - 1`. paraPr id 자체에 의존하�
 `heading_type == Outline` 인 paraPr 만 override.
 
 HWPX-side: no `hp10` namespace switch wrapping needed — 한컴 reads
-levels 7/8/9 directly without `hp10` (visually verified on native
-`sample-outline-9levels.hwp` with 10 levels).
+levels 7/8/9 directly without `hp10` (visually verified on a native
+fixture with 10 levels).
 
 ---
 
@@ -253,19 +251,19 @@ levels 7/8/9 directly without `hp10` (visually verified on native
 are control markers — most carry **14 bytes (7 u16) of inline `extra`
 metadata** immediately following the marker code point.
 
-| Marker       | Meaning                                  | `extra` |
-| ------------ | ---------------------------------------- | ------- |
-| `0x02`       | Section/column definition boundary       | 14 B    |
-| `0x03`       | Field begin                              | 14 B    |
-| `0x04`       | Field end                                | 14 B    |
-| `0x09`       | Tab (carries width/leader/type — Wave 4) | 14 B    |
-| `0x0A`       | Soft line break                          | none    |
-| `0x0B`       | Object/control ref (most common)         | 14 B    |
-| `0x0C`       | Extended control ref                     | 14 B    |
-| `0x0D`       | Paragraph break                          | none    |
-| `0x0E..0x15` | Various extended control markers         | 14 B    |
-| `0x16`       | IndexMark inline marker (Wave 12k)       | 14 B    |
-| `0x18`       | (other)                                  | varies  |
+| Marker       | Meaning                            | `extra` |
+| ------------ | ---------------------------------- | ------- |
+| `0x02`       | Section/column definition boundary | 14 B    |
+| `0x03`       | Field begin                        | 14 B    |
+| `0x04`       | Field end                          | 14 B    |
+| `0x09`       | Tab (carries width/leader/type)    | 14 B    |
+| `0x0A`       | Soft line break                    | none    |
+| `0x0B`       | Object/control ref (most common)   | 14 B    |
+| `0x0C`       | Extended control ref               | 14 B    |
+| `0x0D`       | Paragraph break                    | none    |
+| `0x0E..0x15` | Various extended control markers   | 14 B    |
+| `0x16`       | IndexMark inline marker            | 14 B    |
+| `0x18`       | (other)                            | varies  |
 
 The `extra[0..4]` slot inside a 14-byte block usually carries an LE-stored
 ctrl_id. Read it as **BE-ASCII** to identify the marker family:
@@ -280,44 +278,44 @@ Source: `schema/section.rs::ctrl_id_from_inline_extra_bytes`.
 
 ---
 
-## 9. CTRL_ID Magic Constants (Wave 12 series)
+## 9. CTRL_ID Magic Constants
 
 `ctrl_id` is a BE-ASCII 4-byte tag — a **type discriminator**, not an
 instance ID. The schema crate stores them as `u32` (BE-ASCII numeric value).
 
-| Constant                  | Hex           | ASCII  | Wave     |
-| ------------------------- | ------------- | ------ | -------- |
-| `CTRL_ID_TABLE`           | `0x7462_6C20` | `tbl`  | Phase 10 |
-| `CTRL_ID_HEADER`          | `0x6865_6164` | `head` | Wave 5   |
-| `CTRL_ID_FOOTER`          | `0x666F_6F74` | `foot` | Wave 5   |
-| `CTRL_ID_SECD`            | `0x7365_6364` | `secd` | Wave 5   |
-| `CTRL_ID_FOOTNOTE`        | `0x666E_2020` | `fn`   | Wave 4   |
-| `CTRL_ID_ENDNOTE`         | `0x656E_2020` | `en`   | Wave 4   |
-| `CTRL_ID_GSO`             | `0x6773_6F20` | `gso`  | Wave 12a |
-| `CTRL_ID_EQED`            | `0x6571_6564` | `eqed` | Wave 12d |
-| `CTRL_ID_MEMO`            | `0x2575_6E6B` | `%unk` | Wave 12e |
-| `CTRL_ID_DUTMAL`          | `0x7464_7574` | `tdut` | Wave 12i |
-| `CTRL_ID_COMPOSE`         | `0x7463_7073` | `tcps` | Wave 12j |
-| `CTRL_ID_INDEXMARK`       | `0x6964_786D` | `idxm` | Wave 12k |
-| `CTRL_ID_CLICK_HERE`      | `0x2563_6C6B` | `%clk` | Wave 12l |
-| `CTRL_ID_FIELD_SUMMERY`   | `0x2573_6D72` | `%smr` | Wave 12n |
-| `CTRL_ID_FIELD_DATE_CODE` | `0x2564_7465` | `%dte` | Wave 12n |
-| `CTRL_ID_FIELD_PATH`      | `0x2570_6174` | `%pat` | Wave 12n |
-| `CTRL_ID_FIELD_CROSSREF`  | `0x2578_7266` | `%xrf` | Wave 12m |
-| `CTRL_ID_ATNO`            | `0x6174_6E6F` | `atno` | Wave 12n |
-| `CTRL_ID_HYPERLINK`       | `0x2568_6C6B` | `%hlk` | early    |
-| `CTRL_ID_BOOKMARK_SPAN`   | `0x2562_6D6B` | `%bmk` | early    |
-| `CTRL_ID_BOOKMARK_POINT`  | `0x626F_6B6D` | `bokm` | early    |
-| `CTRL_ID_COLUMN_DEF`      | `0x636F_6C64` | `cold` | early    |
-| `CTRL_ID_PAGE_NUMBER`     | `0x7067_6E70` | `pgnp` | early    |
-| `CTRL_ID_MEMO_INLINE`     | `0x2525_6D65` | `%%me` | Wave 12e |
+| Constant                  | Hex           | ASCII  |
+| ------------------------- | ------------- | ------ |
+| `CTRL_ID_TABLE`           | `0x7462_6C20` | `tbl`  |
+| `CTRL_ID_HEADER`          | `0x6865_6164` | `head` |
+| `CTRL_ID_FOOTER`          | `0x666F_6F74` | `foot` |
+| `CTRL_ID_SECD`            | `0x7365_6364` | `secd` |
+| `CTRL_ID_FOOTNOTE`        | `0x666E_2020` | `fn`   |
+| `CTRL_ID_ENDNOTE`         | `0x656E_2020` | `en`   |
+| `CTRL_ID_GSO`             | `0x6773_6F20` | `gso`  |
+| `CTRL_ID_EQED`            | `0x6571_6564` | `eqed` |
+| `CTRL_ID_MEMO`            | `0x2575_6E6B` | `%unk` |
+| `CTRL_ID_DUTMAL`          | `0x7464_7574` | `tdut` |
+| `CTRL_ID_COMPOSE`         | `0x7463_7073` | `tcps` |
+| `CTRL_ID_INDEXMARK`       | `0x6964_786D` | `idxm` |
+| `CTRL_ID_CLICK_HERE`      | `0x2563_6C6B` | `%clk` |
+| `CTRL_ID_FIELD_SUMMERY`   | `0x2573_6D72` | `%smr` |
+| `CTRL_ID_FIELD_DATE_CODE` | `0x2564_7465` | `%dte` |
+| `CTRL_ID_FIELD_PATH`      | `0x2570_6174` | `%pat` |
+| `CTRL_ID_FIELD_CROSSREF`  | `0x2578_7266` | `%xrf` |
+| `CTRL_ID_ATNO`            | `0x6174_6E6F` | `atno` |
+| `CTRL_ID_HYPERLINK`       | `0x2568_6C6B` | `%hlk` |
+| `CTRL_ID_BOOKMARK_SPAN`   | `0x2562_6D6B` | `%bmk` |
+| `CTRL_ID_BOOKMARK_POINT`  | `0x626F_6B6D` | `bokm` |
+| `CTRL_ID_COLUMN_DEF`      | `0x636F_6C64` | `cold` |
+| `CTRL_ID_PAGE_NUMBER`     | `0x7067_6E70` | `pgnp` |
+| `CTRL_ID_MEMO_INLINE`     | `0x2525_6D65` | `%%me` |
 
 **Note**: these constants live in `crate::ctrl_ids` (single source of
 truth as of task #94). Names are canonicalised to wire-name-first
 (`SECD`, `ATNO`) or `FIELD_*` family for `%`-class auto fields; the
-Step B1 backward-compat aliases (`SECTION_DEF`, `CROSSREF`,
-`FIELD_INLINE_PAGE`, `INDEXMARK_INLINE`, `INLINE_AUTONUM`) were removed
-in Step B2.
+backward-compat aliases (`SECTION_DEF`, `CROSSREF`,
+`FIELD_INLINE_PAGE`, `INDEXMARK_INLINE`, `INLINE_AUTONUM`) were
+later removed.
 
 Naming conventions observed:
 
@@ -334,19 +332,19 @@ Naming conventions observed:
 A `gso` CtrlHeader is followed by **nested sub-records** at deeper `level`s.
 The schema parses these by family:
 
-| Sub-tag | Hex                        | Family                                                                              | Wave     |
-| ------- | -------------------------- | ----------------------------------------------------------------------------------- | -------- |
-| `0x4C`  | LIST_HEADER → `ListHeader` | Shape component header                                                              | Phase 10 |
-| `0x4E`  | `ShapeComponentLine`       | line / connect-line discriminated by leading 4-byte type tag (`$col` = ConnectLine) | Wave 12b |
-| `0x4F`  | `ShapeComponentRect`       | rectangle                                                                           | Phase 10 |
-| `0x50`  | `ShapeComponentEllipse`    | ellipse + arc (arc inferred via `hasArcPr=1`)                                       | Wave 12a |
-| `0x51`  | `ShapeComponentArc`        | (rarely emitted directly; usually inferred from `0x50`)                             | Wave 12a |
-| `0x52`  | `ShapeComponentPolygon`    | polygon (close with first vertex repeated)                                          | Phase 10 |
-| `0x53`  | `ShapeComponentCurve`      | curve / spline                                                                      | Wave 12a |
-| `0x54`  | `ShapeComponentOle`        | OLE container (Chart, embed)                                                        | Wave 4c  |
-| `0x55`  | `ShapePicture`             | picture / image                                                                     | early    |
-| `0x56`  | `ShapeContainer`           | group container                                                                     | early    |
-| `0x5A`  | `ShapeTextArt`             | TextArt (글맵시) — see §10.1                                                        | TextArt  |
+| Sub-tag | Hex                        | Family                                                                              |
+| ------- | -------------------------- | ----------------------------------------------------------------------------------- |
+| `0x4C`  | LIST_HEADER → `ListHeader` | Shape component header                                                              |
+| `0x4E`  | `ShapeComponentLine`       | line / connect-line discriminated by leading 4-byte type tag (`$col` = ConnectLine) |
+| `0x4F`  | `ShapeComponentRect`       | rectangle                                                                           |
+| `0x50`  | `ShapeComponentEllipse`    | ellipse + arc (arc inferred via `hasArcPr=1`)                                       |
+| `0x51`  | `ShapeComponentArc`        | (rarely emitted directly; usually inferred from `0x50`)                             |
+| `0x52`  | `ShapeComponentPolygon`    | polygon (close with first vertex repeated)                                          |
+| `0x53`  | `ShapeComponentCurve`      | curve / spline                                                                      |
+| `0x54`  | `ShapeComponentOle`        | OLE container (Chart, embed)                                                        |
+| `0x55`  | `ShapePicture`             | picture / image                                                                     |
+| `0x56`  | `ShapeContainer`           | group container                                                                     |
+| `0x5A`  | `ShapeTextArt`             | TextArt (글맵시) — see §10.1                                                        |
 
 ConnectLine vs Line (both `0x4E`): differentiated by the leading 4-byte
 type tag on the parent `ShapeComponent` (`0x4C`) — `"$col"` discriminator
@@ -408,14 +406,14 @@ read from native `.hwpx`): `0` PARALLELOGRAM, `1` INVERTED_PARALLELOGRAM,
 (Source: `TEXTART_SHAPE_NAMES` in `schema/section.rs`, derived by pairing a
 native 56-textart fixture's wire integers with the 한컴-emitted HWPX strings.)
 
-### Group / 묶음 객체 (`<hp:container>`, Wave A flat / Wave B nested)
+### Group / 묶음 객체 (`<hp:container>`, flat and nested)
 
 A group is NOT a distinct tag. It is a `ShapeComponent` (`0x4C`) whose
 4-byte comp_type discriminator is `"$con"` (same mechanism as `"$col"` /
 `"$rec"` / `"$ell"`). Its **child shapes are deeper-level `ShapeComponent`
 records**, each carrying its own shape sub-record (`0x4F`/`0x50`/…) + optional
 `LIST_HEADER` + `PARA_HEADER` drawText. Children may themselves be `"$con"`
-(nested group, `$con`-in-`$con`) — **Wave B** recurses these to arbitrary
+(nested group, `$con`-in-`$con`) — the decoder recurses these to arbitrary
 depth (up to `GSO_GROUP_MAX_DEPTH`, beyond which a nested group degrades to
 `Unknown` with a warning).
 
@@ -451,7 +449,7 @@ HWPX decoder (`HxContainer.containers: Vec<HxContainer>` +
 | `[20..24]` | height (u32, orgSz)    |
 
 Source: `Hwp5ShapeComponentGeometry::parse_from_shape_component`. Derived by
-correlating native `sample-gso-group.hwp` child bytes with the 한컴-emitted
+correlating a native grouped-shape fixture's child bytes with the 한컴-emitted
 `<hp:offset>`/`<hp:orgSz>` in the `.hwpx` pair.
 
 **Rendering block and matrix chain** (`Hwp5ShapeRender::parse`). The same
@@ -508,8 +506,8 @@ that follows the eqed CtrlHeader at the same level.
 
 Pairing logic: the decoder buffers a `pending_eqed` state when `eqed` is
 seen, then attaches the next `EQEDIT` record's script payload. The same
-pattern is used for `%unk` MEMO (paired with `MEMO_LIST` 0x5D, Wave 12e)
-and `%clk` ClickHere (paired with `CtrlData` 0x57 at `lvl=2`, Wave 12l).
+pattern is used for `%unk` MEMO (paired with `MEMO_LIST` 0x5D)
+and `%clk` ClickHere (paired with `CtrlData` 0x57 at `lvl=2`).
 
 ---
 
@@ -519,12 +517,12 @@ The Memo control uses ctrl_id `0x2575_6E6B` (`%unk`) — **literally the
 ASCII string "unk"** with `%` prefix. Despite the name, this is the
 canonical Memo discriminator, not a fallback for unknown ctrls.
 
-Anchor positioning (Wave 12f): inline marker is `CTRL_ID_MEMO_INLINE`
+Anchor positioning: inline marker is `CTRL_ID_MEMO_INLINE`
 (`0x2525_6D65`, "%%me"), distinct from the CtrlHeader id. The inline
 marker positions the memo anchor; the CtrlHeader+MemoList carry the
 content.
 
-7 parameters carried as `<hp:parameters>` (Wave 12h):
+7 parameters carried as `<hp:parameters>`:
 `editable`, `dirty`, `zorder`, `field_id`, `begin_id_ref`, `name`,
 `meta_tag`.
 
@@ -542,7 +540,7 @@ length-prefixed UTF-16LE strings** sometimes called "split-leader BSTR":
 - First BSTR = `command` (e.g. `Clickhere:set:N:`, `Format=`, …)
 - Second BSTR = `name` (display label / hint)
 
-ClickHere (`%clk`, Wave 12l) additionally pairs with a sub-record
+ClickHere (`%clk`) additionally pairs with a sub-record
 `0x57` (`CtrlData`) at `lvl=2` for trailing metadata. The same BSTR
 encoding is used by Compose (`tcps`), Dutmal (`tdut`), and IndexMark
 (`idxm`) — refactor task #95 (split-leader BSTR helper).
@@ -605,7 +603,7 @@ hand-authored native) — no varied information, no HWPX carrier
 element, and no HWP5 re-encoder to feed; raw carry stays deferred
 until a re-encoder exists (YAGNI, now backed by observation).
 
-### Allocation caps (defensive, Wave 12 + #86)
+### Allocation caps (defensive, #86)
 
 Length prefixes are `u16` (0..65535). Without a cap, a malicious file
 could trigger 128KB allocations per BSTR. HwpForge enforces:
@@ -637,8 +635,8 @@ CrossRef Command is an 8-parameter Hancom-canonical format, **not** the
 - `N1..N4` — Hancom internal counters / target IDs
 - `Fiexde`, `Prop`, `Command` — Hancom-specific control fields
 
-Wave 12m Phase 2 elevated CrossRef from a lossy surrogate to a typed
-`Hwp5CrossRefControl`. See ADR-004 for the wire-format archaeology.
+CrossRef is carried as a typed
+`Hwp5CrossRefControl`, not a lossy surrogate.
 
 ### RefContentType semantic note
 
@@ -713,19 +711,18 @@ custom PIDs:
 FILETIME → ISO 8601 conversion is hand-rolled (no `chrono` dependency
 in foundation).
 
-### Defenses (Wave 12o)
+### Defenses
 
 - Section count cap (>1 rejected) — defeats classic PropertySet payload-cycle DoS
 - Property offset monotonicity check — defeats cyclic-reference DoS
 - UTF-16LE BOM strip (Hancom emits BOM in `VT_LPWSTR` payloads sometimes)
-- `sec_start + 8` bounds check uses `checked_add` (32-bit/wasm panic guard,
-  Wave 12o-fixup Top-1)
+- `sec_start + 8` bounds check uses `checked_add` (32-bit/wasm panic guard)
 
 Source: `schema/summary_info.rs`.
 
 ---
 
-## 17. SUMMERY Field `editable` (Wave 12n / #124)
+## 17. SUMMERY Field `editable` (#124)
 
 The HWPX `<hp:fieldBegin>` element has an `editable` attribute. Earlier
 HwpForge emitted `"1"` universally; **native 한컴 emits per-FieldType**:
@@ -760,7 +757,7 @@ the FieldBegin..FieldEnd span. Projection accumulates it into
 BSTR command caps), carries it on the matching `Control` variant, and the
 HWPX encoder emits it as the body `<hp:t>`.
 
-> **Supersedes Wave 12n Step 6.6.** That step emitted an _empty_ body
+> **Supersedes the earlier empty-body emit.** That version emitted an _empty_ body
 > after observing a _synthesized_ ISO date (`2026-06-06`) — locale-
 > mismatched against 한컴's `2026년 6월 …` — get rejected as corrupted
 > content. But an empty body **also** triggers the warning (#120 stayed
@@ -775,7 +772,7 @@ HWP5 save time — exactly what native 한컴 HWPX itself stores.
 
 ---
 
-## 18. `linesegarray` Synthesis (Wave 12p #123)
+## 18. `linesegarray` Synthesis (#123)
 
 HWPX expects every paragraph to have a `<hp:linesegarray>` element.
 HWP5 paragraphs that lack a `ParaLineSeg` (`0x45`) sub-record (common
@@ -814,7 +811,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 | ClickHere BSTR + allocation caps | `schema/section.rs::Hwp5ClickHereControl`                            |
 | SUMMERY auto fields              | `schema/section.rs::Hwp5FieldSummeryControl` + `Hwp5DateCodeControl` |
 | Dutmal / Compose / IndexMark     | `schema/section.rs` (split-leader BSTR — task #95)                   |
-| CrossRef structured              | `schema/section.rs::Hwp5CrossRefControl` + ADR-004                   |
+| CrossRef structured              | `schema/section.rs::Hwp5CrossRefControl`                             |
 | Style outline name override      | `style_store.rs::apply_outline_style_level_overrides`                |
 | SummaryInformation PropertySet   | `schema/summary_info.rs`                                             |
 | Linesegarray synthesis           | `layout_hint_patch.rs::write_linesegarray`                           |
@@ -825,40 +822,40 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 
 - Not a complete HWP5 spec — many records (Bullet detail, Numbering inner
   layout, TabDef, BinData inner format, …) are read by HwpForge but not
-  recorded here. Add when a Wave produces new wire-level discovery.
+  recorded here. Add when new work produces a wire-level discovery.
 - Not a substitute for reading the source. When in doubt, the
   `parse()` methods are the truth.
 - Not a roadmap. New discoveries land in `CHANGELOG.md` first.
 
 ---
 
-## 21. Wave 12 Series Provenance
+## 21. Discovery Provenance
 
-| Wave     | Discovery                                                                                                         |
-| -------- | ----------------------------------------------------------------------------------------------------------------- |
-| 12a      | GSO Ellipse/Arc/Curve sub-records (0x50/0x53)                                                                     |
-| 12b      | ConnectLine `$col` discriminator on `ShapeComponentLine`                                                          |
-| 12d      | `eqed` + `EQEDIT` (0x58) script pairing                                                                           |
-| 12e      | Memo `%unk` + `HWPTAG_MEMO_LIST` (0x5D) cluster joining                                                           |
-| 12f      | Memo inline marker `%%me` (0x2525_6D65) vs CtrlHeader `%unk`                                                      |
-| 12h      | Memo 7-parameter `<hp:parameters>` carry                                                                          |
-| 12i      | Dutmal `tdut` split-leader BSTR + `option_raw`                                                                    |
-| #73      | Dutmal tail words pinned — `sz_ratio` tail[4..8], `align` tail[16..20] (CENTER=3)                                 |
-| #74      | Compose full-matrix probe — glyph = f(circleType) 1:1, packed layout only on CHAR+OVERLAP, no third variant       |
-| #75      | IndexMark split-leader splits surrogate pairs (high in header, low leads body); trailer stays a constant sentinel |
-| 12j      | Compose `tcps` packed variant + `char_pr_ids` fidelity                                                            |
-| 12k      | IndexMark `idxm` `0x16` inline marker + sub-record `0x57` pairing                                                 |
-| 12l      | ClickHere `%clk` BSTR + `0x57 lvl=2` (`CtrlData`) sub-record pairing                                              |
-| 12m      | CrossRef `%xrf` 8-parameter Hancom-canonical wire + ADR-004                                                       |
-| 12n      | Auto fields `%smr`/`%dte`/`%pat`/`atno` discriminated by ctrl_id                                                  |
-| 12o      | SummaryInformation OLE2 PropertySet (BOM, VT types, Hancom PIDs)                                                  |
-| 12p      | ParaHeader `[18..22]` instance_id + family-aware CtrlHeader offsets                                               |
-| 12p#121  | ParaShape bits 25-27 are zero-based ordinal                                                                       |
-| 12p#123  | Default `linesegarray` synthesis for paragraphs lacking 0x45                                                      |
-| 12p#124  | SUMMERY `editable` per-FieldType                                                                                  |
-| 12q      | Style "개요 N" override for outline levels 7~9                                                                    |
-| bf-color | BORDER_FILL alpha-less color trailer, shared parser, contextual diagnostics (§22.6)                               |
-| audit-1  | 옵션 전수조사: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 enum 정렬 (§22)                                   |
+| Discovery                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------- |
+| GSO Ellipse/Arc/Curve sub-records (0x50/0x53)                                                                     |
+| ConnectLine `$col` discriminator on `ShapeComponentLine`                                                          |
+| `eqed` + `EQEDIT` (0x58) script pairing                                                                           |
+| Memo `%unk` + `HWPTAG_MEMO_LIST` (0x5D) cluster joining                                                           |
+| Memo inline marker `%%me` (0x2525_6D65) vs CtrlHeader `%unk`                                                      |
+| Memo 7-parameter `<hp:parameters>` carry                                                                          |
+| Dutmal `tdut` split-leader BSTR + `option_raw`                                                                    |
+| Dutmal tail words pinned — `sz_ratio` tail[4..8], `align` tail[16..20] (CENTER=3)                                 |
+| Compose full-matrix probe — glyph = f(circleType) 1:1, packed layout only on CHAR+OVERLAP, no third variant       |
+| IndexMark split-leader splits surrogate pairs (high in header, low leads body); trailer stays a constant sentinel |
+| Compose `tcps` packed variant + `char_pr_ids` fidelity                                                            |
+| IndexMark `idxm` `0x16` inline marker + sub-record `0x57` pairing                                                 |
+| ClickHere `%clk` BSTR + `0x57 lvl=2` (`CtrlData`) sub-record pairing                                              |
+| CrossRef `%xrf` 8-parameter Hancom-canonical wire                                                                 |
+| Auto fields `%smr`/`%dte`/`%pat`/`atno` discriminated by ctrl_id                                                  |
+| SummaryInformation OLE2 PropertySet (BOM, VT types, Hancom PIDs)                                                  |
+| ParaHeader `[18..22]` instance_id + family-aware CtrlHeader offsets                                               |
+| ParaShape bits 25-27 are zero-based ordinal                                                                       |
+| Default `linesegarray` synthesis for paragraphs lacking 0x45                                                      |
+| SUMMERY `editable` per-FieldType                                                                                  |
+| Style "개요 N" override for outline levels 7~9                                                                    |
+| BORDER_FILL alpha-less color trailer, shared parser, contextual diagnostics (§22.6)                               |
+| 옵션 전수조사: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 enum 정렬 (§22)                                   |
 
 ---
 
@@ -916,7 +913,7 @@ Wire raw u8 0-15. OWPML `ImageBrushMode` enum 과 ordinal 1:1.
 | 6   | CENTER                | 14  | RIGHT_BOTTOM                    |
 | 7   | CENTER_TOP            | 15  | ZOOM                            |
 
-native `sample-cell-image-fill` (raw 1/7/10/14) 일치 확인. `*Middle→*_CENTER`,
+native fixture (raw 1/7/10/14) 일치 확인. `*Middle→*_CENTER`,
 `Resize→TOTAL` 명칭 주의.
 
 ### 22.4 대각선 모양 (`hwp5_diagonal_shape_to_hwpx`, style_store_border_fill.rs) — **오탐**
@@ -925,15 +922,15 @@ HWP5 `HWPSlashDiagonalShape`/`HWPBackSlashDiagonalShape` 는 bit 패턴이라
 **유효 값이 `{0,2,3,6,7}` 뿐** (000/010/011/110/111). 우리 매핑이 이 5개를
 모두 처리(NONE/CENTER/CENTER_BELOW/CENTER_ABOVE/ALL). **1/4/5 는 양쪽 포맷
 모두에 존재하지 않는 값** → `_ => "NONE"` 이 옳음. audit "1/4/5 누락"은 오탐.
-HWP5·HWPX 둘 다 동일 5종, 기능 갭 없음. native `sample-cell-diagonal` 로
+HWP5·HWPX 둘 다 동일 5종, 기능 갭 없음. native fixture 로
 value 2(CENTER) byte-identical 확인.
 
-### 22.5 공통 개체 속성 DWORD (표 70) — bit0 이후 배치 (W5 w0) — **byte-verified**
+### 22.5 공통 개체 속성 DWORD (표 70) — bit0 이후 배치 — **byte-verified**
 
 `gso`/`tbl` CtrlHeader payload `[4..8]` 의 공통 개체 속성 DWORD 은
 `object_placement_from_ctrl_properties`(projection/mod.rs)가 Core
-`ObjectPlacement` 로 디코드한다. bit0(글자처럼 취급)만 W2p 이후 byte-ground
-였고, **W5 w0 에서 나머지 축 필드도 실비트로 승격**(이전엔 projection-context
+`ObjectPlacement` 로 디코드한다. 처음엔 bit0(글자처럼 취급)만 byte-ground
+였고, **이후 나머지 축 필드도 실비트로 승격**(이전엔 projection-context
 관례 Flow=Paper/InFrontOfText·TextBox=Para/Square 로 채웠음). 비트 배치는
 아래 native fixture 바이트로 검증:
 
@@ -960,11 +957,11 @@ value 2(CENTER) byte-identical 확인.
 - **textWrap 은 한컴 4값이다**: 공식 스펙 rev1.3 표 70 은
   6값(Square·Tight·Through·TopAndBottom·
   BehindText·InFrontOfText) 순서로 읽지만, 한컴 저장본은 `0` 어울림·`1`
-  자리 차지·`2` 글 뒤로·`3` 글 앞으로를 쓴다. 근거: 한컴 저작 X2
-  (한컴이 저장한 배치 방식별 도형 — 사각형 4 개 속성 word
+  자리 차지·`2` 글 뒤로·`3` 글 앞으로를 쓴다. 근거: 한컴이 저장한
+  배치 방식별 도형(사각형 4 개 속성 word
   `0x040a4000`·`0x042a4000`·`0x046a4000`·`0x044a4000`, bit 21–23 = 0·1·3·2,
-  HWPX 짝 `SQUARE`·`TOP_AND_BOTTOM`·`IN_FRONT_OF_TEXT`·`BEHIND_TEXT`) 4/4,
-  한컴 `.hwp`/`.hwpx` 짝의 떠 있는 개체 457/457. 코퍼스의 떠 있는 개체 값은
+  HWPX 짝 `SQUARE`·`TOP_AND_BOTTOM`·`IN_FRONT_OF_TEXT`·`BEHIND_TEXT`)과
+  한컴 `.hwp`/`.hwpx` 짝의 떠 있는 개체는 모두 이 4값만 쓴다. 코퍼스의 떠 있는 개체 값은
   0–3 뿐이다.
 - **미정의 값 폴백 (typed 경고 + 보수 기본값)**: `vertRelTo`=3 은 정의되지
   **않은 값**,
@@ -1004,20 +1001,19 @@ Raw scans: the full source corpus directory has 2,247 `.hwp` paths, of which
 2,231 are CFB files with 92,576 BORDER_FILL records. Excluded: 14 ZIP files
 and two non-CFB files with `SCDS` magic.
 The 2026-10-16 stratified HWP5 sample has 258 CFB files / 10,725 records plus one
-ZIP/HWPX file. Repository `tests/fixtures` and crate test fixtures add 186 files /
-905 records. Full-corpus counts are by path, without SHA deduplication; these
-three sets overlap. Counts below are definitions (files), and file counts overlap
+ZIP/HWPX file. Full-corpus counts are by path, without SHA deduplication; these
+two sets overlap. Counts below are definitions (files), and file counts overlap
 between rows.
 
-| Flags | Payload bytes | Wire payload after flags                                                                 |    Full corpus |      Sample | Test fixtures |
-| ----- | ------------- | ---------------------------------------------------------------------------------------- | -------------: | ----------: | ------------: |
-| 0     | 40            | zero u32 extra length                                                                    | 59,569 (2,231) | 6,907 (258) |     537 (186) |
-| 1     | 52            | background u32, pattern color u32, hatch i32, **four zero bytes; no alpha byte**         |     1,095 (78) |     187 (8) |             0 |
-| 1     | 53            | same 12 color bytes, five zero trailer bytes                                             | 30,522 (2,153) | 3,446 (250) |     359 (181) |
-| 2     | 47            | mode u8, brightness i8, contrast i8, effect u8, BinData ID u16, five zero trailer bytes  |      611 (169) |     92 (24) |         4 (4) |
-| 3     | 60            | 12 color bytes + 6 image bytes + six zero trailer bytes                                  |         11 (7) |       3 (1) |             0 |
-| 4     | 70            | type u8, angle u32, center x/y i32, blur u32, count u32=2, two COLORREFs, u32=1, byte=50 |        30 (15) |       6 (2) |             0 |
-| 4     | 71            | same gradation fields, variable blur-center byte, then zero byte                         |      738 (398) |     84 (51) |         5 (5) |
+| Flags | Payload bytes | Wire payload after flags                                                                 |    Full corpus |      Sample |
+| ----- | ------------- | ---------------------------------------------------------------------------------------- | -------------: | ----------: |
+| 0     | 40            | zero u32 extra length                                                                    | 59,569 (2,231) | 6,907 (258) |
+| 1     | 52            | background u32, pattern color u32, hatch i32, **four zero bytes; no alpha byte**         |     1,095 (78) |     187 (8) |
+| 1     | 53            | same 12 color bytes, five zero trailer bytes                                             | 30,522 (2,153) | 3,446 (250) |
+| 2     | 47            | mode u8, brightness i8, contrast i8, effect u8, BinData ID u16, five zero trailer bytes  |      611 (169) |     92 (24) |
+| 3     | 60            | 12 color bytes + 6 image bytes + six zero trailer bytes                                  |         11 (7) |       3 (1) |
+| 4     | 70            | type u8, angle u32, center x/y i32, blur u32, count u32=2, two COLORREFs, u32=1, byte=50 |        30 (15) |       6 (2) |
+| 4     | 71            | same gradation fields, variable blur-center byte, then zero byte                         |      738 (398) |     84 (51) |
 
 The full-corpus 71-byte gradations have blur-center values 15, 20, 47, 48, 49,
 50, 51, 80, 85, 90, 99 or 100; the existing parser carries this byte. All 768
@@ -1080,11 +1076,11 @@ before mapping it).
 
 ## 23. Update Protocol
 
-When a new wave discovers wire-level behavior:
+When new work discovers wire-level behavior:
 
 1. Land the fix with code + tests.
 2. Add a row to the relevant section here, **with the source file/symbol path**.
-3. Update the Wave Provenance table.
+3. Update the Discovery Provenance table (§21).
 4. Mention this file in the CHANGELOG entry: `(see HWP5_WIRE_SPEC.md §N)`.
 
 The goal is that future me / future contributors can grep this file before
@@ -1093,8 +1089,8 @@ re-running probes.
 ## 24. Master-Page Lists (section-owned `LIST_HEADER`)
 
 Source: `src/decoder/section/master.rs` (`intercept_master_record`,
-`dispatch_master_record`, `Hwp5MasterPage::core_metadata`). Fixtures:
-`tests/fixtures/master_pages/f5a`–`f5f` with Hancom HWPX companions.
+`dispatch_master_record`, `Hwp5MasterPage::core_metadata`). Confirmed against
+Hancom-saved HWP5 documents with Hancom HWPX companions.
 
 A section's master pages are `LIST_HEADER` lists owned by the section, not
 paragraphs of the body. Before 0.17.0 the parser read them as body content:
@@ -1145,8 +1141,8 @@ keeps existing bytes. TextArt and group emission retain their existing paths.
 
 Source: Core `fold_standalone` / `fold_standalone_picture`
 (`hwpforge-core/src/control/geometry.rs`), HWP5 `projection/standalone.rs`,
-HWPX `decoder/shapes.rs` and `encoder/standalone.rs`. Fixtures:
-`tests/fixtures/standalone-rotation/` (Hancom-saved HWP5/HWPX pairs).
+HWPX `decoder/shapes.rs` and `encoder/standalone.rs`. Confirmed against
+Hancom-saved HWP5/HWPX pairs.
 
 HWP5 `SHAPE_COMPONENT` and HWPX `hp:renderingInfo` hold the same values:
 original size (`orgSz`), current size, flip bits, angle, rotation centre and
@@ -1168,13 +1164,13 @@ warning). A matrix that does not map the original box onto `sz` within 2.5
 HWPUNIT is recomputed from D with a warning; Hancom produces such a shape when
 the width of a rotated line is edited and the shape is rotated again.
 
-## 26. Shape outline property word (fixture 30)
+## 26. Shape outline property word
 
 The 13-byte line information is COLORREF (u32), thickness (i32 HWPUNIT),
 properties (u32), outline (u8), after the shape matrix chain. Standalone
 shapes and group children use the same parser and projection function.
 Group children also use the standalone fill and corner-ratio projection.
-Gradient, pattern and picture values are carried unchanged (fixture 32); their
+Gradient, pattern and picture values are carried unchanged; their
 drawn direction under group transforms awaits the PDF visual gate. Unsupported fill
 details and missing picture assets retain the existing warnings.
 
@@ -1227,7 +1223,7 @@ pair. Filled/empty is independent of shape, including EMPTY_* names.
 | 8         | Large (2)                            | LARGE_LARGE   |
 
 Shape >=7 or size >=9 emits a concrete ProjectionFallback and omits that
-endpoint, including shape 0 with an unknown size. Decision B′: shape 0 is
+endpoint, including shape 0 with an unknown size. Shape 0 is
 omitted only with Medium size and filled=true; nondefault size/fill is kept
 as `Some(ArrowStyle { arrow_type: None, .. })` for subsequent editing.
 HWPX unknown endpoint strings use UnknownEnumValue and likewise
@@ -1240,23 +1236,23 @@ projection; other values are diagnosed and omitted. It defines an
 `EllipseSweep` (seven defining points). HWPX emission follows this definition,
 independent of rotation, reflection or parent.
 
-## 27. Native arc layout and group fills (fixtures 31–32)
+## 27. Native arc layout and group fills
 
-Fixture 31 confirms the same `ShapeComponentArc` (0x51) layout for standalone
+A Hancom-saved arc document confirms the same `ShapeComponentArc` (0x51) layout for standalone
 and grouped arcs: byte 0 is the closure type; bytes 1–8, 9–16 and 17–24 are
 the center, first axis endpoint and second axis endpoint, each an `(x, y)`
 pair of little-endian i32 HWPUNIT values. The three Hancom arc-border buttons
 0 / 1 / 2 map to HWPX NORMAL / PIE / CHORD respectively.
 
-Fixture 32 (shape-fill documents) adds the following evidence:
+Hancom-saved shape-fill documents add the following evidence:
 
-- No fill has two HWP5 forms: the existing fill kind 0, and fixture 32's
+- No fill has two HWP5 forms: the existing fill kind 0, and
   kind 1 (solid) with face COLORREF `0xFFFFFFFF` and pattern −1.
   Both mean Core `Fill::None`.
   Hancom writes `winBrush faceColor="none"`; our existing writer omits
   `fillBrush`. The spelling stays unchanged pending Hancom editing-UI checks.
 - Pattern value 2 means HWPX `SLASH` (Hancom UI `\`). Other pattern values
-  are not confirmed by fixture 32.
+  are not confirmed.
 - The first byte of `ShapeComponentRect` is the corner ratio in percent
   (`20` in the rounded rectangle, both groups).
 - Group B stores horizontal flip 1 and rotation 30 on the group, plus

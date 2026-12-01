@@ -1306,8 +1306,8 @@ fn horz_relative_to_from_bits(bits: u32) -> ObjectRelativeTo {
 /// 표 70 `textWrap`(bits 21-23)을 Core [`ObjectTextWrap`] 로 매핑한다.
 ///
 /// 한컴이 쓰는 값은 `0` 어울림·`1` 자리 차지·`2` 글 뒤로·`3` 글 앞으로의
-/// 4값이다(스펙의 6값 순서가 아니다 — fixture 4/4, 한컴 짝
-/// 457/457). `4`–`7` 은 기본 `Square` 로 폴백한다 (경고 방출은 호출부
+/// 4값이다(스펙의 6값 순서가 아니다 — 한컴 저장본은 이 4값만
+/// 쓴다). `4`–`7` 은 기본 `Square` 로 폴백한다 (경고 방출은 호출부
 /// [`object_placement_from_ctrl_properties`] 담당).
 fn object_text_wrap_from_bits(bits: u32) -> ObjectTextWrap {
     match bits {

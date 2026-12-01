@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- 브랜치 전체 리뷰 반영 — 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
+- 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
 
 - 공개 문서를 0.16.4 실측에 맞게 정정 — CLI 22·MCP 19·smithy-pdf·설치 명령·정책 문서
 
@@ -97,7 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(foundation)* **BREAKING** collapse RefContentType::BookmarkName into Contents (E6 slice B)
+- *(foundation)* **BREAKING** collapse RefContentType::BookmarkName into Contents
 
 
 ## [0.8.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.7.0...hwpforge-foundation-v0.8.0) - 2026-06-27
@@ -109,37 +109,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers (E6 slice A)
+- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers
 
 - *(foundation)* split enums.rs into domain submodules (E7 #1)
 
 
 ### Documentation
 
-- sync README/mdbook/CLAUDE for hwpforge-convert (E5) + refresh metrics
+- sync README/mdbook/CLAUDE for hwpforge-convert + refresh metrics
 
 
 ## [0.7.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.6.0...hwpforge-foundation-v0.7.0) - 2026-06-19
 
 ### Added
 
-- *(core)* **BREAKING** Wave 12m Phase 2 Step 3 — foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
+- *(core)* **BREAKING** foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
 
-- *(core)* **BREAKING** Wave 12n — 자동 필드 의미 분할 + HWPX carry
+- *(core)* **BREAKING** 자동 필드 의미 분할 + HWPX carry
 
 
 ### Documentation
 
-- Wave 12l + Phase 12 series 완료 반영 (CLAUDE/MEMORY/README)
+- 문서 현황 갱신 (README 등)
 
 
 ### Fixed
 
-- *(hwpx)* Wave 12p task #124 — SUMMERY editable per FieldType + Wave 12p Step 4 visual gate + fmt fallout
+- *(hwpx)* task #124 — SUMMERY editable per FieldType + visual gate + fmt fallout
 
-- *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (Wave 12m fixup regression)
+- *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (regression 수정)
 
-- *(hwpx)* **BREAKING** Wave 12m fixup — fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
+- *(hwpx)* **BREAKING** fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.4.0...hwpforge-foundation-v0.5.0) - 2026-03-22

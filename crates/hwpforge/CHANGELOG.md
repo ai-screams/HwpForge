@@ -349,7 +349,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 - README 퀵스타트와 Rust 예시가 적힌 그대로 실행되게 한다
 
-- *(hwpforge,bindings-cli,bindings-mcp)* 리뷰 상환 — 문서가 재는 것과 한도를 정확히 말한다
+- *(hwpforge,bindings-cli,bindings-mcp)* 문서가 재는 것과 한도를 정확히 말한다
 
 - *(python)* Python 바인딩 0.16.5 첫 wheel 배포를 문서에 반영
 
@@ -366,17 +366,17 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 - *(hwpforge)* read_bounded 의 상한 덧셈을 포화시켜 u64::MAX 상한에서 오버플로하지 않는다
 
-- *(hwpforge,bindings-cli)* 리뷰 상환 — CLI 심층 계수는 raw 스캔으로 통일, 창구 합의 테스트를 도구별로, 순회 하나로
+- *(hwpforge,bindings-cli)* CLI 심층 계수는 raw 스캔으로 통일, 창구 합의 테스트를 도구별로, 순회 하나로
 
-- *(bindings-cli)* validate 의 무효 문서를 종료코드 3 으로 분리, to_pdf 경고 렌더를 ops 에서 가져오고, 남은 감사 지적을 정리한다
+- *(bindings-cli)* validate 의 무효 문서를 종료코드 3 으로 분리, to_pdf 경고 렌더를 ops 에서 가져온다
 
 - *(hwpforge,bindings-mcp)* restyle 가 디코드 경고를 잇고, MCP 구조 편집 도구가 디코드 경고를 걸러내지 않는다
 
-- *(hwpforge,bindings-mcp)* 재평결 상환 — 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
+- *(hwpforge,bindings-mcp)* 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
 
-- *(hwpforge,bindings-mcp)* 리뷰 상환 — 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
+- *(hwpforge,bindings-mcp)* 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
 
-- *(hwpforge)* W2 에서 더한 Meta 필드에 serde 기본값 — 0.16.5 가 쓴 JSON 을 계속 읽는다
+- *(hwpforge)* 새로 더한 Meta 필드에 serde 기본값 — 0.16.5 가 쓴 JSON 을 계속 읽는다
 
 
 ## [0.16.5](https://github.com/ai-screams/HwpForge/compare/v0.16.4...v0.16.5) - 2026-09-17
@@ -398,7 +398,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 ### Documentation
 
-- 브랜치 전체 리뷰 반영 — 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
+- 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
 
 - 공개 문서를 0.16.4 실측에 맞게 정정 — CLI 22·MCP 19·smithy-pdf·설치 명령·정책 문서
 

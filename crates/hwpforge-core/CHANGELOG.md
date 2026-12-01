@@ -122,16 +122,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(smithy-hwpx)* 각주 번호부여 5차 평결 상환 — 마커 가드 전종화·경고 관통
+- *(smithy-hwpx)* 각주 번호부여 — 마커 가드 전종화·경고 관통
 
-- *(smithy-hwpx)* 각주 번호부여 3차 평결 상환 — 명시적 시작번호 보존
+- *(smithy-hwpx)* 각주 번호부여 — 명시적 시작번호 보존
 
 
 ## [0.16.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.16.2...hwpforge-core-v0.16.3) - 2026-08-26
 
 ### Fixed
 
-- *(smithy-md)* 임베드 리뷰 상환 — 단독 문단 보존·bare 경로 base·BMP 구조검사
+- *(smithy-md)* 임베드 — 단독 문단 보존·bare 경로 base·BMP 구조검사
 
 - *(smithy-md)* md→hwpx 이미지 참조를 BinData 로 실제 임베드
 
@@ -149,9 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- pghd 감추기 carry + 명시적 쪽나눔 렌더 존중 (W3)
+- pghd 감추기 carry + 명시적 쪽나눔 렌더 존중
 
-- nwno 새 번호 지정 carry — HWP5→Core→HWPX→PDF 전 구간 (W2)
+- nwno 새 번호 지정 carry — HWP5→Core→HWPX→PDF 전 구간
 
 
 ## [0.13.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.13.0...hwpforge-core-v0.13.1) - 2026-08-12
@@ -165,17 +165,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(core)* **BREAKING** W5-α 머리말/꼬리말 subList 기하 승격 — vertAlign·textWidth·textHeight
+- *(core)* **BREAKING** 머리말/꼬리말 subList 기하 승격 — vertAlign·textWidth·textHeight
 
-- *(core)* **BREAKING** W5-α pageStartsOn 승격 — 스키마 폐기 교정 + 인코더 BOTH 고정 제거
+- *(core)* **BREAKING** pageStartsOn 승격 — 스키마 폐기 교정 + 인코더 BOTH 고정 제거
 
-- *(smithy-pdf)* W4c 스타일 선택·언어축 검사 — 기본 fatal + Degraded 옵트인
+- *(smithy-pdf)* 스타일 선택·언어축 검사 — 기본 fatal + Degraded 옵트인
 
-- *(smithy-pdf)* W3c 표 배치소스 — 검증된 프로파일 재생 + 계산 페이지네이션 이중 검산
+- *(smithy-pdf)* 표 배치소스 — 검증된 프로파일 재생 + 계산 페이지네이션 이중 검산
 
-- *(core)* StyleLookup borderFill 렌더 표면 + HWPX 브리지 (PDF W3b)
+- *(core)* StyleLookup borderFill 렌더 표면 + HWPX 브리지
 
-- *(core)* 표 outMargin/inMargin 구조 승격 + sz height decode-only 캐시 (PDF W3a-1)
+- *(core)* 표 outMargin/inMargin 구조 승격 + sz height decode-only 캐시
 
 
 ## [0.12.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.11.7...hwpforge-core-v0.12.0) - 2026-08-05
@@ -194,7 +194,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- lenient 격자 배치에 span-폭주 사전 가드 (E3 L3)
+- lenient 격자 배치에 span-폭주 사전 가드
 
 
 ## [0.11.5](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.11.4...hwpforge-core-v0.11.5) - 2026-07-23
@@ -236,7 +236,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(core)* **BREAKING** link cross-ref to target via shared ObjectId (E6 M2)
+- *(core)* **BREAKING** link cross-ref to target via shared ObjectId
 
 
 ## [0.8.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.7.0...hwpforge-core-v0.8.0) - 2026-06-27
@@ -248,7 +248,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers (E6 slice A)
+- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers
 
 - *(core)* split control.rs into submodules (E7 #2)
 
@@ -259,34 +259,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(hwp5)* TextArt (글맵시 / <hp:textart>) carry — HWP5↔HWPX
 
-- *(hwp5)* carry group/묶음 객체 (<hp:container>) HWP5↔HWPX — Wave A (flat)
+- *(hwp5)* carry group/묶음 객체 (<hp:container>) HWP5↔HWPX (flat)
 
-- *(core)* **BREAKING** Wave 12p Step 2 — Core breaking: Image/Table/Equation 에 inst_id (cross-ref target carry)
+- *(core)* **BREAKING** Core breaking: Image/Table/Equation 에 inst_id (cross-ref target carry)
 
-- *(hwp5)* **BREAKING** Wave 12m Phase 2 Step 4 — Control::CrossRef vertical slice
+- *(hwp5)* **BREAKING** Control::CrossRef vertical slice
 
-- *(core)* **BREAKING** Wave 12m Phase 2 Step 3 — foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
+- *(core)* **BREAKING** foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
 
-- *(core)* **BREAKING** Wave 12o Phase 0 — Metadata에 description/last_saved_by/extras + non_exhaustive (ADR-003)
+- *(core)* **BREAKING** Metadata에 description/last_saved_by/extras + non_exhaustive
 
-- *(core)* **BREAKING** Wave 12n — 자동 필드 의미 분할 + HWPX carry
+- *(core)* **BREAKING** 자동 필드 의미 분할 + HWPX carry
 
-- *(hwp5)* **BREAKING** Wave 12l — 누름틀(ClickHere) carry + name 메타 carry
+- *(hwp5)* **BREAKING** 누름틀(ClickHere) carry + name 메타 carry
 
-- *(hwp5)* **BREAKING** Wave 12j — 글자겹침(compose) carry + char_pr_ids fidelity + packed-variant 지원
+- *(hwp5)* **BREAKING** 글자겹침(compose) carry + char_pr_ids fidelity + packed-variant 지원
 
-- *(hwp5)* **BREAKING** Wave 12i — 덧말(dutmal) option carry + flat-path control_iter 필터
+- *(hwp5)* **BREAKING** 덧말(dutmal) option carry + flat-path control_iter 필터
 
-- *(hwp5)* **BREAKING** Wave 12f-h — 메모 anchor 위치 수정 + 7 parameters wire 메타 carry 완성
+- *(hwp5)* **BREAKING** 메모 anchor 위치 수정 + 7 parameters wire 메타 carry 완성
 
-- *(hwp5)* **BREAKING** Wave 12e — 메모 본문 carry + 본문 텍스트 덮어쓰기 버그 수정
+- *(hwp5)* **BREAKING** 메모 본문 carry + 본문 텍스트 덮어쓰기 버그 수정
 
 
 ### Fixed
 
 - *(hwp5)* carry SUMMERY/PATH field cached value to close 한컴 recovery warning (#120/#136)
 
-- *(hwpx)* Wave 12p task #124 — SUMMERY editable per FieldType + Wave 12p Step 4 visual gate + fmt fallout
+- *(hwpx)* task #124 — SUMMERY editable per FieldType + visual gate + fmt fallout
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.4.0...hwpforge-core-v0.5.0) - 2026-03-22

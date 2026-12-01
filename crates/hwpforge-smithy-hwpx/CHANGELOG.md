@@ -295,7 +295,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Documentation
 
-- 브랜치 전체 리뷰 반영 — 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
+- 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
 
 - 공개 문서를 0.16.4 실측에 맞게 정정 — CLI 22·MCP 19·smithy-pdf·설치 명령·정책 문서
 
@@ -304,24 +304,24 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- *(smithy-hwpx)* 각주/미주 본문 autoNum 번호 머리 방출 (W3.5)
+- *(smithy-hwpx)* 각주/미주 본문 autoNum 번호 머리 방출
 
 
 ### Fixed
 
-- *(smithy-hwpx)* 각주 번호부여 7차 평결 상환 — 편집기 의미 손상 fail-closed
+- *(smithy-hwpx)* 각주 번호부여 — 편집기 의미 손상 fail-closed
 
-- *(smithy-hwpx)* 각주 번호부여 6차 평결 상환 — 정확 일치 가드·경고 표면 확대
+- *(smithy-hwpx)* 각주 번호부여 — 정확 일치 가드·경고 표면 확대
 
-- *(smithy-hwpx)* 각주 번호부여 5차 평결 상환 — 마커 가드 전종화·경고 관통
+- *(smithy-hwpx)* 각주 번호부여 — 마커 가드 전종화·경고 관통
 
-- *(smithy-hwpx)* 각주 번호부여 4차 평결 상환 — 마커 유출 차단·주입 안전화
+- *(smithy-hwpx)* 각주 번호부여 — 마커 유출 차단·주입 안전화
 
-- *(smithy-hwpx)* 각주 번호부여 3차 평결 상환 — 명시적 시작번호 보존
+- *(smithy-hwpx)* 각주 번호부여 — 명시적 시작번호 보존
 
-- *(smithy-hwpx)* 각주 번호부여 재평결 지적 상환 — 합성 begin_num 오독 제거
+- *(smithy-hwpx)* 각주 번호부여 — 합성 begin_num 오독 제거
 
-- *(smithy-hwpx)* 각주 번호 머리 주입의 리뷰 지적 7건 상환
+- *(smithy-hwpx)* 각주 번호 머리 주입 수정 7건
 
 - *(smithy-hwpx)* 공백 전용 <hp:t> run 무음 소실 수정
 
@@ -344,7 +344,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- *(smithy-pdf)* W2a 렌더러 이미지 배관 — Paint Image·스니퍼·preflight·브리지 결선
+- *(smithy-pdf)* 렌더러 이미지 배관 — Paint Image·스니퍼·preflight·브리지 결선
 
 
 ### Fixed
@@ -356,28 +356,28 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- *(smithy-hwpx)* **BREAKING** W1b wire↔Core 좌표 ledger — 3경계 정규화·allowlist·진단 전파
+- *(smithy-hwpx)* **BREAKING** wire↔Core 좌표 ledger — 3경계 정규화·allowlist·진단 전파
 
-- HxRun 자식 문서 순서 보존 — 순서 사이드카 + 디코더·patch 동시 전환 (이미지 에픽 W1a)
+- HxRun 자식 문서 순서 보존 — 순서 사이드카 + 디코더·patch 동시 전환
 
 
 ### Fixed
 
-- *(smithy-hwpx)* W1b 독립 리뷰 상환 — folded field tab 폭·절대값 oracle·미래 variant 방어
+- *(smithy-hwpx)* folded field tab 폭·절대값 oracle·미래 variant 방어
 
 
 ## [0.14.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.13.1...hwpforge-smithy-hwpx-v0.14.0) - 2026-08-13
 
 ### Added
 
-- pghd 감추기 carry + 명시적 쪽나눔 렌더 존중 (W3)
+- pghd 감추기 carry + 명시적 쪽나눔 렌더 존중
 
-- nwno 새 번호 지정 carry — HWP5→Core→HWPX→PDF 전 구간 (W2)
+- nwno 새 번호 지정 carry — HWP5→Core→HWPX→PDF 전 구간
 
 
 ### Fixed
 
-- 독립 리뷰 상환 — marker 큐 정렬·이벤트 유실·secPr 계약 (게이트 6)
+- marker 큐 정렬·이벤트 유실·secPr 계약
 
 
 ## [0.13.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.13.0...hwpforge-smithy-hwpx-v0.13.1) - 2026-08-12
@@ -386,42 +386,42 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(core)* 쪽번호 전용 CHAR 스타일 조회 char_style_shape 추가
 
-- *(smithy-hwpx)* char_shape_mut 추가 + W5 머리말·쪽번호 시각 게이트 fixture
+- *(smithy-hwpx)* char_shape_mut 추가 + 머리말·쪽번호 시각 게이트 fixture
 
 
 ## [0.13.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.12.1...hwpforge-smithy-hwpx-v0.13.0) - 2026-08-09
 
 ### Added
 
-- *(core)* **BREAKING** W5-α 머리말/꼬리말 subList 기하 승격 — vertAlign·textWidth·textHeight
+- *(core)* **BREAKING** 머리말/꼬리말 subList 기하 승격 — vertAlign·textWidth·textHeight
 
-- *(smithy-hwpx)* W5-α 디코드 경고 채널 — 미지 enum 폴백 표면화
+- *(smithy-hwpx)* 디코드 경고 채널 — 미지 enum 폴백 표면화
 
-- *(core)* **BREAKING** W5-α pageStartsOn 승격 — 스키마 폐기 교정 + 인코더 BOTH 고정 제거
+- *(core)* **BREAKING** pageStartsOn 승격 — 스키마 폐기 교정 + 인코더 BOTH 고정 제거
 
-- *(smithy-hwpx)* **BREAKING** W5-α 다중 머리말/꼬리말 cardinality 보존 — first-wins 무음 폐기 제거
+- *(smithy-hwpx)* **BREAKING** 다중 머리말/꼬리말 cardinality 보존 — first-wins 무음 폐기 제거
 
-- *(smithy-pdf)* W4c 스타일 선택·언어축 검사 — 기본 fatal + Degraded 옵트인
+- *(smithy-pdf)* 스타일 선택·언어축 검사 — 기본 fatal + Degraded 옵트인
 
-- *(smithy-pdf)* W3c 표 배치소스 — 검증된 프로파일 재생 + 계산 페이지네이션 이중 검산
+- *(smithy-pdf)* 표 배치소스 — 검증된 프로파일 재생 + 계산 페이지네이션 이중 검산
 
-- *(core)* StyleLookup borderFill 렌더 표면 + HWPX 브리지 (PDF W3b)
+- *(core)* StyleLookup borderFill 렌더 표면 + HWPX 브리지
 
-- *(smithy-hwpx)* 표 margin 원본값 왕복 + hasMargin 기반 셀 margin 승격 (PDF W3a-2)
+- *(smithy-hwpx)* 표 margin 원본값 왕복 + hasMargin 기반 셀 margin 승격
 
-- *(core)* 표 outMargin/inMargin 구조 승격 + sz height decode-only 캐시 (PDF W3a-1)
+- *(core)* 표 outMargin/inMargin 구조 승격 + sz height decode-only 캐시
 
 
 ## [0.12.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.12.0...hwpforge-smithy-hwpx-v0.12.1) - 2026-08-06
 
 ### Added
 
-- *(smithy-pdf)* W2d 렌더 파이프라인 + krilla 백엔드 — bbox 게이트 전축 100%
+- *(smithy-pdf)* 렌더 파이프라인 + krilla 백엔드 — bbox 게이트 전축 100%
 
 
 ### Fixed
 
-- *(smithy-pdf)* 독립 리뷰 상환 — 선행 컨트롤 가드·정규화 정밀화·왕복 대칭
+- *(smithy-pdf)* 선행 컨트롤 가드·정규화 정밀화·왕복 대칭
 
 
 ## [0.12.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.11.7...hwpforge-smithy-hwpx-v0.12.0) - 2026-08-05
@@ -437,33 +437,33 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- 문단 배치 삽입 insert_paragraphs + 삭제 경고 스캔 scan_delete_warnings (E4 후속)
+- 문단 배치 삽입 insert_paragraphs + 삭제 경고 스캔 scan_delete_warnings
 
 
 ### Fixed
 
-- lenient 격자 배치에 span-폭주 사전 가드 (E3 L3)
+- lenient 격자 배치에 span-폭주 사전 가드
 
 
 ## [0.11.6](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.11.5...hwpforge-smithy-hwpx-v0.11.6) - 2026-07-24
 
 ### Added
 
-- *(hwpx)* E4 W3 — 문단 insert + G2 linesegarray 처리
+- *(hwpx)* 문단 insert + linesegarray 처리
 
-- *(hwpx)* E4 W2 — 문단 delete (바이트 스플라이스 + reverse-delta 검증)
+- *(hwpx)* 문단 delete (바이트 스플라이스 + reverse-delta 검증)
 
-- *(hwpx)* E4 W1 — 문단 참조 스캔 + 최상위 span 스캐너 승격
+- *(hwpx)* 문단 참조 스캔 + 최상위 span 스캐너 승격
 
 
 ### Changed
 
-- refactor(hwpx)+test: E4 구조 편집 admission/self-verify DRY + 안전망 커버
+- refactor(hwpx)+test: 구조 편집 admission/self-verify DRY + 안전망 커버
 
 
 ### Fixed
 
-- *(hwpx)* E4 독립 리뷰 상환 — 문단 id 재번호(H1) + strip depth-aware(M1) 외
+- *(hwpx)* 문단 id 재번호 + strip depth-aware 외
 
 
 ## [0.11.5](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.11.4...hwpforge-smithy-hwpx-v0.11.5) - 2026-07-23
@@ -479,7 +479,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Fixed
 
-- *(hwpx)* diff 필드 스트립을 field 축 커버리지로 한정 + 리뷰 상환
+- *(hwpx)* diff 필드 스트립을 field 축 커버리지로 한정
 
 - *(hwpx)* outline 섹션 요약 표 카운트를 ordinal 목록과 정합
 
@@ -510,7 +510,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- set-cell — 논리 격자 주소 기반 표 셀 편집 (E3 Wave 3)
+- set-cell — 논리 격자 주소 기반 표 셀 편집
 
 - JSON export 에 표 셀 논리 격자 주소(addr) 노출 + import 검증-후-폐기
 
@@ -531,22 +531,22 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - MCP hwpforge_stamp_plan/hwpforge_stamp + 스킬 STAMP 경로
 
-- CLI stamp-plan/stamp — E6 스탬핑 커맨드 + 게이트 fixture
+- CLI stamp-plan/stamp — 스탬핑 커맨드 + 게이트 fixture
 
-- E6 HwpxStamper — admission 게이트 + manifest (fail-closed bytes 파사드)
+- HwpxStamper — admission 게이트 + manifest (fail-closed bytes 파사드)
 
-- E6 스탬핑 apply 단계 — 전량 preflight + run 분할 승격 (all-or-nothing)
+- 스탬핑 apply 단계 — 전량 preflight + run 분할 승격 (all-or-nothing)
 
-- E6 스탬핑 plan 단계 — patch 슬롯 워커 재사용 + 문단·셀 스코프 가드
+- 스탬핑 plan 단계 — patch 슬롯 워커 재사용 + 문단·셀 스코프 가드
 
-- E6 스탬핑 클래스-A 마커 탐지기 — 닫힌 패턴 리스트 + 안내문 가드
+- 스탬핑 클래스-A 마커 탐지기 — 닫힌 패턴 리스트 + 안내문 가드
 
 
 ### Fixed
 
-- 후속 검증 잔여 Low 상환 — MCP escape 일관성·manifest 경로 충돌 가드
+- MCP escape 일관성·manifest 경로 충돌 가드
 
-- 리뷰 확정 이슈 상환 — 탐지기 O(n²) DoS·부분 산출물·엔트리명 escape
+- 탐지기 O(n²) DoS·부분 산출물·엔트리명 escape
 
 - CrossRef RefPath envelope 언랩 — 왕복 누적 발산·Object 승격 불발 수정
 
@@ -590,7 +590,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Changed
 
-- *(core)* **BREAKING** link cross-ref to target via shared ObjectId (E6 M2)
+- *(core)* **BREAKING** link cross-ref to target via shared ObjectId
 
 
 ## [0.8.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.7.0...hwpforge-smithy-hwpx-v0.8.0) - 2026-06-27
@@ -602,23 +602,23 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Changed
 
-- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers (E6 slice A)
+- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers
 
 
 ### Documentation
 
 - *(example)* author footnote/endnote inline in full_report (gotcha #12)
 
-- sync README/mdbook/CLAUDE for hwpforge-convert (E5) + refresh metrics
+- sync README/mdbook/CLAUDE for hwpforge-convert + refresh metrics
 
 
 ### Performance
 
-- *(hwpx)* single-allocation marker substitution (E4 #1)
+- *(hwpx)* single-allocation marker substitution
 
-- *(hwpx)* single-pass enrich_sec_pr splice (E4 #4)
+- *(hwpx)* single-pass enrich_sec_pr splice
 
-- *(hwpx)* collect section results in one move-pass, drop clones (E4 #5)
+- *(hwpx)* collect section results in one move-pass, drop clones
 
 
 ## [0.7.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.6.0...hwpforge-smithy-hwpx-v0.7.0) - 2026-06-19
@@ -627,59 +627,59 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(hwp5)* TextArt (글맵시 / <hp:textart>) carry — HWP5↔HWPX
 
-- *(hwp5)* Wave B — nested group ($con-in-$con) recursive carry
+- *(hwp5)* nested group ($con-in-$con) recursive carry
 
-- *(hwp5)* carry group/묶음 객체 (<hp:container>) HWP5↔HWPX — Wave A (flat)
+- *(hwp5)* carry group/묶음 객체 (<hp:container>) HWP5↔HWPX (flat)
 
-- *(hwpx)* Wave 12p Step 4 — HWPX encoder emit inst_id 를 id/instId attribute 로
+- *(hwpx)* HWPX encoder emit inst_id 를 id/instId attribute 로
 
-- *(core)* **BREAKING** Wave 12p Step 2 — Core breaking: Image/Table/Equation 에 inst_id (cross-ref target carry)
+- *(core)* **BREAKING** Core breaking: Image/Table/Equation 에 inst_id (cross-ref target carry)
 
-- *(hwp5)* **BREAKING** Wave 12m Phase 2 Step 4 — Control::CrossRef vertical slice
+- *(hwp5)* **BREAKING** Control::CrossRef vertical slice
 
-- *(core)* **BREAKING** Wave 12m Phase 2 Step 3 — foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
+- *(core)* **BREAKING** foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
 
-- *(hwpx)* **BREAKING** Wave 12n Step 6 — %pat PATH 필드 lossless HWPX carry (#120 핵심 해소)
+- *(hwpx)* **BREAKING** %pat PATH 필드 lossless HWPX carry (#120 핵심 해소)
 
-- *(hwpx)* **BREAKING** Wave 12o Phase 2 — content.hpf metadata decoder + XXE/DoS 방어
+- *(hwpx)* **BREAKING** content.hpf metadata decoder + XXE/DoS 방어
 
-- *(hwpx)* **BREAKING** Wave 12o Phase 1 — content.hpf metadata emit (Document.metadata → <opf:metadata>)
+- *(hwpx)* **BREAKING** content.hpf metadata emit (Document.metadata → <opf:metadata>)
 
-- *(core)* **BREAKING** Wave 12o Phase 0 — Metadata에 description/last_saved_by/extras + non_exhaustive (ADR-003)
+- *(core)* **BREAKING** Metadata에 description/last_saved_by/extras + non_exhaustive
 
-- *(core)* **BREAKING** Wave 12n — 자동 필드 의미 분할 + HWPX carry
+- *(core)* **BREAKING** 자동 필드 의미 분할 + HWPX carry
 
-- *(hwp5)* **BREAKING** Wave 12l — 누름틀(ClickHere) carry + name 메타 carry
+- *(hwp5)* **BREAKING** 누름틀(ClickHere) carry + name 메타 carry
 
-- *(hwp5)* **BREAKING** Wave 12j — 글자겹침(compose) carry + char_pr_ids fidelity + packed-variant 지원
+- *(hwp5)* **BREAKING** 글자겹침(compose) carry + char_pr_ids fidelity + packed-variant 지원
 
-- *(hwp5)* **BREAKING** Wave 12i — 덧말(dutmal) option carry + flat-path control_iter 필터
+- *(hwp5)* **BREAKING** 덧말(dutmal) option carry + flat-path control_iter 필터
 
-- *(hwp5)* **BREAKING** Wave 12f-h — 메모 anchor 위치 수정 + 7 parameters wire 메타 carry 완성
+- *(hwp5)* **BREAKING** 메모 anchor 위치 수정 + 7 parameters wire 메타 carry 완성
 
-- *(hwp5)* **BREAKING** Wave 12e — 메모 본문 carry + 본문 텍스트 덮어쓰기 버그 수정
+- *(hwp5)* **BREAKING** 메모 본문 carry + 본문 텍스트 덮어쓰기 버그 수정
 
 
 ### Changed
 
 - *(hwpx)* remove orphaned days_to_ymd date-synthesis helper
 
-- *(hwpx)* task #92 Step 4 — split section_pr/header_footer out of encoder/section.rs
+- *(hwpx)* task #92 — split section_pr/header_footer out of encoder/section.rs
 
-- *(hwpx)* task #92 Step 3 — split field family out of encoder/section.rs
+- *(hwpx)* task #92 — split field family out of encoder/section.rs
 
-- *(hwpx)* task #92 Step 2 — split memo/picture out of encoder/section.rs
+- *(hwpx)* task #92 — split memo/picture out of encoder/section.rs
 
-- *(hwpx)* task #92 Step 1 — split equation/typography/chart out of encoder/section.rs
+- *(hwpx)* task #92 — split equation/typography/chart out of encoder/section.rs
 
 
 ### Documentation
 
-- *(refactor)* task #92 Step 5 — module-layout doc + CHANGELOG + CLAUDE.md sync
+- *(refactor)* task #92 — module-layout doc + CHANGELOG + CLAUDE.md sync
 
-- *(metadata)* Wave 12o-fixup CHANGELOG + probe_date_carry example
+- *(metadata)* CHANGELOG + probe_date_carry example
 
-- Wave 12l + Phase 12 series 완료 반영 (CLAUDE/MEMORY/README)
+- 문서 현황 갱신 (README 등)
 
 
 ### Fixed
@@ -694,21 +694,21 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 - *(hwp5)* task #73 — carry dutmal sz_ratio + align from pinned tail offsets
 
-- *(hwp5)* Wave 12q (task #122) — apply outline level overrides from Style 개요 N
+- *(hwp5)* task #122 — apply outline level overrides from Style 개요 N
 
-- *(hwpx)* Wave 12p task #124 — SUMMERY editable per FieldType + Wave 12p Step 4 visual gate + fmt fallout
+- *(hwpx)* task #124 — SUMMERY editable per FieldType + visual gate + fmt fallout
 
-- *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (Wave 12m fixup regression)
+- *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (regression 수정)
 
-- *(hwpx)* **BREAKING** Wave 12m fixup — fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
+- *(hwpx)* **BREAKING** fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
 
 - *(hwpx)* #87 hardening — escape_xml에 C0/illegal-char strip 통합
 
-- *(hwpx)* Wave 12n Step 6.6 — SUMMERY body 빈 emit (한컴 "복구" 경고 우회)
+- *(hwpx)* SUMMERY body 빈 emit (한컴 "복구" 경고 우회)
 
-- *(hwpx)* Wave 12n Step 6.5 — fieldBegin/fieldEnd trailing <hp:t/> 추가
+- *(hwpx)* fieldBegin/fieldEnd trailing <hp:t/> 추가
 
-- *(metadata)* Wave 12o-fixup — Codex review 4건 (Top-1/Top-2/Top-4/S3) + Top-5 종료 노트 정직성
+- *(metadata)* 문서 메타데이터 carry 보강 4건 (summary 경계 검사, date extras 왕복, decode metadata 전달, namespace guard)
 
 - *(hwpx)* floating ellipse/arc/curve/connectLine use shared positioning
 
@@ -823,12 +823,12 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- *(mcp)* Phase 7c MCP Extended — 3 tools + 4 resources + 3 prompts
+- *(mcp)* MCP Extended — 3 tools + 4 resources + 3 prompts
 
 
 ### Documentation
 
-- *(readme)* update stats and MCP tool list for Phase 7c
+- *(readme)* update stats and MCP tool list
 
 - *(readme)* simplify MCP setup and update AI tool list
 
@@ -895,7 +895,7 @@ HWPX 편집 경로(`patch`, `fill`, `set-cell`, `stamp`, `insert-para`, `delete-
 
 ### Added
 
-- *(cli)* implement Phase 6 AI-first CLI with 7 commands
+- *(cli)* implement AI-first CLI with 7 commands
 
 
 ### Documentation
