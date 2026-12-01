@@ -943,7 +943,8 @@ fn non_latin_word_break_type_to_hwpx(word_break: WordBreakType) -> &'static str 
 // The Schema layer (`Hx*` types) stays `String`-typed; conversion
 // happens here at the encoder boundary.
 
-/// Converts an [`UnderlineType`] to its HWPX string representation.
+/// Converts an [`UnderlineShape`] to its HWPX string: the `Display` spelling,
+/// except the triple line, which Hancom spells `SLIM_THICK_SLIM`.
 fn underline_shape_to_hwpx(shape: UnderlineShape) -> String {
     match shape {
         UnderlineShape::ThickSlimThick => TRIPLE_LINE_SHAPE.to_string(),
@@ -951,6 +952,7 @@ fn underline_shape_to_hwpx(shape: UnderlineShape) -> String {
     }
 }
 
+/// Converts an [`UnderlineType`] to its HWPX string representation.
 fn underline_type_to_hwpx(ut: UnderlineType) -> &'static str {
     match ut {
         UnderlineType::None => "NONE",
