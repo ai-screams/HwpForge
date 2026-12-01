@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.2...hwpforge-smithy-md-v0.20.3) - 2026-12-01
+
+### Documentation
+
+- state observations and limits directly in comments and notes ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+
+
+### Fixed
+
+- *(hwpx)* use the template body font for built-in styles and set next styles ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
+
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.1...hwpforge-smithy-md-v0.20.2) - 2026-11-23
 
 ### Fixed
