@@ -292,7 +292,7 @@ fn project_to_core_internal(
         if let Some(properties) = section_result.section_def_properties {
             section.visibility = Some(hwp5_section_properties_to_visibility(properties));
             // 시작번호 fail-safe: secd 속성 bits 20-21 의 의미는
-            // 레퍼런스 3사가 서로 다르게 주장해 미확정 (corpus 0.12% 꼬리).
+            // 한컴 저장본으로 확인하지 못해 미확정 (corpus 0.12% 꼬리).
             // 실측 — bits==0 + 시작번호 필드 1 을 한컴 자신이
             // `<hp:startNum page="0">`(이어서) 로 변환하므로 begin_num 은
             // 만들지 않는다. bits≠0 은 재시작으로 날조하는 대신 raw 값과
@@ -1056,17 +1056,16 @@ const CTRL_PROPERTY_TREAT_AS_CHAR_BIT: u32 = 0x1;
 /// bit0(글자처럼 취급)=1 이면 나머지 축 비트는 의미가 없으므로
 /// [`ObjectPlacement::legacy_inline_defaults`] 를 반환한다 (도형은 `None` 으로
 /// collapse, 이미지는 인라인 유지 — 계약 보존). bit0=0(부유)일 때만 축을
-/// 디코드한다 (비트 배치는 hwp-rs `common_properties.rs` 대조 및
-/// 한컴이 저장한 떠 있는 글상자·그림의 속성 word 와 HWPX `<hp:pos>`
-/// 바이트 대조로 검증):
+/// 디코드한다 (비트 배치는 한컴이 저장한 떠 있는 글상자·그림의 속성 word 와
+/// HWPX `<hp:pos>` 바이트 대조로 검증):
 ///
 /// - `vertRelTo` bits 3-4 (`0`=Paper `1`=Page `2`=Para)
 /// - `horzRelTo` bits 8-9 (`0`=Paper `1`=Page `2`=Column `3`=Para)
 /// - `flowWithText` bit 13 (`vertRelTo`=Para 일 때만 유의 — 그 외엔 false)
 /// - `allowOverlap` bit 14 (`flowWithText`=1 이면 표 70 규약상 강제 false)
 /// - `textWrap` bits 21-23 (`0`=Square `1`=TopAndBottom `2`=BehindText
-///   `3`=InFrontOfText — **한컴 저장본의 4값**이다. 공식 스펙 rev1.3 표 70·
-///   hwp-rs·hwp.js 의 6값(Square·Tight·Through·TopAndBottom·BehindText·
+///   `3`=InFrontOfText — **한컴 저장본의 4값**이다. 공식 스펙 rev1.3 표 70
+///   의 6값(Square·Tight·Through·TopAndBottom·BehindText·
 ///   InFrontOfText)은 한컴이 쓰는 값과 다르다: 배치 방식 실측
 ///   결과는 이 4값과 일치한다)
 /// - `textFlow` bits 24-25 (`0`=BothSides `1`=LeftOnly `2`=RightOnly
@@ -1077,8 +1076,8 @@ const CTRL_PROPERTY_TREAT_AS_CHAR_BIT: u32 = 0x1;
 /// `offset_y` 는 CtrlHeader 오프셋 필드(이미 signed `i32` 로 디코드됨 —
 /// corpus 의 음수 오프셋 실재)를 그대로 싣는다.
 ///
-/// **Fail-closed (no-fake-support)**: `vertRelTo`(bits 3-4)에서 레퍼런스 enum
-/// 범위 밖 값 `3`(hwp-rs `VerticalRelativeTo` 에 대응 variant 없음), 또는
+/// **Fail-closed (no-fake-support)**: `vertRelTo`(bits 3-4)에서 정의되지
+/// 않은 값 `3`, 또는
 /// `textWrap`(bits 21-23)에서 한컴이 쓰지 않는 `4`–`7` 이 나오면 임의 known
 /// 값으로 정규화하지 않고 [`Hwp5Warning::ProjectionFallback`] 를 방출한 뒤 가장
 /// 보수적인 기본값(Paper/Square)으로 폴백한다 — 코퍼스 HWP5 에는 없는 값이라
@@ -1148,7 +1147,7 @@ fn effective_placement(wire: &WirePlacement, warnings: &mut Vec<Hwp5Warning>) ->
     let horz_rel_to = horz_relative_to_from_bits(wire.horz_rel_bits);
     let text_wrap = checked_text_wrap(wire.wrap_bits, warnings);
     // 표 70: flowWithText 는 vertRelTo=Para 일 때만 정의된다. 그 외 기준에서는
-    // bit 13 을 읽지 않고 false 로 둔다 (hwp-rs 의 `Option` 조건과 동형).
+    // bit 13 을 읽지 않고 false 로 둔다.
     let flow_with_text = vert_rel_to == ObjectRelativeTo::Para && wire.flow_with_text;
     // 표 70: flowWithText 가 참이면 allowOverlap 은 무조건 false 로 간주한다.
     let allow_overlap = if flow_with_text { false } else { wire.allow_overlap };
@@ -1280,8 +1279,7 @@ fn align_warning(warnings: &mut Vec<Hwp5Warning>, axis: &str, bits: u32, kept: b
 /// 표 70 `vertRelTo`(bits 3-4)를 Core [`ObjectRelativeTo`] 로 매핑한다.
 ///
 /// 스펙 정의값은 `0`/`1`/`2` 뿐이다 — 2비트 필드의 미정의 값 `3` 은 유효
-/// 파일에 나타나지 않으므로(레퍼런스 `VerticalRelativeTo` 에 대응 variant
-/// 없음) 가장 보수적인 `Paper` 로 폴백한다 (날조 매핑이 아니라 안전 기본값).
+/// 파일에 나타나지 않으므로 가장 보수적인 `Paper` 로 폴백한다 (날조 매핑이 아니라 안전 기본값).
 /// 이 미정의 값의 경고 방출은 호출부
 /// [`object_placement_from_ctrl_properties`] 가 담당한다.
 fn vert_relative_to_from_bits(bits: u32) -> ObjectRelativeTo {
@@ -1309,7 +1307,7 @@ fn horz_relative_to_from_bits(bits: u32) -> ObjectRelativeTo {
 /// 표 70 `textWrap`(bits 21-23)을 Core [`ObjectTextWrap`] 로 매핑한다.
 ///
 /// 한컴이 쓰는 값은 `0` 어울림·`1` 자리 차지·`2` 글 뒤로·`3` 글 앞으로의
-/// 4값이다(스펙·hwp-rs·hwp.js 의 6값 순서가 아니다 — fixture 4/4, 한컴 짝
+/// 4값이다(스펙의 6값 순서가 아니다 — fixture 4/4, 한컴 짝
 /// 457/457). `4`–`7` 은 기본 `Square` 로 폴백한다 (경고 방출은 호출부
 /// [`object_placement_from_ctrl_properties`] 담당).
 fn object_text_wrap_from_bits(bits: u32) -> ObjectTextWrap {
@@ -6732,7 +6730,7 @@ mod tests {
 
     #[test]
     fn object_placement_from_ctrl_properties_fails_closed_on_out_of_range_bits() {
-        // fail-closed: 레퍼런스 범위 밖 relTo/wrap 값은 임의 known 값으로
+        // fail-closed: 정의되지 않은 relTo/wrap 값은 임의 known 값으로
         // 정규화하지 않고 typed 경고 + 보수 fallback(Paper/Square)으로 처리한다.
         // vertRelTo=3(미정의)·textWrap=6(미정의), bit0=0(부유).
         let word = (3u32 << 3) | (6u32 << 21);

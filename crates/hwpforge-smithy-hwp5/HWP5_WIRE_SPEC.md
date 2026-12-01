@@ -177,7 +177,7 @@ multi-column (다단) layout. Payload after the 4-byte ctrl_id:
           bit 12    : same_width (1 = equal widths, no per-column list)
 [6..8]  u16 column gap (HWPUNIT)
         count×u16 per-column widths — only when same_width == 0
-[+2]    u16 reserved (spec-undefined; hahnlee)
+[+2]    u16 reserved (spec-undefined)
 [+0]    Border (구분선, 6 bytes):
           [0]    u8  line kind (Hwp5BorderLineKind code; 0=없음, 1=실선,
                                  2=점선, 8=이중선)
@@ -867,7 +867,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 옵션 단위 audit(코드 정독)으로 발견한 enum 매핑 갭들. **핵심 교훈**: audit이
 "코드가 일부 값만 처리 → 나머지 누락"으로 플래그한 것 중 상당수가 **오탐**
 (그 값이 스펙에 실재하지 않음)이었다. 따라서 unhandled enum value 는 반드시
-레퍼런스(hwpxlib/libhwp enum) 또는 native fixture 로 **그 값이 실재하는지**
+공식 스펙 또는 한컴이 저장한 문서로 **그 값이 실재하는지**
 먼저 확인할 것. 실재하면 진짜 버그, 아니면 `_ => default` 가 옳은 동작.
 
 ### 22.1 문단 번호 형식 (`numbering_attr_num_format`, schema/header.rs)
@@ -935,7 +935,7 @@ value 2(CENTER) byte-identical 확인.
 `ObjectPlacement` 로 디코드한다. bit0(글자처럼 취급)만 W2p 이후 byte-ground
 였고, **W5 w0 에서 나머지 축 필드도 실비트로 승격**(이전엔 projection-context
 관례 Flow=Paper/InFrontOfText·TextBox=Para/Square 로 채웠음). 비트 배치는
-hwp-rs `common_properties.rs` 대조 + 아래 native fixture 바이트 검증:
+아래 native fixture 바이트로 검증:
 
 | bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                             |
 | ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -957,8 +957,8 @@ hwp-rs `common_properties.rs` 대조 + 아래 native fixture 바이트 검증:
 - **오프셋** (속성 DWORD 직후 `[8..12]` vertOffset · `[12..16]` horzOffset)
   은 이미 `read_i32` (signed) — corpus 에 음수 실재(문단 위 돌출), u32 로
   읽지 말 것 (기존 디코드 정상, 정정 불요).
-- **textWrap 은 한컴 4값이다**: 공식 스펙 rev1.3 표 70·hwp-rs `TextWrap`·
-  hwp.js `TextFlowMethod` 는 6값(Square·Tight·Through·TopAndBottom·
+- **textWrap 은 한컴 4값이다**: 공식 스펙 rev1.3 표 70 은
+  6값(Square·Tight·Through·TopAndBottom·
   BehindText·InFrontOfText) 순서로 읽지만, 한컴 저장본은 `0` 어울림·`1`
   자리 차지·`2` 글 뒤로·`3` 글 앞으로를 쓴다. 근거: 한컴 저작 X2
   (한컴이 저장한 배치 방식별 도형 — 사각형 4 개 속성 word
@@ -966,8 +966,8 @@ hwp-rs `common_properties.rs` 대조 + 아래 native fixture 바이트 검증:
   HWPX 짝 `SQUARE`·`TOP_AND_BOTTOM`·`IN_FRONT_OF_TEXT`·`BEHIND_TEXT`) 4/4,
   한컴 `.hwp`/`.hwpx` 짝의 떠 있는 개체 457/457. 코퍼스의 떠 있는 개체 값은
   0–3 뿐이다.
-- **미정의 값 폴백 (typed 경고 + 보수 기본값)**: `vertRelTo`=3 은 레퍼런스
-  enum (hwp-rs `VerticalRelativeTo`)에 대응 variant 이 **없는 값**,
+- **미정의 값 폴백 (typed 경고 + 보수 기본값)**: `vertRelTo`=3 은 정의되지
+  **않은 값**,
   `textWrap`∈{4..7} 은 한컴이 쓰지 않는 값 — 유효 HWP5 에는 나타나지
   않으므로, 실제 출현은 손상/미문서 파일 신호다. `Hwp5Warning::ProjectionFallback`
   typed 경고 + 보수 기본값(Paper/Square) 폴백으로 처리한다 (§13 Dutmal

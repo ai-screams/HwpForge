@@ -28,7 +28,7 @@ pub(crate) struct Hwp5ParaHeader {
     pub para_shape_id: u16,
     /// Style ID (index into the DocInfo `Style` table).
     pub style_id: u8,
-    /// 나누기 종류 (`[11]`, hwp-rs `break_options` 확증): bit0 구역 /
+    /// 나누기 종류 (`[11]`): bit0 구역 /
     /// bit1 다단 / **bit2 쪽** / bit3 단. 실측 (2026-08-12): 한컴은
     /// 쪽나눔 문단의 lineseg v 를 리셋하지 않아 (전부 600) 이 비트가
     /// 쪽분할의 유일한 신호다 — carry 시작.
@@ -512,8 +512,7 @@ impl Hwp5ParaText {
                     flush_text!();
                     segments.push(TextSegment::ParaBreak);
                 }
-                // Per HWP 5.0 spec (rev 1.3) and the openhwp reference
-                // (`paragraph.rs::to_plain_text`):
+                // Per HWP 5.0 spec (rev 1.3):
                 //   0x18 → non-breaking space (`<hp:nbSpace/>`)
                 //   0x1E → non-breaking / hard hyphen (not modeled in Core yet)
                 //   0x1F → fixed-width space (`<hp:fwSpace/>`)
@@ -2669,8 +2668,7 @@ impl Hwp5InlinePageNumberControl {
 /// | `[4..8]` | LE u32 | 속성 — bits 0-3 = 번호 종류 (0 쪽 … 5 수식) |
 /// | `[8..10]` | LE u16 | 새 번호 값 |
 ///
-/// 실측 `00 00 00 00 07 00` = 쪽 번호 7. 총 10바이트 — openhwp 의
-/// 8바이트(u16+u16) 형은 이 실측으로 반증됐다 (한컴 실측).
+/// 실측 `00 00 00 00 07 00` = 쪽 번호 7. 총 10바이트다 (한컴 실측).
 #[derive(Debug, Clone)]
 pub(crate) struct Hwp5NewNumberControl {
     /// Owning control identifier, always `0x6E77_6E6F` (`"nwno"`).
@@ -2706,8 +2704,7 @@ impl Hwp5NewNumberControl {
 /// | `[4..8]` | LE u32 | 속성 bits 0-5 = 머리말/꼬리말/바탕쪽/테두리/배경/쪽번호 |
 ///
 /// 실측: 쪽번호만 = `0x20`(bit5) · 배경만 = `0x10`(bit4) · 전부 = `0x3F` —
-/// secd 속성 word(표 130)와 동일 배열. libhwp(쪽번호=bit4)·hwp-rs(u8,
-/// bits1-6)의 다른 주장은 이 실측으로 반증됐다 (한컴 실측).
+/// secd 속성 word(표 130)와 동일 배열이다 (한컴 실측).
 #[derive(Debug, Clone)]
 pub(crate) struct Hwp5PageHidingControl {
     /// Owning control identifier, always `0x7067_6864` (`"pghd"`).
@@ -3416,7 +3413,7 @@ mod tests {
 
     #[test]
     fn para_text_non_breaking_space() {
-        // HWP5 control code 0x18 = non-breaking space (per openhwp reference).
+        // HWP5 control code 0x18 = non-breaking space.
         let data = cp_bytes(0x18);
         let pt = Hwp5ParaText::parse(&data).unwrap();
         assert_eq!(pt.segments, vec![TextSegment::NonBreakingSpace]);
@@ -3424,7 +3421,7 @@ mod tests {
 
     #[test]
     fn para_text_fixed_width_space() {
-        // HWP5 control code 0x1F = fixed-width space (per openhwp reference).
+        // HWP5 control code 0x1F = fixed-width space.
         let data = cp_bytes(0x1F);
         let pt = Hwp5ParaText::parse(&data).unwrap();
         assert_eq!(pt.segments, vec![TextSegment::FwSpace]);

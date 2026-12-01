@@ -173,7 +173,7 @@ impl ParaBuf {
             text_segments,
             para_shape_id: self.header.para_shape_id,
             style_id: self.header.style_id,
-            // divide_sort bit2/bit3 = 쪽/단 나누기 (hwp-rs 확증 + 실측:
+            // divide_sort bit2/bit3 = 쪽/단 나누기 (실측:
             // 한컴 재저장 HWPX pageBreak="1" 대응 — carry 시작).
             page_break: self.header.divide_sort & 0x04 != 0,
             column_break: self.header.divide_sort & 0x08 != 0,

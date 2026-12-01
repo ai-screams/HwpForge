@@ -1132,8 +1132,7 @@ impl Hwp5RawParaShape {
 
     /// Returns the Latin word-break policy encoded in `property1` bits 5-6.
     ///
-    /// HWP5 bits 5-6 encode the Latin line-break unit per the openhwp / HWP5
-    /// spec (see `EnglishLineBreakUnit` in `docs/office/LAYOUT.md`):
+    /// HWP5 bits 5-6 encode the Latin line-break unit (HWP 5.0 spec):
     ///
     /// - `0` = Word (KEEP_WORD)
     /// - `1` = Hyphenate (HYPHENATION)

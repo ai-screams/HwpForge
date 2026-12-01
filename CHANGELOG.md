@@ -1481,9 +1481,7 @@ encode/decode paths were already verified by existing golden tests.
 - Tab fidelity end-to-end: carry inline `<hp:tab width / leader / type>`
   attributes through a new `RunContent::InlineText` variant; HWPX
   encoder/decoder updated symmetrically; fill-type → leader mapping
-  rebuilt against openhwp truth. See debug doc
-  `.docs/debug/2026-05-26_tab_fidelity_bugs.md` and
-  `.docs/debug/2026-05-27_hwpx_decoder_inline_tab_attrs_lost.md`.
+  rebuilt from tab definitions saved by Hancom.
 - Field controls: emit non-zero `fieldid` for `CROSSREF` and keep
   `fieldBegin id` within signed 32-bit range.
 

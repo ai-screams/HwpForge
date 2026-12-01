@@ -849,7 +849,7 @@ pub enum Control {
     ///
     /// HWP5 wire (native fixture 실측 2026-08-12): 8 bytes — `ctrl_id +
     /// 속성 u32`, bits 0-5 = 머리말/꼬리말/바탕쪽/테두리/배경/쪽번호
-    /// (secd 속성 word 와 동일 배열 — libhwp·hwp-rs 의 다른 주장은 반증).
+    /// (secd 속성 word 와 동일 배열).
     /// `0x15` inline marker 로 앵커. corpus: 403/2,231 문서, 87% 가
     /// 쪽번호만 감춤 (표지 관행). 감춤은 쪽번호 **카운터 전진을 막지
     /// 않는다** (PDF 실측: `1, _, 3`).

@@ -40,8 +40,8 @@ pub(crate) fn char_shadow(raw: &Hwp5RawCharShape) -> CharShadow {
         .with_offset(x, y)
 }
 
-/// PANOSE byte 0 → `<hh:typeInfo familyType>`, in hwpxlib's enumeration
-/// order (Hancom twins: 0 UNKNOWN, 1 MYUNGJO, 2 GOTHIC, 4 BRUSHSCRIPT seen).
+/// PANOSE byte 0 → `<hh:typeInfo familyType>`, as an index into the values
+/// below (Hancom twins: 0 UNKNOWN, 1 MYUNGJO, 2 GOTHIC, 4 BRUSHSCRIPT seen).
 const FONT_FAMILY_TYPES: [&str; 8] = [
     "FCAT_UNKNOWN",
     "FCAT_MYUNGJO",
@@ -624,20 +624,17 @@ fn hwp5_tab_align_to_foundation(tab_type: u8) -> TabAlign {
 /// Maps a HWP5 TabDef `fill_type` to the HWPX `<hh:tabItem leader>` string.
 ///
 /// **This is NOT the table 25 (border line types) mapping**, despite the
-/// HWP 5.0 spec §4.2.7 referencing table 25 verbatim. Empirical evidence
-/// from native tab definitions and openhwp's
-/// reference encoder (`crates/hwp/src/convert/to_ir.rs:521-527` joined
-/// with `crates/hwpx/src/convert/from_ir.rs:2286-2290`) confirm a
-/// dedicated tab-leader enum:
+/// HWP 5.0 spec §4.2.7 referencing table 25 verbatim. Tab definitions
+/// saved by Hancom confirm a dedicated tab-leader enum:
 ///
-/// | HWP5 fill_type | HWPX leader  | openhwp IR  |
-/// |---------------:|--------------|-------------|
-/// | 0              | `NONE`       | None        |
-/// | 1              | `DOT`        | Dot         |
-/// | 2              | `DASH_DOT_DOT` | LongDash  |
-/// | 3              | `DASH`       | Dash        |
-/// | 4              | `SOLID`      | Underscore  |
-/// | 5+             | `NONE`       | None (fallback) |
+/// | HWP5 fill_type | HWPX leader             |
+/// |---------------:|-------------------------|
+/// | 0              | `NONE`                  |
+/// | 1              | `DOT`                   |
+/// | 2              | `DASH_DOT_DOT`          |
+/// | 3              | `DASH`                  |
+/// | 4              | `SOLID`                 |
+/// | 5+             | `NONE` (fallback)       |
 ///
 fn hwp5_fill_type_to_tab_leader(fill_type: u8) -> TabLeader {
     let leader = match fill_type {

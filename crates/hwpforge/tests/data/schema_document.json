@@ -351,7 +351,7 @@
           "$ref": "#/$defs/HwpUnit"
         },
         "leader": {
-          "description": "Raw HWP5 fill_type byte (0..=4 known; openhwp: 0=None, 1=Dot,\n2=LongDash, 3=Dash, 4=Underscore).",
+          "description": "Raw HWP5 fill_type byte (0..=4 known: 0 = none, 1 = dot,\n2 = long dash, 3 = dash, 4 = underscore).",
           "type": "integer",
           "format": "uint8",
           "minimum": 0,
@@ -3143,7 +3143,7 @@
           "additionalProperties": false
         },
         {
-          "description": "A `pghd` **감추기** control — hides the listed page furniture on the\n**physical page containing the control** (HWPX `<hp:pageHiding>`).\n\nHWP5 wire (native fixture 실측 2026-08-12): 8 bytes — `ctrl_id +\n속성 u32`, bits 0-5 = 머리말/꼬리말/바탕쪽/테두리/배경/쪽번호\n(secd 속성 word 와 동일 배열 — libhwp·hwp-rs 의 다른 주장은 반증).\n`0x15` inline marker 로 앵커. corpus: 403/2,231 문서, 87% 가\n쪽번호만 감춤 (표지 관행). 감춤은 쪽번호 **카운터 전진을 막지\n않는다** (PDF 실측: `1, _, 3`).",
+          "description": "A `pghd` **감추기** control — hides the listed page furniture on the\n**physical page containing the control** (HWPX `<hp:pageHiding>`).\n\nHWP5 wire (native fixture 실측 2026-08-12): 8 bytes — `ctrl_id +\n속성 u32`, bits 0-5 = 머리말/꼬리말/바탕쪽/테두리/배경/쪽번호\n(secd 속성 word 와 동일 배열).\n`0x15` inline marker 로 앵커. corpus: 403/2,231 문서, 87% 가\n쪽번호만 감춤 (표지 관행). 감춤은 쪽번호 **카운터 전진을 막지\n않는다** (PDF 실측: `1, _, 3`).",
           "type": "object",
           "properties": {
             "PageHiding": {

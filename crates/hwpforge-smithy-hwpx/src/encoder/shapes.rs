@@ -318,7 +318,7 @@ pub(crate) fn build_shape_common(
                     step_center,
                 } => {
                     // xs:choice: fillBrush has exactly ONE child (winBrush|gradation|imgBrush).
-                    // When using gradation, winBrush must be absent (hwpxlib reference confirms).
+                    // When using gradation, winBrush must be absent.
                     // Absent values (`None`) keep what this encoder always
                     // wrote, so old JSON and API gradients encode unchanged:
                     // LINEAR: center=0,0 for one-directional gradient.

@@ -1320,7 +1320,7 @@ fn hwp5_tab_def_maps_stops_and_auto_flags() {
     let raw = Hwp5RawTabDef {
         property: 0b11,
         tab_stops: vec![
-            // fill_type=2 → openhwp IR LongDash → HWPX "DASH_DOT_DOT"
+            // fill_type=2 → HWPX "DASH_DOT_DOT"
             hwpforge_smithy_hwp5::schema::header::Hwp5RawTabStop {
                 position: 4000,
                 tab_type: 0,
@@ -1389,7 +1389,7 @@ fn to_hwpx_style_store_carries_tab_defs() {
     assert!(tabs[0].auto_tab_left);
     assert_eq!(tabs[0].stops.len(), 1);
     assert_eq!(tabs[0].stops[0].align, TabAlign::Right);
-    // HWP5 fill_type=1 → openhwp IR Dot → HWPX "DOT".
+    // HWP5 fill_type=1 → HWPX "DOT".
     assert_eq!(tabs[0].stops[0].leader.as_hwpx_str(), "DOT");
     // HWP5 raw position 12000 HwpUnit halves to 6000 HwpUnitChar.
     assert_eq!(tabs[0].stops[0].position.as_hwp_unit().unwrap().as_i32(), 6000);
