@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.2...hwpforge-foundation-v0.20.3) - 2026-11-28
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.2...hwpforge-foundation-v0.20.3) - 2026-12-01
 
 ### Changed
 
