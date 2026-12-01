@@ -1001,9 +1001,23 @@ fn numbered_paragraph_spacing_matches_final_output() {
                             let share = (a_marker - a_body.max(a_end)).max(0.0).round() as i32;
                             let replaced = end.size > body.size;
                             let rise = (a_end.min(a_marker) - a_body).max(0.0);
-                            let grow = (f64::from(marker.size.as_i32())
-                                - f64::from(body.size.as_i32()) * metrics(body_font).3 / 2048.0)
-                                .max(0.0);
+                            // 아래 출력 배수는 본문 글자가 모두 ASCII 인 행에서만 성립한다.
+                            // 이것을 실패시키는 것: 행렬 본문에 ASCII 밖 글자 추가.
+                            assert!(p
+                                .runs
+                                .iter()
+                                .filter_map(|r| r.content.as_text())
+                                .all(|s| s.is_ascii()));
+                            let output_percentage = match body_font {
+                                "Cambria" => 87.,
+                                "Calibri" => 85.,
+                                _ => 100.,
+                            };
+                            let grow = output_percentage / 100.
+                                * (f64::from(marker.size.as_i32())
+                                    - f64::from(body.size.as_i32()) * metrics(body_font).3
+                                        / 2048.0)
+                                    .max(0.0);
                             let total = share
                                 + if replaced { (rise - grow).max(0.0).round() as i32 } else { 0 };
                             assert_final_numbered(
@@ -1302,7 +1316,7 @@ fn numbered_nonprintable_body_requires_uniform_font_slots() {
 fn numbered_tail_compatibility_bounds_spacing_invariance() {
     for cell in [false, true] {
         for (reverse, east, total, replaced) in [
-            (false, "맑은 고딕", 355, true),
+            (false, "맑은 고딕", 370, true),
             (true, "맑은 고딕", 333, false),
             (false, "Unmeasured Test Face", 333, false),
         ] {
@@ -1326,7 +1340,7 @@ fn numbered_tail_compatibility_bounds_spacing_invariance() {
             if replaced {
                 assert_numbered_transformations(
                     &bytes,
-                    &[(333, 355, Some(1250), true)],
+                    &[(333, 370, Some(1250), true)],
                     cell.then_some(1765),
                     None,
                 );
@@ -1372,9 +1386,9 @@ fn numbered_percentages_and_end_sizes_use_independent_literals() {
         }
     }
     for (font, line, expected) in [
-        ("Cambria", 275, 336),
-        ("Cambria", 276, 336),
-        ("Calibri", 240, 462),
+        ("Cambria", 275, 354),
+        ("Cambria", 276, 354),
+        ("Calibri", 240, 464),
         ("Malgun Gothic", 240, 644),
     ] {
         let bytes = final_fact_input(32, "<w:t>A</w:t><w:br/><w:t>B</w:t>", "", false);
@@ -1781,7 +1795,7 @@ fn numbered_omitted_object_keeps_natural_ascent_and_conservative_cell_height() {
             let bytes = final_fact_input(25, content, "", cell);
             let bytes = package::splice_part(&bytes, "body.xml", "맑은 고딕", "Cambria");
             let bytes = package::splice_part(&bytes, "numbering.xml", "맑은 고딕", "Cambria");
-            assert_final_numbered(&bytes, &[(333, 355, Some(1250), true)]);
+            assert_final_numbered(&bytes, &[(333, 370, Some(1250), true)]);
             let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
             let p = if cell {
                 let hwpforge::core::RunContent::Table(t) =

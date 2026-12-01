@@ -275,3 +275,77 @@ fn imported_empty_lines_follow_docx_marks() {
         assert_eq!(fonts(&header, end.attr("charPrIDRef").unwrap()), vec!["Cambria"; 7]);
     }
 }
+
+// 이것을 실패시키는 것: 치환 없는 숫자 목록에서 표지 자격 생략, spacing 최종 위치 대신 원본 위치로 장부 기록.
+#[test]
+fn default_digit_lists_correct_spacing_only_with_explicit_marker_layout() {
+    let numbering = "<w:abstractNum w:abstractNumId='7'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:pPr><w:tabs><w:tab w:val='num' w:pos='360'/></w:tabs><w:ind w:left='360' w:hanging='360'/></w:pPr></w:lvl></w:abstractNum><w:num w:numId='5'><w:abstractNumId w:val='7'/></w:num>";
+    for supported in [true, false] {
+        let body = format!(
+            "<w:p><w:pPr><w:pStyle w:val='ListNumber'/>{}<w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='22'/></w:rPr></w:pPr><w:r><w:t>ASCII</w:t></w:r></w:p>",
+            if supported { "" } else { "<w:ind w:left='360' w:firstLine='120'/>" }
+        );
+        let source = docx::package_with_numbering(&body, numbering);
+        let mut input = zip::ZipArchive::new(Cursor::new(source)).unwrap();
+        let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..input.len() {
+            let mut part = input.by_index(i).unwrap();
+            let name = part.name().unwrap().to_string();
+            let mut content = String::new();
+            part.read_to_string(&mut content).unwrap();
+            if name == "[Content_Types].xml" {
+                content = content.replace("</Types>", "<Override PartName='/styles.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml'/></Types>");
+            }
+            if name == "_rels/body.xml.rels" {
+                content = content.replace("</Relationships>", "<Relationship Id='styles' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles' Target='styles.xml'/></Relationships>");
+            }
+            package.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            package.write_all(content.as_bytes()).unwrap();
+        }
+        package.start_file("styles.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        package.write_all(b"<w:styles xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='22'/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:before='0' w:after='0' w:line='240' w:lineRule='auto'/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type='paragraph' w:styleId='ListNumber'><w:name w:val='List Number'/><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='5'/></w:numPr></w:pPr></w:style></w:styles>").unwrap();
+        let bytes = package.finish().unwrap().into_inner();
+        let imported = hwpforge::docx::decode_docx(&bytes).unwrap();
+        let original = &imported.document.sections()[0].paragraphs[0];
+        let para = &imported.registry.para_shapes[original.para_shape_id.get()];
+        assert_eq!(para.list_marker.is_some(), supported);
+        if !supported {
+            assert!(para.list_marker.is_none());
+        }
+        assert_eq!(para.line_spacing_value, 100.);
+        assert_eq!(para.space_before.as_i32(), 0);
+        let output = convert_docx(&bytes).unwrap();
+        let h = tree(&output.bytes, "Contents/header.xml");
+        let s = tree(&output.bytes, "Contents/section0.xml");
+        let p = s.child("hp:p");
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        for branch in ["hp:case", "hp:default"] {
+            let branch = shape.child("hp:switch").child(branch);
+            assert_eq!(branch.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+            assert_eq!(
+                branch.child("hh:lineSpacing").attr("value"),
+                Some(if supported { "87" } else { "100" })
+            );
+            assert_eq!(branch.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+            assert_eq!(branch.child("hh:margin").child("hc:prev").attr("unit"), Some("HWPUNIT"));
+        }
+        let last = p.children.iter().rfind(|r| r.name == "hp:run").unwrap();
+        let end = original.end_char_shape.expect("imported end mark");
+        let original_end = &imported.registry.char_shapes[end.get()];
+        let emitted_end = h
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|c| c.attr("id") == last.attr("charPrIDRef"))
+            .unwrap();
+        assert_eq!(
+            emitted_end.attr("height"),
+            Some(original_end.size.as_i32().to_string().as_str())
+        );
+        assert_eq!(fonts(&h, last.attr("charPrIDRef").unwrap())[1], "Cambria");
+        assert!(!output.warnings.iter().any(|w| w.info().code == "PARAGRAPH_END_MARK_REPLACED"));
+    }
+}

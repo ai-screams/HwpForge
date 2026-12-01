@@ -1,19 +1,27 @@
 //! Output-only selection of imported paragraph-end formatting.
-//! Numbered paragraphs retain the rise supplied by the replaced mark in space before,
-//! less Hancom's marker-box growth. In the list ledger's approximation path, the first
-//! use supplies the shared head. Later uses retain their requested marker's rise;
-//! the existing marker-conflict warning reports that approximation.
+//! One decision from the original style store determines the emitted end mark,
+//! percentage spacing, and numbered-paragraph space-before addition. Only changed
+//! results are retained by paragraph path; an absent result preserves the source
+//! output. The rise supplied by a replaced mark is retained in space before, less
+//! Hancom's marker-box growth at the output percentage. An unrepresentable addition
+//! cancels end-mark replacement and percentage correction together. The line-height
+//! model is calibrated to font versions measured with Hancom on macOS. A dominant
+//! number box can leave a local baseline difference while preserving advance;
+//! marker-box growth is not subtracted from existing space before when no end mark
+//! is replaced, so a repeated advance difference can remain. In the list ledger's
+//! approximation path, the first use supplies the shared head. Later uses retain
+//! their requested marker's rise, and the existing marker-conflict warning reports
+//! that approximation.
 use crate::{
     EncodeWarning, HwpxCharShape, HwpxError, HwpxResult, HwpxStyleStore, ParagraphPath, PathSeg,
 };
 use hwpforge_core::{Document, LayoutProfile, Paragraph, RunContent, Validated};
 use hwpforge_foundation::{
-    CharShapeIndex, HeadingType, HwpUnit, LineSpacingType, NumberFormatType, ParaShapeIndex,
-    VerticalPosition,
+    CharShapeIndex, HeadingType, HwpUnit, NumberFormatType, ParaShapeIndex, VerticalPosition,
 };
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
 type Key = (usize, i32);
 
@@ -128,52 +136,97 @@ fn plain(shape: &HwpxCharShape) -> bool {
 fn font<'a>(store: &'a HwpxStyleStore, lang: &str, index: usize) -> Option<&'a str> {
     Some(store.iter_fonts().filter(|f| f.lang == lang).nth(index)?.face_name.as_str())
 }
-fn body_identity<'a>(
-    store: &'a HwpxStyleStore,
-    shape: &HwpxCharShape,
-    ascii: bool,
-) -> Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)> {
-    if !plain(shape) {
-        return None;
-    }
-    let refs = &shape.font_ref;
-    let latin = font(store, "LATIN", refs.latin.get())?;
-    if !ascii {
-        for (lang, id) in [
-            ("HANGUL", refs.hangul),
-            ("HANJA", refs.hanja),
-            ("JAPANESE", refs.japanese),
-            ("OTHER", refs.other),
-            ("SYMBOL", refs.symbol),
-            ("USER", refs.user),
-        ] {
-            if font(store, lang, id.get())? != latin {
-                return None;
+pub(crate) struct TextFacts<'a> {
+    pub(crate) text: String,
+    pub(crate) all_text: bool,
+    pub(crate) ascii: bool,
+    pub(crate) identity: Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)>,
+    pub(crate) last_body: Option<&'a HwpxCharShape>,
+    plain: bool,
+    uniform: bool,
+    all_scripts: bool,
+}
+impl<'a> TextFacts<'a> {
+    fn collect(p: &Paragraph, store: &'a HwpxStyleStore) -> Self {
+        let mut text = String::new();
+        let mut all_text = true;
+        for run in &p.runs {
+            if let RunContent::Text(value) = &run.content {
+                text.push_str(value);
+            } else {
+                all_text = false;
             }
         }
+        let ascii = text.chars().all(|c| (' '..='~').contains(&c) || c == '\n');
+        let mut facts = Self {
+            text,
+            all_text,
+            ascii,
+            identity: None,
+            last_body: None,
+            plain: true,
+            uniform: true,
+            all_scripts: true,
+        };
+        let mut uniform = true;
+        for run in &p.runs {
+            if !matches!(&run.content, RunContent::Text(text) if !text.is_empty()) {
+                continue;
+            }
+            let Some(shape) = store.char_shape(run.char_shape_id).ok() else {
+                uniform = false;
+                continue;
+            };
+            facts.last_body = Some(shape);
+            facts.plain &= plain(shape);
+            let Some(current) = crate::word_line_spacing::text_shape(store, shape) else {
+                uniform = false;
+                continue;
+            };
+            if facts.identity.is_some_and(|previous| previous != current) {
+                uniform = false;
+            }
+            facts.identity = Some(current);
+            if !ascii {
+                let refs = &shape.font_ref;
+                facts.all_scripts &= [
+                    ("HANGUL", refs.hangul),
+                    ("HANJA", refs.hanja),
+                    ("JAPANESE", refs.japanese),
+                    ("OTHER", refs.other),
+                    ("SYMBOL", refs.symbol),
+                    ("USER", refs.user),
+                ]
+                .iter()
+                .all(|(lang, id)| font(store, lang, id.get()) == Some(current.0));
+            }
+        }
+        facts.uniform = uniform;
+        if !uniform {
+            facts.identity = None;
+        }
+        facts
     }
-    let metrics = crate::word_line_spacing::font_metrics(latin)?;
-    Some((latin, shape.height.as_i32(), metrics))
 }
-fn numbered(
+fn numbered_facts<'a>(
     p: &Paragraph,
-    store: &HwpxStyleStore,
-    profile: LayoutProfile,
-    in_body: bool,
-) -> Option<(CharShapeIndex, i32)> {
-    if !in_body || !store.imported_paragraph_marks || profile != LayoutProfile::WordCompatible {
-        return None;
-    }
-    let para = store.para_shape(p.para_shape_id).ok()?;
-    let position = u32::try_from(p.para_shape_id.get()).ok()?;
-    let original = *store.imported_percentages.get(&position)?;
-    if para.heading_type != HeadingType::Number
-        || para.line_spacing_type != LineSpacingType::Percentage
-        || original < 100.0
-        || original.round() != f64::from(para.line_spacing)
+    store: &'a HwpxStyleStore,
+    facts: &TextFacts<'_>,
+    original: f64,
+) -> Option<(&'a HwpxCharShape, crate::word_line_spacing::FontMetrics)> {
+    if original < 100.
+        || !facts.all_text
+        || !facts.plain
+        || !facts.all_scripts
+        || !facts.text.chars().any(|c| c != '\n')
+        || facts.text.ends_with('\n')
     {
         return None;
     }
+    if !facts.uniform {
+        return None;
+    }
+    let para = store.para_shape(p.para_shape_id).ok()?;
     let (_, head) = crate::list_marker_layout::target(store, para).ok()?;
     let token = format!("^{}", head.level);
     if head.num_format != NumberFormatType::Digit
@@ -187,110 +240,154 @@ fn numbered(
     {
         return None;
     }
+    let position = u32::try_from(p.para_shape_id.get()).ok()?;
     let marker_id = store.list_marker_layouts.get(&position)?.char_shape?;
     let marker = store.char_shape(marker_id).ok()?;
     if !plain(marker) {
         return None;
     }
-    let marker_metrics =
+    let metrics =
         crate::word_line_spacing::font_metrics(font(store, "LATIN", marker.font_ref.latin.get())?)?;
-    let end = replacement(p, store).ok()??;
-    if Some(end) == p.end_char_shape {
-        return None;
+    Some((marker, metrics))
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Decision {
+    output_end: Option<CharShapeIndex>,
+    spacing: Option<i32>,
+    before: i32,
+}
+impl Decision {
+    fn identity(p: &Paragraph) -> Self {
+        Self { output_end: p.end_char_shape, spacing: None, before: 0 }
     }
-    let mut ascii = true;
-    let mut has_text = false;
-    for run in &p.runs {
-        let RunContent::Text(text) = &run.content else {
-            return None;
+    fn changed(self, p: &Paragraph) -> bool {
+        self.output_end != p.end_char_shape || self.spacing.is_some() || self.before > 0
+    }
+}
+// Own the complete output choice before any derived style is allocated.
+fn decide(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    profile: LayoutProfile,
+    in_body: bool,
+) -> HwpxResult<Decision> {
+    let identity = Decision::identity(p);
+    if profile != LayoutProfile::WordCompatible {
+        return Ok(identity);
+    }
+    let para = store.para_shape(p.para_shape_id)?;
+    let facts = TextFacts::collect(p, store);
+    let original = crate::word_line_spacing::source_percentage(p, store);
+    if para.heading_type == HeadingType::None {
+        let output_end = output_end_char_shape(p, store, profile)?;
+        let spacing = if in_body {
+            original.and_then(|value| {
+                crate::word_line_spacing::candidate(p, store, &facts, output_end, value)
+            })
+        } else {
+            None
         };
-        for c in text.chars().filter(|c| *c != '\n') {
-            has_text = true;
-            ascii &= (' '..='~').contains(&c);
-        }
+        return Ok(Decision { output_end, spacing, before: 0 });
     }
-    if !has_text {
-        return None;
+    if para.heading_type != HeadingType::Number || !in_body || !store.imported_paragraph_marks {
+        return Ok(identity);
     }
-    // A newline-only run participates with its Latin shape just like a run
-    // containing "\nB". Uniform identity makes the empty first-line supplier
-    // agree with the body; a wholly textless fragment was rejected above.
-    let mut identity = None;
-    for run in &p.runs {
-        let text = run.content.as_text()?;
-        if text.is_empty() {
-            continue;
-        }
-        let current = body_identity(store, store.char_shape(run.char_shape_id).ok()?, ascii)?;
-        if identity.is_some_and(|previous| previous != current) {
-            return None;
-        }
-        identity = Some(current);
+    let Some(original) = original else {
+        return Ok(identity);
+    };
+    let Some((marker, marker_metrics)) = numbered_facts(p, store, &facts, original) else {
+        return Ok(identity);
+    };
+    let output_end = replacement(p, store)?;
+    let spacing = crate::word_line_spacing::candidate(p, store, &facts, output_end, original);
+    if output_end == p.end_char_shape {
+        return Ok(Decision { output_end, spacing, before: 0 });
     }
-    let (_, size, metrics) = identity?;
-    // The scriptless end uses Latin. Replacement compatibility guarantees
-    // its face equals the body; an absent end cannot request replacement.
-    let mark_size = store.char_shape(p.end_char_shape?).ok()?.height.as_i32();
+    let (_, size, metrics) = facts.identity.expect("numbered facts require a body identity");
+    let mark_size =
+        store.char_shape(p.end_char_shape.expect("replacement requires an end"))?.height.as_i32();
     let rise =
         (metrics.word_ascent(mark_size).min(marker_metrics.word_ascent(marker.height.as_i32()))
             - metrics.word_ascent(size))
         .max(0.0);
-    let grow = f64::from(para.line_spacing) / 100.0
+    let grow = f64::from(spacing.unwrap_or(para.line_spacing)) / 100.0
         * (f64::from(marker.height.as_i32()) - f64::from(size) * metrics.hancom_height / 2048.0)
             .max(0.0);
     let before = (rise - grow).max(0.0).round();
-    if before > f64::from(HwpUnit::MAX_VALUE) {
-        return None;
+    let (source, unit) = crate::paragraph_measure::parts(para.spacing_before);
+    if before > f64::from(HwpUnit::MAX_VALUE) || unit != "HWPUNIT" {
+        return Ok(identity);
     }
     let before = before as i32;
-    let (source, unit) = crate::paragraph_measure::parts(para.spacing_before);
-    if unit != "HWPUNIT" {
-        return None;
+    if source.checked_add(before).and_then(|sum| HwpUnit::new(sum).ok()).is_none() {
+        return Ok(identity);
     }
-    HwpUnit::new(source.checked_add(before)?).ok()?;
-    Some((end, before))
+    Ok(Decision { output_end, spacing, before })
 }
-fn selection(
+#[cfg(test)]
+fn numbered(
     p: &Paragraph,
     store: &HwpxStyleStore,
     profile: LayoutProfile,
-    path: &[PathSeg],
-) -> HwpxResult<(Option<CharShapeIndex>, Option<Key>)> {
-    if let Some((end, before)) =
-        numbered(p, store, profile, crate::word_line_spacing::body_scope(path))
-    {
-        Ok((Some(end), (before > 0).then_some((p.para_shape_id.get(), before))))
-    } else {
-        Ok((output_end_char_shape(p, store, profile)?, None))
-    }
+    in_body: bool,
+) -> Option<(CharShapeIndex, i32)> {
+    let result = decide(p, store, profile, in_body).ok()?;
+    (result.output_end != p.end_char_shape).then_some((result.output_end?, result.before))
 }
-fn invalid(detail: &str) -> HwpxError {
+pub(crate) fn invalid(detail: &str) -> HwpxError {
     HwpxError::InvalidStructure { detail: detail.into() }
 }
-pub(crate) struct Projection<'a> {
-    store: &'a HwpxStyleStore,
-    profile: LayoutProfile,
-    prepared: HashSet<Vec<PathSeg>>,
+#[derive(Clone, Copy)]
+struct Record {
+    source: ParaShapeIndex,
+    original_end: Option<CharShapeIndex>,
+    decision: Decision,
+    final_position: ParaShapeIndex,
+}
+#[derive(Default)]
+pub(crate) struct Projection {
+    records: HashMap<Vec<PathSeg>, Record>,
     emitted: HashSet<Vec<PathSeg>>,
     first: Option<ParagraphPath>,
     count: u64,
+    spacing: crate::word_line_spacing::Projection,
     definitions: BTreeMap<Key, usize>,
     emitted_keys: BTreeSet<Key>,
 }
-impl Projection<'_> {
+impl Projection {
     pub(crate) fn changed(&self) -> bool {
-        !self.prepared.is_empty()
+        !self.records.is_empty()
     }
-    pub(crate) fn output_id(
+    pub(crate) fn spacing_changed(&self) -> bool {
+        !self.spacing.definitions.is_empty()
+    }
+    pub(crate) fn output(
         &mut self,
         p: &Paragraph,
         path: &[PathSeg],
-    ) -> HwpxResult<Option<CharShapeIndex>> {
-        let (id, _) = selection(p, self.store, self.profile, path)?;
-        if id != p.end_char_shape {
-            if !self.emitted.insert(path.to_vec()) {
-                return Err(invalid("Paragraph-end mark emitted more than once"));
+    ) -> HwpxResult<(Option<CharShapeIndex>, ParaShapeIndex)> {
+        let Some(record) = self.records.get(path).copied() else {
+            return Ok((p.end_char_shape, p.para_shape_id));
+        };
+        if !self.emitted.insert(path.to_vec()) {
+            return Err(invalid("Paragraph projection emitted more than once"));
+        }
+        if record.source != p.para_shape_id {
+            return Err(invalid("Paragraph projection source mismatch"));
+        }
+        let base = if let Some(value) = record.decision.spacing {
+            self.spacing.use_key((record.source.get(), value))?
+        } else {
+            record.source.get()
+        };
+        if record.decision.before > 0 {
+            let key = (base, record.decision.before);
+            if self.definitions.get(&key) != Some(&record.final_position.get()) {
+                return Err(invalid("Missing numbered paragraph projection"));
             }
+            self.emitted_keys.insert(key);
+        }
+        if record.decision.output_end != p.end_char_shape {
             self.count = self
                 .count
                 .checked_add(1)
@@ -299,29 +396,19 @@ impl Projection<'_> {
                 self.first = Some(ParagraphPath(path.to_vec()));
             }
         }
-        Ok(id)
-    }
-    pub(crate) fn paragraph_shape(
-        &mut self,
-        p: &Paragraph,
-        path: &[PathSeg],
-    ) -> HwpxResult<Option<ParaShapeIndex>> {
-        let (_, key) = selection(p, self.store, self.profile, path)?;
-        let Some(key) = key else { return Ok(None) };
-        let id = self
-            .definitions
-            .get(&key)
-            .copied()
-            .ok_or_else(|| invalid("Missing numbered paragraph projection"))?;
-        self.emitted_keys.insert(key);
-        Ok(Some(ParaShapeIndex::new(id)))
+        Ok((record.decision.output_end, record.final_position))
     }
     pub(crate) fn finish(&self) -> HwpxResult<()> {
+        self.spacing.finish()?;
         if self.definitions.keys().copied().collect::<BTreeSet<_>>() != self.emitted_keys
-            || self.prepared != self.emitted
-            || u64::try_from(self.emitted.len()).ok() != Some(self.count)
+            || self.records.keys().cloned().collect::<HashSet<_>>() != self.emitted
+            || u64::try_from(
+                self.records.values().filter(|r| r.decision.output_end != r.original_end).count(),
+            )
+            .ok()
+                != Some(self.count)
         {
-            return Err(invalid("Paragraph-end mark preparation and emission disagree"));
+            return Err(invalid("Paragraph projection preparation and emission disagree"));
         }
         Ok(())
     }
@@ -331,22 +418,14 @@ impl Projection<'_> {
             .map(|path| EncodeWarning::ParagraphEndMarkReplaced { path, count: self.count })
     }
 }
-
 pub(crate) fn prepare<'a>(
     document: &Document<Validated>,
     store: &'a HwpxStyleStore,
-) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection<'a>)> {
-    let mut result = Projection {
-        store,
-        profile: document.layout_profile(),
-        prepared: HashSet::new(),
-        emitted: HashSet::new(),
-        first: None,
-        count: 0,
-        definitions: BTreeMap::new(),
-        emitted_keys: BTreeSet::new(),
-    };
-    if !store.imported_paragraph_marks {
+) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection)> {
+    let mut result = Projection::default();
+    if document.layout_profile() != LayoutProfile::WordCompatible
+        || (!store.imported_paragraph_marks && store.imported_percentages.is_empty())
+    {
         return Ok((Cow::Borrowed(store), result));
     }
     let mut visitor = Visitor { result: &mut result, store, profile: document.layout_profile() };
@@ -376,30 +455,59 @@ pub(crate) fn prepare<'a>(
             master += 1;
         }
     }
+    if result.records.is_empty() {
+        return Ok((Cow::Borrowed(store), result));
+    }
+    let keys = result
+        .records
+        .values()
+        .filter_map(|r| r.decision.spacing.map(|v| (r.source.get(), v)))
+        .collect();
     let mut output = Cow::Borrowed(store);
+    if !result.records.values().all(|r| r.decision.spacing.is_none()) {
+        result.spacing = crate::word_line_spacing::Projection::prepare(output.to_mut(), keys)?;
+    }
+    for record in result.records.values_mut() {
+        let base = record.decision.spacing.map_or(record.source.get(), |value| {
+            result.spacing.definitions[&(record.source.get(), value)]
+        });
+        record.final_position = ParaShapeIndex::new(base);
+        if record.decision.before > 0 {
+            result.definitions.entry((base, record.decision.before)).or_insert(0);
+        }
+    }
     for (&(position, before), target) in &mut result.definitions {
-        let mut shape = store.para_shape(ParaShapeIndex::new(position))?.clone();
-        let (source, _) = crate::paragraph_measure::parts(shape.spacing_before);
+        let mut shape = output.para_shape(ParaShapeIndex::new(position))?.clone();
+        let (source_before, _) = crate::paragraph_measure::parts(shape.spacing_before);
         shape.spacing_before = hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(
-            source
+            source_before
                 .checked_add(before)
                 .ok_or_else(|| invalid("Numbered paragraph spacing overflow"))?,
         )?);
-        let id = output.to_mut().push_para_shape(shape).get();
         let source = u32::try_from(position).map_err(|_| invalid("Paragraph position overflow"))?;
+        let layout = output.list_marker_layouts.get(&source).copied();
+        let auto = output.header_fidelity.auto_spacing.get(&source).copied();
+        let id = output.to_mut().push_para_shape(shape).get();
         let target_id = u32::try_from(id).map_err(|_| invalid("Paragraph position overflow"))?;
-        if let Some(layout) = store.list_marker_layouts.get(&source) {
-            output.to_mut().list_marker_layouts.insert(target_id, *layout);
+        if let Some(layout) = layout {
+            output.to_mut().list_marker_layouts.insert(target_id, layout);
         }
-        if let Some(auto) = store.header_fidelity.auto_spacing.get(&source) {
-            output.to_mut().header_fidelity.auto_spacing.insert(target_id, *auto);
+        if let Some(auto) = auto {
+            output.to_mut().header_fidelity.auto_spacing.insert(target_id, auto);
         }
         *target = id;
+    }
+    for record in result.records.values_mut() {
+        if record.decision.before > 0 {
+            record.final_position = ParaShapeIndex::new(
+                result.definitions[&(record.final_position.get(), record.decision.before)],
+            );
+        }
     }
     Ok((output, result))
 }
 struct Visitor<'a, 's> {
-    result: &'a mut Projection<'s>,
+    result: &'a mut Projection,
     store: &'s HwpxStyleStore,
     profile: LayoutProfile,
 }
@@ -412,12 +520,24 @@ impl Visitor<'_, '_> {
     ) -> HwpxResult<()> {
         for (i, p) in paragraphs.iter().enumerate() {
             path.push(if body { PathSeg::BodyParagraph(i) } else { PathSeg::NestedParagraph(i) });
-            let (end, key) = selection(p, self.store, self.profile, path)?;
-            if let Some(key) = key {
-                self.result.definitions.entry(key).or_insert(0);
-            }
-            if end != p.end_char_shape && !self.result.prepared.insert(path.clone()) {
-                return Err(invalid("Paragraph-end mark prepared more than once"));
+            let decision =
+                decide(p, self.store, self.profile, crate::word_line_spacing::body_scope(path))?;
+            if decision.changed(p)
+                && self
+                    .result
+                    .records
+                    .insert(
+                        path.clone(),
+                        Record {
+                            source: p.para_shape_id,
+                            original_end: p.end_char_shape,
+                            decision,
+                            final_position: p.para_shape_id,
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(invalid("Paragraph projection prepared more than once"));
             }
             for (i, run) in p.runs.iter().enumerate() {
                 let parent = std::mem::replace(path, {
@@ -514,6 +634,7 @@ impl Visitor<'_, '_> {
                 path.pop();
             }
             Control::Group { children, .. } => {
+                // 새 변형 추가 시 방출 쪽 encode_group_child_xml과 함께 재확인한다.
                 let mut i = 0;
                 for c in children {
                     if let GroupChild::Shape(shape) = c {
@@ -541,6 +662,15 @@ impl Visitor<'_, '_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_decision_spacing(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    profile: LayoutProfile,
+    body: bool,
+) -> Option<i32> {
+    decide(p, store, profile, body).ok()?.spacing
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,17 +794,24 @@ mod tests {
             None
         );
     }
-    fn projection(s: &HwpxStyleStore, paths: Vec<Vec<PathSeg>>) -> Projection<'_> {
-        Projection {
-            store: s,
-            profile: LayoutProfile::WordCompatible,
-            prepared: paths.into_iter().collect(),
-            emitted: HashSet::new(),
-            first: None,
-            count: 0,
-            definitions: BTreeMap::new(),
-            emitted_keys: BTreeSet::new(),
+    fn projection(_s: &HwpxStyleStore, paths: Vec<Vec<PathSeg>>) -> Projection {
+        let mut result = Projection::default();
+        for path in paths {
+            result.records.insert(
+                path,
+                Record {
+                    source: ParaShapeIndex::new(0),
+                    original_end: Some(CharShapeIndex::new(1)),
+                    decision: Decision {
+                        output_end: Some(CharShapeIndex::new(0)),
+                        spacing: None,
+                        before: 0,
+                    },
+                    final_position: ParaShapeIndex::new(0),
+                },
+            );
         }
+        result
     }
     // 이것을 실패시키는 것: 집합 비교를 개수 비교로 축소, 검증 삭제, 중복 은폐, checked count를 포화 처리.
     #[test]
@@ -684,21 +821,22 @@ mod tests {
         let b = vec![PathSeg::Section(0), PathSeg::BodyParagraph(1)];
         let mut plan = projection(&s, vec![a.clone()]);
         assert!(plan.finish().is_err());
-        plan.output_id(&p, &b).unwrap();
+        assert_eq!(plan.output(&p, &b).ok(), Some((p.end_char_shape, p.para_shape_id)));
         assert!(plan.finish().is_err());
         let mut plan = projection(&s, vec![]);
-        plan.output_id(&p, &a).unwrap();
-        assert!(plan.finish().is_err());
+        assert_eq!(plan.output(&p, &a).unwrap(), (p.end_char_shape, p.para_shape_id));
+        plan.finish().unwrap();
+        assert_eq!(plan.count, 0);
         let mut plan = projection(&s, vec![a.clone(), b.clone()]);
-        plan.output_id(&p, &a).unwrap();
-        plan.output_id(&p, &b).unwrap();
+        plan.output(&p, &a).unwrap();
+        plan.output(&p, &b).unwrap();
         plan.finish().unwrap();
         assert_eq!(plan.count, 2);
         assert_eq!(plan.first, Some(ParagraphPath(a.clone())));
-        assert!(plan.output_id(&p, &a).is_err());
+        assert!(plan.output(&p, &a).is_err());
         let mut plan = projection(&s, vec![a.clone()]);
         plan.count = u64::MAX;
-        assert!(plan.output_id(&p, &a).is_err());
+        assert!(plan.output(&p, &a).is_err());
         assert!(plan.finish().is_err());
     }
     // 이것을 실패시키는 것: 의미 경고를 advisory로 분류하거나 편의 API에서 의미 경고를 오류로 승격.
@@ -1212,7 +1350,7 @@ mod tests {
         assert!(plan.finish().is_err());
         plan.definitions.clear();
         assert!(matches!(
-            plan.paragraph_shape(
+            plan.output(
                 &d.sections()[0].paragraphs[0],
                 &[PathSeg::Section(0), PathSeg::BodyParagraph(0)]
             ),
@@ -1266,9 +1404,872 @@ mod tests {
         for id in [1, 2] {
             s.char_shape_mut(CharShapeIndex::new(id)).unwrap().height = HwpUnit::new(9600).unwrap();
         }
+        s.para_shape_mut(p.para_shape_id).unwrap().line_spacing = 115;
+        s.imported_percentages.insert(0, 115.);
         assert_eq!(
             numbered(&p, &s, LayoutProfile::WordCompatible, true),
             Some((CharShapeIndex::new(0), 0))
         );
+    }
+    fn latin_number(
+        family: &str,
+        end: i32,
+        marker: i32,
+        percent: f64,
+        before: i32,
+    ) -> (Paragraph, HwpxStyleStore) {
+        let (p, mut s) = numbered_store(1);
+        s.replace_font("Malgun Gothic", family);
+        s.char_shape_mut(CharShapeIndex::new(1)).unwrap().height = HwpUnit::new(end).unwrap();
+        s.char_shape_mut(CharShapeIndex::new(2)).unwrap().height = HwpUnit::new(marker).unwrap();
+        let shape = s.para_shape_mut(p.para_shape_id).unwrap();
+        shape.line_spacing = percent.round() as i32;
+        shape.spacing_before =
+            hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(before).unwrap());
+        s.imported_percentages.insert(0, percent);
+        (p, s)
+    }
+    fn assert_number_output(out: &crate::EncodeOutcome, expected: &[(i32, i32, usize)]) {
+        use crate::test_support::xml;
+        let header = xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let section = xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let paragraphs = section.descendants("hp:p");
+        assert_eq!(paragraphs.len(), expected.len());
+        for (p, &(percentage, before, end)) in paragraphs.into_iter().zip(expected) {
+            let shape = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            for (branch, factor) in [("hp:case", 1), ("hp:default", 2)] {
+                let branch = shape.child("hp:switch").child(branch);
+                assert_eq!(branch.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+                assert_eq!(
+                    branch.child("hh:lineSpacing").attr("value"),
+                    Some(percentage.to_string().as_str())
+                );
+                let margin = branch.child("hh:margin");
+                assert_eq!(margin.child("hc:right").attr("value"), Some("0"));
+                assert_eq!(margin.child("hc:next").attr("value"), Some("0"));
+                let prev = margin.child("hc:prev");
+                assert_eq!(prev.attr("unit"), Some("HWPUNIT"));
+                assert_eq!(prev.attr("value"), Some((before * factor).to_string().as_str()));
+            }
+            let auto = shape.child("hh:autoSpacing");
+            assert_eq!([auto.attr("eAsianEng"), auto.attr("eAsianNum")], [Some("0"), Some("1")]);
+            let last = p.children.iter().rfind(|r| r.name == "hp:run").unwrap();
+            assert_eq!(last.attr("charPrIDRef"), Some(end.to_string().as_str()));
+        }
+    }
+    // 이것을 실패시키는 것: 원본 배수로 grow, 정수 원본으로 비율 계산, 출력 배수 하한 재검사, 상자 경쟁/포화 식 변경.
+    // The table is independently calculated. Placement was measured for the 100 percent
+    // body with 11/14/16/20 point markers in Cambria and 11/16 point markers in Calibri,
+    // and for 115 percent with 11/16 point markers in Cambria. Other rows, including
+    // fractional sources and 80/96 point markers, are calculation-only contracts.
+    #[test]
+    fn numbered_latin_percentages_and_rise_follow_output_box_growth() {
+        for (family, percent, spacing, additions) in [
+            ("Cambria", 100., 87, [0, 95, 285, 370, 402]),
+            ("Cambria", 115., 100, [0, 95, 285, 354, 334]),
+            ("Cambria", 150., 131, [0, 95, 285, 317, 173]),
+            ("Calibri", 100., 85, [0, 95, 286, 464, 505]),
+            ("Calibri", 115., 97, [0, 95, 286, 462, 455]),
+            ("Calibri", 150., 127, [0, 95, 286, 458, 331]),
+        ] {
+            for (size, addition) in [1100, 1200, 1400, 1600, 2000].into_iter().zip(additions) {
+                let (p, s) = latin_number(family, size, size, percent, 0);
+                let decision = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+                assert_eq!(decision.spacing, Some(spacing), "{family}/{percent}/{size}");
+                assert_eq!(decision.before, addition, "{family}/{percent}/{size}");
+                let replaced = size > 1100;
+                let d = number_document(vec![p]);
+                let out = encode_numbers(&d, &s);
+                assert_number_output(&out, &[(spacing, addition, usize::from(!replaced))]);
+                assert_eq!(
+                    out.warnings
+                        .iter()
+                        .filter(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. }))
+                        .count(),
+                    usize::from(replaced)
+                );
+            }
+        }
+        for (family, percent, spacing, before) in [
+            ("Cambria", 241. / 240. * 100., 88, 369),
+            ("Cambria", 259. / 240. * 100., 94, 362),
+            ("Cambria", 275. / 240. * 100., 100, 354),
+            ("Calibri", 259. / 240. * 100., 91, 463),
+            ("Calibri", 275. / 240. * 100., 97, 462),
+            ("Cambria", 239. / 240. * 100., 100, 0),
+        ] {
+            let (p, s) = latin_number(family, 1600, 1600, percent, 0);
+            let out = encode_numbers(&number_document(vec![p]), &s);
+            assert_number_output(&out, &[(spacing, before, usize::from(percent < 100.))]);
+        }
+        for (size, percent, spacing, before) in [
+            (9600, 115., 100, 0),
+            (8000, 115., 100, 36),
+            (9600, 100., 87, 1012),
+            (8000, 100., 87, 883),
+        ] {
+            let (p, s) = latin_number("Cambria", size, size, percent, 0);
+            let decision = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+            assert_eq!(decision.before, before);
+            assert_number_output(
+                &encode_numbers(&number_document(vec![p]), &s),
+                &[(spacing, before, 0)],
+            );
+        }
+        let (p, s) = latin_number("Cambria", 1600, 1600, 100., 600);
+        assert_number_output(&encode_numbers(&number_document(vec![p]), &s), &[(87, 970, 0)]);
+    }
+    // 이것을 실패시키는 것: 가산 범위 실패에서 끝 또는 백분율만 복원, default 포장값에 물리 상한 적용, CHAR 단위 가산.
+    #[test]
+    fn numbered_overflow_cancels_the_whole_projection() {
+        for (source, expected, percentage, end, changed) in [
+            (99_999_630, 100_000_000, 87, 0, true),
+            (99_999_631, 99_999_631, 100, 1, false),
+            (99_999_640, 99_999_640, 100, 1, false),
+        ] {
+            let (p, s) = latin_number("Cambria", 1600, 1600, 100., source);
+            let decision = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+            assert_eq!(decision.output_end, Some(CharShapeIndex::new(end)));
+            assert_eq!(decision.spacing, if changed { Some(87) } else { None });
+            assert_eq!(decision.before, if changed { 370 } else { 0 });
+            let d = number_document(vec![p]);
+            let (_, plan) = prepare(&d, &s).unwrap();
+            assert_eq!(plan.changed(), changed);
+            let out = encode_numbers(&d, &s);
+            assert_number_output(&out, &[(percentage, expected, end)]);
+            assert_eq!(
+                out.warnings
+                    .iter()
+                    .filter(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. }))
+                    .count(),
+                usize::from(changed)
+            );
+        }
+        let (p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        s.para_shape_mut(p.para_shape_id).unwrap().spacing_before =
+            hwpforge_core::ParagraphMeasure::from_char_count(hwpforge_core::CharCount::from_ticks(
+                1,
+            ));
+        assert_eq!(
+            decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap(),
+            Decision::identity(&p)
+        );
+    }
+    // 이것을 실패시키는 것: 치환/양수 가산을 spacing의 필수조건으로 삼기, 없는 끝 발명, 기존 before에서 grow 차감.
+    #[test]
+    fn numbered_spacing_survives_without_replacement_or_positive_addition() {
+        for (end, marker, before, expected_end) in
+            [(1100, 1100, 0, 1), (1600, 1100, 0, 0), (1100, 1600, 475, 1)]
+        {
+            let (p, s) = latin_number("Cambria", end, marker, 100., before);
+            let d = number_document(vec![p.clone()]);
+            let out = encode_numbers(&d, &s);
+            assert_number_output(&out, &[(87, before, expected_end)]);
+            assert_eq!(
+                out.warnings
+                    .iter()
+                    .filter(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. }))
+                    .count(),
+                usize::from(end > 1100)
+            );
+            let mut absent = p;
+            absent.end_char_shape = None;
+            let out = encode_numbers(&number_document(vec![absent]), &s);
+            let section = crate::test_support::xml::Element::parse(&part(
+                &out.bytes,
+                "Contents/section0.xml",
+            ));
+            assert!(section
+                .child("hp:p")
+                .children
+                .iter()
+                .all(|r| r.name != "hp:run" || !r.children.is_empty()));
+            let h =
+                crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == section.child("hp:p").attr("paraPrIDRef"))
+                .unwrap();
+            for branch in ["hp:case", "hp:default"] {
+                assert_eq!(
+                    shape.child("hp:switch").child(branch).child("hh:lineSpacing").attr("value"),
+                    Some("87")
+                );
+            }
+            assert!(!out
+                .warnings
+                .iter()
+                .any(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. })));
+            assert_eq!(encoded_prev(&out.bytes), [[before, before * 2]]);
+        }
+        // A dominant unreplaced marker keeps its repeated advance residual (calculation only).
+        let advance = 0.87_f64 * 1600. + 475.;
+        assert!((advance - 1764.697265625 - 102.302734375).abs() < 1e-9);
+    }
+    // 이것을 실패시키는 것: spacing 요청/auto-spacing 복사 누락, 최종 위치 대신 원본 위치로 장부 기록.
+    #[test]
+    fn numbered_spacing_keeps_marker_layout_and_automatic_spacing() {
+        let (p, s) = latin_number("Cambria", 1100, 1100, 100., 0);
+        let source = s.clone();
+        let d = number_document(vec![p]);
+        let out = encode_numbers(&d, &s);
+        assert_number_output(&out, &[(87, 0, 1)]);
+        use crate::test_support::xml;
+        let h = xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let section = xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let p = section.child("hp:p");
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        for (branch, left) in [("hp:case", "1800"), ("hp:default", "3600")] {
+            let margin = shape.child("hp:switch").child(branch).child("hh:margin");
+            assert_eq!(margin.child("hc:left").attr("value"), Some(left));
+            assert_eq!(margin.child("hc:left").attr("unit"), Some("HWPUNIT"));
+            assert_eq!(margin.child("hc:intent").attr("value"), Some("0"));
+            assert_eq!(margin.child("hc:intent").attr("unit"), Some("HWPUNIT"));
+            assert_eq!(margin.child("hc:right").attr("value"), Some("0"));
+            assert_eq!(margin.child("hc:next").attr("value"), Some("0"));
+        }
+        let auto = shape.child("hh:autoSpacing");
+        assert_eq!([auto.attr("eAsianEng"), auto.attr("eAsianNum")], [Some("0"), Some("1")]);
+        let heading = shape.child("hh:heading");
+        assert_eq!(heading.attr("type"), Some("NUMBER"));
+        let numbering = h
+            .descendants("hh:numbering")
+            .into_iter()
+            .find(|n| n.attr("id") == heading.attr("idRef"))
+            .unwrap();
+        let level = heading.attr("level").unwrap().parse::<u32>().unwrap() + 1;
+        let head = numbering
+            .children
+            .iter()
+            .find(|n| n.attr("level") == Some(level.to_string().as_str()))
+            .unwrap();
+        assert_eq!(head.attr("charPrIDRef"), Some("2"));
+        assert_eq!(s, source);
+        assert_eq!(out.bytes, encode_numbers(&d, &s).bytes);
+    }
+    // 이것을 실패시키는 것: 가산 intern 키를 원본 위치로 축소하여 두 출력 비율을 병합.
+    // Distinct marker/body faces are an arithmetic contract; their layout has not been measured.
+    #[test]
+    fn equal_rise_additions_keep_distinct_spacing_bases() {
+        let (p, mut s) = latin_number("Cambria", 1200, 1200, 100., 0);
+        s.push_font(crate::HwpxFont::new(1, "Calibri", "LATIN"));
+        s.push_font(crate::HwpxFont::new(2, "Malgun Gothic", "LATIN"));
+        s.char_shape_mut(CharShapeIndex::new(2)).unwrap().font_ref.latin = FontIndex::new(2);
+        let mut q = p.clone();
+        for original in [0, 1] {
+            let mut shape = s.char_shape(CharShapeIndex::new(original)).unwrap().clone();
+            shape.font_ref.latin = FontIndex::new(1);
+            let id = s.push_char_shape(shape);
+            if original == 0 {
+                q.runs[0].char_shape_id = id;
+            } else {
+                q.end_char_shape = Some(id);
+            }
+        }
+        let d = number_document(vec![p, q]);
+        let (store, plan) = prepare(&d, &s).unwrap();
+        assert_eq!(plan.spacing.definitions.len(), 2);
+        assert_eq!(plan.definitions.len(), 2);
+        assert_eq!(store.para_shape_count(), s.para_shape_count() + 4);
+        let out = encode_numbers(&d, &s);
+        assert_number_output(&out, &[(87, 95, 0), (85, 95, 3)]);
+        let section =
+            crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let ps = section.descendants("hp:p");
+        assert_ne!(ps[0].attr("paraPrIDRef"), ps[1].attr("paraPrIDRef"));
+    }
+    // 이것을 실패시키는 것: 빈/줄바꿈만/빈 끝줄을 번호 spacing에 허용하거나 마지막 run만 보고 판정.
+    #[test]
+    fn numbered_spacing_requires_text_and_a_nonempty_last_line() {
+        for (runs, percentage, end) in [
+            (vec![""], 100, 1),
+            (vec!["\n"], 100, 1),
+            (vec!["\n\n"], 100, 1),
+            (vec!["A\n"], 100, 1),
+            (vec!["A", "\n", ""], 100, 1),
+            (vec!["\nA"], 87, 0),
+            (vec!["A\n\nB"], 87, 0),
+        ] {
+            let (mut p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+            p.runs = runs.into_iter().map(|t| Run::text(t, CharShapeIndex::new(0))).collect();
+            let out = encode_numbers(&number_document(vec![p]), &s);
+            assert_number_output(
+                &out,
+                &[(percentage, if percentage == 87 { 370 } else { 0 }, end)],
+            );
+        }
+    }
+    // 이것을 실패시키는 것: 치환 없는 번호에서 표지/본문 자격을 생략하거나 잘못된 자기 수준 토큰을 허용.
+    #[test]
+    fn numbered_spacing_and_replacement_share_marker_and_body_eligibility() {
+        for end in [1100, 1600] {
+            for rejection in [
+                "request",
+                "marker_reference",
+                "format",
+                "token",
+                "compound",
+                "literal",
+                "nonascii_marker",
+                "body_bold",
+                "body_italic",
+                "body_zero",
+                "marker_zero",
+                "marker_bold",
+                "marker_italic",
+                "body_vertical",
+                "body_relative",
+                "body_offset",
+                "marker_vertical",
+                "marker_relative",
+                "marker_offset",
+                "two_sizes",
+                "two_faces",
+                "marker_face",
+                "object",
+                "authority",
+                "below",
+                "nonfinite",
+                "mismatch",
+                "atleast",
+                "fixed",
+                "bullet",
+                "outline",
+            ] {
+                let (mut p, mut s) = latin_number("Cambria", end, 1600, 100., 0);
+                let baseline = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+                assert_eq!(baseline.spacing, Some(87));
+                match rejection {
+                    "request" => {
+                        s.list_marker_layouts.clear();
+                    }
+                    "marker_reference" => {
+                        s.list_marker_layouts.get_mut(&0).unwrap().char_shape = None
+                    }
+                    "format" | "token" | "compound" | "literal" | "nonascii_marker" => {
+                        let mut def = s.numbering_at(0).unwrap().clone();
+                        if rejection == "format" {
+                            def.levels[0].num_format = NumberFormatType::RomanCapital;
+                        } else {
+                            def.levels[0].text = match rejection {
+                                "token" => "^10",
+                                "compound" => "^1.^2.",
+                                "literal" => "0.",
+                                _ => "제^1",
+                            }
+                            .into();
+                        }
+                        s.push_numbering(def);
+                        s.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
+                    }
+                    "body_bold" | "body_italic" | "body_vertical" | "body_relative"
+                    | "body_offset" | "body_zero" => {
+                        let c = s.char_shape_mut(CharShapeIndex::new(0)).unwrap();
+                        match rejection {
+                            "body_zero" => c.height = HwpUnit::ZERO,
+                            "body_bold" => c.bold = true,
+                            "body_italic" => c.italic = true,
+                            "body_vertical" => c.vertical_position = VerticalPosition::Superscript,
+                            "body_relative" => c.rel_sz = 99,
+                            _ => c.char_offset = 1,
+                        }
+                    }
+                    "marker_bold" | "marker_italic" | "marker_vertical" | "marker_relative"
+                    | "marker_offset" | "marker_zero" => {
+                        let c = s.char_shape_mut(CharShapeIndex::new(2)).unwrap();
+                        match rejection {
+                            "marker_zero" => c.height = HwpUnit::ZERO,
+                            "marker_bold" => c.bold = true,
+                            "marker_italic" => c.italic = true,
+                            "marker_vertical" => {
+                                c.vertical_position = VerticalPosition::Superscript
+                            }
+                            "marker_relative" => c.rel_sz = 99,
+                            _ => c.char_offset = 1,
+                        }
+                    }
+                    "two_sizes" | "two_faces" => {
+                        let mut shape = s.char_shape(CharShapeIndex::new(0)).unwrap().clone();
+                        if rejection == "two_sizes" {
+                            shape.height = HwpUnit::new(1200).unwrap();
+                        } else {
+                            s.push_font(crate::HwpxFont::new(1, "Calibri", "LATIN"));
+                            shape.font_ref.latin = FontIndex::new(1);
+                        }
+                        let id = s.push_char_shape(shape);
+                        p.runs.insert(0, Run::text("B", id));
+                    }
+                    "marker_face" => {
+                        s.push_font(crate::HwpxFont::new(1, "Unmeasured", "LATIN"));
+                        s.char_shape_mut(CharShapeIndex::new(2)).unwrap().font_ref.latin =
+                            FontIndex::new(1);
+                    }
+                    "object" => p.runs.insert(
+                        0,
+                        Run::control(
+                            hwpforge_core::control::Control::footnote(vec![]),
+                            CharShapeIndex::new(0),
+                        ),
+                    ),
+                    "authority" => s.imported_paragraph_marks = false,
+                    "below" => {
+                        s.imported_percentages.insert(0, 239. / 240. * 100.);
+                    }
+                    "nonfinite" => {
+                        s.imported_percentages.insert(0, f64::NAN);
+                    }
+                    "mismatch" => s.para_shape_mut(p.para_shape_id).unwrap().line_spacing = 101,
+                    "atleast" => {
+                        s.para_shape_mut(p.para_shape_id).unwrap().line_spacing_type =
+                            LineSpacingType::AtLeast
+                    }
+                    "fixed" => {
+                        s.para_shape_mut(p.para_shape_id).unwrap().line_spacing_type =
+                            LineSpacingType::Fixed
+                    }
+                    "bullet" => {
+                        s.para_shape_mut(p.para_shape_id).unwrap().heading_type =
+                            HeadingType::Bullet
+                    }
+                    "outline" => {
+                        s.para_shape_mut(p.para_shape_id).unwrap().heading_type =
+                            HeadingType::Outline
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap(),
+                    Decision::identity(&p),
+                    "{rejection}/{end}"
+                );
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 비ASCII 기존 치환 차단, 작은 끝 호환성 삭제, 같은 끝에 불필요한 plain 제한, 마지막 공백 trim.
+    #[test]
+    fn numbered_end_and_non_ascii_boundaries_preserve_existing_selection() {
+        for text in ["A\tB", "A\rB", "é", "A–B", "한글"] {
+            let (mut p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+            p.runs[0].content = RunContent::Text(text.into());
+            let result = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+            assert_eq!(result.spacing, None);
+            assert_eq!(result.before, 354);
+            assert_eq!(result.output_end, Some(CharShapeIndex::new(0)));
+        }
+        for end in [900, 1100, 1600] {
+            for kind in ["normal", "bold", "ratio", "offset", "face"] {
+                let (p, mut s) = latin_number("Cambria", end, 1600, 100., 0);
+                match kind {
+                    "face" => {
+                        s.push_font(crate::HwpxFont::new(1, "Calibri", "LATIN"));
+                        s.char_shape_mut(CharShapeIndex::new(1)).unwrap().font_ref.latin =
+                            FontIndex::new(1);
+                    }
+                    "bold" => s.char_shape_mut(CharShapeIndex::new(1)).unwrap().bold = true,
+                    "ratio" => s.char_shape_mut(CharShapeIndex::new(1)).unwrap().ratio = 99,
+                    "offset" => s.char_shape_mut(CharShapeIndex::new(1)).unwrap().char_offset = 1,
+                    _ => {}
+                }
+                let r = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+                let eligible =
+                    kind != "offset" && kind != "face" && (end == 1100 || kind != "ratio");
+                assert_eq!(r.spacing, eligible.then_some(87), "{end}/{kind}");
+            }
+        }
+        for text in ["A ", "A\n "] {
+            for end in [1100, 1600] {
+                let (mut p, s) = latin_number("Cambria", end, 1600, 100., 0);
+                p.runs[0].content = RunContent::Text(text.into());
+                let r = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+                assert_eq!(r.output_end, p.end_char_shape);
+                assert_eq!(r.spacing, (end == 1100).then_some(87));
+            }
+        }
+    }
+    // 이것을 실패시키는 것: unused script/빈 run/run 분리/문단 순서에 따른 상태 누출 또는 글꼴 모델 한쪽만 교환.
+    #[test]
+    fn numbered_output_depends_on_effective_text_facts() {
+        for (family, spacing, before) in [("Cambria", 87, 370), ("Calibri", 85, 464)] {
+            let (mut p, mut s) = latin_number(family, 1600, 1600, 100., 0);
+            p.runs[0].content = RunContent::Text("A\nB".into());
+            let expected = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+            assert_eq!((expected.spacing, expected.before), (Some(spacing), before));
+            for id in [0, 1] {
+                s.char_shape_mut(CharShapeIndex::new(id)).unwrap().font_ref.hangul =
+                    FontIndex::new(99);
+            }
+            assert_eq!(decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap(), expected);
+            p.runs = ["", "A", "\n", "", "B", ""]
+                .into_iter()
+                .map(|t| Run::text(t, CharShapeIndex::new(0)))
+                .collect();
+            assert_eq!(decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap(), expected);
+            let mut q = p.clone();
+            q.end_char_shape = Some(CharShapeIndex::new(0));
+            q.runs = vec![Run::text("second", CharShapeIndex::new(0))];
+            let mut outcomes = Vec::new();
+            for ps in [vec![p.clone(), q.clone()], vec![q.clone(), p.clone()]] {
+                let d = number_document(ps);
+                let (store, plan) = prepare(&d, &s).unwrap();
+                let mut mapped = BTreeMap::new();
+                for (path, record) in plan.records {
+                    let PathSeg::BodyParagraph(index) = path[1] else { panic!("body") };
+                    let text = d.sections()[0].paragraphs[index]
+                        .runs
+                        .iter()
+                        .filter_map(|r| r.content.as_text())
+                        .collect::<String>();
+                    mapped.insert(
+                        text,
+                        (
+                            record.decision,
+                            store.para_shape(record.final_position).unwrap().line_spacing,
+                        ),
+                    );
+                }
+                outcomes.push(mapped);
+            }
+            assert_eq!(outcomes[0], outcomes[1]);
+            let (same, mut store) = latin_number(family, 1100, 1100, 100., 0);
+            let expected = decide(&same, &store, LayoutProfile::WordCompatible, true).unwrap();
+            store.char_shape_mut(CharShapeIndex::new(0)).unwrap().font_ref.hangul =
+                FontIndex::new(98);
+            store.char_shape_mut(CharShapeIndex::new(1)).unwrap().font_ref.hanja =
+                FontIndex::new(99);
+            assert_eq!(
+                decide(&same, &store, LayoutProfile::WordCompatible, true).unwrap(),
+                expected
+            );
+        }
+    }
+    // 이것을 실패시키는 것: scope 조상 무시, 제외 컨테이너의 칸에서 본문 권한 재설정.
+    #[test]
+    fn numbered_spacing_scope_keeps_all_container_ancestors() {
+        let (p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        let body = vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)];
+        let table =
+            [PathSeg::Run(0), PathSeg::TableCell { row: 0, cell: 0 }, PathSeg::NestedParagraph(0)];
+        for excluded in [
+            PathSeg::Header(0),
+            PathSeg::Footer(0),
+            PathSeg::MasterPage(0),
+            PathSeg::Footnote,
+            PathSeg::Endnote,
+            PathSeg::Memo,
+            PathSeg::Caption,
+            PathSeg::TextBox,
+            PathSeg::GroupChild(0),
+        ] {
+            for depth in [0, 1, 2] {
+                let mut path = body.clone();
+                path.push(excluded);
+                for _ in 0..depth {
+                    path.extend(table);
+                }
+                assert!(!crate::word_line_spacing::body_scope(&path));
+                assert_eq!(
+                    decide(
+                        &p,
+                        &s,
+                        LayoutProfile::WordCompatible,
+                        crate::word_line_spacing::body_scope(&path)
+                    )
+                    .unwrap(),
+                    Decision::identity(&p)
+                );
+            }
+        }
+        for depth in [0, 1, 2] {
+            let mut path = body.clone();
+            for _ in 0..depth {
+                path.extend(table);
+            }
+            assert_eq!(
+                decide(
+                    &p,
+                    &s,
+                    LayoutProfile::WordCompatible,
+                    crate::word_line_spacing::body_scope(&path)
+                )
+                .unwrap()
+                .spacing,
+                Some(87)
+            );
+        }
+    }
+    // 이것을 실패시키는 것: 항등에도 레코드 생성/정의 clone, 백분율 단독 권한을 끝 표시 권한에 종속.
+    #[test]
+    fn projection_keeps_identity_paths_empty_and_import_authorities_independent() {
+        let (p, mut s) = latin_number("Cambria", 1100, 1100, 100., 0);
+        let d = number_document(vec![p.clone()]);
+        s.imported_paragraph_marks = false;
+        s.imported_percentages.clear();
+        let (store, plan) = prepare(&d, &s).unwrap();
+        assert!(matches!(store, Cow::Borrowed(_)));
+        assert!(plan.records.is_empty());
+        s.imported_percentages.insert(0, 100.);
+        s.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+        s.list_marker_layouts.clear();
+        let (_, plan) = prepare(&d, &s).unwrap();
+        assert!(plan.spacing_changed());
+        assert_eq!(plan.records.len(), 1);
+        s.imported_percentages.clear();
+        s.imported_paragraph_marks = true;
+        s.char_shape_mut(CharShapeIndex::new(1)).unwrap().height = HwpUnit::new(1600).unwrap();
+        let (store, plan) = prepare(&d, &s).unwrap();
+        assert!(!plan.spacing_changed());
+        assert!(plan.changed());
+        assert!(matches!(store, Cow::Borrowed(_)));
+    }
+    // 이것을 실패시키는 것: spacing-only를 소진 대상에서 빼거나 두 경로의 판정 결과를 교환해도 같은 것으로 처리.
+    #[test]
+    fn changed_paths_keep_their_own_results_and_require_one_emission() {
+        let (p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        let mut q = p.clone();
+        q.end_char_shape = Some(CharShapeIndex::new(0));
+        let d = number_document(vec![p.clone(), q.clone()]);
+        let (store, mut plan) = prepare(&d, &s).unwrap();
+        assert!(plan.finish().is_err());
+        let a = [PathSeg::Section(0), PathSeg::BodyParagraph(0)];
+        let b = [PathSeg::Section(0), PathSeg::BodyParagraph(1)];
+        let r = plan.output(&p, &a).unwrap();
+        assert!(plan.finish().is_err());
+        let t = plan.output(&q, &b).unwrap();
+        assert_eq!(
+            crate::paragraph_measure::parts(store.para_shape(r.1).unwrap().spacing_before).0,
+            370
+        );
+        assert_eq!(
+            crate::paragraph_measure::parts(store.para_shape(t.1).unwrap().spacing_before).0,
+            0
+        );
+        assert_eq!(r.0, Some(CharShapeIndex::new(0)));
+        assert_eq!(t.0, q.end_char_shape);
+        assert_ne!(r.1, t.1);
+        assert_eq!(plan.count, 1);
+        plan.finish().unwrap();
+        assert!(plan.output(&q, &b).is_err());
+        let (_, plan) = prepare(&d, &s).unwrap();
+        assert_eq!(plan.records[&a[..]].decision.before, 370);
+        assert_eq!(plan.records[&b[..]].decision.before, 0);
+    }
+    // 이것을 실패시키는 것: spacing-only에서 cache 억제/기존 경고 누락, 실제 변화 없이 cache 폐기.
+    #[test]
+    fn numbered_spacing_only_drops_requested_layout_caches() {
+        use hwpforge_core::layout::{LayoutCache, LineSeg};
+        let (mut p, s) = latin_number("Cambria", 1100, 1100, 100., 0);
+        let mut line = LineSeg::default();
+        line.vertsize = 1100;
+        line.textheight = 1100;
+        line.horzsize = 10000;
+        p.layout_cache = Some(LayoutCache::new(vec![line]));
+        let d = number_document(vec![p]);
+        let out = crate::HwpxEncoder::encode_with_diagnostics(
+            &d,
+            &s,
+            &hwpforge_core::ImageStore::new(),
+            crate::EncodeOptions::default().with_emit_layout_cache(true),
+        )
+        .unwrap();
+        assert_number_output(&out, &[(87, 0, 1)]);
+        assert_eq!(
+            out.warnings
+                .iter()
+                .filter(|w| matches!(w, EncodeWarning::LayoutCacheDropped { .. }))
+                .count(),
+            1
+        );
+        assert!(!out
+            .warnings
+            .iter()
+            .any(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. })));
+    }
+    // 이것을 실패시키는 것: 정상/근사 장부에서 최종 spacing 소실, 공유 head로 요청된 rise를 다시 계산.
+    #[test]
+    fn numbered_ledger_split_and_approximation_keep_final_spacing() {
+        for start in [0, 1] {
+            for larger_first in [false, true] {
+                let (p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+                let mut numbering = s.numbering_at(0).unwrap().clone();
+                numbering.start = start;
+                numbering.levels[0].start = start;
+                s.push_numbering(numbering);
+                s.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
+                let second = s.push_para_shape(s.para_shape(p.para_shape_id).unwrap().clone());
+                s.imported_percentages.insert(second.get() as u32, 100.);
+                let mut layout = s.list_marker_layouts[&0];
+                layout.char_shape = Some(CharShapeIndex::new(0));
+                s.list_marker_layouts.insert(second.get() as u32, layout);
+                s.header_fidelity.auto_spacing.insert(second.get() as u32, Some([0, 1]));
+                let mut q = p.clone();
+                q.para_shape_id = second;
+                let out = encode_numbers(
+                    &number_document(if larger_first { vec![p, q] } else { vec![q, p] }),
+                    &s,
+                );
+                assert_number_output(
+                    &out,
+                    &if larger_first {
+                        [(87, 370, 0), (87, 0, 0)]
+                    } else {
+                        [(87, 0, 0), (87, 370, 0)]
+                    },
+                );
+                let conflict=out.warnings.iter().any(|w| matches!(w,EncodeWarning::ContentLost{kind,..} if kind=="list_marker_conflict"));
+                let split = out
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w, EncodeWarning::ListNumberingSplit { .. }));
+                assert_eq!(conflict, start == 0);
+                assert_eq!(split, start != 0);
+                let h = crate::test_support::xml::Element::parse(&part(
+                    &out.bytes,
+                    "Contents/header.xml",
+                ));
+                // The unreferenced source definition remains; only the used definition splits.
+                assert_eq!(h.descendants("hh:numbering").len(), if start == 0 { 2 } else { 3 });
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 파생에 import 상태 복사 또는 JSON/디코드/base에서 번호 보정 재가산.
+    #[test]
+    fn numbered_projection_does_not_survive_import_authority_boundaries() {
+        let (p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        let d = number_document(vec![p]);
+        let (store, plan) = prepare(&d, &s).unwrap();
+        assert_eq!(store.imported_percentages.len(), 1);
+        assert_eq!(plan.records.len(), 1);
+        let out = encode_numbers(&d, &s);
+        assert_number_output(&out, &[(87, 370, 0)]);
+        let decoded = crate::HwpxDecoder::decode(&out.bytes).unwrap();
+        assert!(decoded.style_store.imported_percentages.is_empty());
+        assert!(!decoded.style_store.imported_paragraph_marks);
+        let again = crate::HwpxEncoder::encode_with_diagnostics(
+            &decoded.document.validate().unwrap(),
+            &decoded.style_store,
+            &decoded.image_store,
+            Default::default(),
+        )
+        .unwrap();
+        assert_number_output(&again, &[(87, 370, 0)]);
+        assert!(!again
+            .warnings
+            .iter()
+            .any(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. })));
+        let restored: HwpxStyleStore =
+            serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        let raw = encode_numbers(&d, &restored);
+        assert_number_output(&raw, &[(100, 0, 1)]);
+        let base = crate::HwpxEncoder::encode_with_base(
+            &raw.bytes,
+            &d,
+            &s,
+            &hwpforge_core::ImageStore::new(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(base.bytes, raw.bytes);
+    }
+
+    // 이것을 실패시키는 것: 치환 없는 spacing-only 문단의 CHAR 앞 간격을 물리 단위로 바꾸거나 보정을 취소.
+    #[test]
+    fn numbered_spacing_only_retains_character_unit_before() {
+        let (p, mut s) = latin_number("Cambria", 1100, 1100, 100., 0);
+        s.para_shape_mut(p.para_shape_id).unwrap().spacing_before =
+            hwpforge_core::ParagraphMeasure::from_char_count(hwpforge_core::CharCount::from_ticks(
+                1,
+            ));
+        let out = encode_numbers(&number_document(vec![p]), &s);
+        let h = crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let section =
+            crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == section.child("hp:p").attr("paraPrIDRef"))
+            .unwrap();
+        for (branch, unit, value) in [("hp:case", "CHAR", "1"), ("hp:default", "HWPUNIT", "3")] {
+            let branch = shape.child("hp:switch").child(branch);
+            assert_eq!(branch.child("hh:lineSpacing").attr("value"), Some("87"));
+            let prev = branch.child("hh:margin").child("hc:prev");
+            assert_eq!(prev.attr("value"), Some(value));
+            assert_eq!(prev.attr("unit"), Some(unit));
+        }
+    }
+    // 이것을 실패시키는 것: 같은 원본 모양의 제외 문단까지 spacing/before를 바꾸거나 파생에 import 권한 복사.
+    #[test]
+    fn numbered_projection_preserves_excluded_uses_of_a_shared_shape() {
+        let (p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        let mut excluded = p.clone();
+        excluded.runs[0].content = RunContent::Text("A ".into());
+        let d = number_document(vec![p, excluded]);
+        let source = s.clone();
+        let out = encode_numbers(&d, &s);
+        assert_number_output(&out, &[(87, 370, 0), (100, 0, 1)]);
+        assert_eq!(s, source);
+        assert_eq!(
+            out.warnings
+                .iter()
+                .filter(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. }))
+                .count(),
+            1
+        );
+        let (_, plan) = prepare(&d, &s).unwrap();
+        assert_eq!(plan.records.len(), 1);
+    }
+    // 이것을 실패시키는 것: 번호 상자에 출력 배수 미적용, 상자 경쟁 기준 변경, 반올림 잔차를 가산에서 다시 제거.
+    // These independently calculated residuals describe advance, not an unmeasured baseline position.
+    #[test]
+    fn numbered_wire_spacing_retains_only_the_model_rounding_residual() {
+        for (family, marker, source, percentage, before, error) in [
+            ("Cambria", 1400, 100., 87, 285, -2.754882812500),
+            ("Cambria", 1600, 100., 87, 370, -2.697265625000),
+            ("Cambria", 2000, 100., 87, 402, -2.775390625000),
+            ("Cambria", 1400, 115., 100, 285, -3.898925781250),
+            ("Cambria", 1600, 115., 100, 354, -4.137207031250),
+            ("Cambria", 2000, 115., 100, 334, -4.215332031250),
+            ("Cambria", 1400, 150., 131, 285, 3.292968750000),
+            ("Cambria", 1600, 150., 131, 317, 3.502929687500),
+            ("Cambria", 2000, 150., 131, 173, 3.424804687500),
+            ("Calibri", 1400, 100., 85, 286, 5.296875000000),
+            ("Calibri", 1600, 100., 85, 464, 5.152343750000),
+            ("Calibri", 2000, 100., 85, 505, 5.292968750000),
+            ("Calibri", 1400, 115., 97, 286, -5.853515625000),
+            ("Calibri", 1600, 115., 97, 462, -6.263671875000),
+            ("Calibri", 2000, 115., 97, 455, -6.123046875000),
+            ("Calibri", 1400, 150., 127, 286, -0.160156250000),
+            ("Calibri", 1600, 150., 127, 458, -0.234375000000),
+            ("Calibri", 2000, 150., 127, 331, -0.093750000000),
+        ] {
+            let (p, s) = latin_number(family, marker, marker, source, 0);
+            let out = encode_numbers(&number_document(vec![p]), &s);
+            assert_number_output(&out, &[(percentage, before, 0)]);
+            let decoded = crate::HwpxDecoder::decode(&out.bytes).unwrap();
+            let p = &decoded.document.sections()[0].paragraphs[0];
+            let shape = decoded.style_store.para_shape(p.para_shape_id).unwrap();
+            let addition = crate::paragraph_measure::parts(shape.spacing_before).0;
+            let (body_height, word_height, ascent): (f64, f64, f64) = match family {
+                "Cambria" => (1479.19921875, 1289.599609375, 0.9501953125),
+                "Calibri" => (1585.546875, 1342.7734375, 0.9521484375),
+                _ => unreachable!(),
+            };
+            let actual = f64::from(shape.line_spacing) / 100. * body_height.max(f64::from(marker))
+                + f64::from(addition);
+            let target = source / 100. * word_height + f64::from(marker - 1100) * ascent;
+            assert!((actual - target - error).abs() < 1e-8, "{family}/{source}/{marker}");
+        }
+        let (p, s) = latin_number("Malgun Gothic", 1600, 1600, 100., 0);
+        let r = decide(&p, &s, LayoutProfile::WordCompatible, true).unwrap();
+        assert_eq!(r.spacing, None);
+        assert_eq!(r.before, 644);
     }
 }

@@ -1,20 +1,22 @@
 //! Output-only projection of imported percentage spacing for measured Latin faces.
-//! It covers printable ASCII text in one measured face and size, empty paragraphs,
-//! and paragraphs with empty lines whose height the same face supplies.
-//! The correction is calibrated to the font versions measured with Hancom on macOS.
-//! With other font versions, it can make lines narrower than Word's line spacing.
-//! Text in another face typed later into a corrected empty paragraph keeps the
-//! corrected percentage and can also be narrower than in Word.
-use crate::{HwpxCharShape, HwpxError, HwpxResult, HwpxStyleStore, PathSeg};
-use hwpforge_core::{Document, LayoutProfile, Paragraph, RunContent, Validated};
-use hwpforge_foundation::{HeadingType, LineSpacingType, ParaShapeIndex, VerticalPosition};
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+//! Printable ASCII text and line breaks in one measured face and size are corrected
+//! in the body and table cells. Eligible digit-numbered paragraphs are also corrected
+//! when they contain text and their last line is not empty. Numbered paragraphs
+//! require an explicit marker layout request and share their marker eligibility and
+//! final output decision with paragraph-end selection; marker-box growth uses the
+//! output percentage. Unnumbered paragraphs also support empty paragraphs and empty
+//! lines whose height the same face supplies. The correction is calibrated to the
+//! font versions measured with Hancom on macOS. Other font versions can produce
+//! spacing narrower than Word's. Text in another face typed later into a corrected
+//! empty paragraph retains the corrected percentage. Oversized number boxes can
+//! retain local baseline differences, and an oversized marker without end-mark
+//! replacement can retain a repeated advance difference.
+use crate::{HwpxCharShape, HwpxResult, HwpxStyleStore, PathSeg};
+use hwpforge_core::Paragraph;
+use hwpforge_foundation::{CharShapeIndex, LineSpacingType, ParaShapeIndex, VerticalPosition};
+use std::collections::{BTreeMap, BTreeSet};
 
-type Key = (u32, i32);
-
+type Key = (usize, i32);
 // Hancom line heights were measured with fonts shipped with Hancom on macOS.
 // Other font versions, including unmeasured Windows Hancom fonts, can produce
 // numbered lines with heights different from Word's.
@@ -56,11 +58,11 @@ pub(crate) fn font_metrics(family: &str) -> Option<FontMetrics> {
     measured_font(family).height
 }
 impl FontMetrics {
-    fn ratio(self) -> Option<(f64, f64)> {
+    pub(crate) fn ratio(self) -> Option<(f64, f64)> {
         (!self.expanded).then_some((self.ascent + self.descent, self.hancom_height))
     }
 }
-fn text_shape<'a>(
+pub(crate) fn text_shape<'a>(
     store: &'a HwpxStyleStore,
     shape: &HwpxCharShape,
 ) -> Option<(&'a str, i32, FontMetrics)> {
@@ -77,73 +79,47 @@ fn text_shape<'a>(
         .nth(shape.font_ref.latin.get())?
         .face_name;
     let metrics = font_metrics(family)?;
-    metrics.ratio()?;
     Some((family, shape.height.as_i32(), metrics))
 }
-fn candidate(
-    p: &Paragraph,
-    store: &HwpxStyleStore,
-    profile: LayoutProfile,
-    in_body: bool,
-) -> Option<Key> {
-    if !in_body || profile != LayoutProfile::WordCompatible {
-        return None;
-    }
+pub(crate) fn source_percentage(p: &Paragraph, store: &HwpxStyleStore) -> Option<f64> {
     let position = u32::try_from(p.para_shape_id.get()).ok()?;
     let original = *store.imported_percentages.get(&position)?;
     let para = store.para_shape(p.para_shape_id).ok()?;
-    // Equality with the current i32 also excludes nonfinite and out-of-range values.
-    if original <= 0.
-        || para.line_spacing_type != LineSpacingType::Percentage
-        || original.round() != f64::from(para.line_spacing)
-        || para.heading_type != HeadingType::None
-    {
+    // Equality also excludes nonfinite and out-of-range values.
+    (original > 0.
+        && para.line_spacing_type == LineSpacingType::Percentage
+        && original.round() == f64::from(para.line_spacing))
+    .then_some(original)
+}
+pub(crate) fn candidate(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    facts: &crate::word_paragraph_mark::TextFacts<'_>,
+    end: Option<CharShapeIndex>,
+    original: f64,
+) -> Option<i32> {
+    if !facts.all_text || !facts.ascii {
         return None;
     }
-    let mut first = None;
-    let mut last_body = None;
-
-    let mut text = String::new();
-    for run in &p.runs {
-        let RunContent::Text(value) = &run.content else {
-            return None;
-        };
-        if value.is_empty() {
-            continue;
-        }
-        let shape = store.char_shape(run.char_shape_id).ok()?;
-        let identity = text_shape(store, shape)?;
-        if first.is_some_and(|previous| previous != identity) {
-            return None;
-        }
-        first = Some(identity);
-        last_body = Some(shape);
-
-        text.push_str(value);
-    }
-    if !text.chars().all(|c| (' '..='~').contains(&c) || c == '\n') {
-        return None;
-    }
-    let end = crate::word_paragraph_mark::output_end_char_shape(p, store, profile).ok()?;
-    let metrics = if text.is_empty() || text.ends_with('\n') {
+    let metrics = if facts.text.is_empty() || facts.text.ends_with('\n') {
         let supplier = end.or_else(|| p.runs.last().map(|run| run.char_shape_id))?;
         let (supplier_family, _, metrics) = text_shape(store, store.char_shape(supplier).ok()?)?;
-        if first.is_some_and(|(family, _, _)| family != supplier_family) {
+        if !facts.text.is_empty() && facts.identity.is_none() {
+            return None;
+        }
+        if facts.identity.is_some_and(|(family, _, _)| family != supplier_family) {
             return None;
         }
         metrics
     } else {
-        let (family, body_height, metrics) = first?;
+        let (family, body_height, metrics) = facts.identity?;
         if let Some(id) = end {
             let mark = store.char_shape(id).ok()?;
             let (mark_family, mark_height, _) = text_shape(store, mark)?;
             if mark_family != family
                 || mark_height > body_height
-                // After the common text_shape checks, equal-size marks require a matching Latin
-                // family. Only smaller marks additionally require conservative compatibility
-                // with the final nonempty text run.
                 || (mark_height < body_height
-                    && !crate::word_paragraph_mark::compatible(last_body?, mark))
+                    && !crate::word_paragraph_mark::compatible(facts.last_body?, mark))
             {
                 return None;
             }
@@ -152,11 +128,9 @@ fn candidate(
     };
     let (numerator, denominator) = metrics.ratio()?;
     let value = (original * numerator / denominator).round() as i32;
-    (value != para.line_spacing).then_some((position, value))
+    (value != store.para_shape(p.para_shape_id).ok()?.line_spacing).then_some(value)
 }
-
-// The encoder already owns the container path. Allow only body and table-cell
-// ancestry, so a table inside an excluded container stays excluded too.
+// Allow only body and table-cell ancestry, including all ancestors of nested tables.
 pub(crate) fn body_scope(path: &[PathSeg]) -> bool {
     path.iter().all(|segment| {
         matches!(
@@ -169,95 +143,65 @@ pub(crate) fn body_scope(path: &[PathSeg]) -> bool {
         )
     })
 }
-
+#[derive(Default)]
 pub(crate) struct Projection {
-    original: HwpxStyleStore,
-    profile: LayoutProfile,
-    definitions: BTreeMap<Key, u32>,
+    pub(crate) definitions: BTreeMap<Key, usize>,
     emitted: BTreeSet<Key>,
 }
 impl Projection {
-    pub(crate) fn output_id(&mut self, p: &Paragraph, in_body: bool) -> HwpxResult<Option<u32>> {
-        let Some(key) = candidate(p, &self.original, self.profile, in_body) else {
-            return Ok(None);
-        };
-        let id = self.definitions.get(&key).copied().ok_or_else(mismatch)?;
+    pub(crate) fn prepare(store: &mut HwpxStyleStore, keys: BTreeSet<Key>) -> HwpxResult<Self> {
+        let mut definitions = BTreeMap::new();
+        for (position, value) in keys {
+            let mut shape = store.para_shape(ParaShapeIndex::new(position))?.clone();
+            shape.line_spacing = value;
+            let id = store.push_para_shape(shape).get();
+            let source = u32::try_from(position)
+                .map_err(|_| super::word_paragraph_mark::invalid("Paragraph position overflow"))?;
+            let target = u32::try_from(id)
+                .map_err(|_| super::word_paragraph_mark::invalid("Paragraph position overflow"))?;
+            if let Some(fidelity) = store.header_fidelity.auto_spacing.get(&source).copied() {
+                store.header_fidelity.auto_spacing.insert(target, fidelity);
+            }
+            if let Some(layout) = store.list_marker_layouts.get(&source).copied() {
+                store.list_marker_layouts.insert(target, layout);
+            }
+            definitions.insert((position, value), id);
+        }
+        Ok(Self { definitions, emitted: BTreeSet::new() })
+    }
+    pub(crate) fn use_key(&mut self, key: Key) -> HwpxResult<usize> {
+        let id = self.definitions.get(&key).copied().ok_or_else(|| {
+            super::word_paragraph_mark::invalid("Missing line spacing projection")
+        })?;
         self.emitted.insert(key);
-        Ok(Some(id))
+        Ok(id)
     }
     pub(crate) fn finish(&self) -> HwpxResult<()> {
         if self.definitions.keys().copied().collect::<BTreeSet<_>>() != self.emitted {
-            return Err(mismatch());
+            return Err(super::word_paragraph_mark::invalid(
+                "Imported line spacing preparation and emission disagree",
+            ));
         }
         Ok(())
     }
-}
-fn mismatch() -> HwpxError {
-    HwpxError::InvalidStructure {
-        detail: "Imported line spacing preparation and emission disagree".into(),
-    }
-}
-pub(crate) fn prepare<'a>(
-    document: &Document<Validated>,
-    store: &'a HwpxStyleStore,
-) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Option<Projection>)> {
-    fn collect(
-        paragraphs: &[Paragraph],
-        store: &HwpxStyleStore,
-        profile: LayoutProfile,
-        keys: &mut BTreeSet<Key>,
-    ) {
-        for p in paragraphs {
-            if let Some(key) = candidate(p, store, profile, true) {
-                keys.insert(key);
-            }
-            for run in &p.runs {
-                if let RunContent::Table(table) = &run.content {
-                    for row in &table.rows {
-                        for cell in &row.cells {
-                            collect(&cell.paragraphs, store, profile, keys);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let profile = document.layout_profile();
-    let mut keys = BTreeSet::new();
-    for section in document.sections() {
-        collect(&section.paragraphs, store, profile, &mut keys);
-    }
-    if keys.is_empty() {
-        return Ok((Cow::Borrowed(store), None));
-    }
-    let mut output = store.clone();
-    let mut definitions = BTreeMap::new();
-    for (position, value) in keys {
-        let mut shape = store.para_shape(ParaShapeIndex::new(position as usize))?.clone();
-        shape.line_spacing = value;
-        let id = u32::try_from(output.push_para_shape(shape).get()).map_err(|_| {
-            HwpxError::InvalidStructure { detail: "paragraph shape position overflow".into() }
-        })?;
-        if let Some(fidelity) = store.header_fidelity.auto_spacing.get(&position) {
-            output.header_fidelity.auto_spacing.insert(id, *fidelity);
-        }
-        definitions.insert((position, value), id);
-    }
-    Ok((
-        Cow::Owned(output),
-        Some(Projection {
-            original: store.clone(),
-            profile,
-            definitions,
-            emitted: BTreeSet::new(),
-        }),
-    ))
 }
 #[cfg(test)]
 use crate::{cell_edit::test_package, test_support::xml as test_xml};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::HwpxError;
+    use hwpforge_core::{Document, LayoutProfile, RunContent, Validated};
+    use std::borrow::Cow;
+    fn candidate(
+        p: &Paragraph,
+        store: &HwpxStyleStore,
+        profile: LayoutProfile,
+        body: bool,
+    ) -> Option<(u32, i32)> {
+        super::super::word_paragraph_mark::test_decision_spacing(p, store, profile, body)
+            .map(|value| (p.para_shape_id.get() as u32, value))
+    }
     use crate::{EncodeOptions, HwpxDecoder, HwpxEncoder, HwpxParaShape};
     use hwpforge_core::{ImageStore, PageSettings, Run, Section};
     use hwpforge_foundation::{CharShapeIndex, FontIndex};
@@ -334,11 +278,17 @@ mod tests {
                 hwpforge_foundation::HwpUnit::new(125).unwrap(),
             );
 
-        let (out, projection) = prepare(&d, &s).unwrap();
-        let mut projection = projection.unwrap();
+        let (out, mut projection) = crate::word_paragraph_mark::prepare(&d, &s).unwrap();
         assert!(matches!(projection.finish(), Err(HwpxError::InvalidStructure { .. })));
         let p = &d.sections()[0].paragraphs[0];
-        assert_eq!(projection.output_id(p, true).unwrap(), Some(1));
+        assert_eq!(
+            projection
+                .output(p, &[PathSeg::Section(0), PathSeg::BodyParagraph(0)])
+                .unwrap()
+                .1
+                .get(),
+            1
+        );
         projection.finish().unwrap();
         assert_eq!(out.header_fidelity.auto_spacing.get(&1), Some(&Some([0, 1])));
         assert_eq!(out.imported_percentages.len(), 1);
@@ -346,8 +296,6 @@ mod tests {
         expected.line_spacing = 87;
         assert_eq!(out.para_shape(ParaShapeIndex::new(1)).unwrap(), &expected);
 
-        projection.definitions.clear();
-        assert!(matches!(projection.output_id(p, true), Err(HwpxError::InvalidStructure { .. })));
         let mut invalid = serde_json::from_value::<Document<hwpforge_core::Draft>>(
             serde_json::to_value(&d).unwrap(),
         )
@@ -359,8 +307,8 @@ mod tests {
         assert!(HwpxEncoder::encode(&invalid.validate().unwrap(), &s, &ImageStore::new()).is_err());
         s.para_shape_mut(ParaShapeIndex::new(0)).unwrap().line_spacing = 1;
         s.imported_percentages.insert(0, 1.);
-        let (output, projection) = prepare(&d, &s).unwrap();
-        assert!(projection.is_none());
+        let (output, projection) = crate::word_paragraph_mark::prepare(&d, &s).unwrap();
+        assert!(!projection.changed());
         assert!(matches!(output, Cow::Borrowed(_)));
     }
     // 이것을 실패시키는 것: base 무변경 비교 뒤에만 상태 제거, 내부 재인코드에 상태 전달, 호출자 상태 소비.

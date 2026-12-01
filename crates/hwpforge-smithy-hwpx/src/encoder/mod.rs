@@ -1585,15 +1585,14 @@ impl HwpxEncoder {
         references.validate(style_store, true)?;
         let border_ids = 1..=style_store.border_fill_count() as u32;
         crate::header_references::HeaderReferences::validate_body_borders(document, border_ids)?;
-        let (spacing_store, projection) = crate::word_line_spacing::prepare(document, style_store)?;
         let table_projection = crate::word_table_border_space::prepare(document, style_store)?;
         let table_changed = table_projection.changed;
         let (marker_store, paragraph_mark_projection) =
-            crate::word_paragraph_mark::prepare(document, spacing_store.as_ref())?;
+            crate::word_paragraph_mark::prepare(document, style_store)?;
         let mark_changed = paragraph_mark_projection.changed();
-        let suppress_spacing_cache =
-            (projection.is_some() || table_changed || mark_changed) && requested_layout_cache;
-        let options = if projection.is_some() || table_changed || mark_changed {
+        let spacing_changed = paragraph_mark_projection.spacing_changed();
+        let suppress_spacing_cache = (table_changed || mark_changed) && requested_layout_cache;
+        let options = if table_changed || mark_changed {
             options.with_emit_layout_cache(false)
         } else {
             options
@@ -1603,7 +1602,7 @@ impl HwpxEncoder {
         context.table_projection = Some(table_projection);
         context.paragraph_mark_projection = Some(paragraph_mark_projection);
         context.table_spacing_changed = table_changed;
-        context.spacing_projection = projection;
+        context.spacing_changed = spacing_changed;
         context.suppress_spacing_cache = suppress_spacing_cache;
         context.references = Some(references);
         context.list_ledger = list_numbering::ListLedger::new(style_store)?;
@@ -1658,9 +1657,6 @@ impl HwpxEncoder {
                 origins::finish_part(part, xml)?;
             }
             section_results.push(result);
-        }
-        if let Some(projection) = &context.spacing_projection {
-            projection.finish()?;
         }
         if let Some(projection) = &context.paragraph_mark_projection {
             projection.finish()?;

@@ -203,6 +203,18 @@ fn object_and_inline_tails_are_conservative_but_leading_objects_allow_text() {
 // 이것을 실패시키는 것: 본문 경로 gate로 보조 컨테이너를 제외하거나 캡션·묶음·바탕쪽 준비 방문 누락.
 #[test]
 fn every_emitted_container_uses_its_own_mark_and_canonical_path() {
+    check_emitted_container_marks(false, 0);
+}
+
+// 이것을 실패시키는 것: 번호 spacing에서 준비/방출 경로 불일치 또는 제외 조상 안의 중첩 칸 자격 재설정.
+#[test]
+fn numbered_spacing_follows_body_and_cell_ancestry_in_every_container() {
+    for depth in [0, 1, 2] {
+        check_emitted_container_marks(true, depth);
+    }
+}
+
+fn check_emitted_container_marks(numbered: bool, depth: usize) {
     use hwpforge_core::{
         caption::{Caption, CaptionSide},
         control::{Control, FieldBoundary, FieldStart, GroupChild},
@@ -231,8 +243,19 @@ fn every_emitted_container_uses_its_own_mark_and_canonical_path() {
         "group_shape",
         "group_picture",
     ] {
-        let (mut d, s) = fixture("A", 2000);
-        let ps = vec![paragraph("target")];
+        let (mut d, s) = if numbered {
+            numbered_fixture("Cambria", 1600, 1600, 100., 0)
+        } else {
+            fixture("A", 2000)
+        };
+        let mut target = d.sections()[0].paragraphs[0].clone();
+        target.runs[0].content = hwpforge_core::RunContent::Text("target".into());
+        let body_id = target.runs[0].char_shape_id.get().to_string();
+        let end_id = target.end_char_shape.unwrap().get().to_string();
+        let mut ps = vec![target];
+        for _ in 0..depth {
+            ps = vec![host(hwpforge_core::RunContent::Table(Box::new(table(ps))))];
+        }
         let section = &mut d.sections_mut()[0];
         section.paragraphs = vec![Paragraph::with_runs(
             vec![Run::text("body", CharShapeIndex::new(0))],
@@ -377,14 +400,18 @@ fn every_emitted_container_uses_its_own_mark_and_canonical_path() {
             }
         };
         let o = encode(&d, &s);
-        assert_eq!(count(&o), 1, "{container}");
+        let changed = !numbered || matches!(container, "body" | "cell" | "nested_cell");
+        assert_eq!(count(&o), u64::from(changed), "{container}/{depth}");
         let expected = if matches!(container, "body" | "header" | "footer" | "master") {
             format!("section[0].{suffix}")
         } else {
             format!("section[0].para[0].run[1].{suffix}")
         };
-        let w = o.warnings.iter().find(|w| w.code() == "PARAGRAPH_END_MARK_REPLACED").unwrap();
-        assert_eq!(w.location(), Some(expected), "{container}");
+        if changed {
+            let expected = expected + &".run[1].cell[0][0].npara[0]".repeat(depth);
+            let w = o.warnings.iter().find(|w| w.code() == "PARAGRAPH_END_MARK_REPLACED").unwrap();
+            assert_eq!(w.location(), Some(expected), "{container}/{depth}");
+        }
         let part = if container == "master" {
             "Contents/masterpage0.xml"
         } else {
@@ -402,7 +429,34 @@ fn every_emitted_container_uses_its_own_mark_and_canonical_path() {
             })
             .collect();
         assert_eq!(projected.len(), 1, "{container}");
-        assert_eq!(end(projected[0]), "0", "{container}");
+        assert_eq!(
+            end(projected[0]),
+            if changed { body_id.as_str() } else { end_id.as_str() },
+            "{container}/{depth}"
+        );
+        if numbered {
+            let h = xml::Element::parse(&package::part(&o.bytes, "Contents/header.xml"));
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == projected[0].attr("paraPrIDRef"))
+                .unwrap();
+            for (branch, before) in [
+                ("hp:case", if changed { 370 } else { 0 }),
+                ("hp:default", if changed { 740 } else { 0 }),
+            ] {
+                let branch = shape.child("hp:switch").child(branch);
+                assert_eq!(
+                    branch.child("hh:lineSpacing").attr("value"),
+                    Some(if changed { "87" } else { "100" }),
+                    "{container}/{depth}"
+                );
+                assert_eq!(
+                    branch.child("hh:margin").child("hc:prev").attr("value"),
+                    Some(before.to_string().as_str())
+                );
+            }
+        }
     }
 }
 // 이것을 실패시키는 것: 필드 방출 가능 판정을 annotation 뒤로 미루어 버려지는 자식 치환을 집계.
@@ -714,15 +768,17 @@ fn numbered_mark_rise_subtracts_box_growth_once() {
     for (font, mark, marker, percent, before, expected) in [
         ("맑은 고딕", 1600, 1600, 100., 0, 644),
         ("Cambria", 1400, 1400, 100., 0, 285),
-        ("Cambria", 1600, 1600, 100., 0, 354),
-        ("Cambria", 1600, 1600, 115., 0, 336),
-        ("Cambria", 1600, 1600, 275. / 240. * 100., 0, 336),
-        ("Cambria", 2000, 2000, 100., 0, 334),
-        ("Calibri", 1600, 1600, 100., 0, 462),
+        ("Cambria", 1600, 1600, 100., 0, 370),
+        ("Cambria", 1600, 1600, 115., 0, 354),
+        ("Cambria", 1600, 1600, 275. / 240. * 100., 0, 354),
+        ("Cambria", 2000, 2000, 100., 0, 402),
+        ("Calibri", 1600, 1600, 100., 0, 464),
         ("맑은 고딕", 2000, 2000, 100., 0, 1062),
         ("맑은 고딕", 2400, 2400, 100., 0, 1177),
-        ("Cambria", 9600, 9600, 100., 0, 0),
-        ("Cambria", 8000, 8000, 100., 0, 36),
+        ("Cambria", 9600, 9600, 115., 0, 0),
+        ("Cambria", 8000, 8000, 115., 0, 36),
+        ("Cambria", 9600, 9600, 100., 0, 1012),
+        ("Cambria", 8000, 8000, 100., 0, 883),
         ("맑은 고딕", 1400, 1600, 100., 0, 386),
         ("맑은 고딕", 1600, 1100, 100., 0, 0),
         ("맑은 고딕", 1600, 1600, 100., 600, 1244),
@@ -740,7 +796,7 @@ fn numbered_mark_rise_subtracts_box_growth_once() {
         assert_eq!(d, original);
         assert_eq!(s, source);
         assert_eq!(out.bytes, encode(&d, &s).bytes);
-        if expected == 0 {
+        if expected == 0 && font == "맑은 고딕" {
             assert_eq!(
                 tree(&out).descendants("hp:p")[0].attr("paraPrIDRef"),
                 Some(d.sections()[0].paragraphs[0].para_shape_id.get().to_string().as_str())

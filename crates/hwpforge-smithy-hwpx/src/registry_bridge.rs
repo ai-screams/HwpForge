@@ -233,7 +233,12 @@ impl HwpxRegistryBridge {
     /// Eligibility uses the assigned digit format and its single own-level reference, the
     /// original percentage of at least 100, an explicit marker character shape, and uniform
     /// measured body text. The rise supplied by the replaced mark is added to output space
-    /// before, less the height Hancom adds for the marker itself. The Hancom line heights were
+    /// before, less the height Hancom adds for the marker itself at the output percentage.
+    /// Eligible numbered Latin text also receives percentage correction without requiring
+    /// end-mark replacement. Empty numbered paragraphs and empty final lines are excluded.
+    /// An unrepresentable addition cancels replacement and percentage correction together.
+    /// A dominant marker can retain local baseline differences; an unreplaced dominant marker
+    /// can also retain a repeated advance difference. The Hancom line heights were
     /// measured with fonts shipped with Hancom on macOS; other font versions can give a different
     /// numbered-line height.
     /// Equal-size marks permit eligible Latin percentage-spacing correction when they use the

@@ -205,11 +205,12 @@ pub(crate) struct SectionEncodeResult {
 /// One context per document, shared by every body and nested encoder.
 /// Part/path scopes change; asset collections and allocators never reset.
 pub(crate) struct DocumentEncodeContext<'a> {
-    pub(super) paragraph_mark_projection: Option<crate::word_paragraph_mark::Projection<'a>>,
+    _store_lifetime: std::marker::PhantomData<&'a crate::HwpxStyleStore>,
+    pub(super) paragraph_mark_projection: Option<crate::word_paragraph_mark::Projection>,
     projection_path: Vec<crate::PathSeg>,
     pub(super) table_projection: Option<crate::word_table_border_space::Projection>,
     pub(super) table_spacing_changed: bool,
-    pub(super) spacing_projection: Option<crate::word_line_spacing::Projection>,
+    pub(super) spacing_changed: bool,
     pub(super) suppress_spacing_cache: bool,
     pub(super) list_ledger: Option<super::list_numbering::ListLedger>,
     pub(crate) references: Option<crate::header_references::HeaderReferences>,
@@ -261,7 +262,8 @@ impl DocumentEncodeContext<'_> {
         Self {
             references: None,
             projection_path: vec![crate::PathSeg::Section(section_index)],
-            spacing_projection: None,
+            _store_lifetime: std::marker::PhantomData,
+            spacing_changed: false,
             paragraph_mark_projection: None,
             table_projection: None,
             table_spacing_changed: false,
@@ -387,8 +389,7 @@ impl DocumentEncodeContext<'_> {
     // Preserve established line-spacing diagnostic paths. New table-only cache
     // drops use the canonical paragraph path without changing other warnings.
     fn projected_cache_dropped(&mut self, reason: String) {
-        let path =
-            if self.spacing_projection.is_some() { &self.path } else { &self.projection_path };
+        let path = if self.spacing_changed { &self.path } else { &self.projection_path };
         self.warnings.push(super::EncodeWarning::LayoutCacheDropped {
             path: crate::decoder::ParagraphPath(path.clone()),
             reason,
@@ -1001,10 +1002,11 @@ fn build_paragraph(
     sink: &mut DocumentEncodeContext,
 ) -> HwpxResult<HxParagraph> {
     // Record before descendants so the first affected location follows builder entry order.
-    let output_end = if let Some(projection) = &mut sink.paragraph_mark_projection {
-        projection.output_id(para, &sink.projection_path)?
+    let (output_end, final_position) = if let Some(projection) = &mut sink.paragraph_mark_projection
+    {
+        projection.output(para, &sink.projection_path)?
     } else {
-        para.end_char_shape
+        (para.end_char_shape, para.para_shape_id)
     };
     let mut ledger = EncoderLedger::new(injected, inject_sec_pr && page_settings.is_some());
     let mut runs = build_runs(
@@ -1080,7 +1082,7 @@ fn build_paragraph(
         if para.layout_cache.as_ref().is_some_and(|cache| !cache.lines.is_empty()) {
             sink.projected_cache_dropped(if sink.table_spacing_changed {
                 "Layout cache omitted because imported table border space was projected".into()
-            } else if sink.spacing_projection.is_some() {
+            } else if sink.spacing_changed {
                 "Layout cache omitted because imported line spacing was projected".into()
             } else {
                 "Layout cache omitted because imported paragraph-end formatting was replaced".into()
@@ -1214,32 +1216,16 @@ fn build_paragraph(
 
     // Resolve against original definitions before consulting generated IDs.
     let original_para_id = sink.output_id("paraPr", para.para_shape_id.get())?;
-    let in_body = crate::word_line_spacing::body_scope(&sink.path);
-    let spacing_id = if let Some(projection) = &mut sink.spacing_projection {
-        projection.output_id(para, in_body)?
+    let para_pr_id_ref = if final_position == para.para_shape_id {
+        original_para_id
     } else {
-        None
-    };
-    let marker_position = if let Some(projection) = &mut sink.paragraph_mark_projection {
-        projection.paragraph_shape(para, &sink.projection_path)?
-    } else {
-        None
-    };
-    if spacing_id.is_some() && marker_position.is_some() {
-        return Err(HwpxError::InvalidStructure {
-            detail: "Paragraph spacing projections overlap".into(),
-        });
-    }
-    let para_pr_id_ref = if let Some(position) = marker_position {
-        u32::try_from(position.get()).map_err(|_| HwpxError::InvalidStructure {
+        u32::try_from(final_position.get()).map_err(|_| HwpxError::InvalidStructure {
             detail: "Paragraph position overflow".into(),
         })?
-    } else {
-        spacing_id.unwrap_or(original_para_id)
     };
     Ok(HxParagraph {
         list_marker: if let Some(ledger) = &mut sink.list_ledger {
-            ledger.record(para, marker_position.unwrap_or(para.para_shape_id), &sink.path)?
+            ledger.record(para, final_position, &sink.path)?
         } else {
             None
         },
@@ -1398,8 +1384,7 @@ fn build_runs(
                 ledger.token(hwpforge_core::layout::WireTokenKind::Table);
                 // Line-spacing diagnostics keep their established run scopes.
                 // Border-space keys and new cache paths are independent of this scope.
-                let diagnostic_run =
-                    sink.spacing_projection.is_some() && sink.suppress_spacing_cache;
+                let diagnostic_run = sink.spacing_changed && sink.suppress_spacing_cache;
                 if diagnostic_run {
                     sink.path.push(crate::decoder::PathSeg::Run(run_index));
                 }
