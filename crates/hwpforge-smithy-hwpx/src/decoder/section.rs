@@ -252,7 +252,8 @@ pub(crate) fn parse_section_with_references(
                             visibility = extract_visibility(sec_pr);
                         }
                         if line_number_shape.is_none() {
-                            line_number_shape = extract_line_number_shape(sec_pr);
+                            line_number_shape =
+                                extract_line_number_shape(sec_pr, &mut ctx.warnings);
                         }
                         if page_border_fills.is_none() {
                             page_border_fills = extract_page_border_fills(sec_pr);
@@ -3060,8 +3061,18 @@ fn extract_visibility(
 }
 
 /// Extracts [`LineNumberShape`] from an `HxSecPr`.
+///
+/// `restartType` is read as one of the names `PAGE` (1), `SECTION` (2) or
+/// `CONTINUOUS` (0), or as a decimal number that fits `u8`, which is kept as
+/// that number. Any other non-empty string is read as 0 and reported as an
+/// `UnknownEnumValue` warning that carries the original string.
+///
+/// An empty string is read as 0 without a warning. The schema gives a missing
+/// attribute and an explicit `restartType=""` the same empty string, so the
+/// two cannot be told apart here.
 fn extract_line_number_shape(
     sec_pr: &crate::schema::section::HxSecPr,
+    warnings: &mut Vec<super::DecodeWarning>,
 ) -> Option<hwpforge_core::section::LineNumberShape> {
     let hx = sec_pr.line_number_shape.as_ref()?;
 
@@ -3072,8 +3083,18 @@ fn extract_line_number_shape(
     let restart_type = match hx.restart_type.as_str() {
         "PAGE" => 1,
         "SECTION" => 2,
-        "CONTINUOUS" => 0,
-        other => other.parse::<u8>().unwrap_or(0),
+        "CONTINUOUS" | "" => 0,
+        other => match other.parse::<u8>() {
+            Ok(number) => number,
+            Err(_) => {
+                warnings.push(super::DecodeWarning::UnknownEnumValue {
+                    attribute: "hp:lineNumberShape@restartType",
+                    raw: other.to_string(),
+                    fallback: "0",
+                });
+                0
+            }
+        },
     };
 
     Some(hwpforge_core::section::LineNumberShape {
@@ -6560,6 +6581,8 @@ mod tests {
         assert_eq!(lns.count_by, 5);
         assert_eq!(lns.distance.as_i32(), 1000);
         assert_eq!(lns.start_number, 3);
+        // 이것을 실패시키는 것: 정상 이름에도 경고하기.
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     }
 
     // ── 미지 enum 경고 표면화 (증거 세탁 방지) ─────────
@@ -6853,8 +6876,11 @@ mod tests {
             distance: 2000,
             start_number: 1,
         });
-        let lns = extract_line_number_shape(&sec_pr).unwrap();
+        let mut warnings = Vec::new();
+        let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
         assert_eq!(lns.restart_type, 2, "SECTION restart_type must be 2");
+        // 이것을 실패시키는 것: 정상 이름에도 경고하기.
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -6867,8 +6893,11 @@ mod tests {
             distance: 0,
             start_number: 0,
         });
-        let lns = extract_line_number_shape(&sec_pr).unwrap();
+        let mut warnings = Vec::new();
+        let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
         assert_eq!(lns.restart_type, 0, "CONTINUOUS restart_type must be 0");
+        // 이것을 실패시키는 것: 정상 이름에도 경고하기.
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     // Hancom saves "이전 번호에 이어서 매기기" as restartType="3" (and per page as "1",
@@ -6885,8 +6914,122 @@ mod tests {
                 distance: 1417,
                 start_number: 1,
             });
-            let lns = extract_line_number_shape(&sec_pr).unwrap();
+            let mut warnings = Vec::new();
+            let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
             assert_eq!(lns.restart_type, want, "restartType={wire}");
+            // 이것을 실패시키는 것: 숫자에 경고하기.
+            assert!(warnings.is_empty(), "restartType={wire}: {warnings:?}");
+        }
+    }
+
+    // 이것을 실패시키는 것: 경고 생략 / 빈 문자열 경고 / 대체값 변경 / 숫자에 경고 /
+    // 실패값을 1로 읽기 / 원문 공백 제거 / 속성명 변경 / 파싱 전 공백 제거.
+    #[test]
+    fn extract_line_number_shape_restart_type_values_and_warnings() {
+        use crate::decoder::DecodeWarning;
+        use crate::schema::section::HxLineNumberShape;
+
+        let cases = [
+            ("", 0, false),
+            ("PAGE", 1, false),
+            ("SECTION", 2, false),
+            ("CONTINUOUS", 0, false),
+            ("0", 0, false),
+            ("1", 1, false),
+            ("2", 2, false),
+            ("3", 3, false),
+            ("4", 4, false),
+            ("255", 255, false),
+            ("+3", 3, false),
+            ("007", 7, false),
+            ("page", 0, true),
+            (" 3", 0, true),
+            ("3.0", 0, true),
+            ("-1", 0, true),
+            ("256", 0, true),
+            ("abc", 0, true),
+        ];
+        for (wire, want, warns) in cases {
+            let mut sec_pr = make_empty_sec_pr();
+            sec_pr.line_number_shape = Some(HxLineNumberShape {
+                restart_type: wire.to_string(),
+                count_by: 1,
+                distance: 1417,
+                start_number: 1,
+            });
+            let mut warnings = Vec::new();
+            let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
+            assert_eq!(lns.restart_type, want, "restartType={wire:?}");
+            if !warns {
+                assert!(warnings.is_empty(), "restartType={wire:?}: {warnings:?}");
+            } else {
+                assert_eq!(warnings.len(), 1, "restartType={wire:?}: {warnings:?}");
+                let DecodeWarning::UnknownEnumValue { attribute, raw, fallback } = &warnings[0]
+                else {
+                    panic!(
+                        "restartType={wire:?}: expected UnknownEnumValue, got: {:?}",
+                        warnings[0]
+                    );
+                };
+                assert_eq!(*attribute, "hp:lineNumberShape@restartType", "restartType={wire:?}");
+                assert_eq!(raw, wire, "restartType={wire:?}");
+                assert_eq!(*fallback, "0", "restartType={wire:?}");
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 경고 생략 / 대체값 변경 / 실패값을 1로 읽기 / 속성명 변경 / 결과에 전달하지 않는 경고.
+    #[test]
+    fn unreadable_line_number_restart_type_surfaces_warning_and_reads_zero() {
+        use crate::decoder::DecodeWarning;
+        let xml = r#"<sec>
+            <p paraPrIDRef="0">
+                <run charPrIDRef="0">
+                    <secPr textDirection="HORIZONTAL">
+                        <lineNumberShape restartType="page" countBy="5" distance="1000" startNumber="3"/>
+                    </secPr>
+                    <t>body</t>
+                </run>
+            </p>
+        </sec>"#;
+        let result = parse_section(xml, 0, &HashMap::new()).unwrap();
+        let lns = result.line_number_shape.expect("should have line_number_shape");
+        assert_eq!(lns.restart_type, 0);
+        assert_eq!(lns.count_by, 5);
+        assert_eq!(lns.distance.as_i32(), 1000);
+        assert_eq!(lns.start_number, 3);
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        let DecodeWarning::UnknownEnumValue { attribute, raw, fallback } = &result.warnings[0]
+        else {
+            panic!("expected UnknownEnumValue, got: {:?}", result.warnings[0]);
+        };
+        assert_eq!(*attribute, "hp:lineNumberShape@restartType");
+        assert_eq!(raw, "page");
+        assert_eq!(*fallback, "0");
+    }
+
+    // 이것을 실패시키는 것: 빈 문자열을 파싱 실패로 경고하기.
+    #[test]
+    fn missing_or_empty_line_number_restart_type_does_not_warn() {
+        for element in [
+            r#"<lineNumberShape countBy="5" distance="1000" startNumber="3"/>"#,
+            r#"<lineNumberShape restartType="" countBy="5" distance="1000" startNumber="3"/>"#,
+        ] {
+            let xml = format!(
+                r#"<sec>
+                <p paraPrIDRef="0">
+                    <run charPrIDRef="0">
+                        <secPr textDirection="HORIZONTAL">{element}</secPr>
+                        <t>body</t>
+                    </run>
+                </p>
+            </sec>"#
+            );
+            let result = parse_section(&xml, 0, &HashMap::new()).unwrap();
+            let lns = result.line_number_shape.expect("should have line_number_shape");
+            assert_eq!(lns.restart_type, 0, "{element}");
+            assert_eq!(lns.count_by, 5, "{element}");
+            assert!(result.warnings.is_empty(), "{element}: {:?}", result.warnings);
         }
     }
 
