@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- 워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다.
+- 해석하지 않고 그대로 보존하는 ZIP 항목(opaque 항목)의 이름이 260 바이트 이상이거나 ASCII가 아니어서 거부할 때 내는 `CoreError::InvalidStructure`의 `reason` 문구가 `opaque ZIP name exceeds the portable name limit: …`로 바뀌었다. 거부 조건, 오류 종류, 콜론 뒤의 길이·이름 정보는 그대로다. 이 문구를 문자열로 비교하던 코드는 갱신해야 한다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+- 공개 타입의 rustdoc 일부가 값마다 근거와 확인 범위를 직접 쓰도록 바뀌었다. 동작과 공개 API는 바뀌지 않는다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
 
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.20.1...hwpforge-core-v0.20.2) - 2026-11-23
 

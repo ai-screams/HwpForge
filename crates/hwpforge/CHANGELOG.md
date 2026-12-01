@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/v0.20.2...v0.20.3) - 2026-12-01
 
-### Documentation
+### Changed
 
-- state observations and limits directly in comments and notes ([#370](https://github.com/ai-screams/HwpForge/pull/370))
-
+- `.hwp`를 읽을 때 구역 정의의 시작 번호 비트 20–21이 0이 아니면 내는 `PROJECTION_FALLBACK` 경고의 사유 문구가 `secd property bits 20-21 = … are unverified; continuing page numbering instead of restarting (…)`로 바뀌었다. Python `hwpforge.convert_hwp5`가 돌려주는 경고 메시지(`section.begin_num: …`)와 CLI `convert-hwp5 --json`의 `warning_details`에 이 문구가 들어간다. 경고가 나는 조건과 쪽 번호를 이어 매기는 동작은 그대로다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+- CLI `hwpforge schema`가 내는 JSON schema의 `description` 일부가 Core 타입의 rustdoc을 따라 바뀌었다. schema의 구조와 타입은 그대로다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
 
 ### Fixed
 
@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 같은 Markdown과 템플릿이라도 HWPX 출력의 `header.xml`이 달라진다. 바뀌는 곳은 기본 글자 모양 0·3의 글꼴 칸과 스타일의 `nextStyleIDRef`다. 출력 바이트를 고정한 시험은 갱신해야 한다.
 - 취소선 모양 15를 쓰는 `.hwp`를 변환하거나 읽은 결과가 달라진다. HWPX `header.xml`의 취소선 모양(원래 색이 검정이 아니면 색도), `to-json`의 글자 모양, styled `to-md`의 `~~`·`<del>`가 바뀌므로 이 출력을 고정한 시험은 갱신해야 한다.
+- 위 `PROJECTION_FALLBACK` 경고 문구를 문자열로 비교하던 코드는 갱신해야 한다.
 
 ## [0.20.2](https://github.com/ai-screams/HwpForge/compare/v0.20.1...v0.20.2) - 2026-11-23
 
