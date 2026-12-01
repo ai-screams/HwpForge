@@ -7,10 +7,11 @@
 use hwpforge_core::NumberingDef;
 use hwpforge_foundation::{
     Alignment, BreakType, CharShadow, Color, EmbossType, EmphasisType, EngraveType,
-    LineSpacingType, NumberFormatType, OutlineType, ShadowType, StrikeoutShape, UnderlineType,
-    VerticalPosition, WordBreakType,
+    LineSpacingType, NumberFormatType, OutlineType, ShadowType, StrikeoutShape, UnderlineShape,
+    UnderlineType, VerticalPosition, WordBreakType,
 };
 
+use super::wire_rules::TRIPLE_LINE_SHAPE;
 use super::{escape_xml, header_tabs::build_tab_properties_xml};
 use crate::error::{HwpxError, HwpxResult};
 use crate::list_bridge::{bullet_def_to_hwpx, wire_parts_to_heading};
@@ -671,7 +672,7 @@ fn build_char_pr(id: u32, cs: &HwpxCharShape) -> HxCharPr {
         italic: if cs.italic { Some(HxPresence) } else { None },
         underline: Some(HxUnderline {
             underline_type: underline_type_to_hwpx(cs.underline_type).into(),
-            shape: cs.underline_shape.to_string(),
+            shape: underline_shape_to_hwpx(cs.underline_shape),
             color: cs.underline_color.as_ref().map_or_else(|| "#000000".into(), |c| c.to_hex_rgb()),
         }),
         strikeout: Some(HxStrikeout {
@@ -943,6 +944,13 @@ fn non_latin_word_break_type_to_hwpx(word_break: WordBreakType) -> &'static str 
 // happens here at the encoder boundary.
 
 /// Converts an [`UnderlineType`] to its HWPX string representation.
+fn underline_shape_to_hwpx(shape: UnderlineShape) -> String {
+    match shape {
+        UnderlineShape::ThickSlimThick => TRIPLE_LINE_SHAPE.to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn underline_type_to_hwpx(ut: UnderlineType) -> &'static str {
     match ut {
         UnderlineType::None => "NONE",
@@ -967,7 +975,7 @@ fn strikeout_shape_to_hwpx(ss: StrikeoutShape) -> &'static str {
         StrikeoutShape::DoubleSlim => "DOUBLE_SLIM",
         StrikeoutShape::SlimThick => "SLIM_THICK",
         StrikeoutShape::ThickSlim => "THICK_SLIM",
-        StrikeoutShape::ThickSlimThick => "THICK_SLIM_THICK",
+        StrikeoutShape::ThickSlimThick => TRIPLE_LINE_SHAPE,
         StrikeoutShape::Wave => "WAVE",
         _ => "NONE",
     }
@@ -1070,6 +1078,38 @@ mod tests {
     use hwpforge_foundation::{
         CharShapeIndex, EmbossType, EngraveType, FontIndex, ParaShapeIndex, VerticalPosition,
     };
+
+    // Hancom saves the thin-thick-thin triple line as SLIM_THICK_SLIM in both the
+    // underline and the strikeout of a character shape.
+    // 이것을 실패시키는 것: 밑줄 또는 취소선의 ThickSlimThick 를 THICK_SLIM_THICK 로 쓰기.
+    #[test]
+    fn triple_line_shape_is_written_with_hancom_spelling() {
+        let mut store = HwpxStyleStore::new();
+        store.push_char_shape(HwpxCharShape {
+            underline_type: UnderlineType::Bottom,
+            underline_shape: UnderlineShape::ThickSlimThick,
+            strikeout_shape: StrikeoutShape::ThickSlimThick,
+            ..Default::default()
+        });
+        let xml = encode_header(&store, 1, None).unwrap();
+        let attrs = |name: &str| {
+            xml.split(&format!("<hh:{name} "))
+                .nth(1)
+                .and_then(|rest| rest.split("/>").next())
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(
+            attrs("underline").contains(r#"shape="SLIM_THICK_SLIM""#),
+            "{}",
+            attrs("underline")
+        );
+        assert!(
+            attrs("strikeout").contains(r#"shape="SLIM_THICK_SLIM""#),
+            "{}",
+            attrs("strikeout")
+        );
+    }
 
     // ── Helper: build a minimal store ───────────────────────────
 

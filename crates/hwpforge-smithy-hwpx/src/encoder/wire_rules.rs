@@ -4,6 +4,11 @@ use hwpforge_foundation::{DropCapStyle, NumberFormatType};
 
 pub(crate) const DEFAULT_DROP_CAP: DropCapStyle = DropCapStyle::None;
 
+/// Hancom's spelling of the thin-thick-thin triple line in character underline
+/// and strikeout shapes (HWP5 line value 10, "얇고 굵고 얇은 삼중선"). The shared
+/// enums name this variant `ThickSlimThick`.
+pub(crate) const TRIPLE_LINE_SHAPE: &str = "SLIM_THICK_SLIM";
+
 /// `textOffset` (percent of the font size) of a bullet: one cell of marker.
 pub(crate) const BULLET_TEXT_OFFSET: i32 = 100;
 

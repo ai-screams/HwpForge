@@ -12,6 +12,7 @@ use hwpforge_foundation::{
 
 use crate::decoder::{xml_error_detail, xml_from_str};
 use crate::encoder::package::HEADER_PART;
+use crate::encoder::wire_rules::TRIPLE_LINE_SHAPE;
 use crate::error::{HwpxError, HwpxResult};
 use crate::list_bridge::bullet_def_from_hwpx;
 use crate::paragraph_measure::{
@@ -905,6 +906,9 @@ fn parse_underline_type(s: &str) -> UnderlineType {
 /// Unknown values fall back to [`UnderlineShape::Solid`] (warning-first principle:
 /// non-recognized shapes are tolerated rather than causing a fatal error).
 fn parse_underline_shape(s: &str) -> UnderlineShape {
+    if s.eq_ignore_ascii_case(TRIPLE_LINE_SHAPE) {
+        return UnderlineShape::ThickSlimThick;
+    }
     s.parse::<UnderlineShape>().unwrap_or(UnderlineShape::Solid)
 }
 
@@ -922,7 +926,7 @@ fn parse_strikeout_shape(s: &str) -> StrikeoutShape {
         "DOUBLE_SLIM" => StrikeoutShape::DoubleSlim,
         "SLIM_THICK" => StrikeoutShape::SlimThick,
         "THICK_SLIM" => StrikeoutShape::ThickSlim,
-        "THICK_SLIM_THICK" => StrikeoutShape::ThickSlimThick,
+        "THICK_SLIM_THICK" | TRIPLE_LINE_SHAPE => StrikeoutShape::ThickSlimThick,
         "WAVE" => StrikeoutShape::Wave,
         _ => StrikeoutShape::None,
     }
@@ -1640,7 +1644,7 @@ mod tests {
     use super::*;
     use hwpforge_foundation::{
         Alignment, BorderFillIndex, BreakType, Color, LineSpacingType, StrikeoutShape,
-        UnderlineType, WordBreakType,
+        UnderlineShape, UnderlineType, WordBreakType,
     };
 
     // HWPX 3D is the same value as HWP5 shape 15, so both decoders must yield
@@ -1653,6 +1657,18 @@ mod tests {
         assert_eq!(parse_strikeout_shape("3d"), StrikeoutShape::None);
         assert_eq!(parse_strikeout_shape("SOLID"), StrikeoutShape::Solid);
         assert_eq!(parse_strikeout_shape("DOUBLE_SLIM"), StrikeoutShape::DoubleSlim);
+    }
+
+    // Hancom writes the thin-thick-thin triple line as SLIM_THICK_SLIM for both
+    // underline and strikeout; the older THICK_SLIM_THICK spelling still reads.
+    // 이것을 실패시키는 것: 밑줄 쪽 SLIM_THICK_SLIM 갈래 삭제(Solid 로 떨어짐) /
+    // 취소선 쪽 갈래 삭제(None 으로 떨어짐).
+    #[test]
+    fn hancom_triple_line_spelling_reads_as_triple_line() {
+        assert_eq!(parse_underline_shape("SLIM_THICK_SLIM"), UnderlineShape::ThickSlimThick);
+        assert_eq!(parse_underline_shape("THICK_SLIM_THICK"), UnderlineShape::ThickSlimThick);
+        assert_eq!(parse_strikeout_shape("SLIM_THICK_SLIM"), StrikeoutShape::ThickSlimThick);
+        assert_eq!(parse_strikeout_shape("THICK_SLIM_THICK"), StrikeoutShape::ThickSlimThick);
     }
 
     // 이것을 실패시키는 것: 손실 검사 전에 digest를 강제로 평가하기.
