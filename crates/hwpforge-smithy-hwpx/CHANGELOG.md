@@ -9,9 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.3...hwpforge-smithy-hwpx-v0.20.4) - 2026-12-03
 
+한컴이 저장한 HWPX의 글자 선 모양과 줄 번호 값을 한컴이 그리는 모양·저장하는 값에 맞춰 읽고 쓰는 릴리스다. 새 공개 API는 없고, 기존 디코더 경고를 한 자리에서 새로 낸다.
+
 ### Added
 
-- support double-wave underlines and correct Hancom value mappings ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- HWPX 이중 물결 밑줄 `DOUBLEWAVE`를 `UnderlineShape::DoubleWave`로 읽고, 쓸 때도 `DOUBLEWAVE`로 쓴다. 0.20.3은 이 철자를 실선(`Solid`)으로 읽었다. 취소선의 이중 물결은 한컴 저장본에서 확인하지 못해 더하지 않았다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### Changed
+
+- 글자 밑줄·취소선의 HWPX `DOT`을 `Dash`로, `DASH`를 `Dot`으로 읽고, 쓸 때도 `Dash`는 `DOT`, `Dot`은 `DASH`로 쓴다. 한컴은 `DOT`을 긴 파선으로, `DASH`를 짧은 점선으로 그리므로 이제 공유 값이 이름대로 그려진다. 0.20.3은 철자 이름대로 대응해, 한컴 HWPX를 읽은 값이 그려진 모양과 반대였다. 테두리·탭 채움선·도형 선의 대응은 그대로다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### Fixed
+
+- 세 겹 밑줄·취소선의 한컴 철자 `SLIM_THICK_SLIM`을 `ThickSlimThick`으로 읽고, 쓸 때도 이 철자를 쓴다. 0.20.3은 이 철자의 밑줄을 실선, 취소선을 없음으로 읽었고, `ThickSlimThick`을 한컴이 쓰지 않는 `THICK_SLIM_THICK`으로 썼다. `THICK_SLIM_THICK` 입력도 계속 받는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- 줄 번호 `hp:lineNumberShape@restartType`의 숫자를 그 값대로 읽어 다시 쓴다. 한컴은 1(쪽마다)·2(구역마다)·3(앞 번호에 이어서)을 숫자로 쓰는데, 0.20.3은 1·2가 아닌 숫자를 0으로 읽었다. `u8`로 읽히는 값은 숫자로 보존하므로 `+3`·`007`은 `3`·`7`로 쓴다. `PAGE`·`SECTION`·`CONTINUOUS` 이름은 전과 같이 1·2·0으로 읽는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- 비어 있지 않은 `restartType`이 위 이름도 `u8` 숫자도 아니면 전처럼 0으로 읽되 `DecodeWarning::UnknownEnumValue`(`attribute` = `hp:lineNumberShape@restartType`)를 낸다. 0.20.3은 경고 없이 0으로 바꿨다. 속성이 없거나 비어 있으면 경고 없이 0이다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### 업그레이드 주의
+
+- 한컴 HWPX를 읽은 글자 모양의 `underline_shape`·`strikeout_shape`에서 `Dash`·`Dot`이 0.20.3과 반대로 나온다. 밑줄 `type="NONE"`인 글자 모양에 저장된 모양도 같다. 이전 대응에 맞춰 값을 반대로 넣던 코드는 그 보정을 빼야 한다. 0.20.3 이하가 쓴 HWPX의 `shape="DASH"`는 이제 `Dot`으로 읽힌다.
+- 0.20.3 이하의 디코더는 `DOUBLEWAVE`를 실선으로 읽는다.
+- 같은 입력이라도 `header.xml`의 글자 선 철자와 구역 XML의 `restartType`이 달라질 수 있으므로, 출력 바이트를 고정한 시험은 갱신해야 한다.
 
 
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.2...hwpforge-smithy-hwpx-v0.20.3) - 2026-12-01

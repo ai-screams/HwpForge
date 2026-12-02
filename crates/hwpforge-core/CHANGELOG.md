@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.20.3...hwpforge-core-v0.20.4) - 2026-12-03
 
-### Added
+### Changed
 
-- support double-wave underlines and correct Hancom value mappings ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- `LineNumberShape::restart_type`의 rustdoc을 한컴이 쓰는 값으로 고쳤다. 1은 쪽마다, 2는 구역마다, 3은 앞 번호에 이어서이고, 0은 원본에 값이 없을 때 이 크레이트가 쓰는 연속 번호다. 필드의 타입과 직렬화는 그대로다. 이 설명은 CLI `hwpforge schema`의 `restart_type` `description`에도 실린다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 
 
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.20.2...hwpforge-core-v0.20.3) - 2026-12-01
