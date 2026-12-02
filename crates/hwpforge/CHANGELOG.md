@@ -23,13 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `.hwp` 개체 정렬의 세로 가운데·아래와 가로 안쪽·바깥쪽에서 `PROJECTION_FALLBACK` 경고(`object_placement.align_unverified`)를 더 내지 않는다. 읽는 값은 0.20.3과 같다. 세로 안쪽·바깥쪽은 계속 경고한다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 - `.hwp`를 HWPX로 바꿀 때 글자 밑줄·취소선의 파선과 점선이 서로 바뀌어 그려지던 문제를 고쳤다. 한컴은 HWPX `DOT`을 파선, `DASH`를 점선으로 그리는데, 0.20.3은 파선(`Dash`)을 `DASH`로 썼다. 이제 공유 값 `Dash`·`Dot`이 이름대로 그려지는 철자로 쓰인다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 - 세 겹 밑줄·취소선을 한컴 철자 `SLIM_THICK_SLIM`으로 읽고 쓴다. 0.20.3은 이 철자의 밑줄을 실선, 취소선을 없음으로 읽었고, `.hwp` 변환과 HWPX 다시 쓰기에서 `THICK_SLIM_THICK`을 썼다. 세 겹 취소선이 있는 HWPX의 styled `to-md`에도 이제 취소선이 나온다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
-- HWPX 줄 번호 `restartType`의 숫자(한컴의 3 = 앞 번호에 이어서 등)가 다시 쓴 뒤에도 남는다. 0.20.3은 1·2가 아닌 숫자를 0으로 바꿨다. 이름도 `u8` 숫자도 아닌 값은 전처럼 0으로 읽되 `UNKNOWN_ENUM_VALUE` 경고를 낸다. 이 경고는 디코더 경고라 `from-json --base` 결과의 경고에는 전달되지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- HWPX 줄 번호 `restartType`이 `u8`로 읽히는 숫자(한컴의 3 = 앞 번호에 이어서 등)면 다시 쓴 뒤에도 그 값이 남는다. 0.20.3은 1·2가 아닌 숫자를 0으로 바꿨다. 비어 있지 않은 값이 이름도 `u8` 숫자도 아니면 전처럼 0으로 읽되 `UNKNOWN_ENUM_VALUE` 경고를 내고, 속성이 없거나 비어 있으면 경고 없이 0이다. 이 경고는 디코더 경고라 `from-json --base` 결과의 경고에는 전달되지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 - Python `hwpforge`의 `.hwp`·HWPX 읽기와 HWPX 쓰기도 같은 변환을 거치므로 위 변경이 같이 적용된다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 
 ### 업그레이드 주의
 
 - JSON(`to-json`·`from-json`)의 `underline_shape`·`strikeout_shape`에서 한컴 HWPX를 읽은 `Dash`·`Dot`이 0.20.3과 반대로 나온다. 밑줄 `type="NONE"`인 글자 모양에 저장된 모양도 같다. 예전 대응에 맞춰 값을 반대로 넣던 경우 그 보정을 빼야 한다.
-- 0.20.3 이하가 `.hwp`에서 변환한 HWPX와, 0.20.3 이하가 바탕쪽·선 모양·줄 번호 시작 방식을 기본값으로 바꿔 저장한 JSON은 새 버전으로 다시 읽어도 복구되지 않는다. 원본에서 다시 변환한다. 이전 출력의 `shape="DASH"`는 이제 `Dot`으로 읽힌다.
+- 0.20.3 이하의 출력에서 이미 빠진 정보는 새 버전으로 다시 읽어도 돌아오지 않는다. `.hwp` 변환에서 버려진 짝수 쪽만·홀수 쪽만 바탕쪽, 실선으로 바뀐 이중 물결 밑줄, `SLIM_THICK_SLIM`을 읽어 실선·없음으로 저장한 세 겹 선, 0으로 바뀐 `restartType`이 그렇다. 0.20.3 이하가 만든 JSON의 `Dash`·`Dot`과 `.hwp`에서 변환한 HWPX의 파선·점선도 어느 대응으로 쓰였는지 자동으로 가릴 수 없다(이전 출력의 `shape="DASH"`는 이제 `Dot`으로 읽힌다). 원래 모양이 필요하면 원본에서 다시 변환한다.
 - `"DoubleWave"`가 든 JSON·YAML은 0.20.3 이하가 읽지 못하고, 0.20.3 이하의 HWPX 디코더는 `DOUBLEWAVE`를 실선으로 읽는다.
 - 원본을 보존하는 편집(`--base`의 무변경 경로, 원문 조각을 복사하는 경로)은 원본 바이트를 그대로 두고, 다시 인코딩하는 부분에만 새 대응을 쓴다.
 - 같은 입력이라도 HWPX 출력, `to-json` 결과, `.hwp` 변환 경고가 달라질 수 있으므로 이 출력을 고정한 시험은 갱신해야 한다.

@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - 세 겹 밑줄·취소선의 한컴 철자 `SLIM_THICK_SLIM`을 `ThickSlimThick`으로 읽고, 쓸 때도 이 철자를 쓴다. 0.20.3은 이 철자의 밑줄을 실선, 취소선을 없음으로 읽었고, `ThickSlimThick`을 한컴이 쓰지 않는 `THICK_SLIM_THICK`으로 썼다. `THICK_SLIM_THICK` 입력도 계속 받는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
-- 줄 번호 `hp:lineNumberShape@restartType`의 숫자를 그 값대로 읽어 다시 쓴다. 한컴은 1(쪽마다)·2(구역마다)·3(앞 번호에 이어서)을 숫자로 쓰는데, 0.20.3은 1·2가 아닌 숫자를 0으로 읽었다. `u8`로 읽히는 값은 숫자로 보존하므로 `+3`·`007`은 `3`·`7`로 쓴다. `PAGE`·`SECTION`·`CONTINUOUS` 이름은 전과 같이 1·2·0으로 읽는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- 줄 번호 `hp:lineNumberShape@restartType`이 `u8`로 읽히는 숫자면 그 값대로 읽어 다시 쓴다. 한컴은 1(쪽마다)·2(구역마다)·3(앞 번호에 이어서)을 숫자로 쓰는데, 0.20.3은 1·2가 아닌 숫자를 0으로 읽었다. 원문 문자열은 보존하지 않으므로 `+3`·`007`은 `3`·`7`로 쓴다. `PAGE`·`SECTION`·`CONTINUOUS` 이름은 전과 같이 1·2·0으로 읽는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 - 비어 있지 않은 `restartType`이 위 이름도 `u8` 숫자도 아니면 전처럼 0으로 읽되 `DecodeWarning::UnknownEnumValue`(`attribute` = `hp:lineNumberShape@restartType`)를 낸다. 0.20.3은 경고 없이 0으로 바꿨다. 속성이 없거나 비어 있으면 경고 없이 0이다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 
 ### 업그레이드 주의
