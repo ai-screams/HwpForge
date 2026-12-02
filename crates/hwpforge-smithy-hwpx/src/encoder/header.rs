@@ -1087,38 +1087,6 @@ mod tests {
         CharShapeIndex, EmbossType, EngraveType, FontIndex, ParaShapeIndex, VerticalPosition,
     };
 
-    // Hancom saves the thin-thick-thin triple line as SLIM_THICK_SLIM in both the
-    // underline and the strikeout of a character shape.
-    // 이것을 실패시키는 것: 밑줄 또는 취소선의 ThickSlimThick 를 THICK_SLIM_THICK 로 쓰기.
-    #[test]
-    fn triple_line_shape_is_written_with_hancom_spelling() {
-        let mut store = HwpxStyleStore::new();
-        store.push_char_shape(HwpxCharShape {
-            underline_type: UnderlineType::Bottom,
-            underline_shape: UnderlineShape::ThickSlimThick,
-            strikeout_shape: StrikeoutShape::ThickSlimThick,
-            ..Default::default()
-        });
-        let xml = encode_header(&store, 1, None).unwrap();
-        let attrs = |name: &str| {
-            xml.split(&format!("<hh:{name} "))
-                .nth(1)
-                .and_then(|rest| rest.split("/>").next())
-                .unwrap_or_default()
-                .to_string()
-        };
-        assert!(
-            attrs("underline").contains(r#"shape="SLIM_THICK_SLIM""#),
-            "{}",
-            attrs("underline")
-        );
-        assert!(
-            attrs("strikeout").contains(r#"shape="SLIM_THICK_SLIM""#),
-            "{}",
-            attrs("strikeout")
-        );
-    }
-
     // Every underline and strikeout shape is written with the spelling Hancom
     // saves: the dashed line as DOT, the dotted line as DASH, the triple line as
     // SLIM_THICK_SLIM, the double wavy underline as DOUBLEWAVE, and the rest as
@@ -1127,7 +1095,8 @@ mod tests {
     // `strikeout_shape_to_hwpx` 의 Dash·Dot 을 "DASH"·"DOT" 로 쓰기 / `wire_rules` 두
     // 상수의 값 맞바꾸기(읽고 다시 쓰는 왕복 시험은 이 변이에서 통과한다) /
     // `underline_shape_to_hwpx` 의 DoubleWave 갈래 삭제(DOUBLE_WAVE 가 나감) / `wire_rules` 의
-    // 이중 물결 상수 값을 "DOUBLE_WAVE" 로.
+    // 이중 물결 상수 값을 "DOUBLE_WAVE" 로 / 밑줄 또는 취소선의 ThickSlimThick 를 THICK_SLIM_THICK 로
+    // 쓰기.
     #[test]
     fn char_line_shapes_are_written_with_hancom_spellings() {
         use crate::test_support::xml::Element;
