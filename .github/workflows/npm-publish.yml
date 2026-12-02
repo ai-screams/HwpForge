@@ -301,22 +301,22 @@ jobs:
           # it never leads to a publish. With --json, npm prints the version
           # as a JSON string, or an error object whose `code` npm sets itself
           # (from the HTTP status), so no message text is matched.
+          # Both checks parse the whole output and require exactly one value.
           published() {
-            local spec="$1" out code
+            local spec="$1" out
             if out=$(npm view "$spec" version --json --fetch-timeout=30000 --fetch-retries=0 2> /dev/null); then
-              if [ "$(jq -r 'strings' <<< "$out" 2> /dev/null)" = "$VERSION" ]; then
+              if jq -e -s --arg v "$VERSION" 'length == 1 and .[0] == $v' <<< "$out" > /dev/null 2>&1; then
                 echo yes
                 return 0
               fi
               echo "::error::Unexpected answer for ${spec}: ${out}" >&2
               return 1
             fi
-            code=$(jq -r '.error.code? // empty' <<< "$out" 2> /dev/null || true)
-            if [ "$code" = E404 ]; then
+            if jq -e -s 'length == 1 and (.[0] | type == "object") and .[0].error.code == "E404"' <<< "$out" > /dev/null 2>&1; then
               echo no
               return 0
             fi
-            echo "::error::Could not look up ${spec} (error code '${code}'):" >&2
+            echo "::error::Could not look up ${spec}:" >&2
             printf '%s\n' "$out" >&2
             return 1
           }
