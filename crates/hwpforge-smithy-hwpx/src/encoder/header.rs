@@ -11,7 +11,9 @@ use hwpforge_foundation::{
     UnderlineType, VerticalPosition, WordBreakType,
 };
 
-use super::wire_rules::{DASHED_CHAR_LINE_SHAPE, DOTTED_CHAR_LINE_SHAPE, TRIPLE_LINE_SHAPE};
+use super::wire_rules::{
+    DASHED_CHAR_LINE_SHAPE, DOTTED_CHAR_LINE_SHAPE, DOUBLE_WAVE_UNDERLINE_SHAPE, TRIPLE_LINE_SHAPE,
+};
 use super::{escape_xml, header_tabs::build_tab_properties_xml};
 use crate::error::{HwpxError, HwpxResult};
 use crate::list_bridge::{bullet_def_to_hwpx, wire_parts_to_heading};
@@ -943,14 +945,15 @@ fn non_latin_word_break_type_to_hwpx(word_break: WordBreakType) -> &'static str 
 // The Schema layer (`Hx*` types) stays `String`-typed; conversion
 // happens here at the encoder boundary.
 
-/// Converts an [`UnderlineShape`] to its HWPX string. The dashed, dotted and
-/// triple lines use Hancom's spellings from `wire_rules`, which differ from
-/// `Display`; every other shape is written with its `Display` spelling.
+/// Converts an [`UnderlineShape`] to its HWPX string. The dashed, dotted,
+/// triple and double wavy lines use Hancom's spellings from `wire_rules`, which
+/// differ from `Display`; every other shape is written with its `Display` spelling.
 fn underline_shape_to_hwpx(shape: UnderlineShape) -> String {
     match shape {
         UnderlineShape::Dash => DASHED_CHAR_LINE_SHAPE.to_string(),
         UnderlineShape::Dot => DOTTED_CHAR_LINE_SHAPE.to_string(),
         UnderlineShape::ThickSlimThick => TRIPLE_LINE_SHAPE.to_string(),
+        UnderlineShape::DoubleWave => DOUBLE_WAVE_UNDERLINE_SHAPE.to_string(),
         other => other.to_string(),
     }
 }
@@ -1118,10 +1121,13 @@ mod tests {
 
     // Every underline and strikeout shape is written with the spelling Hancom
     // saves: the dashed line as DOT, the dotted line as DASH, the triple line as
-    // SLIM_THICK_SLIM, and the rest as their shared names.
+    // SLIM_THICK_SLIM, the double wavy underline as DOUBLEWAVE, and the rest as
+    // their shared names.
     // 이것을 실패시키는 것: `underline_shape_to_hwpx` 의 Dash 갈래 또는 Dot 갈래 삭제 /
     // `strikeout_shape_to_hwpx` 의 Dash·Dot 을 "DASH"·"DOT" 로 쓰기 / `wire_rules` 두
-    // 상수의 값 맞바꾸기(읽고 다시 쓰는 왕복 시험은 이 변이에서 통과한다).
+    // 상수의 값 맞바꾸기(읽고 다시 쓰는 왕복 시험은 이 변이에서 통과한다) /
+    // `underline_shape_to_hwpx` 의 DoubleWave 갈래 삭제(DOUBLE_WAVE 가 나감) / `wire_rules` 의
+    // 이중 물결 상수 값을 "DOUBLE_WAVE" 로.
     #[test]
     fn char_line_shapes_are_written_with_hancom_spellings() {
         use crate::test_support::xml::Element;
@@ -1139,6 +1145,7 @@ mod tests {
             (UnderlineShape::ThickSlim, "THICK_SLIM"),
             (UnderlineShape::ThickSlimThick, "SLIM_THICK_SLIM"),
             (UnderlineShape::Wave, "WAVE"),
+            (UnderlineShape::DoubleWave, "DOUBLEWAVE"),
         ];
         let mut store = HwpxStyleStore::new();
         for (shape, _) in underlines {

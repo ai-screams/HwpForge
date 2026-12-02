@@ -1461,6 +1461,17 @@ widow_orphan: true
         assert!(partial.italic.is_none());
     }
 
+    // A template names the double wavy underline by its variant name.
+    // 이것을 실패시키는 것: 변형에 `#[serde(rename = "DOUBLE_WAVE")]` 붙이기.
+    #[test]
+    fn partial_char_shape_reads_double_wave_underline_from_yaml() {
+        let yaml =
+            "font: 한컴바탕\nsize: 16pt\nunderline_type: Bottom\nunderline_shape: DoubleWave\n";
+        let partial: PartialCharShape = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(partial.underline_shape, Some(UnderlineShape::DoubleWave));
+        assert_eq!(partial.resolve("body").unwrap().underline_shape, UnderlineShape::DoubleWave);
+    }
+
     #[test]
     fn partial_para_shape_from_yaml() {
         let yaml = "alignment: Justify\nline_spacing:\n  value: '170%'\nspacing:\n  before: '6pt'\n  after: '6pt'\n";

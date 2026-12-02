@@ -1069,6 +1069,21 @@ Shapes 12–14 have no confirmed Hancom-saved example, so no mapping is guessed
 for them: they keep the `Solid` fallback (§22 rule: verify that a value exists
 before mapping it).
 
+### 22.8 Underline fields of the CHAR_SHAPE property word (`Hwp5RawCharShape::underline_type`, `underline_shape_raw`, schema/header.rs; mapped in `hwp5_char_shape_to_hwpx`, hwpforge-convert style_store_convert.rs)
+
+| Bits | Field    | Values                                                                                                                                                                                                                                  |
+| ---- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2–3  | Position | 1 BOTTOM, 3 TOP; any other value reads as no underline                                                                                                                                                                                  |
+| 4–7  | Shape    | 0 SOLID, 1 DOT (Core `Dash`), 2 DASH (Core `Dot`), 3 DASH_DOT, 4 DASH_DOT_DOT, 5 LONG_DASH, 6 CIRCLE, 7 DOUBLE_SLIM, 8 SLIM_THICK, 9 THICK_SLIM, 10 SLIM_THICK_SLIM (Core `ThickSlimThick`), 11 WAVE, 12 DOUBLEWAVE (Core `DoubleWave`) |
+
+The Shape column gives the spelling Hancom writes to `hh:underline`. The shape
+is read only when the position is BOTTOM or TOP; otherwise it reads as `Solid`.
+Shapes 13–15 have no confirmed Hancom-saved example, so no mapping is guessed
+for them: they keep the `Solid` fallback. The strikeout shape field (§22.7) is
+numbered separately: strikeout raw 11 is WAVE, and raw 12–14 have no confirmed
+Hancom-saved example, so they keep the `Solid` fallback. No strikeout double
+wave has been observed.
+
 ---
 
 ## 23. Update Protocol

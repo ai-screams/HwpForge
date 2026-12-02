@@ -20,6 +20,12 @@ pub(crate) const DASHED_CHAR_LINE_SHAPE: &str = "DOT";
 /// spellings and do not use these two constants.
 pub(crate) const DOTTED_CHAR_LINE_SHAPE: &str = "DASH";
 
+/// Hancom's spelling of the double wavy character underline (HWP5 underline
+/// line value 12, "이중물결선"), written without an underscore. The shared
+/// enum names this variant `DoubleWave` and displays it as `DOUBLE_WAVE`.
+/// Only `hh:underline` uses this spelling.
+pub(crate) const DOUBLE_WAVE_UNDERLINE_SHAPE: &str = "DOUBLEWAVE";
+
 /// `textOffset` (percent of the font size) of a bullet: one cell of marker.
 pub(crate) const BULLET_TEXT_OFFSET: i32 = 100;
 
