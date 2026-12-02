@@ -12,7 +12,9 @@ use hwpforge_foundation::{
 
 use crate::decoder::{xml_error_detail, xml_from_str};
 use crate::encoder::package::HEADER_PART;
-use crate::encoder::wire_rules::TRIPLE_LINE_SHAPE;
+use crate::encoder::wire_rules::{
+    DASHED_CHAR_LINE_SHAPE, DOTTED_CHAR_LINE_SHAPE, TRIPLE_LINE_SHAPE,
+};
 use crate::error::{HwpxError, HwpxResult};
 use crate::list_bridge::bullet_def_from_hwpx;
 use crate::paragraph_measure::{
@@ -903,22 +905,32 @@ fn parse_underline_type(s: &str) -> UnderlineType {
 
 /// Parses a HWPX underline shape string to [`UnderlineShape`].
 ///
-/// Unknown values fall back to [`UnderlineShape::Solid`] (warning-first principle:
-/// non-recognized shapes are tolerated rather than causing a fatal error).
+/// Hancom's spellings that differ from the shared names are matched first,
+/// ignoring ASCII case: `DOT` is the line Hancom draws as long dashes
+/// ([`UnderlineShape::Dash`]) and `DASH` the one it draws as short dots
+/// ([`UnderlineShape::Dot`]). Every other string goes through `FromStr`; a
+/// string it does not know reads as [`UnderlineShape::Solid`] without a warning.
 fn parse_underline_shape(s: &str) -> UnderlineShape {
     if s.eq_ignore_ascii_case(TRIPLE_LINE_SHAPE) {
         return UnderlineShape::ThickSlimThick;
+    }
+    if s.eq_ignore_ascii_case(DASHED_CHAR_LINE_SHAPE) {
+        return UnderlineShape::Dash;
+    }
+    if s.eq_ignore_ascii_case(DOTTED_CHAR_LINE_SHAPE) {
+        return UnderlineShape::Dot;
     }
     s.parse::<UnderlineShape>().unwrap_or(UnderlineShape::Solid)
 }
 
 /// Parses a HWPX strikeout shape string to [`StrikeoutShape`].
+/// `DOT` is the line Hancom draws as long dashes and `DASH` the one it draws as short dots.
 fn parse_strikeout_shape(s: &str) -> StrikeoutShape {
     match s.to_ascii_uppercase().as_str() {
         "NONE" => StrikeoutShape::None,
         "SOLID" | "SLASH" => StrikeoutShape::Solid,
-        "DASH" => StrikeoutShape::Dash,
-        "DOT" => StrikeoutShape::Dot,
+        DOTTED_CHAR_LINE_SHAPE => StrikeoutShape::Dot,
+        DASHED_CHAR_LINE_SHAPE => StrikeoutShape::Dash,
         "DASH_DOT" => StrikeoutShape::DashDot,
         "DASH_DOT_DOT" => StrikeoutShape::DashDotDot,
         "LONG_DASH" => StrikeoutShape::LongDash,
@@ -1669,6 +1681,65 @@ mod tests {
         assert_eq!(parse_underline_shape("THICK_SLIM_THICK"), UnderlineShape::ThickSlimThick);
         assert_eq!(parse_strikeout_shape("SLIM_THICK_SLIM"), StrikeoutShape::ThickSlimThick);
         assert_eq!(parse_strikeout_shape("THICK_SLIM_THICK"), StrikeoutShape::ThickSlimThick);
+    }
+
+    // Hancom draws the character line it spells DOT as long dashes and the one
+    // it spells DASH as short dots, so the two spellings read as the drawn shape.
+    // 이것을 실패시키는 것: `parse_underline_shape` 의 DOT 갈래 또는 DASH 갈래 삭제 /
+    // 그 두 갈래를 `==` 비교로 바꾸기(소문자 줄) / `parse_strikeout_shape` 두 갈래의
+    // 결과 맞바꾸기 / `wire_rules` 두 상수의 값 맞바꾸기.
+    #[test]
+    fn char_line_dot_and_dash_spellings_read_as_the_drawn_shape() {
+        assert_eq!(parse_underline_shape("DOT"), UnderlineShape::Dash);
+        assert_eq!(parse_underline_shape("DASH"), UnderlineShape::Dot);
+        assert_eq!(parse_underline_shape("dot"), UnderlineShape::Dash);
+        assert_eq!(parse_underline_shape("Dot"), UnderlineShape::Dash);
+        assert_eq!(parse_underline_shape("dash"), UnderlineShape::Dot);
+        assert_eq!(parse_underline_shape("Dash"), UnderlineShape::Dot);
+        assert_eq!(parse_underline_shape("DASH_DOT"), UnderlineShape::DashDot);
+        assert_eq!(parse_underline_shape("LONG_DASH"), UnderlineShape::LongDash);
+        assert_eq!(parse_strikeout_shape("DOT"), StrikeoutShape::Dash);
+        assert_eq!(parse_strikeout_shape("DASH"), StrikeoutShape::Dot);
+        assert_eq!(parse_strikeout_shape("dot"), StrikeoutShape::Dash);
+        assert_eq!(parse_strikeout_shape("DASH_DOT"), StrikeoutShape::DashDot);
+    }
+
+    // The header parser sends every character shape's underline and strikeout
+    // spelling through the two functions above, also when the underline is off.
+    // 이것을 실패시키는 것: 밑줄 호출부를 `u.shape.parse().unwrap_or(Solid)` 로 /
+    // 취소선 호출부를 `s.shape.parse().unwrap_or(None)` 로 바꾸기 / 밑줄의 DOT 갈래
+    // 또는 DASH 갈래 삭제 / 취소선 두 갈래의 결과 맞바꾸기 / `wire_rules` 두 상수의
+    // 값 맞바꾸기.
+    #[test]
+    fn char_line_dot_and_dash_reach_the_char_shape_from_header_xml() {
+        let char_pr = |id: u32, underline_type: &str, underline: &str, strikeout: &str| {
+            format!(
+                r##"<charPr id="{id}" height="1000" textColor="#000000" shadeColor="none"
+                        useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="0">
+                    <fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>
+                    <underline type="{underline_type}" shape="{underline}" color="#000000"/>
+                    <strikeout shape="{strikeout}" color="#000000"/>
+                </charPr>"##
+            )
+        };
+        let xml = format!(
+            r#"<head version="1.4" secCnt="1"><refList><charProperties itemCnt="5">{}{}{}{}{}</charProperties></refList></head>"#,
+            char_pr(0, "BOTTOM", "DOT", "NONE"),
+            char_pr(1, "BOTTOM", "DASH", "NONE"),
+            char_pr(2, "NONE", "DOT", "NONE"),
+            char_pr(3, "NONE", "SOLID", "DOT"),
+            char_pr(4, "NONE", "SOLID", "DASH"),
+        );
+        let store = parse_header(&xml).unwrap().style_store;
+        assert_eq!(store.char_shape_count(), 5);
+        let shape = |i| store.char_shape(hwpforge_foundation::CharShapeIndex::new(i)).unwrap();
+        assert_eq!(shape(0).underline_type, UnderlineType::Bottom);
+        assert_eq!(shape(0).underline_shape, UnderlineShape::Dash);
+        assert_eq!(shape(1).underline_shape, UnderlineShape::Dot);
+        assert_eq!(shape(2).underline_type, UnderlineType::None);
+        assert_eq!(shape(2).underline_shape, UnderlineShape::Dash);
+        assert_eq!(shape(3).strikeout_shape, StrikeoutShape::Dash);
+        assert_eq!(shape(4).strikeout_shape, StrikeoutShape::Dot);
     }
 
     // 이것을 실패시키는 것: 손실 검사 전에 digest를 강제로 평가하기.

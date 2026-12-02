@@ -9,6 +9,17 @@ pub(crate) const DEFAULT_DROP_CAP: DropCapStyle = DropCapStyle::None;
 /// enums name this variant `ThickSlimThick`.
 pub(crate) const TRIPLE_LINE_SHAPE: &str = "SLIM_THICK_SLIM";
 
+/// Hancom's spelling of the character underline and strikeout line that it
+/// draws as long dashes (HWP5 line value 1, "파선"). The spelling says dot,
+/// the drawn line is dashed, so the shared enums name this variant `Dash`.
+pub(crate) const DASHED_CHAR_LINE_SHAPE: &str = "DOT";
+
+/// Hancom's spelling of the character underline and strikeout line that it
+/// draws as short dots (HWP5 line value 2, "점선"). The shared enums name this
+/// variant `Dot`. Border lines, tab leaders and shape outlines have their own
+/// spellings and do not use these two constants.
+pub(crate) const DOTTED_CHAR_LINE_SHAPE: &str = "DASH";
+
 /// `textOffset` (percent of the font size) of a bullet: one cell of marker.
 pub(crate) const BULLET_TEXT_OFFSET: i32 = 100;
 

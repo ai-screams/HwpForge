@@ -1050,10 +1050,14 @@ policy but use `ParserFallback` rather than `UnsupportedTag { offset: 0 }`.
 
 ### 22.7 Strikeout fields of the CHAR_SHAPE property word (`Hwp5RawCharShape::strikeout_shape`, schema/header.rs)
 
-| Bits  | Field    | Values                                                                                                                                                                           |
-| ----- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 18–20 | Presence | 0 = no strikeout; non-zero = strikeout field set                                                                                                                                 |
-| 26–29 | Shape    | 0 SOLID, 1 DASH, 2 DOT, 3 DASH_DOT, 4 DASH_DOT_DOT, 5 LONG_DASH, 6 CIRCLE, 7 DOUBLE_SLIM, 8 SLIM_THICK, 9 THICK_SLIM, 10 SLIM_THICK_SLIM (Core `ThickSlimThick`), 11 WAVE, 15 3D |
+| Bits  | Field    | Values                                                                                                                                                                                                      |
+| ----- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 18–20 | Presence | 0 = no strikeout; non-zero = strikeout field set                                                                                                                                                            |
+| 26–29 | Shape    | 0 SOLID, 1 DOT (Core `Dash`), 2 DASH (Core `Dot`), 3 DASH_DOT, 4 DASH_DOT_DOT, 5 LONG_DASH, 6 CIRCLE, 7 DOUBLE_SLIM, 8 SLIM_THICK, 9 THICK_SLIM, 10 SLIM_THICK_SLIM (Core `ThickSlimThick`), 11 WAVE, 15 3D |
+
+The Shape column gives the spelling Hancom writes to HWPX. Hancom draws value 1
+(`DOT`) as long dashes and value 2 (`DASH`) as short dots, so Core names them
+`Dash` and `Dot`, and the HWPX encoder and decoder translate between the two.
 
 Presence alone does not mean a visible strike line. Hancom writes presence 1
 with shape 15 on plain text that is not struck through, and saves the same

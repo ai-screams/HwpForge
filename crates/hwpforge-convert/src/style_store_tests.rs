@@ -26,6 +26,9 @@ use hwpforge_smithy_hwp5::{
 };
 use hwpforge_smithy_hwpx::style_store::HwpxFill;
 
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml;
+
 fn border_fill_slot(id: u32, fill: Hwp5RawBorderFill) -> Hwp5DocInfoBorderFillSlot {
     Hwp5DocInfoBorderFillSlot { id, fill: Some(fill) }
 }
@@ -2589,6 +2592,39 @@ fn hwp5_char_shape_underline_shape_variants_all_map_correctly() {
             "shape_bits=0x{shape_bits:04X}: expected {expected:?}"
         );
     }
+}
+
+// HWP5 line value 1 is the dashed line and value 2 the dotted line; Hancom
+// saves them to HWPX as DOT and DASH for both the underline and the strikeout.
+// 이것을 실패시키는 것: HWP5 밑줄 값 1·2 의 대응 맞바꾸기 / HWPX 인코더의 밑줄 Dash
+// 갈래 또는 Dot 갈래 삭제 / 취소선 Dash·Dot 을 "DASH"·"DOT" 로 쓰기 / HWPX 쪽 두 철자
+// 상수의 값 맞바꾸기.
+#[test]
+fn hwp5_dash_and_dot_char_lines_reach_hwpx_with_hancom_spellings() {
+    let mut source = Hwp5StyleStore::from_doc_info(&empty_doc_info());
+    source.para_shapes.push(default_para_shape());
+    for property in
+        [(1 << 2) | (1 << 4), (1 << 2) | (2 << 4), (1 << 18) | (1 << 26), (1 << 18) | (2 << 26)]
+    {
+        let mut raw = default_char_shape();
+        raw.property = property;
+        source.char_shapes.push(raw);
+    }
+    let store = crate::hwp5_style_store_to_hwpx(&source).unwrap().0;
+    let bytes = encode_test_header(&store);
+    let header = xml::Element::parse(
+        &hwpforge_smithy_hwpx::PackageReader::new(&bytes).unwrap().read_header_xml().unwrap(),
+    );
+    let char_prs = header.descendants("hh:charPr");
+    let shape_of = |id: &str, line: &str| {
+        let matching: Vec<_> = char_prs.iter().filter(|c| c.attr("id") == Some(id)).collect();
+        assert_eq!(matching.len(), 1, "charPr id {id}");
+        matching[0].child(line).attr("shape").map(str::to_owned)
+    };
+    assert_eq!(shape_of("0", "hh:underline").as_deref(), Some("DOT"));
+    assert_eq!(shape_of("1", "hh:underline").as_deref(), Some("DASH"));
+    assert_eq!(shape_of("2", "hh:strikeout").as_deref(), Some("DOT"));
+    assert_eq!(shape_of("3", "hh:strikeout").as_deref(), Some("DASH"));
 }
 
 // ──────────────────────────────────────────────────────────────────────────
