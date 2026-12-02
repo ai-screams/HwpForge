@@ -777,7 +777,7 @@ fn section_combined() -> Section {
         ..Visibility::default()
     };
     let lns = LineNumberShape {
-        restart_type: 1, // Section
+        restart_type: 1, // per page
         count_by: 10,
         distance: HwpUnit::new(1200).unwrap(),
         start_number: 1,

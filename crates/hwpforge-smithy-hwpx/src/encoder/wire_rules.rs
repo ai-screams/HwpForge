@@ -4,6 +4,28 @@ use hwpforge_foundation::{DropCapStyle, NumberFormatType};
 
 pub(crate) const DEFAULT_DROP_CAP: DropCapStyle = DropCapStyle::None;
 
+/// Hancom's spelling of the thin-thick-thin triple line in character underline
+/// and strikeout shapes (HWP5 line value 10, "얇고 굵고 얇은 삼중선"). The shared
+/// enums name this variant `ThickSlimThick`.
+pub(crate) const TRIPLE_LINE_SHAPE: &str = "SLIM_THICK_SLIM";
+
+/// Hancom's spelling of the character underline and strikeout line that it
+/// draws as long dashes (HWP5 line value 1, "파선"). The spelling says dot,
+/// the drawn line is dashed, so the shared enums name this variant `Dash`.
+pub(crate) const DASHED_CHAR_LINE_SHAPE: &str = "DOT";
+
+/// Hancom's spelling of the character underline and strikeout line that it
+/// draws as short dots (HWP5 line value 2, "점선"). The shared enums name this
+/// variant `Dot`. Border lines, tab leaders and shape outlines have their own
+/// spellings and do not use these two constants.
+pub(crate) const DOTTED_CHAR_LINE_SHAPE: &str = "DASH";
+
+/// Hancom's spelling of the double wavy character underline (HWP5 underline
+/// line value 12, "이중물결선"), written without an underscore. The shared
+/// enum names this variant `DoubleWave` and displays it as `DOUBLE_WAVE`.
+/// Only `hh:underline` uses this spelling.
+pub(crate) const DOUBLE_WAVE_UNDERLINE_SHAPE: &str = "DOUBLEWAVE";
+
 /// `textOffset` (percent of the font size) of a bullet: one cell of marker.
 pub(crate) const BULLET_TEXT_OFFSET: i32 = 100;
 

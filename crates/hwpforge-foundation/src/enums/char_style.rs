@@ -255,6 +255,8 @@ pub enum UnderlineShape {
     ThickSlimThick = 10,
     /// Wavy line.
     Wave = 11,
+    /// Double wavy line.
+    DoubleWave = 12,
 }
 
 impl fmt::Display for UnderlineShape {
@@ -272,6 +274,7 @@ impl fmt::Display for UnderlineShape {
             Self::ThickSlim => f.write_str("THICK_SLIM"),
             Self::ThickSlimThick => f.write_str("THICK_SLIM_THICK"),
             Self::Wave => f.write_str("WAVE"),
+            Self::DoubleWave => f.write_str("DOUBLE_WAVE"),
         }
     }
 }
@@ -295,10 +298,11 @@ impl std::str::FromStr for UnderlineShape {
                 Ok(Self::ThickSlimThick)
             }
             "WAVE" | "Wave" | "wave" => Ok(Self::Wave),
+            "DOUBLE_WAVE" | "DoubleWave" | "double_wave" => Ok(Self::DoubleWave),
             _ => Err(FoundationError::ParseError {
                 type_name: "UnderlineShape".to_string(),
                 value: s.to_string(),
-                valid_values: "SOLID, DASH, DOT, DASH_DOT, DASH_DOT_DOT, LONG_DASH, CIRCLE, DOUBLE_SLIM, SLIM_THICK, THICK_SLIM, THICK_SLIM_THICK, WAVE".to_string(),
+                valid_values: "SOLID, DASH, DOT, DASH_DOT, DASH_DOT_DOT, LONG_DASH, CIRCLE, DOUBLE_SLIM, SLIM_THICK, THICK_SLIM, THICK_SLIM_THICK, WAVE, DOUBLE_WAVE".to_string(),
             }),
         }
     }
@@ -321,10 +325,11 @@ impl TryFrom<u8> for UnderlineShape {
             9 => Ok(Self::ThickSlim),
             10 => Ok(Self::ThickSlimThick),
             11 => Ok(Self::Wave),
+            12 => Ok(Self::DoubleWave),
             _ => Err(FoundationError::ParseError {
                 type_name: "UnderlineShape".to_string(),
                 value: value.to_string(),
-                valid_values: "0-11 (SOLID, DASH, DOT, DASH_DOT, DASH_DOT_DOT, LONG_DASH, CIRCLE, DOUBLE_SLIM, SLIM_THICK, THICK_SLIM, THICK_SLIM_THICK, WAVE)".to_string(),
+                valid_values: "0-12 (SOLID, DASH, DOT, DASH_DOT, DASH_DOT_DOT, LONG_DASH, CIRCLE, DOUBLE_SLIM, SLIM_THICK, THICK_SLIM, THICK_SLIM_THICK, WAVE, DOUBLE_WAVE)".to_string(),
             }),
         }
     }

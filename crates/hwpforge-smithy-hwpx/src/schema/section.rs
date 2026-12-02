@@ -1817,7 +1817,8 @@ pub struct HxVisibility {
 /// `<hp:lineNumberShape>` — line numbering configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct HxLineNumberShape {
-    /// Restart type: CONTINUOUS, PAGE, SECTION.
+    /// Restart type. Hancom writes a number (1 per page, 2 per section,
+    /// 3 continue); the names CONTINUOUS, PAGE and SECTION are also read.
     #[serde(rename = "@restartType", default)]
     pub restart_type: String,
     /// Show number every N lines.

@@ -223,6 +223,7 @@ pub(crate) fn hwp5_char_shape_to_hwpx(raw: &Hwp5RawCharShape) -> HwpxCharShape {
             9 => UnderlineShape::ThickSlim,
             10 => UnderlineShape::ThickSlimThick,
             11 => UnderlineShape::Wave,
+            12 => UnderlineShape::DoubleWave,
             _ => UnderlineShape::Solid,
         },
     };

@@ -7,10 +7,13 @@
 use hwpforge_core::NumberingDef;
 use hwpforge_foundation::{
     Alignment, BreakType, CharShadow, Color, EmbossType, EmphasisType, EngraveType,
-    LineSpacingType, NumberFormatType, OutlineType, ShadowType, StrikeoutShape, UnderlineType,
-    VerticalPosition, WordBreakType,
+    LineSpacingType, NumberFormatType, OutlineType, ShadowType, StrikeoutShape, UnderlineShape,
+    UnderlineType, VerticalPosition, WordBreakType,
 };
 
+use super::wire_rules::{
+    DASHED_CHAR_LINE_SHAPE, DOTTED_CHAR_LINE_SHAPE, DOUBLE_WAVE_UNDERLINE_SHAPE, TRIPLE_LINE_SHAPE,
+};
 use super::{escape_xml, header_tabs::build_tab_properties_xml};
 use crate::error::{HwpxError, HwpxResult};
 use crate::list_bridge::{bullet_def_to_hwpx, wire_parts_to_heading};
@@ -671,7 +674,7 @@ fn build_char_pr(id: u32, cs: &HwpxCharShape) -> HxCharPr {
         italic: if cs.italic { Some(HxPresence) } else { None },
         underline: Some(HxUnderline {
             underline_type: underline_type_to_hwpx(cs.underline_type).into(),
-            shape: cs.underline_shape.to_string(),
+            shape: underline_shape_to_hwpx(cs.underline_shape),
             color: cs.underline_color.as_ref().map_or_else(|| "#000000".into(), |c| c.to_hex_rgb()),
         }),
         strikeout: Some(HxStrikeout {
@@ -942,6 +945,19 @@ fn non_latin_word_break_type_to_hwpx(word_break: WordBreakType) -> &'static str 
 // The Schema layer (`Hx*` types) stays `String`-typed; conversion
 // happens here at the encoder boundary.
 
+/// Converts an [`UnderlineShape`] to its HWPX string. The dashed, dotted,
+/// triple and double wavy lines use Hancom's spellings from `wire_rules`, which
+/// differ from `Display`; every other shape is written with its `Display` spelling.
+fn underline_shape_to_hwpx(shape: UnderlineShape) -> String {
+    match shape {
+        UnderlineShape::Dash => DASHED_CHAR_LINE_SHAPE.to_string(),
+        UnderlineShape::Dot => DOTTED_CHAR_LINE_SHAPE.to_string(),
+        UnderlineShape::ThickSlimThick => TRIPLE_LINE_SHAPE.to_string(),
+        UnderlineShape::DoubleWave => DOUBLE_WAVE_UNDERLINE_SHAPE.to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Converts an [`UnderlineType`] to its HWPX string representation.
 fn underline_type_to_hwpx(ut: UnderlineType) -> &'static str {
     match ut {
@@ -958,8 +974,8 @@ fn strikeout_shape_to_hwpx(ss: StrikeoutShape) -> &'static str {
     match ss {
         StrikeoutShape::None => "NONE",
         StrikeoutShape::Solid => "SOLID",
-        StrikeoutShape::Dash => "DASH",
-        StrikeoutShape::Dot => "DOT",
+        StrikeoutShape::Dash => DASHED_CHAR_LINE_SHAPE,
+        StrikeoutShape::Dot => DOTTED_CHAR_LINE_SHAPE,
         StrikeoutShape::DashDot => "DASH_DOT",
         StrikeoutShape::DashDotDot => "DASH_DOT_DOT",
         StrikeoutShape::LongDash => "LONG_DASH",
@@ -967,7 +983,7 @@ fn strikeout_shape_to_hwpx(ss: StrikeoutShape) -> &'static str {
         StrikeoutShape::DoubleSlim => "DOUBLE_SLIM",
         StrikeoutShape::SlimThick => "SLIM_THICK",
         StrikeoutShape::ThickSlim => "THICK_SLIM",
-        StrikeoutShape::ThickSlimThick => "THICK_SLIM_THICK",
+        StrikeoutShape::ThickSlimThick => TRIPLE_LINE_SHAPE,
         StrikeoutShape::Wave => "WAVE",
         _ => "NONE",
     }
@@ -1070,6 +1086,109 @@ mod tests {
     use hwpforge_foundation::{
         CharShapeIndex, EmbossType, EngraveType, FontIndex, ParaShapeIndex, VerticalPosition,
     };
+
+    // A character shape that uses the triple line for both its underline and its
+    // strikeout writes SLIM_THICK_SLIM on both children of the same charPr.
+    // 이것을 실패시키는 것: 밑줄과 취소선이 모두 ThickSlimThick 일 때만 취소선을 NONE 으로 쓰기 /
+    // 같은 조건에서 밑줄을 SOLID 로 쓰기.
+    #[test]
+    fn triple_underline_and_strikeout_in_one_char_shape_keep_hancom_spelling() {
+        use crate::test_support::xml::Element;
+
+        let mut store = HwpxStyleStore::new();
+        store.push_char_shape(HwpxCharShape {
+            underline_type: UnderlineType::Bottom,
+            underline_shape: UnderlineShape::ThickSlimThick,
+            strikeout_shape: StrikeoutShape::ThickSlimThick,
+            ..Default::default()
+        });
+        let header = Element::parse(&encode_header(&store, 1, None).unwrap());
+        let char_prs = header.descendants("hh:charPr");
+        assert_eq!(char_prs.len(), 1);
+        let underline = char_prs[0].child("hh:underline");
+        assert_eq!(underline.attr("type"), Some("BOTTOM"));
+        assert_eq!(underline.attr("shape"), Some("SLIM_THICK_SLIM"));
+        assert_eq!(char_prs[0].child("hh:strikeout").attr("shape"), Some("SLIM_THICK_SLIM"));
+    }
+
+    // Every underline and strikeout shape is written with the spelling Hancom
+    // saves: the dashed line as DOT, the dotted line as DASH, the triple line as
+    // SLIM_THICK_SLIM, the double wavy underline as DOUBLEWAVE, and the rest as
+    // their shared names.
+    // 이것을 실패시키는 것: `underline_shape_to_hwpx` 의 Dash 갈래 또는 Dot 갈래 삭제 /
+    // `strikeout_shape_to_hwpx` 의 Dash·Dot 을 "DASH"·"DOT" 로 쓰기 / `wire_rules` 두
+    // 상수의 값 맞바꾸기(읽고 다시 쓰는 왕복 시험은 이 변이에서 통과한다) /
+    // `underline_shape_to_hwpx` 의 DoubleWave 갈래 삭제(DOUBLE_WAVE 가 나감) / `wire_rules` 의
+    // 이중 물결 상수 값을 "DOUBLE_WAVE" 로 / 밑줄 또는 취소선의 ThickSlimThick 를 THICK_SLIM_THICK 로
+    // 쓰기.
+    #[test]
+    fn char_line_shapes_are_written_with_hancom_spellings() {
+        use crate::test_support::xml::Element;
+
+        let underlines = [
+            (UnderlineShape::Solid, "SOLID"),
+            (UnderlineShape::Dash, "DOT"),
+            (UnderlineShape::Dot, "DASH"),
+            (UnderlineShape::DashDot, "DASH_DOT"),
+            (UnderlineShape::DashDotDot, "DASH_DOT_DOT"),
+            (UnderlineShape::LongDash, "LONG_DASH"),
+            (UnderlineShape::Circle, "CIRCLE"),
+            (UnderlineShape::DoubleSlim, "DOUBLE_SLIM"),
+            (UnderlineShape::SlimThick, "SLIM_THICK"),
+            (UnderlineShape::ThickSlim, "THICK_SLIM"),
+            (UnderlineShape::ThickSlimThick, "SLIM_THICK_SLIM"),
+            (UnderlineShape::Wave, "WAVE"),
+            (UnderlineShape::DoubleWave, "DOUBLEWAVE"),
+        ];
+        let mut store = HwpxStyleStore::new();
+        for (shape, _) in underlines {
+            store.push_char_shape(HwpxCharShape {
+                underline_type: UnderlineType::Bottom,
+                underline_shape: shape,
+                ..Default::default()
+            });
+        }
+        let header = Element::parse(&encode_header(&store, 1, None).unwrap());
+        let char_prs = header.descendants("hh:charPr");
+        assert_eq!(char_prs.len(), underlines.len());
+        for (char_pr, (shape, expected)) in char_prs.iter().zip(underlines) {
+            assert_eq!(
+                char_pr.child("hh:underline").attr("shape"),
+                Some(expected),
+                "underline {shape:?}"
+            );
+        }
+
+        let strikeouts = [
+            (StrikeoutShape::None, "NONE"),
+            (StrikeoutShape::Solid, "SOLID"),
+            (StrikeoutShape::Dash, "DOT"),
+            (StrikeoutShape::Dot, "DASH"),
+            (StrikeoutShape::DashDot, "DASH_DOT"),
+            (StrikeoutShape::DashDotDot, "DASH_DOT_DOT"),
+            (StrikeoutShape::LongDash, "LONG_DASH"),
+            (StrikeoutShape::Circle, "CIRCLE"),
+            (StrikeoutShape::DoubleSlim, "DOUBLE_SLIM"),
+            (StrikeoutShape::SlimThick, "SLIM_THICK"),
+            (StrikeoutShape::ThickSlim, "THICK_SLIM"),
+            (StrikeoutShape::ThickSlimThick, "SLIM_THICK_SLIM"),
+            (StrikeoutShape::Wave, "WAVE"),
+        ];
+        let mut store = HwpxStyleStore::new();
+        for (shape, _) in strikeouts {
+            store.push_char_shape(HwpxCharShape { strikeout_shape: shape, ..Default::default() });
+        }
+        let header = Element::parse(&encode_header(&store, 1, None).unwrap());
+        let char_prs = header.descendants("hh:charPr");
+        assert_eq!(char_prs.len(), strikeouts.len());
+        for (char_pr, (shape, expected)) in char_prs.iter().zip(strikeouts) {
+            assert_eq!(
+                char_pr.child("hh:strikeout").attr("shape"),
+                Some(expected),
+                "strikeout {shape:?}"
+            );
+        }
+    }
 
     // ── Helper: build a minimal store ───────────────────────────
 
