@@ -296,28 +296,28 @@ jobs:
         run: |
           set -euo pipefail
           # Prints "yes" when the exact version is on the registry and "no"
-          # when npm reports the error code E404. Any other lookup failure
-          # (network, auth, other codes) stops the job, so it never leads to a
-          # publish.
+          # when the lookup fails with the error code E404. Any other failure
+          # (network, auth, other codes, unreadable output) stops the job, so
+          # it never leads to a publish. With --json, npm prints the version
+          # as a JSON string, or an error object whose `code` npm sets itself
+          # (from the HTTP status), so no message text is matched.
           published() {
-            local spec="$1" out err
-            err=$(mktemp)
-            if out=$(npm view "$spec" version --fetch-timeout=30000 --fetch-retries=0 2> "$err"); then
-              if [ "$out" = "$VERSION" ]; then
+            local spec="$1" out code
+            if out=$(npm view "$spec" version --json --fetch-timeout=30000 --fetch-retries=0 2> /dev/null); then
+              if [ "$(jq -r 'strings' <<< "$out" 2> /dev/null)" = "$VERSION" ]; then
                 echo yes
                 return 0
               fi
-              echo "::error::Unexpected answer for ${spec}: '${out}'" >&2
+              echo "::error::Unexpected answer for ${spec}: ${out}" >&2
               return 1
             fi
-            # The code line only; an E404 quoted elsewhere in the message does
-            # not count.
-            if grep -qx 'npm error code E404' "$err"; then
+            code=$(jq -r '.error.code? // empty' <<< "$out" 2> /dev/null || true)
+            if [ "$code" = E404 ]; then
               echo no
               return 0
             fi
-            echo "::error::Could not look up ${spec}:" >&2
-            cat "$err" >&2
+            echo "::error::Could not look up ${spec} (error code '${code}'):" >&2
+            printf '%s\n' "$out" >&2
             return 1
           }
           # Platform packages first. `--tag latest` is explicit so that
