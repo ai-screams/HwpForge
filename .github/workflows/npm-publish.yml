@@ -6,19 +6,38 @@
 # It can also be started by hand for an existing release tag (workflow_dispatch,
 # input `tag`, e.g. v0.20.0): the jobs then build and publish that tag's code
 # with this workflow file, and skip packages that are already published. A
-# re-run of a release-triggered run uses the workflow file of the tag instead.
+# re-run ("Re-run failed jobs") uses the workflow file of the original run.
 # The `resolve` job fixes the commit first: the release event's commit, or for
 # a manual run the commit that refs/tags/<tag> points to (never a branch).
 # npm provenance of a manual run names the ref and commit the run was started
 # from (main when started there), not the tag; the resolved tag commit is
 # written to the run summary.
-# Builds hwpforge-mcp for 5 targets, publishes platform packages, then the
-# base @hwpforge/mcp package with updated optionalDependencies.
+#
+# Jobs:
+#   build (5 targets)  Builds hwpforge-mcp and uploads it as an artifact. These
+#                      jobs compile third-party crates and run cross's Docker
+#                      image, so they get no id-token permission.
+#   publish            The only job that can publish. It places and checks the
+#                      five binaries, publishes the five platform packages,
+#                      publishes the base @hwpforge/mcp under the `next`
+#                      dist-tag, waits until all six versions are visible on
+#                      the registry, and then moves the base package's
+#                      `latest` to the new version.
+#
+# Why `latest` moves last: the registry processes a publish asynchronously
+# ("Your package is being processed and may take a few minutes to become
+# available"); in the 0.20.3 release one platform package became visible about
+# six minutes after `npm publish` returned. `npm install @hwpforge/mcp`
+# resolves `latest`, and npm skips an optional dependency it cannot find, so
+# `latest` must not name a version whose platform packages are not visible
+# yet. `next` only marks the candidate before promotion: it does not follow
+# `latest`, and publishing an older version by hand moves it backwards.
 #
 # Publishing uses npm trusted publishing (OIDC) only: each of the six packages
 # trusts this repository and this workflow file on npmjs.com, and no npm token
-# is passed. A package without that trust fails its publish instead of falling
-# back to a token. Provenance is attached automatically.
+# is passed. Moving `latest` also needs "Allow npm dist-tag" on the
+# @hwpforge/mcp trusted publisher and npm CLI >= 11.21.0. Provenance is
+# attached automatically.
 # =============================================================================
 
 name: npm publish
@@ -82,18 +101,19 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Publishing ${TAG_NAME} (version ${version}) from commit ${sha}" >> "$GITHUB_STEP_SUMMARY"
 
-  publish-platform:
-    name: "npm › ${{ matrix.npm-suffix }}"
+  build:
+    name: "npm › build › ${{ matrix.npm-suffix }}"
     needs: [resolve]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     permissions:
       contents: read
-      id-token: write
     defaults:
       run:
         shell: bash
     strategy:
+      # Keep the other targets building when one fails, so a transient failure
+      # can be re-run alone. Nothing is published unless all five succeed.
       fail-fast: false
       matrix:
         include:
@@ -131,6 +151,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
         run: rustup show
@@ -154,174 +175,231 @@ jobs:
         if: matrix.cross
         run: cross build --release -p hwpforge-bindings-mcp --target ${{ matrix.target }}
 
-      - name: Update platform package.json version
-        shell: bash
-        run: |
-          pkg="npm/packages/mcp-${{ matrix.npm-suffix }}/package.json"
-          jq --arg v "${{ needs.resolve.outputs.version }}" '.version = $v' "$pkg" > "$pkg.tmp"
-          mv "$pkg.tmp" "$pkg"
-
-      - name: Copy binary to npm package
-        shell: bash
-        run: |
-          bin_dir="npm/packages/mcp-${{ matrix.npm-suffix }}/bin"
-          mkdir -p "$bin_dir"
-          src="target/${{ matrix.target }}/release/hwpforge-mcp${{ matrix.bin-ext }}"
-          dst="$bin_dir/hwpforge-mcp${{ matrix.bin-ext }}"
-          cp "$src" "$dst"
-
-      - name: Set executable permission
-        if: matrix.bin-ext == ''
-        shell: bash
-        run: chmod +x "npm/packages/mcp-${{ matrix.npm-suffix }}/bin/hwpforge-mcp"
-
-      - name: Validate binary is not placeholder
-        shell: bash
-        run: |
-          bin="npm/packages/mcp-${{ matrix.npm-suffix }}/bin/hwpforge-mcp${{ matrix.bin-ext }}"
-          size=$(wc -c < "$bin" | tr -d '[:space:]')
-          if [ "$size" -lt 1000 ]; then
-            echo "::error::Binary too small (${size} bytes) — likely a placeholder"
-            exit 1
-          fi
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Upload binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          # Node 24 (LTS Krypton) bundles npm >= 11.13. Trusted publishing (OIDC)
-          # requires npm >= 11.5.1 / Node >= 22.14.0, and Node 22 is pinned to
-          # npm 10.9.8 — too old. Bumping the runtime is preferred over
-          # `npm i -g npm` because the global self-update is flaky on Windows.
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
+          name: npm-mcp-${{ matrix.npm-suffix }}
+          path: target/${{ matrix.target }}/release/hwpforge-mcp${{ matrix.bin-ext }}
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Report npm CLI (trusted publishing readiness)
-        run: |
-          node -v
-          npm -v
-          # Trusted publishing (OIDC) needs npm >= 11.5.1, and there is no
-          # token to fall back to, so stop here rather than fail at publish.
-          if ! node -e '
-            const need = [11, 5, 1];
-            const got = process.argv[1].split(".").map(Number);
-            for (let i = 0; i < 3; i++) {
-              if ((got[i] || 0) > need[i]) process.exit(0);
-              if ((got[i] || 0) < need[i]) process.exit(1);
-            }
-          ' "$(npm -v)"; then
-            echo "::error::npm $(npm -v) < 11.5.1 — trusted publishing (OIDC) unavailable"
-            exit 1
-          else
-            echo "npm $(npm -v) supports trusted publishing (OIDC)"
-          fi
-
-      - name: Publish platform package (skip if already published)
-        working-directory: npm/packages/mcp-${{ matrix.npm-suffix }}
-        run: |
-          pkg_name=$(jq -r '.name' package.json)
-          pkg_ver=$(jq -r '.version' package.json)
-          if npm view "${pkg_name}@${pkg_ver}" version 2>/dev/null; then
-            echo "✓ ${pkg_name}@${pkg_ver} already published — skipping"
-          else
-            npm publish --access public
-          fi
-
-  publish-base:
-    name: "npm › @hwpforge/mcp (base)"
-    needs: [resolve, publish-platform]
+  publish:
+    name: "npm › publish"
+    needs: [resolve, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
+    # One publish job at a time across all versions: two releases must not
+    # both read the same old `latest` and let the lower version write last.
+    concurrency:
+      group: npm-publish-promote
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     defaults:
       run:
         shell: bash
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      PLATFORMS: darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64
     steps:
       - name: Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
 
-      - name: Wait for npm registry propagation
-        shell: bash
+      - name: Download binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Not merged: four binaries share the file name hwpforge-mcp, so each
+          # artifact keeps its own directory (artifacts/npm-mcp-<suffix>/).
+          pattern: npm-mcp-*
+          path: artifacts
+
+      - name: Place and check platform binaries
         run: |
-          version="${{ needs.resolve.outputs.version }}"
-          for pkg in mcp-darwin-arm64 mcp-darwin-x64 mcp-linux-x64 mcp-linux-arm64 mcp-win32-x64; do
-            for i in $(seq 1 30); do
-              if npm view "@hwpforge/${pkg}@${version}" version 2>/dev/null; then
-                echo "✓ @hwpforge/${pkg}@${version} available"
-                break
-              fi
-              if [ "$i" -eq 30 ]; then
-                echo "::error::@hwpforge/${pkg}@${version} not visible after 5 min — aborting"
-                exit 1
-              fi
-              echo "Waiting for @hwpforge/${pkg}@${version} (attempt ${i}/30)..."
-              sleep 10
-            done
-          done
+          set -euo pipefail
+          # Columns: package suffix, binary name, expected `file -b` pattern.
+          # The pattern catches a binary placed in the wrong package; it does
+          # not vouch for the binary itself.
+          while read -r suffix bin pattern; do
+            src="artifacts/npm-mcp-${suffix}/${bin}"
+            pkg="npm/packages/mcp-${suffix}"
+            if [ ! -f "$src" ]; then
+              echo "::error::Missing artifact file ${src}"
+              exit 1
+            fi
+            mkdir -p "${pkg}/bin"
+            cp "$src" "${pkg}/bin/${bin}"
+            # Artifact upload drops file modes, so restore the executable bit.
+            if [ "$suffix" != win32-x64 ]; then
+              chmod +x "${pkg}/bin/${bin}"
+            fi
+            size=$(wc -c < "${pkg}/bin/${bin}" | tr -d '[:space:]')
+            if [ "$size" -lt 1000 ]; then
+              echo "::error::${suffix} binary is only ${size} bytes, likely a placeholder"
+              exit 1
+            fi
+            kind=$(file -b "${pkg}/bin/${bin}")
+            if ! grep -Eq "$pattern" <<< "$kind"; then
+              echo "::error::${suffix} binary is '${kind}', expected /${pattern}/"
+              exit 1
+            fi
+            echo "${suffix}: ${kind}"
+            jq --arg v "$VERSION" '.version = $v' "${pkg}/package.json" > "${pkg}/package.json.tmp"
+            mv "${pkg}/package.json.tmp" "${pkg}/package.json"
+          done <<'TABLE'
+          darwin-arm64 hwpforge-mcp Mach-O 64-bit.*arm64
+          darwin-x64 hwpforge-mcp Mach-O 64-bit.*x86_64
+          linux-x64 hwpforge-mcp ELF 64-bit.*x86-64
+          linux-arm64 hwpforge-mcp ELF 64-bit.*aarch64
+          win32-x64 hwpforge-mcp.exe PE32\+.*x86-64
+          TABLE
 
       - name: Update base package.json version and optionalDependencies
-        shell: bash
         run: |
+          set -euo pipefail
           pkg="npm/packages/mcp/package.json"
-          v="${{ needs.resolve.outputs.version }}"
-          jq --arg v "$v" '
+          jq --arg v "$VERSION" '
             .version = $v |
             .optionalDependencies |= with_entries(.value = $v)
           ' "$pkg" > "$pkg.tmp"
           mv "$pkg.tmp" "$pkg"
-
-      - name: Validate version was updated
-        shell: bash
-        run: |
-          actual=$(jq -r '.version' npm/packages/mcp/package.json)
-          expected="${{ needs.resolve.outputs.version }}"
-          if [[ "$actual" != "$expected" ]]; then
-            echo "::error::Version mismatch: expected $expected, got $actual"
+          actual=$(jq -r '.version' "$pkg")
+          if [[ "$actual" != "$VERSION" ]]; then
+            echo "::error::Version mismatch: expected $VERSION, got $actual"
             exit 1
           fi
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          # See the platform job above — Node 24 for npm >= 11.5.1 (OIDC).
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Report npm CLI (trusted publishing readiness)
+      - name: Install npm with OIDC dist-tag support
+        # Trusted publishing needs npm >= 11.5.1, and moving a dist-tag with
+        # OIDC needs npm >= 11.21.0. Node 24 bundled npm 11.17.0 in the 0.20.3
+        # run, so install a pinned newer npm. There is no token to fall back to.
         run: |
-          node -v
-          npm -v
-          if ! node -e '
-            const need = [11, 5, 1];
-            const got = process.argv[1].split(".").map(Number);
-            for (let i = 0; i < 3; i++) {
-              if ((got[i] || 0) > need[i]) process.exit(0);
-              if ((got[i] || 0) < need[i]) process.exit(1);
-            }
-          ' "$(npm -v)"; then
-            echo "::error::npm $(npm -v) < 11.5.1 — trusted publishing (OIDC) unavailable"
+          set -euo pipefail
+          npm install -g --ignore-scripts npm@11.21.3
+          v=$(npm -v)
+          if [ "$(printf '%s\n' 11.21.0 "$v" | sort -V | head -n 1)" != 11.21.0 ]; then
+            echo "::error::npm $v < 11.21.0: OIDC dist-tag unavailable"
             exit 1
+          fi
+          echo "node $(node -v), npm $v"
+
+      - name: Publish packages
+        run: |
+          set -euo pipefail
+          # Prints "yes" when the exact version is on the registry and "no"
+          # when the registry answers E404. Any other lookup failure (network,
+          # auth) stops the job, so it never leads to a publish.
+          published() {
+            local spec="$1" out err
+            err=$(mktemp)
+            if out=$(npm view "$spec" version --fetch-timeout=30000 --fetch-retries=0 2> "$err"); then
+              if [ "$out" = "$VERSION" ]; then
+                echo yes
+                return 0
+              fi
+              echo "::error::Unexpected answer for ${spec}: '${out}'" >&2
+              return 1
+            fi
+            if grep -q E404 "$err"; then
+              echo no
+              return 0
+            fi
+            echo "::error::Could not look up ${spec}:" >&2
+            cat "$err" >&2
+            return 1
+          }
+          # Platform packages first. `--tag latest` is explicit so that
+          # publishing an older version by hand is not refused for an implicit
+          # tag. Lifecycle scripts never run in this job.
+          for suffix in $PLATFORMS; do
+            dir="npm/packages/mcp-${suffix}"
+            name=$(jq -r '.name' "${dir}/package.json")
+            state=$(published "${name}@${VERSION}")
+            if [ "$state" = yes ]; then
+              echo "${name}@${VERSION} already published, skipping"
+            else
+              (cd "$dir" && npm publish --access public --tag latest --ignore-scripts)
+            fi
+          done
+          # The base package goes out under `next`; `latest` moves only after
+          # every package is visible (next steps).
+          state=$(published "@hwpforge/mcp@${VERSION}")
+          if [ "$state" = yes ]; then
+            echo "@hwpforge/mcp@${VERSION} already published, skipping"
           else
-            echo "npm $(npm -v) supports trusted publishing (OIDC)"
+            (cd npm/packages/mcp && npm publish --access public --tag next --ignore-scripts)
           fi
 
-      - name: Publish base package (skip if already published)
-        working-directory: npm/packages/mcp
+      - name: Wait until all six versions are visible
         run: |
-          pkg_name=$(jq -r '.name' package.json)
-          pkg_ver=$(jq -r '.version' package.json)
-          if npm view "${pkg_name}@${pkg_ver}" version 2>/dev/null; then
-            echo "✓ ${pkg_name}@${pkg_ver} already published — skipping"
+          set -euo pipefail
+          names=("@hwpforge/mcp")
+          for suffix in $PLATFORMS; do
+            names+=("@hwpforge/mcp-${suffix}")
+          done
+          declare -A seen=()
+          limit=$((25 * 60))
+          SECONDS=0
+          while true; do
+            for name in "${names[@]}"; do
+              if [ -n "${seen[$name]:-}" ]; then
+                continue
+              fi
+              if out=$(npm view "${name}@${VERSION}" version --fetch-timeout=30000 --fetch-retries=0 2> /dev/null) \
+                && [ "$out" = "$VERSION" ]; then
+                seen[$name]=$SECONDS
+                echo "${name}@${VERSION} visible after ${SECONDS}s"
+              fi
+            done
+            if [ "${#seen[@]}" -eq "${#names[@]}" ]; then
+              break
+            fi
+            # Checked after a full pass, so the step can overrun the 25 minutes
+            # by one pass; the job timeout is the final bound.
+            if [ "$SECONDS" -ge "$limit" ]; then
+              for name in "${names[@]}"; do
+                if [ -z "${seen[$name]:-}" ]; then
+                  echo "::error::${name}@${VERSION} not visible after 25 min"
+                fi
+              done
+              exit 1
+            fi
+            sleep 15
+          done
+
+      - name: Move latest of @hwpforge/mcp
+        run: |
+          set -euo pipefail
+          if ! latest=$(npm view @hwpforge/mcp dist-tags.latest --fetch-timeout=30000 --fetch-retries=0); then
+            echo "::error::Could not read the current latest of @hwpforge/mcp"
+            exit 1
+          fi
+          if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected latest of @hwpforge/mcp: '${latest}'"
+            exit 1
+          fi
+          if [ "$latest" = "$VERSION" ]; then
+            echo "@hwpforge/mcp latest is already ${VERSION}"
+          elif [ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+            npm dist-tag add "@hwpforge/mcp@${VERSION}" latest
+            echo "@hwpforge/mcp latest: ${latest} -> ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
           else
-            npm publish --access public
+            # Publishing an older tag by hand must not move latest backwards.
+            echo "::notice::@hwpforge/mcp latest is ${latest}, newer than ${VERSION}; leaving it"
           fi
 
   refresh-context7:
     name: "Context7 › Refresh"
-    needs: [resolve, publish-base]
+    needs: [resolve, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: read
