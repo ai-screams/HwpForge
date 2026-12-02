@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- HWPX를 읽거나 쓰는 도구에 `hwpforge` 0.20.4의 글자 선 모양·줄 번호 대응이 적용된다. 한컴 HWPX의 글자 밑줄·취소선 `DOT`은 `Dash`로, `DASH`는 `Dot`으로 읽고(0.20.3과 반대), 세 겹 선 `SLIM_THICK_SLIM`과 이중 물결 밑줄 `DOUBLEWAVE`는 `ThickSlimThick`·`DoubleWave`로 읽어 같은 철자로 쓴다. 줄 번호 `restartType`의 숫자(예: 3)는 0으로 바뀌지 않는다. 그래서 `hwpforge_to_json`이 돌려주는 글자 모양 값과 `hwpforge_from_json`이 쓰는 HWPX가 0.20.3과 다를 수 있다. 도구의 입력과 출력 형식은 바뀌지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- HWPX를 읽거나 쓰는 도구에 `hwpforge` 0.20.4의 글자 선 모양·줄 번호 대응이 적용된다. 한컴 HWPX의 글자 밑줄·취소선 `DOT`은 `Dash`로, `DASH`는 `Dot`으로 읽고(0.20.3과 반대), 세 겹 선 `SLIM_THICK_SLIM`과 이중 물결 밑줄 `DOUBLEWAVE`는 `ThickSlimThick`·`DoubleWave`로 읽어 같은 철자로 쓴다. 줄 번호 `restartType`이 `u8`로 읽히는 숫자(예: 3)면 0으로 바뀌지 않는다. 그래서 `hwpforge_to_json`이 돌려주는 글자 모양 값과 `hwpforge_from_json`이 쓰는 HWPX가 0.20.3과 다를 수 있다. 도구의 입력과 출력 형식은 바뀌지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 
 ### Fixed
 
