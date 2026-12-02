@@ -113,7 +113,7 @@ jobs:
         shell: bash
     strategy:
       # Keep the other targets building when one fails, so a transient failure
-      # can be re-run alone. Nothing is published unless all five succeed.
+      # can be re-run alone. A run publishes nothing unless all five succeed.
       fail-fast: false
       matrix:
         include:
@@ -253,7 +253,7 @@ jobs:
           darwin-arm64 hwpforge-mcp Mach-O 64-bit.*arm64
           darwin-x64 hwpforge-mcp Mach-O 64-bit.*x86_64
           linux-x64 hwpforge-mcp ELF 64-bit.*x86-64
-          linux-arm64 hwpforge-mcp ELF 64-bit.*aarch64
+          linux-arm64 hwpforge-mcp ELF 64-bit.*(aarch64|ARM)
           win32-x64 hwpforge-mcp.exe PE32\+.*x86-64
           TABLE
 
@@ -296,8 +296,9 @@ jobs:
         run: |
           set -euo pipefail
           # Prints "yes" when the exact version is on the registry and "no"
-          # when the registry answers E404. Any other lookup failure (network,
-          # auth) stops the job, so it never leads to a publish.
+          # when npm reports the error code E404. Any other lookup failure
+          # (network, auth, other codes) stops the job, so it never leads to a
+          # publish.
           published() {
             local spec="$1" out err
             err=$(mktemp)
@@ -309,7 +310,9 @@ jobs:
               echo "::error::Unexpected answer for ${spec}: '${out}'" >&2
               return 1
             fi
-            if grep -q E404 "$err"; then
+            # The code line only; an E404 quoted elsewhere in the message does
+            # not count.
+            if grep -qx 'npm error code E404' "$err"; then
               echo no
               return 0
             fi
@@ -349,10 +352,20 @@ jobs:
           declare -A seen=()
           limit=$((25 * 60))
           SECONDS=0
+          # No lookup starts after 25 minutes; one that started before may
+          # still finish and count.
           while true; do
             for name in "${names[@]}"; do
               if [ -n "${seen[$name]:-}" ]; then
                 continue
+              fi
+              if [ "$SECONDS" -ge "$limit" ]; then
+                for missing in "${names[@]}"; do
+                  if [ -z "${seen[$missing]:-}" ]; then
+                    echo "::error::${missing}@${VERSION} not visible after 25 min"
+                  fi
+                done
+                exit 1
               fi
               if out=$(npm view "${name}@${VERSION}" version --fetch-timeout=30000 --fetch-retries=0 2> /dev/null) \
                 && [ "$out" = "$VERSION" ]; then
@@ -362,16 +375,6 @@ jobs:
             done
             if [ "${#seen[@]}" -eq "${#names[@]}" ]; then
               break
-            fi
-            # Checked after a full pass, so the step can overrun the 25 minutes
-            # by one pass; the job timeout is the final bound.
-            if [ "$SECONDS" -ge "$limit" ]; then
-              for name in "${names[@]}"; do
-                if [ -z "${seen[$name]:-}" ]; then
-                  echo "::error::${name}@${VERSION} not visible after 25 min"
-                fi
-              done
-              exit 1
             fi
             sleep 15
           done
