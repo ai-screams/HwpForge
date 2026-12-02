@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.20.3...hwpforge-core-v0.20.4) - 2026-12-02
+
+### Added
+
+- support double-wave underlines and correct Hancom value mappings ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.20.2...hwpforge-core-v0.20.3) - 2026-12-01
 
 ### Changed
