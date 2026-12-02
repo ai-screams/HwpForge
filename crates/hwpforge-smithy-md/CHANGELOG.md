@@ -6,12 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-# Changelog
 
-All notable changes to this project will be documented in this file.
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.3...hwpforge-smithy-md-v0.20.4) - 2026-12-02
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+### Changed
+
+- 워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다. 한컴 HWPX의 세 겹 취소선(`SLIM_THICK_SLIM`)이 styled Markdown 출력에서 취소선으로 나오는 변화는 `hwpforge-smithy-hwpx`의 수정에서 온다. 파선·점선·이중 물결의 모양 차이는 Markdown에 나타나지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
 
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.2...hwpforge-smithy-md-v0.20.3) - 2026-12-01
 
