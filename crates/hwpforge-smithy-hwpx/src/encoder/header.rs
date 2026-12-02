@@ -1087,6 +1087,30 @@ mod tests {
         CharShapeIndex, EmbossType, EngraveType, FontIndex, ParaShapeIndex, VerticalPosition,
     };
 
+    // A character shape that uses the triple line for both its underline and its
+    // strikeout writes SLIM_THICK_SLIM on both children of the same charPr.
+    // 이것을 실패시키는 것: 밑줄과 취소선이 모두 ThickSlimThick 일 때만 취소선을 NONE 으로 쓰기 /
+    // 같은 조건에서 밑줄을 SOLID 로 쓰기.
+    #[test]
+    fn triple_underline_and_strikeout_in_one_char_shape_keep_hancom_spelling() {
+        use crate::test_support::xml::Element;
+
+        let mut store = HwpxStyleStore::new();
+        store.push_char_shape(HwpxCharShape {
+            underline_type: UnderlineType::Bottom,
+            underline_shape: UnderlineShape::ThickSlimThick,
+            strikeout_shape: StrikeoutShape::ThickSlimThick,
+            ..Default::default()
+        });
+        let header = Element::parse(&encode_header(&store, 1, None).unwrap());
+        let char_prs = header.descendants("hh:charPr");
+        assert_eq!(char_prs.len(), 1);
+        let underline = char_prs[0].child("hh:underline");
+        assert_eq!(underline.attr("type"), Some("BOTTOM"));
+        assert_eq!(underline.attr("shape"), Some("SLIM_THICK_SLIM"));
+        assert_eq!(char_prs[0].child("hh:strikeout").attr("shape"), Some("SLIM_THICK_SLIM"));
+    }
+
     // Every underline and strikeout shape is written with the spelling Hancom
     // saves: the dashed line as DOT, the dotted line as DASH, the triple line as
     // SLIM_THICK_SLIM, the double wavy underline as DOUBLEWAVE, and the rest as
