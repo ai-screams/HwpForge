@@ -331,19 +331,19 @@ Naming conventions observed:
 A `gso` CtrlHeader is followed by **nested sub-records** at deeper `level`s.
 The schema parses these by family:
 
-| Sub-tag | Hex                        | Family                                                                              |
-| ------- | -------------------------- | ----------------------------------------------------------------------------------- |
-| `0x4C`  | LIST_HEADER → `ListHeader` | Shape component header                                                              |
-| `0x4E`  | `ShapeComponentLine`       | line / connect-line discriminated by leading 4-byte type tag (`$col` = ConnectLine) |
-| `0x4F`  | `ShapeComponentRect`       | rectangle                                                                           |
-| `0x50`  | `ShapeComponentEllipse`    | ellipse + arc (arc inferred via `hasArcPr=1`)                                       |
-| `0x51`  | `ShapeComponentArc`        | (rarely emitted directly; usually inferred from `0x50`)                             |
-| `0x52`  | `ShapeComponentPolygon`    | polygon (close with first vertex repeated)                                          |
-| `0x53`  | `ShapeComponentCurve`      | curve / spline                                                                      |
-| `0x54`  | `ShapeComponentOle`        | OLE container (Chart, embed)                                                        |
-| `0x55`  | `ShapePicture`             | picture / image                                                                     |
-| `0x56`  | `ShapeContainer`           | group container                                                                     |
-| `0x5A`  | `ShapeTextArt`             | TextArt (글맵시) — see §10.1                                                        |
+| Sub-tag | Hex                                | Family                                                                              |
+| ------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `0x4C`  | SHAPE_COMPONENT → `ShapeComponent` | Shape component header                                                              |
+| `0x4E`  | `ShapeComponentLine`               | line / connect-line discriminated by leading 4-byte type tag (`$col` = ConnectLine) |
+| `0x4F`  | `ShapeComponentRect`               | rectangle                                                                           |
+| `0x50`  | `ShapeComponentEllipse`            | ellipse + arc (arc inferred via `hasArcPr=1`)                                       |
+| `0x51`  | `ShapeComponentArc`                | (rarely emitted directly; usually inferred from `0x50`)                             |
+| `0x52`  | `ShapeComponentPolygon`            | polygon (close with first vertex repeated)                                          |
+| `0x53`  | `ShapeComponentCurve`              | curve / spline                                                                      |
+| `0x54`  | `ShapeComponentOle`                | OLE container (Chart, embed)                                                        |
+| `0x55`  | `ShapePicture`                     | picture / image                                                                     |
+| `0x56`  | `ShapeContainer`                   | group container                                                                     |
+| `0x5A`  | `ShapeTextArt`                     | TextArt (글맵시) — see §10.1                                                        |
 
 ConnectLine vs Line (both `0x4E`): differentiated by the leading 4-byte
 type tag on the parent `ShapeComponent` (`0x4C`) — `"$col"` discriminator
