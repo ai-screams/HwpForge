@@ -531,6 +531,19 @@ pub(crate) fn fold_requests(out: &mut HwpxStyleStore) -> HwpxResult<()> {
     Ok(())
 }
 
+/// Shared path-only unsupported ancestry contract for preparation and list emission.
+pub(crate) fn unsupported_path(path: &[crate::PathSeg]) -> bool {
+    path.iter().any(|segment| {
+        matches!(
+            segment,
+            crate::PathSeg::Footer(_)
+                | crate::PathSeg::Endnote
+                | crate::PathSeg::Memo
+                | crate::PathSeg::MasterPage(_)
+                | crate::PathSeg::GroupChild(_)
+        )
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

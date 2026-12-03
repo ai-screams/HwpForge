@@ -442,8 +442,8 @@ fn check_emitted_container_marks(numbered: bool, depth: usize) {
                 .find(|s| s.attr("id") == projected[0].attr("paraPrIDRef"))
                 .unwrap();
             for (branch, before) in [
-                ("hp:case", if changed { 370 } else { 0 }),
-                ("hp:default", if changed { 740 } else { 0 }),
+                ("hp:case", if changed { 474 } else { 0 }),
+                ("hp:default", if changed { 948 } else { 0 }),
             ] {
                 let branch = shape.child("hp:switch").child(branch);
                 assert_eq!(
@@ -768,11 +768,11 @@ fn numbered_mark_rise_subtracts_box_growth_once() {
     for (font, mark, marker, percent, before, expected) in [
         ("맑은 고딕", 1600, 1600, 100., 0, 644),
         ("Cambria", 1400, 1400, 100., 0, 285),
-        ("Cambria", 1600, 1600, 100., 0, 370),
+        ("Cambria", 1600, 1600, 100., 0, 474),
         ("Cambria", 1600, 1600, 115., 0, 354),
         ("Cambria", 1600, 1600, 275. / 240. * 100., 0, 354),
-        ("Cambria", 2000, 2000, 100., 0, 402),
-        ("Calibri", 1600, 1600, 100., 0, 464),
+        ("Cambria", 2000, 2000, 100., 0, 854),
+        ("Calibri", 1600, 1600, 100., 0, 477),
         ("맑은 고딕", 2000, 2000, 100., 0, 1062),
         ("맑은 고딕", 2400, 2400, 100., 0, 1177),
         ("Cambria", 9600, 9600, 115., 0, 0),

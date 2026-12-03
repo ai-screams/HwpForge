@@ -63,7 +63,8 @@ fn record(
 ) -> Vec<super::super::section::SectionEncodeResult> {
     let mut xml = "<hs:sec>".to_owned();
     for &id in ids {
-        let marker = ledger.record(&paragraph(id), ParaShapeIndex::new(id), &[]).unwrap().unwrap();
+        let marker =
+            ledger.record(&paragraph(id), ParaShapeIndex::new(id), &[], None).unwrap().unwrap();
         xml.push_str(&format!("<hp:p hwpforgeList=\"{marker}\" paraPrIDRef=\"{id}\"/>"));
     }
     xml.push_str("</hs:sec>");
@@ -81,7 +82,7 @@ fn unrequested_lists_keep_original_bytes() {
 fn private_markers_are_removed_from_all_emitted_parts() {
     let mut l = ListLedger::new(&store()).unwrap().unwrap();
     let mut p = record(&mut l, &[0, 1]);
-    let unused = l.record(&paragraph(0), ParaShapeIndex::new(0), &[]).unwrap().unwrap();
+    let unused = l.record(&paragraph(0), ParaShapeIndex::new(0), &[], None).unwrap().unwrap();
     assert_eq!(unused, 2);
     p[0].master_pages.push((
         "Contents/masterpage0.xml".into(),
@@ -107,7 +108,7 @@ fn invalid_private_markers_are_rejected() {
         "<hp:p hwpforgeList=\"bad\" paraPrIDRef=\"0\"/>",
     ] {
         let mut l = ListLedger::new(&store()).unwrap().unwrap();
-        l.record(&paragraph(0), ParaShapeIndex::new(0), &[]).unwrap();
+        l.record(&paragraph(0), ParaShapeIndex::new(0), &[], None).unwrap();
         assert!(matches!(
             l.finish(&mut parts(xml.into())),
             Err(crate::HwpxError::InvalidStructure { .. })
@@ -277,7 +278,7 @@ fn failed_scopes_restore_the_parent_placement() {
         context.with_list_scope(ListScope::Unsupported, |_| Err(invalid("injected failure")));
     assert!(result.is_err());
     let l = context.list_ledger.as_mut().unwrap();
-    l.record(&paragraph(0), ParaShapeIndex::new(0), &[]).unwrap();
+    l.record(&paragraph(0), ParaShapeIndex::new(0), &[], None).unwrap();
     assert!(!l.uses[0].unsupported);
 }
 // 이것을 실패시키는 것: 잔류 표지 끝 검사를 생략.
@@ -326,7 +327,7 @@ fn empty_marker_requirements_keep_end_before_style() {
     let mut l = ListLedger::new(&s).unwrap().unwrap();
     for (end, expected) in [(Some(CharShapeIndex::new(0)), 1100), (None, 1100)] {
         p.end_char_shape = end;
-        let id = l.record(&p, p.para_shape_id, &[]).unwrap().unwrap();
+        let id = l.record(&p, p.para_shape_id, &[], None).unwrap().unwrap();
         // Both characters are 11pt here; their inherited bold context must still come from the selected character.
         assert_eq!(l.uses[id].requirement.base, expected);
         assert_eq!(l.uses[id].requirement.measured_size, end.map(|_| 1100));
@@ -394,7 +395,7 @@ fn identical_unsupported_uses_are_exact_and_keep_projected_bytes() {
         .unwrap();
         crate::list_marker_layout::fold_requests(&mut expected).unwrap();
         for _ in 0..2 {
-            let id = l.record(&paragraph(0), ParaShapeIndex::new(0), &path).unwrap().unwrap();
+            let id = l.record(&paragraph(0), ParaShapeIndex::new(0), &path, None).unwrap().unwrap();
             p[0].xml.push_str(&format!("<hp:p hwpforgeList=\"{id}\" paraPrIDRef=\"0\"/>"));
         }
         p[0].xml.push_str("</hs:sec>");
@@ -474,7 +475,7 @@ fn unused_invalid_levels_preserve_identical_heads_and_bytes() {
         // A paragraph whose shape has an out-of-range level and no marker request is
         // not recorded, so it cannot make the definition approximate.
         if unused_shape {
-            l.record(&paragraph(1), ParaShapeIndex::new(1), &[]).unwrap();
+            l.record(&paragraph(1), ParaShapeIndex::new(1), &[], None).unwrap();
         }
         let mut p = record(&mut l, &[0, 0]);
         let first = l.uses.len() - 2;
@@ -660,7 +661,7 @@ fn emitted_paragraph_levels_outside_the_range_keep_the_first_use_projection() {
                     let p = record(&mut l, &[0, 1]);
                     // Recorded, but its paragraph never reaches the section XML.
                     assert_eq!(
-                        l.record(&paragraph(4), ParaShapeIndex::new(4), &[]).unwrap(),
+                        l.record(&paragraph(4), ParaShapeIndex::new(4), &[], None).unwrap(),
                         Some(2)
                     );
                     p

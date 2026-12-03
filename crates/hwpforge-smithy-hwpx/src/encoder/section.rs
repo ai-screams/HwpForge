@@ -1225,7 +1225,14 @@ fn build_paragraph(
     };
     Ok(HxParagraph {
         list_marker: if let Some(ledger) = &mut sink.list_ledger {
-            ledger.record(para, final_position, &sink.path)?
+            ledger.record(
+                para,
+                final_position,
+                &sink.path,
+                sink.paragraph_mark_projection
+                    .as_ref()
+                    .and_then(|projection| projection.marker(&sink.projection_path)),
+            )?
         } else {
             None
         },

@@ -171,6 +171,7 @@ impl ListLedger {
         p: &Paragraph,
         position: ParaShapeIndex,
         path: &[crate::PathSeg],
+        prepared: Option<MarkerRequirement>,
     ) -> HwpxResult<Option<usize>> {
         let shape = self.source.para_shape(position)?;
         if !self.targets.contains(&DefinitionKey {
@@ -180,20 +181,14 @@ impl ListLedger {
         {
             return Ok(None);
         }
-        let Some(requirement) = paragraph_requirement(&self.source, p, position)? else {
+        let Some(requirement) = prepared
+            .map_or_else(|| paragraph_requirement(&self.source, p, position), |r| Ok(Some(r)))?
+        else {
             return Ok(None);
         };
         // 이것을 실패시키는 것: 안쪽 지원 자리로 바깥 미지원 상속을 덮음.
-        let unsupported = path.iter().any(|s| {
-            matches!(
-                s,
-                crate::PathSeg::Footer(_)
-                    | crate::PathSeg::Endnote
-                    | crate::PathSeg::Memo
-                    | crate::PathSeg::MasterPage(_)
-                    | crate::PathSeg::GroupChild(_)
-            )
-        }) || self.scopes.iter().any(|s| matches!(s, ListScope::Unsupported));
+        let unsupported = crate::list_marker_layout::unsupported_path(path)
+            || self.scopes.iter().any(|s| matches!(s, ListScope::Unsupported));
         let cells = self
             .scopes
             .iter()
