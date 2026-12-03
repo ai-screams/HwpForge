@@ -24,8 +24,10 @@
 #                      jobs compile third-party crates and run cross's Docker
 #                      image, so they get no id-token permission.
 #   publish            The only job that can publish. It places and checks the
-#                      five binaries, publishes the five platform packages,
-#                      publishes the base @hwpforge/mcp under the `next`
+#                      five binaries, publishes the five platform packages
+#                      (under `latest`, or under `backfill` when the version is
+#                      older than that package's `latest`), publishes the
+#                      base @hwpforge/mcp under the `next`
 #                      dist-tag, waits until all six versions are visible on
 #                      the registry, and then moves the base package's
 #                      `latest` to the new version.
@@ -354,18 +356,35 @@ jobs:
             printf '%s\n' "$out" >&2
             return 1
           }
-          # Platform packages first. `--tag latest` is explicit so that
-          # publishing an older version by hand is not refused for an implicit
-          # tag. Lifecycle scripts never run in this job.
+          # Platform packages first. A version newer than the package's
+          # `latest` goes out as `latest`. An older one (a tag published again
+          # by hand to fill a gap) goes out as `backfill`, so `latest` does not
+          # move backwards. The tag is always explicit, so npm does not refuse
+          # an older version for an implicit `latest`. Lifecycle scripts never
+          # run in this job.
           for suffix in $PLATFORMS; do
             dir="npm/packages/mcp-${suffix}"
             name=$(jq -r '.name' "${dir}/package.json")
             state=$(published "${name}@${VERSION}")
             if [ "$state" = yes ]; then
               echo "${name}@${VERSION} already published, skipping"
-            else
-              (cd "$dir" && npm publish --access public --tag latest --ignore-scripts)
+              continue
             fi
+            if ! latest=$(npm view "$name" dist-tags.latest --fetch-timeout=30000 --fetch-retries=0); then
+              echo "::error::Could not read the current latest of ${name}"
+              exit 1
+            fi
+            if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Unexpected latest of ${name}: '${latest}'"
+              exit 1
+            fi
+            if [ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+              tag=latest
+            else
+              tag=backfill
+              echo "::notice::${name} latest is ${latest}, newer than ${VERSION}; publishing under ${tag}"
+            fi
+            (cd "$dir" && npm publish --access public --tag "$tag" --ignore-scripts)
           done
           # The base package goes out under `next`; `latest` moves only after
           # every package is visible (next steps).
