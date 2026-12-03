@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.3...hwpforge-smithy-hwpx-v0.20.4) - 2026-12-03
+
+### Added
+
+- support double-wave underlines and correct Hancom value mappings ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.2...hwpforge-smithy-hwpx-v0.20.3) - 2026-12-01
 
 `HwpxStyleStore::from_registry`가 레지스트리의 본문 글꼴과 다음 스타일을 따르는 릴리스다. 새 공개 API와 새 오류 종류는 없다.

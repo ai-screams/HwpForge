@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.3...hwpforge-bindings-mcp-v0.20.4) - 2026-12-03
+
+### Fixed
+
+- *(mcp)* answer oversized stdin requests with an Invalid Request error ([#375](https://github.com/ai-screams/HwpForge/pull/375))
+
+
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.2...hwpforge-bindings-mcp-v0.20.3) - 2026-12-01
 
 ### Changed
