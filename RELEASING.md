@@ -136,6 +136,12 @@ release-plz가 cargo-semver-checks로 이를 자동 판정하므로, breaking을
 ## 7. 다음 릴리스 때 알아둘 것 (체크리스트)
 
 - [ ] **버전/태그를 손대지 않는다.** Release PR 머지만 한다.
+- [ ] **crates.io 에 게시하는 크레이트(§4 표)마다 CHANGELOG 에 새 버전 절이 있는지 본다.** `hwpforge-foundation` 은 로컬
+      의존성이 없어, 릴리스 대상 커밋(`release-plz.toml` 의 `release_commits`)이 없으면 release-plz 가 절을 만들지 않는다.
+      그래도 워크스페이스 버전이 함께 올라 crates.io 에는 게시되므로 절을 손으로 넣는다. 지난 버전 뒤 foundation 의 코드가
+      그대로면 "워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다." 한 줄을, 대상이 아닌 커밋(`chore`·`test` 등)으로
+      바뀐 것이 있으면 그 내용을 쓴다. 다른 크레이트에 자동으로 생기는 `updated the following local packages: …` 줄도 한국어
+      문장으로 바꾼다.
 - [ ] **CHANGELOG의 한글(CJK) 표.** 편집 후 dprint pre-commit이 거부하면
       `dprint fmt CHANGELOG.md` 수동 실행 → 재-stage.
 - [ ] **breaking은 반드시 `type!:` 로 표기.** 안 하면 0.x에서 patch로 잘못 bump.
