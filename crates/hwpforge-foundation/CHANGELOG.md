@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.3...hwpforge-foundation-v0.20.4) - 2026-12-03
+
+### Added
+
+- `UnderlineShape::DoubleWave`(이중 물결 밑줄, 판별값 12)를 더했다. serde(JSON·YAML) 이름은 `"DoubleWave"`, `Display`는 `DOUBLE_WAVE`이고, `FromStr`은 `DOUBLE_WAVE`·`DoubleWave`·`double_wave`를, `TryFrom<u8>`은 12를 받는다. HWPX 철자 `DOUBLEWAVE`는 `FromStr`이 받지 않는다(형식별 철자는 `hwpforge-smithy-hwpx`가 다룬다). 이 열거형은 이미 `#[non_exhaustive]`라 기존 코드는 그대로 컴파일된다. `FromStr`·`TryFrom<u8>` 오류의 `valid_values` 문구에 `DOUBLE_WAVE`가 더해졌다. `"DoubleWave"`가 든 JSON·YAML은 0.20.3 이하가 읽지 못한다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.2...hwpforge-foundation-v0.20.3) - 2026-12-01
 
 ### Changed

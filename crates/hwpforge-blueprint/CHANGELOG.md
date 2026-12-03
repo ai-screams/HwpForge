@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.3...hwpforge-blueprint-v0.20.4) - 2026-12-03
+
+### Added
+
+- 스타일 템플릿 YAML의 `underline_shape`에 `DoubleWave`(이중 물결 밑줄)를 쓸 수 있다. `hwpforge-foundation`의 `UnderlineShape::DoubleWave` 추가에서 온 변화이고, 이 크레이트의 구현 변경은 없다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.2...hwpforge-blueprint-v0.20.3) - 2026-12-01
 
 ### Added

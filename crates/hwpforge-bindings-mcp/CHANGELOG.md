@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.3...hwpforge-bindings-mcp-v0.20.4) - 2026-12-03
+
+### Changed
+
+- HWPX를 읽거나 쓰는 도구에 `hwpforge` 0.20.4의 글자 선 모양·줄 번호 대응이 적용된다. 한컴 HWPX의 글자 밑줄·취소선 `DOT`은 `Dash`로, `DASH`는 `Dot`으로 읽고(0.20.3과 반대), 세 겹 선 `SLIM_THICK_SLIM`과 이중 물결 밑줄 `DOUBLEWAVE`는 `ThickSlimThick`·`DoubleWave`로 읽어 같은 철자로 쓴다. 줄 번호 `restartType`이 `u8`로 읽히는 숫자(예: 3)면 0으로 바뀌지 않는다. 그래서 `hwpforge_to_json`이 돌려주는 글자 모양 값과 `hwpforge_from_json`이 쓰는 HWPX가 0.20.3과 다를 수 있다. 도구의 입력과 출력 형식은 바뀌지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### Fixed
+
+- 표준 입력 JSON-RPC 한 줄이 길이 상한(32 MiB)을 넘으면, 그 줄은 전처럼 처리하지 않고 버리되 요청의 id로 `Invalid Request`(-32600) 오류를 돌려준다. 줄 끝 개행까지 읽은 뒤 줄 앞 8 KiB에서 요청의 `id`와 `method`를 찾을 수 있을 때만 답하고, 찾지 못하거나 개행 전에 입력이 끝나면 전처럼 응답하지 않는다. `rmcp` 3.12.0 이하로 빌드한 서버는 이런 요청에 응답하지 않아 클라이언트가 기다리기만 했다. 이 동작은 `rmcp` 3.12.1에서 오므로 요구 버전을 3.12.1로 올렸다 ([#375](https://github.com/ai-screams/HwpForge/pull/375))
+- initialize 요청보다 먼저 온 클라이언트 알림은 버리고 initialize를 계속 기다린다. `rmcp` 3.12.0 이하로 빌드한 서버는 이 경우 응답 없이 끝났다. 같은 `rmcp` 3.12.1 요구 버전에서 온다 ([#375](https://github.com/ai-screams/HwpForge/pull/375))
+
 ## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.2...hwpforge-bindings-mcp-v0.20.3) - 2026-12-01
 
 ### Changed
