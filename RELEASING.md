@@ -93,8 +93,11 @@ CHANGELOG 그룹 매핑 (`commit_parsers`):
 | `hwpforge-convert`      | ❌        | ❌             | Cargo.toml `publish = false`, `release-plz.toml` 에 항목 없음 |
 
 - **npm**: umbrella의 GitHub Release `published` → `npm-publish.yml` 가 `hwpforge-mcp` 5타깃을
-  빌드하고(게시 권한 없음), 게시 job 하나가 플랫폼 패키지 5개와 base `@hwpforge/mcp`(optionalDependencies)를
+  빌드하고(게시 권한 없음, 의존성은 첫 job 이 한 번 푼 `Cargo.lock` 을 다섯 빌드가 `--locked` 로 같이 쓴다),
+  게시 job 하나가 플랫폼 패키지 5개와 base `@hwpforge/mcp`(optionalDependencies)를
   올린다. base 는 `next` 로 올린 뒤 여섯 버전이 레지스트리에 모두 보이면 `latest` 로 옮긴다.
+  플랫폼 패키지는 `latest` 로 올리되, 손으로 다시 게시한 버전이 그 패키지의 `latest` 보다 낮으면
+  `backfill` 로 올려 `latest` 를 그대로 둔다.
 - **PyPI**: 같은 Release `published` → `pypi-publish.yml` 가 `hwpforge` wheel 5개 + sdist 배포
   (§9). `hwpforge-bindings-py` 크레이트 자체는 crates.io 에 올라가지 않는다 — Python 배포
   채널은 PyPI 하나뿐이다.

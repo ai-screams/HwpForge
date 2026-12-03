@@ -14,12 +14,20 @@
 # written to the run summary.
 #
 # Jobs:
-#   build (5 targets)  Builds hwpforge-mcp and uploads it as an artifact. These
+#   resolve            Resolves the tag's commit and generates the one
+#                      Cargo.lock every build uses (the file is untracked here,
+#                      so builds that resolved on their own could pick
+#                      different dependency versions if one is released
+#                      between them).
+#   build (5 targets)  Builds hwpforge-mcp with --locked against that file and
+#                      uploads it as an artifact. These
 #                      jobs compile third-party crates and run cross's Docker
 #                      image, so they get no id-token permission.
 #   publish            The only job that can publish. It places and checks the
-#                      five binaries, publishes the five platform packages,
-#                      publishes the base @hwpforge/mcp under the `next`
+#                      five binaries, publishes the five platform packages
+#                      (under `latest`, or under `backfill` when the version is
+#                      older than that package's `latest`), publishes the
+#                      base @hwpforge/mcp under the `next`
 #                      dist-tag, waits until all six versions are visible on
 #                      the registry, and then moves the base package's
 #                      `latest` to the new version.
@@ -65,7 +73,7 @@ jobs:
     # Releases whose tag does not start with v (crate tags) are skipped, as before.
     if: startsWith(inputs.tag || github.ref_name, 'v')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -100,6 +108,29 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Publishing ${TAG_NAME} (version ${version}) from commit ${sha}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ steps.ref.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup show
+
+      - name: Generate the shared lockfile
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile
+          echo "Cargo.lock sha256: \`$(sha256sum Cargo.lock | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the shared lockfile
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: npm-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     name: "npm › build › ${{ matrix.npm-suffix }}"
@@ -153,6 +184,11 @@ jobs:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
+      - name: Download the shared lockfile
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-cargo-lock
+
       - name: Install Rust toolchain
         run: rustup show
 
@@ -169,11 +205,11 @@ jobs:
         if: "!matrix.cross"
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --release -p hwpforge-bindings-mcp --target ${{ matrix.target }}
+        run: cargo build --release --locked -p hwpforge-bindings-mcp --target ${{ matrix.target }}
 
       - name: Build (cross)
         if: matrix.cross
-        run: cross build --release -p hwpforge-bindings-mcp --target ${{ matrix.target }}
+        run: cross build --release --locked -p hwpforge-bindings-mcp --target ${{ matrix.target }}
 
       - name: Upload binary
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -320,18 +356,35 @@ jobs:
             printf '%s\n' "$out" >&2
             return 1
           }
-          # Platform packages first. `--tag latest` is explicit so that
-          # publishing an older version by hand is not refused for an implicit
-          # tag. Lifecycle scripts never run in this job.
+          # Platform packages first. A version newer than the package's
+          # `latest` goes out as `latest`. An older one (a tag published again
+          # by hand to fill a gap) goes out as `backfill`, so `latest` does not
+          # move backwards. The tag is always explicit, so npm does not refuse
+          # an older version for an implicit `latest`. Lifecycle scripts never
+          # run in this job.
           for suffix in $PLATFORMS; do
             dir="npm/packages/mcp-${suffix}"
             name=$(jq -r '.name' "${dir}/package.json")
             state=$(published "${name}@${VERSION}")
             if [ "$state" = yes ]; then
               echo "${name}@${VERSION} already published, skipping"
-            else
-              (cd "$dir" && npm publish --access public --tag latest --ignore-scripts)
+              continue
             fi
+            if ! latest=$(npm view "$name" dist-tags.latest --fetch-timeout=30000 --fetch-retries=0); then
+              echo "::error::Could not read the current latest of ${name}"
+              exit 1
+            fi
+            if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Unexpected latest of ${name}: '${latest}'"
+              exit 1
+            fi
+            if [ "$(printf '%s\n' "$latest" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+              tag=latest
+            else
+              tag=backfill
+              echo "::notice::${name} latest is ${latest}, newer than ${VERSION}; publishing under ${tag}"
+            fi
+            (cd "$dir" && npm publish --access public --tag "$tag" --ignore-scripts)
           done
           # The base package goes out under `next`; `latest` moves only after
           # every package is visible (next steps).
