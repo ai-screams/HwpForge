@@ -63,6 +63,8 @@ CHANGELOG 그룹 매핑 (`commit_parsers`):
 | `doc`                               | Documentation  | ❌ (그룹만)   |
 | `style`·`test`·`chore`·`ci`·`build` | (skip)         | ❌            |
 
+예외: release-plz는 자기 커밋 없이 올리는 크레이트 가운데 일부에 `chore: updated the following local packages: …`(로컬 의존성이 바뀐 경우) 또는 `chore: updated workspace version` 커밋 하나를 만들어 넣는다. 이 둘은 건너뛰지 않고 Changed로 남긴다. 건너뛰면 그 크레이트에는 새 버전 절이 생기지 않고, 제목 아래에 `## [Unreleased]`가 있는 CHANGELOG에는 그 자리에 CHANGELOG 머리말이 한 번 더 들어간다(release-plz 0.4.3).
+
 **Breaking change 표기** — 둘 중 하나로 _명시_ 해야 release-plz가 메이저급 bump를 잡는다:
 
 - 제목에 `!`: `feat(core)!: ...`, `refactor(foundation)!: ...`
