@@ -856,6 +856,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 | BORDER_FILL alpha-less color trailer, shared parser, contextual diagnostics (§22.6)                               |
 | 옵션별 enum 정렬: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 (§22)                                          |
 | `secd` start numbers, line-number tail and show flag (§28)                                                        |
+| `form` + `FORM_OBJECT` (0x5B) property-string layout, read from saved documents only (§29)                        |
 
 ---
 
@@ -1336,3 +1337,108 @@ projected start tuple leaves `begin_num` absent; otherwise page, picture,
 table and equation are explicit, with equation 0, footnote/endnote 1 and
 `page_starts_on = Both`. Note starts are absent from `secd`; they belong to
 DocInfo `DOCUMENT_PROPERTIES`, which is not read here.
+
+## 29. Form Objects (`form`)
+
+Confirmed against documents saved by Hancom Office 2024 for Windows with
+their HWPX companions. Nothing here is decoded: the tag constant is
+`TagId::FormObject` in `src/schema/record.rs`, the ctrl id has no typed
+variant, and the control is dropped in `src/projection/mod.rs` (last
+paragraph). Offsets are into the record data. All multi-byte values are
+little-endian.
+
+A form object is a `CTRL_HEADER` (`0x47`) with a 48-byte payload and exactly
+one direct child, `FORM_OBJECT` (`0x5B`), one level deeper. No
+`SHAPE_COMPONENT` (`0x4C`) sits between them. In `ParaText` each form
+occupies one `0x0B` extended control slot (§8) whose ctrl id is `form`:
+`0B 00 6D 72 6F 66 00 00 00 00 00 00 00 00 0B 00`. Only forms placed as
+characters (HWPX `treatAsChar="1"`) were observed.
+
+`CTRL_HEADER` payload:
+
+| Offset     | Width   | Field                                                              | Status                                |
+| ---------- | ------- | ------------------------------------------------------------------ | ------------------------------------- |
+| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                               | confirmed                             |
+| `[4..8]`   | u32     | property word; `0x002A6211` and `0x002A6311` observed              | observed values only; bits unverified |
+| `[8..16]`  | 2 × u32 | 0 observed                                                         | unverified, not read                  |
+| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                     | confirmed                             |
+| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                   | confirmed                             |
+| `[24..28]` | u32     | small integers observed, including 0 on every form of one document | unverified, not read                  |
+| `[28..36]` | 8 bytes | 0 observed                                                         | unverified, not read                  |
+| `[36..40]` | u32     | differs per form, consecutive within one document                  | unverified, not read                  |
+| `[40..48]` | 8 bytes | 0 observed                                                         | unverified, not read                  |
+
+The two observed property words differ in bit 8 only; what that bit selects
+is unverified.
+
+`FORM_OBJECT` payload, with `len == 14 + 2N` in every record:
+
+| Offset        | Width    | Field                                                 | Status                                          |
+| ------------- | -------- | ----------------------------------------------------- | ----------------------------------------------- |
+| `[0..4]`      | u32      | kind id (table below)                                 | confirmed                                       |
+| `[4..8]`      | u32      | the same kind id again                                | confirmed                                       |
+| `[8..12]`     | u32      | N, length of the property string in UTF-16 code units | confirmed; equal to `[12..14]` in every record  |
+| `[12..14]`    | u16      | N again                                               | confirmed; role apart from `[8..12]` unverified |
+| `[14..14+2N]` | UTF-16LE | property string, no NUL terminator                    | confirmed                                       |
+
+The property strings seen so far contain BMP characters only, so whether N
+counts code units or characters for non-BMP text is unverified.
+
+Kind ids are written like ctrl ids (§9), so the bytes on disk are reversed:
+
+| Kind id | Bytes         | HWPX element    | Kind-specific set |
+| ------- | ------------- | --------------- | ----------------- |
+| `+pbt`  | `74 62 70 2B` | `<hp:btn>`      | `ButtonSet`       |
+| `+cbt`  | `74 62 63 2B` | `<hp:checkBtn>` | `ButtonSet`       |
+| `+rbt`  | `74 62 72 2B` | `<hp:radioBtn>` | `ButtonSet`       |
+| `+cob`  | `62 6F 63 2B` | `<hp:comboBox>` | `ComboBoxSet`     |
+| `+edt`  | `74 64 65 2B` | `<hp:edit>`     | `EditSet`         |
+
+`<hp:listBox>` and `<hp:scrollBar>` have no confirmed HWP5 counterpart.
+
+The property string is a list of items, each followed by one space. The top
+level holds three `set` items in this order: `CommonSet`, `CharShapeSet` and
+the kind-specific set.
+
+| Item              | Value                                                                            | Status                 |
+| ----------------- | -------------------------------------------------------------------------------- | ---------------------- |
+| `Key:int:V`       | decimal integer, ends at the next space                                          | confirmed              |
+| `Key:bool:V`      | `0` or `1`, ends at the next space                                               | confirmed              |
+| `Key:wstring:L:V` | exactly L code units; V may contain spaces; empty is `wstring:0:`                | confirmed for BMP text |
+| `Key:set:L:V`     | nested item list of exactly L code units, counting the space after its last item | confirmed              |
+
+Because a `set` length counts the space after its last item and the `set`
+item itself is followed by a space, a string ends with two spaces. Splitting
+on spaces is wrong (`Caption:wstring:6:` can be followed by a caption
+containing a space); a reader must follow the lengths. No escape syntax was
+observed, and a colon inside a `wstring` value is unverified.
+
+Value correspondences with the HWPX companion:
+
+| Set         | Key                      | HWPX attribute                                                   | Status                                            |
+| ----------- | ------------------------ | ---------------------------------------------------------------- | ------------------------------------------------- |
+| `ButtonSet` | `Value:int`              | `value`: 0 = `UNCHECKED`, 1 = `CHECKED`, 2 = `INDETERMINATE`     | observed values only                              |
+| `EditSet`   | `Number:bool`            | `numOnly`: 0 and 1                                               | observed values only                              |
+| `EditSet`   | `PasswordChar:wstring`   | `passwordChar`: empty and `*`                                    | observed values only                              |
+| `CommonSet` | `BorderType:int`         | `borderTypeIDRef`, same number: 0, 1, 3, 4, 5                    | observed values only; on-screen names unverified  |
+| `CommonSet` | `GroupName:wstring`      | `groupName`                                                      | confirmed as a key separate from `RadioGroupName` |
+| `ButtonSet` | `RadioGroupName:wstring` | `radioGroupName`; only the empty string observed, only in `+rbt` | observed values only                              |
+
+Keys that are present but were seen with one value only, so their value
+mapping is unverified: `CommonSet` `TabStop`, `Command`, `Editable`,
+`ForeColor`, `Enabled`, `DrawFrame`, `Printable`; every `CharShapeSet` key
+(`CharShapeID`, `FollowContext`, `AutoSize`, `WordWrap`); `ButtonSet`
+`BackStyle`; `ComboBoxSet` `ListBoxRows`, `ListBoxWidth`, `EditEnable`;
+`EditSet` `MultiLine`, `MaxLength`, `ScrollBars`, `TabKeyBehavior`,
+`ReadOnly`, `AlignText`. `ButtonSet` of `+pbt` holds `Caption` only, while
+HWPX `<hp:btn>` also writes `radioGroupName` and `triState`. `ForeColor` and
+`BackColor` are decimal integers; every observed colour has equal red, green
+and blue, so the channel order is unverified.
+
+Current behaviour: the section decoder keeps the control as
+`Hwp5Control::Unknown` and does not read the `FORM_OBJECT` child.
+The projection in `src/projection/mod.rs` drops it and counts the drop per
+ctrl id (`dropped_unknown`), and `project_to_core_internal` turns the counts into one
+`Hwp5Warning::DroppedControl { control: "unknown_control", .. }` per ctrl id
+whose reason names `form` and the number of drops. Core carries no form
+content, so captions, values and edit text are absent from the output.
