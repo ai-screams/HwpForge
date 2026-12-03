@@ -483,3 +483,173 @@ fn latin_hansi_precedence_keeps_unmeasured_text() {
     latin_output(&out.bytes, &[("150", "BASELINE")], &["Unmeasured Latin"]);
     collapsed_warning(&out);
 }
+
+// 이것을 실패시키는 것: candidate의 선행 블록 표 허용 제거, 표 정렬 전에 반환, 표 q를 87로 고정.
+#[test]
+fn leading_block_table_import() {
+    for (family, line, q, vertical) in [
+        ("Cambria", "240", "87", "BASELINE"),
+        ("Cambria", "276", "100", "BOTTOM"),
+        ("Calibri", "240", "85", "BASELINE"),
+    ] {
+        let props = format!("<w:rFonts w:ascii='{family}' w:hAnsi='{family}'/><w:sz w:val='22'/>");
+        let paragraph = |text: &str| {
+            format!("<w:p><w:pPr><w:spacing w:line='{line}'/><w:rPr>{props}</w:rPr></w:pPr><w:r><w:rPr>{props}</w:rPr><w:t>{text}</w:t></w:r></w:p>")
+        };
+        let table = |text: &str| {
+            format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>", paragraph(text))
+        };
+        let body = format!("{}{}{}", table("FIRST"), table("SECOND"), paragraph("END"));
+        let source = docx::package_with_defaults(&body, "");
+        let imported = hwpforge_smithy_docx::decode_docx(&source).unwrap();
+        let bridge = hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry_for_import(
+            &imported.registry,
+            Default::default(),
+        )
+        .unwrap()
+        .value;
+        let doc = bridge.rebind_draft_document(imported.document).unwrap().validate().unwrap();
+        let holder = &doc.sections()[0].paragraphs[0];
+        assert_eq!(
+            holder
+                .runs
+                .iter()
+                .filter(|r| matches!(r.content, hwpforge_core::RunContent::Table(_)))
+                .count(),
+            2
+        );
+        let out = convert_docx(&source).unwrap();
+        let h = tree(&out.bytes, "Contents/header.xml");
+        let section = tree(&out.bytes, "Contents/section0.xml");
+        let holders: Vec<_> = section.children.iter().filter(|p| p.name == "hp:p").collect();
+        assert_eq!(holders.len(), 1);
+        let p = holders[0];
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical));
+        for branch in ["hp:case", "hp:default"] {
+            let b = shape.child("hp:switch").child(branch);
+            assert_eq!(b.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+            assert_eq!(b.child("hh:lineSpacing").attr("unit"), Some("HWPUNIT"));
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some(q));
+            assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+        }
+        let tables: Vec<_> =
+            p.children.iter().filter(|r| !r.descendants("hp:tbl").is_empty()).collect();
+        assert_eq!(tables.len(), 2);
+        for ((r, original), text) in tables
+            .iter()
+            .zip(
+                holder
+                    .runs
+                    .iter()
+                    .filter(|r| matches!(r.content, hwpforge_core::RunContent::Table(_))),
+            )
+            .zip(["FIRST", "SECOND"])
+        {
+            let table = r.child("hp:tbl");
+            assert_eq!(table.attr("textWrap"), Some("TOP_AND_BOTTOM"));
+            assert_eq!(table.child("hp:pos").attr("treatAsChar"), Some("0"));
+            assert_eq!(table.descendants("hp:t")[0].text, text);
+            let cp = h
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == r.attr("charPrIDRef"))
+                .unwrap();
+            let original = bridge.style_store().char_shape(original.char_shape_id).unwrap();
+            assert_eq!(cp.attr("height"), Some("1000"));
+            assert_eq!(original.height.as_i32(), 1000);
+            let cell = table.descendants("hp:p")[0];
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == cell.attr("paraPrIDRef"))
+                .unwrap();
+            for branch in ["hp:case", "hp:default"] {
+                assert_eq!(
+                    shape.child("hp:switch").child(branch).child("hh:lineSpacing").attr("value"),
+                    Some(q)
+                );
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 표 셀 글자를 바깥 text로 연결.
+#[test]
+fn nested_block_table_import() {
+    let props = "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria'/><w:sz w:val='22'/>";
+    let paragraph = |text: &str| {
+        format!("<w:p><w:pPr><w:spacing w:line='240'/><w:rPr>{props}</w:rPr></w:pPr><w:r><w:rPr>{props}</w:rPr><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let table = |body: &str| {
+        format!("<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc>{body}</w:tc></w:tr></w:tbl>")
+    };
+    let body = table(&format!("{}{}", table(&paragraph("×")), paragraph("END")));
+    let out = convert_docx(&docx::package_with_defaults(&body, "")).unwrap();
+    let h = tree(&out.bytes, "Contents/header.xml");
+    let section = tree(&out.bytes, "Contents/section0.xml");
+    let holders: Vec<_> = section.children.iter().filter(|p| p.name == "hp:p").collect();
+    assert_eq!(holders.len(), 1);
+    let ps = holders[0].descendants("hp:p");
+    assert_eq!(ps.len(), 3);
+    for (p, q) in ps.into_iter().zip(["100", "87", "100"]) {
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some("BASELINE"));
+        for branch in ["hp:case", "hp:default"] {
+            let b = shape.child("hp:switch").child(branch);
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some(q));
+            assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 번호 입구의 all_text를 새 사실 OR로 완화.
+#[test]
+fn numbered_block_table_import() {
+    let props = "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria'/><w:sz w:val='22'/>";
+    let table = docx::border_space_table(0, false);
+    let paragraph = format!("<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr><w:spacing w:before='0' w:line='240'/><w:rPr>{props}</w:rPr></w:pPr><w:r><w:rPr>{props}</w:rPr><w:t>END</w:t></w:r></w:p>");
+    let numbering = "<w:abstractNum w:abstractNumId='0'><w:multiLevelType w:val='singleLevel'/><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:lvlJc w:val='left'/><w:pPr><w:ind w:left='720' w:hanging='360'/></w:pPr></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>";
+    for (prefix, q) in [("", "87"), (table.as_str(), "100")] {
+        let out =
+            convert_docx(&docx::package_with_numbering(&format!("{prefix}{paragraph}"), numbering))
+                .unwrap();
+        let h = tree(&out.bytes, "Contents/header.xml");
+        let section = tree(&out.bytes, "Contents/section0.xml");
+        let holders: Vec<_> = section.children.iter().filter(|p| p.name == "hp:p").collect();
+        assert_eq!(holders.len(), 1);
+        let p = holders[0];
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some("BASELINE"));
+        for branch in ["hp:case", "hp:default"] {
+            let b = shape.child("hp:switch").child(branch);
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some(q));
+            assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+        }
+        let cp = |id| h.descendants("hh:charPr").into_iter().find(|c| c.attr("id") == id).unwrap();
+        let end = p.children.iter().rfind(|r| r.name == "hp:run").unwrap();
+        assert_eq!(cp(end.attr("charPrIDRef")).attr("height"), Some("1100"));
+        let heading = shape.child("hh:heading");
+        let definition = h
+            .descendants("hh:numbering")
+            .into_iter()
+            .find(|n| n.attr("id") == heading.attr("idRef"))
+            .unwrap();
+        let marker = cp(definition.descendants("hh:paraHead")[0].attr("charPrIDRef"));
+        assert_eq!(marker.attr("height"), Some("1100"));
+        assert_eq!(marker.child("hh:relSz").attr("latin"), Some("100"));
+        assert_eq!(marker.child("hh:offset").attr("latin"), Some("0"));
+    }
+}

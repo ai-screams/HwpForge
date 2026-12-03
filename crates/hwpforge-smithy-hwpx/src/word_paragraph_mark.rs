@@ -156,6 +156,7 @@ fn latin_scalar(c: char) -> bool {
 pub(crate) struct TextFacts<'a> {
     pub(crate) text: String,
     pub(crate) all_text: bool,
+    pub(crate) leading_block_tables: bool,
     pub(crate) latin_text: bool,
     pub(crate) identity: Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)>,
     pub(crate) last_body: Option<&'a HwpxCharShape>,
@@ -167,17 +168,36 @@ impl<'a> TextFacts<'a> {
     fn collect(p: &Paragraph, store: &'a HwpxStyleStore) -> Self {
         let mut text = String::new();
         let mut all_text = true;
+        let mut text_started = false;
+        let mut prefix_ok = true;
         for run in &p.runs {
-            if let RunContent::Text(value) = &run.content {
-                text.push_str(value);
-            } else {
-                all_text = false;
+            match &run.content {
+                RunContent::Text(value) => {
+                    text_started |= !value.is_empty();
+                    text.push_str(value);
+                }
+                RunContent::Table(table) => {
+                    all_text = false;
+                    let placement = table
+                        .placement
+                        .clone()
+                        .unwrap_or_else(crate::encoder::table_default_placement);
+                    prefix_ok &= !text_started
+                        && !placement.treat_as_char
+                        && placement.text_wrap == hwpforge_core::ObjectTextWrap::TopAndBottom;
+                }
+                _ => {
+                    all_text = false;
+                    prefix_ok = false;
+                }
             }
         }
+        let leading_block_tables = !all_text && prefix_ok && !text.trim().is_empty();
         let latin_text = text.chars().all(latin_scalar);
         let mut facts = Self {
             text,
             all_text,
+            leading_block_tables,
             latin_text,
             identity: None,
             last_body: None,
@@ -3764,5 +3784,339 @@ mod tests {
         let r = decide(&p, &s, LayoutProfile::WordCompatible, true, Admission::default()).unwrap();
         assert_eq!(r.spacing, None);
         assert_eq!(r.before, 644);
+    }
+    fn block_table(p: &Paragraph, shape: CharShapeIndex) -> Run {
+        use hwpforge_core::{Table, TableCell, TableRow};
+        Run {
+            content: RunContent::Table(Box::new(Table::new(vec![TableRow::new(vec![
+                TableCell::new(vec![p.clone()], HwpUnit::new(10000).unwrap()),
+            ])]))),
+            char_shape_id: shape,
+        }
+    }
+    fn table_paragraph() -> (Paragraph, HwpxStyleStore) {
+        let (mut p, mut s) = fixture();
+        p.end_char_shape = Some(CharShapeIndex::new(0));
+        p.runs[0].content = RunContent::Text("END".into());
+        s.para_shape_mut(p.para_shape_id).unwrap().line_spacing = 100;
+        s.imported_percentages.insert(0, 100.);
+        let mut cell = p.clone();
+        cell.runs[0].content = RunContent::Text("CELL".into());
+        p.runs.insert(0, block_table(&cell, CharShapeIndex::new(1)));
+        (p, s)
+    }
+    fn table_wire(out: &crate::EncodeOutcome, expected: &[(&str, &str)]) {
+        use crate::test_support::xml::Element;
+        let h = Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let section = Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let holders: Vec<_> = section.children.iter().filter(|p| p.name == "hp:p").collect();
+        assert_eq!(holders.len(), expected.len());
+        for (p, &(q, vertical)) in holders.into_iter().zip(expected) {
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical));
+            for branch in ["hp:case", "hp:default"] {
+                let b = shape.child("hp:switch").child(branch);
+                let spacing = b.child("hh:lineSpacing");
+                assert_eq!(spacing.attr("type"), Some("PERCENT"));
+                assert_eq!(spacing.attr("unit"), Some("HWPUNIT"));
+                assert_eq!(spacing.attr("value"), Some(q));
+                assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+            }
+        }
+    }
+    // 이것을 실패시키는 것: candidate의 선행 블록 표 허용 제거, 표 identity 포함, 표 q를 87로 고정,
+    // 표 정렬 전에 반환, 표 문단의 최종 정렬 또는 TOP 선택만 삭제.
+    #[test]
+    fn leading_table_spacing_and_alignment() {
+        for (family, original, q, alignment) in [
+            ("Cambria", 100., "87", "BASELINE"),
+            ("Cambria", 115., "100", "BOTTOM"),
+            ("Calibri", 100., "85", "BASELINE"),
+            ("Calibri", 150., "127", "TOP"),
+        ] {
+            let (mut p, mut s) = table_paragraph();
+            let old = s.iter_fonts().next().unwrap().face_name.clone();
+            s.replace_font(&old, family);
+            s.char_shape_mut(CharShapeIndex::new(1)).unwrap().height = HwpUnit::new(2600).unwrap();
+            s.push_font(crate::HwpxFont::new(1, "Unmeasured", "LATIN"));
+            s.char_shape_mut(CharShapeIndex::new(1)).unwrap().font_ref.latin = FontIndex::new(1);
+            s.para_shape_mut(p.para_shape_id).unwrap().line_spacing = original as i32;
+            s.imported_percentages.insert(0, original);
+            let mut control = p.clone();
+            control.runs.remove(0);
+            let reference = encode_numbers(&number_document(vec![control]), &s);
+            let section = crate::test_support::xml::Element::parse(&part(
+                &reference.bytes,
+                "Contents/section0.xml",
+            ));
+            let header = crate::test_support::xml::Element::parse(&part(
+                &reference.bytes,
+                "Contents/header.xml",
+            ));
+            let shape = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == section.child("hp:p").attr("paraPrIDRef"))
+                .unwrap();
+            let vertical = if alignment == "TOP" {
+                let actual = shape.child("hh:align").attr("vertical").unwrap();
+                assert!(matches!(actual, "TOP" | "BOTTOM"));
+                assert_eq!(
+                    shape.child("hp:switch").child("hp:case").child("hh:lineSpacing").attr("value"),
+                    Some("127")
+                );
+                if actual == "TOP" {
+                    "TOP"
+                } else {
+                    "BOTTOM"
+                }
+            } else {
+                alignment
+            };
+            for explicit in [false, true] {
+                if let RunContent::Table(t) = &mut p.runs[0].content {
+                    t.placement = explicit.then(crate::encoder::table_default_placement);
+                }
+                let out = encode_numbers(&number_document(vec![p.clone()]), &s);
+                table_wire(&out, &[(q, vertical)]);
+                let h = crate::test_support::xml::Element::parse(&part(
+                    &out.bytes,
+                    "Contents/header.xml",
+                ));
+                let section = crate::test_support::xml::Element::parse(&part(
+                    &out.bytes,
+                    "Contents/section0.xml",
+                ));
+                let holder = section.child("hp:p");
+                let run =
+                    holder.children.iter().find(|r| !r.descendants("hp:tbl").is_empty()).unwrap();
+                let c = h
+                    .descendants("hh:charPr")
+                    .into_iter()
+                    .find(|c| c.attr("id") == run.attr("charPrIDRef"))
+                    .unwrap();
+                assert_eq!(c.attr("height"), Some("2600"));
+                assert_eq!(c.child("hh:fontRef").attr("latin"), Some("1"));
+                assert_eq!(run.child("hp:tbl").attr("textWrap"), Some("TOP_AND_BOTTOM"));
+                assert_eq!(run.child("hp:tbl").child("hp:pos").attr("treatAsChar"), Some("0"));
+                let cell = run.descendants("hp:p")[0];
+                let cshape = h
+                    .descendants("hh:paraPr")
+                    .into_iter()
+                    .find(|s| s.attr("id") == cell.attr("paraPrIDRef"))
+                    .unwrap();
+                assert_eq!(
+                    cshape
+                        .child("hp:switch")
+                        .child("hp:case")
+                        .child("hh:lineSpacing")
+                        .attr("value"),
+                    Some(q)
+                );
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 두 번째 선행 표 거부, 빈 Text를 순서 경계로 취급,
+    // Table에서 all_text=false 삭제, 새 사실의 비Text run 존재 요구 제거.
+    #[test]
+    fn consecutive_tables_before_text() {
+        let (mut p, s) = table_paragraph();
+        let mut second = p.runs[0].clone();
+        if let RunContent::Table(t) = &mut second.content {
+            t.rows[0].cells[0].paragraphs[0].runs[0].content = RunContent::Text("SECOND".into());
+        }
+        if let RunContent::Table(t) = &mut p.runs[0].content {
+            t.rows[0].cells[0].paragraphs[0].runs[0].content = RunContent::Text("FIRST".into());
+        }
+        p.runs.insert(1, Run::text("", CharShapeIndex::new(0)));
+        p.runs.insert(2, second);
+        let facts = TextFacts::collect(&p, &s);
+        assert!(facts.leading_block_tables);
+        assert!(!facts.all_text);
+        let mut text_only = p.clone();
+        text_only.runs = vec![Run::text("END", CharShapeIndex::new(0))];
+        assert!(!TextFacts::collect(&text_only, &s).leading_block_tables);
+        assert!(TextFacts::collect(&text_only, &s).all_text);
+        let out = encode_numbers(&number_document(vec![p]), &s);
+        table_wire(&out, &[("87", "BASELINE")]);
+        let section =
+            crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let tables = section.child("hp:p").descendants("hp:tbl");
+        assert_eq!(tables.len(), 2);
+        assert_eq!(tables[0].descendants("hp:t")[0].text, "FIRST");
+        assert_eq!(tables[1].descendants("hp:t")[0].text, "SECOND");
+    }
+    // 이것을 실패시키는 것: 표 셀 글자를 바깥 text로 연결.
+    #[test]
+    fn nested_table_before_text() {
+        let (mut p, s) = table_paragraph();
+        if let RunContent::Table(t) = &mut p.runs[0].content {
+            t.rows[0].cells[0].paragraphs[0].runs[0].content = RunContent::Text("×".into());
+        }
+        assert_eq!(TextFacts::collect(&p, &s).text, "END");
+        let outer =
+            Paragraph::with_runs(vec![block_table(&p, CharShapeIndex::new(0))], p.para_shape_id);
+        let out = encode_numbers(&number_document(vec![outer]), &s);
+        table_wire(&out, &[("100", "BASELINE")]);
+        let h = crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let section =
+            crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let all_ps = section.child("hp:p").descendants("hp:p");
+        let ps = &all_ps[1..];
+        assert_eq!(ps.len(), 2);
+        for (p, q) in ps.iter().zip(["87", "100"]) {
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            for branch in ["hp:case", "hp:default"] {
+                assert_eq!(
+                    shape.child("hp:switch").child(branch).child("hh:lineSpacing").attr("value"),
+                    Some(q)
+                );
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 비공백 요구 제거/!is_empty로 대체, 순서 검사 제거,
+    // treat_as_char 또는 wrap 검사 제거, 기타 run을 무시, 번호 입구의 all_text를 새 사실 OR로 완화.
+    #[test]
+    fn leading_table_exclusions() {
+        for case in [
+            "whitespace",
+            "only",
+            "empty",
+            "after_text",
+            "after_space",
+            "inline",
+            "wrap",
+            "control",
+            "image",
+            "inline_text",
+            "numbered",
+        ] {
+            let (mut p, mut s) = table_paragraph();
+            let table = p.runs[0].clone();
+            match case {
+                "whitespace" => p.runs[1].content = RunContent::Text(" \n ".into()),
+                "only" => {
+                    p.runs.pop();
+                }
+                "empty" => p.runs[1].content = RunContent::Text(String::new()),
+                "after_text" | "after_space" => p.runs.insert(
+                    0,
+                    Run::text(if case == "after_text" { "A" } else { " " }, CharShapeIndex::new(0)),
+                ),
+                "inline" | "wrap" => {
+                    if let RunContent::Table(t) = &mut p.runs[0].content {
+                        let mut placement = crate::encoder::table_default_placement();
+                        if case == "inline" {
+                            placement.treat_as_char = true;
+                        } else {
+                            placement.text_wrap = hwpforge_core::ObjectTextWrap::Square;
+                        }
+                        t.placement = Some(placement);
+                    }
+                }
+                "control" => p.runs.insert(
+                    1,
+                    Run::control(
+                        hwpforge_core::Control::footnote(vec![Paragraph::with_runs(
+                            vec![Run::text("NOTE", CharShapeIndex::new(0))],
+                            p.para_shape_id,
+                        )]),
+                        CharShapeIndex::new(0),
+                    ),
+                ),
+                "image" => p.runs.insert(
+                    1,
+                    Run {
+                        content: RunContent::Image(hwpforge_core::Image::new(
+                            "",
+                            HwpUnit::new(100).unwrap(),
+                            HwpUnit::new(100).unwrap(),
+                            hwpforge_core::ImageFormat::Png,
+                        )),
+                        char_shape_id: CharShapeIndex::new(0),
+                    },
+                ),
+                "inline_text" => p.runs.insert(
+                    1,
+                    Run {
+                        content: RunContent::InlineText(hwpforge_core::InlineText::default()),
+                        char_shape_id: CharShapeIndex::new(0),
+                    },
+                ),
+                "numbered" => {
+                    let family = s.iter_fonts().next().unwrap().face_name.clone();
+                    (p, s) = latin_number(&family, 1600, 1600, 100., 0);
+                    let control = encode_numbers(&number_document(vec![p.clone()]), &s);
+                    latin_wire(
+                        &control,
+                        "87",
+                        "BASELINE",
+                        ["474", "948"],
+                        "1100",
+                        ["1470", "109", "0", "330"],
+                        1,
+                    );
+                    p.runs.insert(0, table);
+                }
+                _ => unreachable!(),
+            }
+            let facts = TextFacts::collect(&p, &s);
+            assert!(!facts.all_text, "{case}");
+            assert_eq!(facts.leading_block_tables, case == "numbered", "{case}");
+            if matches!(case, "image" | "inline_text") {
+                continue;
+            }
+            let out = encode_numbers(&number_document(vec![p]), &s);
+            table_wire(&out, &[("100", "BASELINE")]);
+            if case == "numbered" {
+                let h = crate::test_support::xml::Element::parse(&part(
+                    &out.bytes,
+                    "Contents/header.xml",
+                ));
+                let section = crate::test_support::xml::Element::parse(&part(
+                    &out.bytes,
+                    "Contents/section0.xml",
+                ));
+                let holder = section.child("hp:p");
+                let end = holder.children.iter().rfind(|r| r.name == "hp:run").unwrap();
+                let cp = |id| {
+                    h.descendants("hh:charPr").into_iter().find(|c| c.attr("id") == id).unwrap()
+                };
+                assert_eq!(cp(end.attr("charPrIDRef")).attr("height"), Some("1600"));
+                let head = h.descendants("hh:paraHead")[0];
+                let marker = cp(head.attr("charPrIDRef"));
+                assert_eq!(marker.attr("height"), Some("1600"));
+                assert_eq!(marker.child("hh:relSz").attr("latin"), Some("100"));
+                assert_eq!(marker.child("hh:offset").attr("latin"), Some("0"));
+                assert!(!out
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w, EncodeWarning::ParagraphEndMarkReplaced { .. })));
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 표 문단에서 latin_text 검사 생략, 표 문단의 identity 불일치 무시.
+    #[test]
+    fn leading_table_keeps_text_contract() {
+        for case in ["letter", "symbol", "mixed_size"] {
+            let (mut p, mut s) = table_paragraph();
+            p.runs[1].content =
+                RunContent::Text(if case == "symbol" { "Ref×" } else { "Refé" }.into());
+            if case == "mixed_size" {
+                s.char_shape_mut(CharShapeIndex::new(1)).unwrap().height =
+                    HwpUnit::new(1400).unwrap();
+                p.runs.insert(1, Run::text("A", CharShapeIndex::new(1)));
+            }
+            let out = encode_numbers(&number_document(vec![p]), &s);
+            table_wire(&out, &[(if case == "letter" { "87" } else { "100" }, "BASELINE")]);
+        }
     }
 }

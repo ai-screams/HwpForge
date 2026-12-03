@@ -6,9 +6,10 @@
 //! require an explicit marker layout request and share their marker eligibility and
 //! final output decision with paragraph-end selection; marker-box growth uses the
 //! output percentage. Unnumbered paragraphs also support empty paragraphs and empty
-//! lines whose height the same face supplies. The correction is calibrated to the
-//! font versions measured with Hancom on macOS. Other font versions can produce
-//! spacing narrower than Word's. Text in another face typed later into a corrected
+//! lines whose height the same face supplies. Leading block tables followed by
+//! non-whitespace text also qualify; their run formatting does not supply text
+//! identity. The correction is calibrated to the font versions measured with Hancom
+//! on macOS. Other font versions can produce spacing narrower than Word's. Text in another face typed later into a corrected
 //! empty paragraph retains the corrected percentage. Oversized number boxes can
 //! retain local baseline differences, and an oversized marker without end-mark
 //! replacement can retain a repeated advance difference. Distinct source ascii/hAnsi
@@ -116,7 +117,7 @@ pub(crate) fn candidate(
     end: Option<CharShapeIndex>,
     original: f64,
 ) -> Option<i32> {
-    if !facts.all_text || !facts.latin_text {
+    if !(facts.all_text || facts.leading_block_tables) || !facts.latin_text {
         return None;
     }
     let metrics = if facts.text.is_empty() || facts.text.ends_with('\n') {

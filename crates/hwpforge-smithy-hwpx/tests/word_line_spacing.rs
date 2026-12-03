@@ -215,7 +215,8 @@ fn word_line_spacing_json_profile_and_mutation_lifetime() {
     assert_eq!(s, original);
     assert_eq!(values(&first.bytes), [87]);
 }
-// 이것을 실패시키는 것: 공유 paraPr 직접 변경, 키 재사용 누락, 본문/중첩 칸 참조 교체 누락, LATIN 혼합 무시.
+// 이것을 실패시키는 것: 공유 paraPr 직접 변경, 키 재사용 누락, 본문/중첩 칸 참조 교체 누락,
+// LATIN 혼합 무시, candidate의 선행 블록 표 허용 제거.
 #[test]
 fn word_line_spacing_shared_definitions_and_table_cells() {
     use hwpforge_core::{Table, TableCell, TableRow};
@@ -250,9 +251,9 @@ fn word_line_spacing_shared_definitions_and_table_cells() {
     let mut only_cells = d.clone();
     only_cells.sections_mut()[0].paragraphs =
         vec![only_cells.sections()[0].paragraphs.last().unwrap().clone()];
-    assert_eq!(values(&encode(only_cells, &s).bytes), [100, 87, 85]);
+    assert_eq!(values(&encode(only_cells, &s).bytes), [87, 87, 85]);
     let out = encode(d, &s);
-    assert_eq!(values(&out.bytes), [100, 87, 87, 85, 100, 100, 100, 87, 85]);
+    assert_eq!(values(&out.bytes), [100, 87, 87, 85, 100, 100, 87, 87, 85]);
     let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
     assert_eq!(h.descendants("hh:paraPr").len(), s.para_shape_count() + 2);
     assert_eq!(
