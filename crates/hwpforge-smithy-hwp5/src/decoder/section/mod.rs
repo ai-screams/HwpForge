@@ -1153,6 +1153,8 @@ struct BodyTextParserState {
     section_def_properties: Option<u32>,
     /// Captured `secd` 시작번호 (`[20..28]`, all-or-none).
     section_def_start_numbers: Option<Hwp5SectionStartNumbers>,
+    /// Captured complete `secd` line-number tail (`[38..47]`).
+    section_def_line_numbers: Option<Hwp5SectionLineNumbers>,
     /// Page border/fill records collected in document order.
     page_border_fills: Vec<Hwp5PageBorderFill>,
     /// Captured `cold` (column definition) ctrl, if multi-column.
@@ -2235,6 +2237,14 @@ impl BodyTextParserState {
                         equation: word(6),
                     });
                 }
+                if let Some(bytes) = record.data.get(38..47) {
+                    self.section_def_line_numbers = Some(Hwp5SectionLineNumbers {
+                        restart_type: bytes[0],
+                        count_by: u16::from_le_bytes([bytes[1], bytes[2]]),
+                        distance: u32::from_le_bytes([bytes[3], bytes[4], bytes[5], bytes[6]]),
+                        start_number: u16::from_le_bytes([bytes[7], bytes[8]]),
+                    });
+                }
             }
             // Snapshot the `cold` (column definition) ctrl, mirroring the
             // `secd` sidecar capture. Payload after the 4-byte ctrl_id:
@@ -2477,6 +2487,7 @@ impl BodyTextParserState {
             page_def: self.page_def,
             section_def_properties: self.section_def_properties,
             section_def_start_numbers: self.section_def_start_numbers,
+            section_def_line_numbers: self.section_def_line_numbers,
             page_border_fills: self.page_border_fills,
             column_def: self.column_def,
             warnings: self.warnings,
@@ -3299,6 +3310,136 @@ pub(crate) mod tests {
             }
         }
         buf
+    }
+
+    fn secd_ctrl_data_with_line_numbers(
+        properties: u32,
+        starts: (u16, u16, u16, u16),
+        (restart, count_by, distance, start): (u8, u16, u32, u16),
+    ) -> Vec<u8> {
+        let mut data = secd_ctrl_data(properties, Some(starts));
+        data.resize(38, 0);
+        data.push(restart);
+        data.extend(count_by.to_le_bytes());
+        data.extend(distance.to_le_bytes());
+        data.extend(start.to_le_bytes());
+        data
+    }
+
+    #[test]
+    fn secd_line_tail_captures_full_width_little_endian_fields() {
+        // 이것을 실패시키는 것: 꼬리 캡처 삭제 또는 시작 오프셋을 34로 변경 /
+        // distance 의 최상위 바이트를 버리기(네 바이트가 모두 0 이 아닌 값을 쓴다).
+        let mut data = secd_ctrl_data_with_line_numbers(
+            1 << 24,
+            (5, 3, 7, 0),
+            (3, 0x1234, 0x0103_4567, 0x5678),
+        );
+        data[34..38].copy_from_slice(&[0xA1, 0xA2, 0xA3, 0xA4]);
+        let stream = [
+            make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+            make_record(TagId::CtrlHeader, 1, &data),
+        ]
+        .concat();
+        let result = parse_body_text(&stream, &version()).unwrap();
+        assert_eq!(
+            result.section_def_line_numbers,
+            Some(Hwp5SectionLineNumbers {
+                restart_type: 3,
+                count_by: 0x1234,
+                distance: 0x0103_4567,
+                start_number: 0x5678,
+            })
+        );
+        assert_eq!(
+            result.section_def_start_numbers,
+            Some(Hwp5SectionStartNumbers { page: 5, pic: 3, tbl: 7, equation: 0 })
+        );
+        assert_eq!(result.section_def_properties, Some(1 << 24));
+    }
+
+    #[test]
+    fn secd_line_tail_requires_all_nine_bytes() {
+        // 이것을 실패시키는 것: get(38..47) 경계를 48로 늘리거나 46으로 줄이기.
+        let data = secd_ctrl_data_with_line_numbers(0, (0, 0, 0, 0), (2, 1, 1417, 1));
+        for len in [28, 38, 46, 47] {
+            let stream = [
+                make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+                make_record(TagId::CtrlHeader, 1, &data[..len]),
+            ]
+            .concat();
+            let result = parse_body_text(&stream, &version()).unwrap();
+            assert_eq!(
+                result.section_def_line_numbers,
+                if len == 47 {
+                    Some(Hwp5SectionLineNumbers {
+                        restart_type: 2,
+                        count_by: 1,
+                        distance: 1417,
+                        start_number: 1,
+                    })
+                } else {
+                    None
+                },
+                "length {len}"
+            );
+            assert_eq!(
+                result.section_def_start_numbers,
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 })
+            );
+        }
+    }
+
+    #[test]
+    fn secd_line_tail_first_record_wins_even_without_tail() {
+        // 이것을 실패시키는 것: first-wins 가드를 없애거나 꼬리 None일 때 뒤에서 보충.
+        let first = secd_ctrl_data_with_line_numbers(0, (0, 0, 0, 0), (1, 5, 1417, 3));
+        let second = secd_ctrl_data_with_line_numbers(1 << 24, (5, 3, 7, 0), (2, 1, 900, 8));
+        for len in [38, 47] {
+            let stream = [
+                make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+                make_record(TagId::CtrlHeader, 1, &first[..len]),
+                make_record(TagId::CtrlHeader, 1, &second),
+            ]
+            .concat();
+            let result = parse_body_text(&stream, &version()).unwrap();
+            assert_eq!(result.section_def_properties, Some(0));
+            assert_eq!(
+                result.section_def_line_numbers,
+                if len == 47 {
+                    Some(Hwp5SectionLineNumbers {
+                        restart_type: 1,
+                        count_by: 5,
+                        distance: 1417,
+                        start_number: 3,
+                    })
+                } else {
+                    None
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn secd_start_numbers_twenty_byte_record_keeps_truncation_and_bits_warnings() {
+        // 이것을 실패시키는 것: bits 비영일 때 truncated 경고를 생략.
+        let data = secd_ctrl_data(3 << 20, None);
+        assert_eq!(data.len(), 20);
+        let stream = [
+            make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+            make_record(TagId::CtrlHeader, 1, &data),
+        ]
+        .concat();
+        let result = parse_body_text(&stream, &version()).unwrap();
+        let (doc, warnings) = crate::projection::project_to_core(vec![result]).unwrap();
+        assert_eq!(doc.sections()[0].begin_num, None);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(matches!(&warnings[0], Hwp5Warning::ProjectionFallback {
+            subject: "section.begin_num", reason,
+        } if reason.contains("[20..28] truncated")));
+        assert!(matches!(&warnings[1], Hwp5Warning::ProjectionFallback {
+            subject: "section.begin_num", reason,
+        } if reason.contains("bits 20-21 = 3") && reason.contains("truncated")));
     }
 
     #[test]

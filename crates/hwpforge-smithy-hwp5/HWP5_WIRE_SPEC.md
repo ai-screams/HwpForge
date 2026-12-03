@@ -855,6 +855,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 | Style "개요 N" override for outline levels 7~9                                                                    |
 | BORDER_FILL alpha-less color trailer, shared parser, contextual diagnostics (§22.6)                               |
 | 옵션별 enum 정렬: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 (§22)                                          |
+| `secd` start numbers, line-number tail and show flag (§28)                                                        |
 
 ---
 
@@ -1273,3 +1274,65 @@ Hancom-saved shape-fill documents add the following evidence:
   rotation 180 and no flip on every child, in both Hancom formats.
   Our existing fold transfers the group transform to the children; fill
   values are preserved independently of that placement representation.
+
+## 28. Section Definition (`secd`): Start Numbers and Line Numbers
+
+Confirmed against documents saved by Hancom Office 2024 for Windows and
+Hancom Office for macOS with their HWPX companions. Capture lives in
+`src/decoder/section/mod.rs`; interpretation lives in the section loop and
+`hwp5_section_properties_to_visibility` in `src/projection/mod.rs`.
+Offsets are into the `CTRL_HEADER` record data and include the 4-byte ctrl id.
+All multi-byte values below are little-endian.
+
+| Offset     | Width | Field                                                                 | Status                                    |
+| ---------- | ----- | --------------------------------------------------------------------- | ----------------------------------------- |
+| `[4..8]`   | u32   | property word (bits below)                                            | confirmed                                 |
+| `[18..20]` | u16   | outline numbering id                                                  | confirmed; existing warning when > 1      |
+| `[20..22]` | u16   | page start number                                                     | confirmed                                 |
+| `[22..24]` | u16   | picture start number                                                  | confirmed                                 |
+| `[24..26]` | u16   | table start number                                                    | confirmed                                 |
+| `[26..28]` | u16   | equation start number                                                 | position confirmed; values ≥ 2 unverified |
+| `[30..32]` | u16   | extended master-page list count (§24)                                 | confirmed                                 |
+| `[34..36]` | u16   | unknown (0 and 1 observed)                                            | unverified, not read                      |
+| `[38]`     | u8    | line-number restart type: 1 = per page, 2 = per section, 3 = continue | confirmed                                 |
+| `[39..41]` | u16   | line-number count-by                                                  | confirmed for 1                           |
+| `[41..45]` | u32   | line-number distance (HwpUnit)                                        | confirmed for 1417                        |
+| `[45..47]` | u16   | line-number start number                                              | confirmed for 1                           |
+
+Property bits 0, 1, 2, 5 and 19 are carried into the corresponding
+`<hp:visibility>` fields (see the mapping table on
+`hwp5_section_properties_to_visibility`). Bit 24 is the confirmed show-line-numbers
+flag and maps to `<hp:visibility showLineNumber>`. Other known visibility
+attributes, including bits 3, 4, 8 and 9, are not currently carried;
+`border` and `fill` retain `ShowAll`. Bits 29–31 select master-page scope (§24).
+Bits 16–18 describe text direction but are not carried. The meaning of bits
+20–21 remains unverified; they are not mapped to `pageStartsOn`.
+
+Observed record lengths include 36 bytes (files saved as HWP 5.0.1.7), 38
+bytes (5.0.2.2–5.0.3.4), and 47 bytes (5.0.4.0 and later versions seen so far). The decoder checks
+length rather than version and reads line numbers only when `[38..47]` is
+complete. Shorter variants lack these fields; their length alone is not
+corruption. The first `secd` owns all captured settings, even when it lacks a
+tail and a later record has one.
+
+`Section.line_number_shape` is populated only when bit 24 is set or at least
+one of the four tail values is nonzero. `restartType` stays unchanged,
+including values outside 0–3. Distance must pass checked u32-to-i32 conversion
+and the HwpUnit range check (±100,000,000). An invalid distance discards the
+whole shape with a `section.line_number_shape` warning containing all raw
+values. A missing tail warns under the same subject only when bit 24 is set.
+The visibility flag is preserved independently of either warning.
+
+For start numbers with bits 20–21 equal to zero, 0 means continue. In the
+first section, page, picture and table starts ≥ 2 are carried into
+`<hp:startNum>`; raw 1 becomes 0 (continue). The document starts at 1 and the
+encoder writes header `<hh:beginNum>` values as 1. Equation starts ≥ 2 and
+nonzero starts in later sections have no confirmed Hancom companions, so
+numbering continues with a `section.begin_num` warning including all four
+raw starts. Nonzero bits 20–21 retain the existing fallback warning and take
+precedence over these two warnings. A truncated `[20..28]` payload retains
+its own warning, including alongside a nonzero-bits warning. An all-zero
+projected start tuple leaves `begin_num` absent; otherwise page, picture,
+table and equation are explicit, with equation 0, footnote/endnote 1 and
+`page_starts_on = Both`. Note starts are absent from `secd`; they belong to
+DocInfo `DOCUMENT_PROPERTIES`, which is not read here.
