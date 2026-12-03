@@ -35,7 +35,8 @@ use hwpforge_core::placement::{
 };
 use hwpforge_core::run::{Run, RunContent};
 use hwpforge_core::section::{
-    HeaderFooter, LineNumberShape, MasterPage, PageBorderFillEntry, PageNumber, Section,
+    BeginNum, HeaderFooter, LineNumberShape, MasterPage, PageBorderFillEntry, PageNumber,
+    PageStartsOn, Section,
 };
 use hwpforge_core::table::{CellLineWrap, CellZone, Table, TableCell, TableMargin, TableRow};
 use hwpforge_core::Control;
@@ -274,7 +275,7 @@ fn project_to_core_internal(
     let mut all_warnings: Vec<Hwp5Warning> = Vec::new();
     let mut projection_images = ProjectionImageState::new(image_assets, ole_assets, budget);
 
-    for section_result in sections {
+    for (section_index, section_result) in sections.into_iter().enumerate() {
         // Collect warnings from decoding.
         all_warnings.extend(section_result.warnings);
 
@@ -328,15 +329,8 @@ fn project_to_core_internal(
                 _ => {}
             }
 
-            // 시작번호 fail-safe: secd 속성 bits 20-21 의 의미는
-            // 한컴 저장본으로 확인하지 못해 미확정 (실제 문서에서 드묾).
-            // 실측 — bits==0 + 시작번호 필드 1 을 한컴 자신이
-            // `<hp:startNum page="0">`(이어서) 로 변환하므로 begin_num 은
-            // 만들지 않는다. bits≠0 은 재시작으로 날조하는 대신 raw 값과
-            // 함께 경고로 표면화하고 이어서 처리한다.
-            // `[20..28]` 절단은 bits 값과 무관하게
-            // all-or-none 규약 위반 신호 — 표면화한다 (살펴본 문서에서는
-            // 관측되지 않아 flood 위험 없음).
+            // Start-number fields are all-or-none. A truncated payload keeps
+            // its warning even when the property bits also need a fallback.
             if section_result.section_def_start_numbers.is_none() {
                 all_warnings.push(Hwp5Warning::ProjectionFallback {
                     subject: "section.begin_num",
@@ -345,22 +339,58 @@ fn project_to_core_internal(
                         .to_string(),
                 });
             }
+            // Built only when a warning needs it; ordinary sections never format it.
+            let detail = || match section_result.section_def_start_numbers {
+                Some(n) => format!(
+                    "raw starts page={} pic={} tbl={} equation={}",
+                    n.page, n.pic, n.tbl, n.equation
+                ),
+                None => "start-number payload truncated".to_string(),
+            };
             let restart_bits = (properties >> 20) & 0x3;
             if restart_bits != 0 {
-                let detail = match section_result.section_def_start_numbers {
-                    Some(n) => format!(
-                        "raw starts page={} pic={} tbl={} equation={}",
-                        n.page, n.pic, n.tbl, n.equation
-                    ),
-                    None => "start-number payload truncated".to_string(),
-                };
                 all_warnings.push(Hwp5Warning::ProjectionFallback {
                     subject: "section.begin_num",
                     reason: format!(
                         "secd property bits 20-21 = {restart_bits} are unverified; continuing page \
-                         numbering instead of restarting ({detail})"
+                         numbering instead of restarting ({})",
+                        detail()
                     ),
                 });
+            } else if let Some(n) = section_result.section_def_start_numbers {
+                if section_index == 0 {
+                    // At the document start, raw 0 and 1 both continue;
+                    // verified page/picture/table starts >= 2 are explicit.
+                    let carry = |value: u16| if value >= 2 { u32::from(value) } else { 0 };
+                    let (page, pic, tbl) = (carry(n.page), carry(n.pic), carry(n.tbl));
+                    if (page, pic, tbl) != (0, 0, 0) {
+                        section.begin_num = Some(BeginNum {
+                            page,
+                            pic,
+                            tbl,
+                            equation: 0,
+                            footnote: 1,
+                            endnote: 1,
+                            page_starts_on: PageStartsOn::Both,
+                        });
+                    }
+                    if n.equation >= 2 {
+                        all_warnings.push(Hwp5Warning::ProjectionFallback {
+                            subject: "section.begin_num",
+                            reason: format!(
+                                "secd equation start number {} is unverified; continuing equation numbering ({})", n.equation, detail(),
+                            ),
+                        });
+                    }
+                } else if n.page != 0 || n.pic != 0 || n.tbl != 0 || n.equation != 0 {
+                    all_warnings.push(Hwp5Warning::ProjectionFallback {
+                        subject: "section.begin_num",
+                        reason: format!(
+                            "secd start numbers in section index {section_index} (after the first) are unverified; continuing numbering ({})",
+                            detail(),
+                        ),
+                    });
+                }
             }
         }
         // carry the section's page border/fill references
@@ -5900,6 +5930,166 @@ mod tests {
                         && reason.contains("start=3")),
                         "{warnings:?}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secd_start_numbers_first_section_carries_verified_values() {
+        // 이것을 실패시키는 것: 첫 구역 전달 삭제, pic/tbl 교환, 0·1을 1로 전달 또는 bits 마스크 확대.
+        use hwpforge_core::section::{BeginNum, PageStartsOn};
+        for (properties, raw, expected) in [
+            (0xc000_0000, (5, 0, 0, 0), Some((5, 0, 0))),
+            (0xc000_0000, (6, 0, 0, 0), Some((6, 0, 0))),
+            (0, (0, 3, 7, 0), Some((0, 3, 7))),
+            (0, (2, 0, 0, 0), Some((2, 0, 0))),
+            (0, (0, 3, 0, 0), Some((0, 3, 0))),
+            (0, (0, 0, 7, 0), Some((0, 0, 7))),
+            (0, (1, 1, 1, 1), None),
+            (0, (1, 3, 7, 1), Some((0, 3, 7))),
+            (0, (0, 0, 0, 0), None),
+        ] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(properties);
+            section.section_def_start_numbers = Some(Hwp5SectionStartNumbers {
+                page: raw.0,
+                pic: raw.1,
+                tbl: raw.2,
+                equation: raw.3,
+            });
+            let (doc, warnings) = project_to_core(vec![section]).unwrap();
+            assert_eq!(
+                doc.sections()[0].begin_num,
+                expected.map(|(page, pic, tbl)| BeginNum {
+                    page,
+                    pic,
+                    tbl,
+                    equation: 0,
+                    footnote: 1,
+                    endnote: 1,
+                    page_starts_on: PageStartsOn::Both,
+                })
+            );
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn secd_start_numbers_equation_is_warned_and_continued() {
+        // 이것을 실패시키는 것: 수식 경고 삭제, >= 2를 > 2로 변경 또는 수식값 전달.
+        use hwpforge_core::section::{BeginNum, PageStartsOn};
+        for (page, equation) in [(0, 2), (5, 9)] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(0);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page, pic: 0, tbl: 0, equation });
+            let (doc, warnings) = project_to_core(vec![section]).unwrap();
+            assert_eq!(
+                doc.sections()[0].begin_num,
+                if page == 5 {
+                    Some(BeginNum {
+                        page: 5,
+                        pic: 0,
+                        tbl: 0,
+                        equation: 0,
+                        footnote: 1,
+                        endnote: 1,
+                        page_starts_on: PageStartsOn::Both,
+                    })
+                } else {
+                    None
+                }
+            );
+            assert!(
+                matches!(warnings.as_slice(), [Hwp5Warning::ProjectionFallback {
+                subject: "section.begin_num", reason,
+            }] if reason.contains(&format!("page={page}")) && reason.contains("pic=0")
+                && reason.contains("tbl=0") && reason.contains(&format!("equation={equation}"))),
+                "{warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn secd_start_numbers_later_sections_warn_for_each_nonzero_kind() {
+        // 이것을 실패시키는 것: 구역 index 검사 삭제, 후속 구역에서 page만 검사 또는 첫 secd를 첫 구역으로 취급.
+        for first_has_secd in [true, false] {
+            for raw in
+                [(5, 0, 0, 0), (1, 0, 0, 0), (0, 3, 0, 0), (0, 0, 7, 0), (0, 0, 0, 2), (0, 0, 0, 0)]
+            {
+                let mut first = make_section(vec![], None);
+                if first_has_secd {
+                    first.section_def_properties = Some(0);
+                    first.section_def_start_numbers =
+                        Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+                }
+                let mut second = make_section(vec![], None);
+                second.section_def_properties = Some(0);
+                second.section_def_start_numbers = Some(Hwp5SectionStartNumbers {
+                    page: raw.0,
+                    pic: raw.1,
+                    tbl: raw.2,
+                    equation: raw.3,
+                });
+                let (doc, warnings) = project_to_core(vec![first, second]).unwrap();
+                assert_eq!(doc.sections()[0].begin_num, None);
+                assert_eq!(doc.sections()[1].begin_num, None);
+                if raw == (0, 0, 0, 0) {
+                    assert!(warnings.is_empty(), "{warnings:?}");
+                } else {
+                    assert!(
+                        matches!(warnings.as_slice(), [Hwp5Warning::ProjectionFallback {
+                        subject: "section.begin_num", reason,
+                    }] if reason.contains("section index 1")
+                        && reason.contains(&format!("raw starts page={} pic={} tbl={} equation={}", raw.0, raw.1, raw.2, raw.3))),
+                        "{warnings:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secd_start_numbers_restart_bits_take_precedence_and_keep_truncation() {
+        // 이것을 실패시키는 것: bits 처리 후에도 수식/후속 경고를 중복하거나 잘린 payload 경고를 누락.
+        for bits in [1, 2, 3] {
+            for later in [false, true] {
+                for truncated in [false, true] {
+                    let mut section = make_section(vec![], None);
+                    section.section_def_properties = Some(bits << 20);
+                    if !truncated {
+                        section.section_def_start_numbers =
+                            Some(Hwp5SectionStartNumbers { page: 6, pic: 3, tbl: 7, equation: 9 });
+                    }
+                    let mut sections = Vec::new();
+                    if later {
+                        sections.push(make_section(vec![], None));
+                    }
+                    sections.push(section);
+                    let (doc, warnings) = project_to_core(sections).unwrap();
+                    assert!(doc.sections().iter().all(|s| s.begin_num.is_none()));
+                    assert_eq!(warnings.len(), if truncated { 2 } else { 1 }, "{warnings:?}");
+                    assert!(warnings.iter().all(|w| matches!(
+                        w,
+                        Hwp5Warning::ProjectionFallback { subject: "section.begin_num", .. }
+                    )));
+                    let Hwp5Warning::ProjectionFallback { reason, .. } = warnings.last().unwrap()
+                    else {
+                        unreachable!()
+                    };
+                    assert!(reason.contains(&format!("bits 20-21 = {bits}")), "{reason}");
+                    if truncated {
+                        let Hwp5Warning::ProjectionFallback { reason, .. } = &warnings[0] else {
+                            unreachable!()
+                        };
+                        assert!(reason.contains("[20..28] truncated"), "{reason}");
+                    } else {
+                        assert!(
+                            reason.contains("raw starts page=6 pic=3 tbl=7 equation=9"),
+                            "{reason}"
+                        );
+                    }
                 }
             }
         }

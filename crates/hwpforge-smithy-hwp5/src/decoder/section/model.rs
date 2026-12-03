@@ -879,9 +879,10 @@ pub(crate) struct Hwp5MasterPage {
 /// `secd` ctrl 의 시작번호 묶음 (payload `[20..28]`, 각 u16 LE).
 ///
 /// 한컴 새 번호 문서 실측 (2026-08-12): 한컴은 이 필드가 `1` 이고 속성
-/// bits 20-21 이 0 인 구역을 `<hp:startNum page="0">`(이어서) 로 변환한다 —
-/// "필드값 = 재시작" 이 아니다. bits ≠ 0 의 의미는 한컴 저장본으로
-/// 확인하지 못해 미확정 (실제 문서에서 드묾) — projection 이 경고로 표면화한다.
+/// bits 20-21 이 0 인 구역을 `<hp:startNum page="0">`(이어서) 로 변환한다.
+/// projection 은 첫 구역의 쪽/그림/표 값이 2 이상일 때만 그 값을 옮긴다.
+/// bits ≠ 0 의 의미는 한컴 저장본으로 확인하지 못해 projection 이 경고한다.
+/// 전체 전달 규칙은 `HWP5_WIRE_SPEC.md` §28을 따른다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hwp5SectionStartNumbers {
     /// 쪽 시작번호 (`[20..22]`).

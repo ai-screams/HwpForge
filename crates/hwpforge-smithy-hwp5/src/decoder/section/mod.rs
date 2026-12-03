@@ -3421,6 +3421,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn secd_start_numbers_twenty_byte_record_keeps_truncation_and_bits_warnings() {
+        // 이것을 실패시키는 것: bits 비영일 때 truncated 경고를 생략.
+        let data = secd_ctrl_data(3 << 20, None);
+        assert_eq!(data.len(), 20);
+        let stream = [
+            make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+            make_record(TagId::CtrlHeader, 1, &data),
+        ]
+        .concat();
+        let result = parse_body_text(&stream, &version()).unwrap();
+        let (doc, warnings) = crate::projection::project_to_core(vec![result]).unwrap();
+        assert_eq!(doc.sections()[0].begin_num, None);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(matches!(&warnings[0], Hwp5Warning::ProjectionFallback {
+            subject: "section.begin_num", reason,
+        } if reason.contains("[20..28] truncated")));
+        assert!(matches!(&warnings[1], Hwp5Warning::ProjectionFallback {
+            subject: "section.begin_num", reason,
+        } if reason.contains("bits 20-21 = 3") && reason.contains("truncated")));
+    }
+
+    #[test]
     fn section_outline_selection_loss_is_explicit() {
         // 이것을 실패시키는 것: 미지원 구역 numbering 선택을 경고 없이 1로 대체.
         for id in [0u16, 1, 7, 99] {
