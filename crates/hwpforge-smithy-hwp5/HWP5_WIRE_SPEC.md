@@ -1356,17 +1356,17 @@ characters (HWPX `treatAsChar="1"`) were observed.
 
 `CTRL_HEADER` payload:
 
-| Offset     | Width   | Field                                                              | Status                                |
-| ---------- | ------- | ------------------------------------------------------------------ | ------------------------------------- |
-| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                               | confirmed                             |
-| `[4..8]`   | u32     | property word; `0x002A6211` and `0x002A6311` observed              | observed values only; bits unverified |
-| `[8..16]`  | 2 × u32 | 0 observed                                                         | unverified, not read                  |
-| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                     | confirmed                             |
-| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                   | confirmed                             |
-| `[24..28]` | u32     | small integers observed, including 0 on every form of one document | unverified, not read                  |
-| `[28..36]` | 8 bytes | 0 observed                                                         | unverified, not read                  |
-| `[36..40]` | u32     | differs per form, consecutive within one document                  | unverified, not read                  |
-| `[40..48]` | 8 bytes | 0 observed                                                         | unverified, not read                  |
+| Offset     | Width   | Field                                                    | Status                                |
+| ---------- | ------- | -------------------------------------------------------- | ------------------------------------- |
+| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                     | confirmed                             |
+| `[4..8]`   | u32     | property word; `0x002A6211` and `0x002A6311` observed    | observed values only; bits unverified |
+| `[8..16]`  | 2 × u32 | 0 observed                                               | unverified, not read                  |
+| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`           | confirmed                             |
+| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`         | confirmed for one observed height     |
+| `[24..28]` | u32     | small integers observed (0–5)                            | unverified, not read                  |
+| `[28..36]` | 8 bytes | 0 observed                                               | unverified, not read                  |
+| `[36..40]` | u32     | differs per form; observed consecutive within a document | unverified, not read                  |
+| `[40..48]` | 8 bytes | 0 observed                                               | unverified, not read                  |
 
 The two observed property words differ in bit 8 only; what that bit selects
 is unverified.
@@ -1440,5 +1440,6 @@ Current behaviour: the section decoder keeps the control as
 The projection in `src/projection/mod.rs` drops it and counts the drop per
 ctrl id (`dropped_unknown`), and `project_to_core_internal` turns the counts into one
 `Hwp5Warning::DroppedControl { control: "unknown_control", .. }` per ctrl id
-whose reason names `form` and the number of drops. Core carries no form
+whose reason names `form` and the number of drops. At most 16 distinct ctrl
+ids get their own warning; further ids are summarized in one more warning. Core carries no form
 content, so captions, values and edit text are absent from the output.
