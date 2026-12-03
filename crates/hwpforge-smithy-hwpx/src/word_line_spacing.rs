@@ -26,6 +26,14 @@ pub(crate) struct FontMetrics {
     descent: f64,
     expanded: bool,
     pub(crate) hancom_height: f64,
+    pub(crate) alignment: Option<AlignmentMetrics>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AlignmentMetrics {
+    pub(crate) hhea_ascent: f64,
+    pub(crate) cache_height: i32,
+    pub(crate) baseline: i32,
+    pub(crate) reference_size: i32,
 }
 impl FontMetrics {
     pub(crate) fn word_ascent(self, size: i32) -> f64 {
@@ -39,17 +47,24 @@ pub(crate) struct MeasuredFont {
 }
 pub(crate) fn measured_font(family: &str) -> MeasuredFont {
     let (height, marker_width) = match family {
-        "Cambria" => (Some((1946.0, 455.0, false, 2754.0)), false),
-        "Calibri" => (Some((1950.0, 550.0, false, 2952.0)), false),
-        "맑은 고딕" | "Malgun Gothic" => (Some((2229.0, 495.0, true, 3543.0)), true),
+        "Cambria" => {
+            (Some((1946.0, 455.0, false, 2754.0, Some((1595.0, 1480, 1235, 1100)))), false)
+        }
+        "Calibri" => {
+            (Some((1950.0, 550.0, false, 2952.0, Some((1536.0, 1585, 1290, 1100)))), false)
+        }
+        "맑은 고딕" | "Malgun Gothic" => (Some((2229.0, 495.0, true, 3543.0, None)), true),
         _ => (None, false),
     };
     MeasuredFont {
-        height: height.map(|(ascent, descent, expanded, hancom_height)| FontMetrics {
+        height: height.map(|(ascent, descent, expanded, hancom_height, alignment)| FontMetrics {
             ascent,
             descent,
             expanded,
             hancom_height,
+            alignment: alignment.map(|(hhea_ascent, cache_height, baseline, reference_size)| {
+                AlignmentMetrics { hhea_ascent, cache_height, baseline, reference_size }
+            }),
         }),
         marker_width,
     }
@@ -193,6 +208,33 @@ mod tests {
     use crate::HwpxError;
     use hwpforge_core::{Document, LayoutProfile, RunContent, Validated};
     use std::borrow::Cow;
+    // 이것을 실패시키는 것: 줄 높이와 정렬용 정수 캐시 지표를 혼동.
+    #[test]
+    fn measured_alignment_metrics_preserve_independent_units() {
+        let a = font_metrics("Cambria").unwrap();
+        assert_eq!(a.hancom_height, 2754.0);
+        assert_eq!(
+            a.alignment,
+            Some(AlignmentMetrics {
+                hhea_ascent: 1595.0,
+                cache_height: 1480,
+                baseline: 1235,
+                reference_size: 1100
+            })
+        );
+        let b = font_metrics("Calibri").unwrap();
+        assert_eq!(b.hancom_height, 2952.0);
+        assert_eq!(
+            b.alignment,
+            Some(AlignmentMetrics {
+                hhea_ascent: 1536.0,
+                cache_height: 1585,
+                baseline: 1290,
+                reference_size: 1100
+            })
+        );
+        assert_eq!(font_metrics("Malgun Gothic").unwrap().alignment, None);
+    }
     fn candidate(
         p: &Paragraph,
         store: &HwpxStyleStore,
