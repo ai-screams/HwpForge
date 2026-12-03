@@ -248,9 +248,12 @@ impl HwpxReader {
     /// Reads the text projection of a paragraph range in a section.
     ///
     /// `range` is an inclusive `(from, to)` pair of top-level paragraph
-    /// indexes; `None` reads the whole section. Paragraphs whose content is
-    /// not plain text are never silently dropped: embedded tables, images,
-    /// and controls surface as [`EmbeddedContent`] markers.
+    /// indexes; `None` reads the whole section. Embedded tables, images and
+    /// controls that Core carries surface as [`EmbeddedContent`] markers.
+    /// Content Core does not carry is left out of the projection. Form
+    /// objects, for example, are dropped, and the decoder reports each one
+    /// as a warning that this function discards;
+    /// [`Self::read_paragraphs_with_diagnostics`] keeps those warnings.
     ///
     /// # Errors
     ///
@@ -319,8 +322,11 @@ impl HwpxReader {
     ///
     /// Cells are the grid **anchors** (merged regions appear once, with
     /// their spans); covered coordinates resolve to their anchor by
-    /// construction. Cell text joins the cell's paragraphs with `\n`; non-
-    /// text cell content surfaces as [`EmbeddedContent`] markers.
+    /// construction. Cell text joins the cell's paragraphs with `\n`;
+    /// tables, images and controls that Core carries in a cell surface as
+    /// [`EmbeddedContent`] markers. Content Core does not carry is left out;
+    /// [`Self::read_table_with_diagnostics`] keeps the decoder's warnings,
+    /// which this function discards.
     ///
     /// # Errors
     ///
@@ -514,8 +520,11 @@ pub enum ParaKindView {
     Body,
 }
 
-/// Non-text content embedded in a paragraph or cell (never silently
-/// dropped).
+/// Non-text content embedded in a paragraph or cell.
+///
+/// Only content that Core carries appears here. Content Core does not carry
+/// is left out; some of it, such as form objects, is reported as a decoder
+/// warning, which the `*_with_diagnostics` readers return.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
