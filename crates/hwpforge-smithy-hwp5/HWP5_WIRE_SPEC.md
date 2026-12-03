@@ -1463,37 +1463,37 @@ control slot (§8) whose ctrl id is `gso`. The observed record lengths are 160,
 
 `CTRL_HEADER` payload, only the fields compared with the HWPX companion:
 
-| Offset        | Width    | Field                                                                | Status               |
-| ------------- | -------- | -------------------------------------------------------------------- | -------------------- |
-| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                   | observed values only |
-| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                      | confirmed            |
-| `[24..28]`    | u32      | equal to HWPX `zOrder`; 1 observed                                   | observed values only |
-| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                      | confirmed            |
-| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units             | confirmed            |
-| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included | confirmed            |
+| Offset        | Width    | Field                                                                | Status                         |
+| ------------- | -------- | -------------------------------------------------------------------- | ------------------------------ |
+| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                   | observed values only           |
+| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                      | confirmed                      |
+| `[24..28]`    | u32      | equal to HWPX `zOrder`; 1 observed                                   | observed values only           |
+| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                      | confirmed                      |
+| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units             | confirmed; one length observed |
+| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included | confirmed; one string observed |
 
 `SHAPE_COMPONENT` (`0x4C`) payload. The type tag is written twice:
 
-| Offset       | Width   | Field                                                                | Status               |
-| ------------ | ------- | -------------------------------------------------------------------- | -------------------- |
-| `[0..8]`     | 2 × u32 | component type `$ole`, written twice (bytes `65 6C 6F 24`)           | confirmed            |
-| `[20..28]`   | 2 × u32 | original width and height, equal to HWPX `<hp:orgSz>`                | confirmed            |
-| `[28..36]`   | 2 × u32 | current width and height; see the content/icon table                 | confirmed            |
-| `[42..50]`   | 2 × i32 | rotation centre, equal to HWPX `centerX`/`centerY`                   | confirmed            |
-| `[52..100]`  | 6 × f64 | translation matrix; identity observed                                | observed values only |
-| `[100..148]` | 6 × f64 | scale matrix, equal to HWPX `<hc:scaMatrix>` rounded to six decimals | confirmed            |
-| `[148..196]` | 6 × f64 | rotation matrix; identity observed                                   | observed values only |
+| Offset       | Width   | Field                                                                                       | Status               |
+| ------------ | ------- | ------------------------------------------------------------------------------------------- | -------------------- |
+| `[0..8]`     | 2 × u32 | component type `$ole`, written twice (bytes `65 6C 6F 24`); the fixed tag of this component | confirmed            |
+| `[20..28]`   | 2 × u32 | original width and height, equal to HWPX `<hp:orgSz>`                                       | confirmed            |
+| `[28..36]`   | 2 × u32 | current width and height; see the content/icon table                                        | confirmed            |
+| `[42..50]`   | 2 × i32 | rotation centre, equal to HWPX `centerX`/`centerY`                                          | confirmed            |
+| `[52..100]`  | 6 × f64 | translation matrix; identity observed                                                       | observed values only |
+| `[100..148]` | 6 × f64 | scale matrix, equal to HWPX `<hc:scaMatrix>` rounded to six decimals                        | confirmed            |
+| `[148..196]` | 6 × f64 | rotation matrix; identity observed                                                          | observed values only |
 
 `SHAPE_COMPONENT_OLE` (`0x54`) payload, 30 bytes:
 
-| Offset     | Width    | Field                                                                        | Status                                      |
-| ---------- | -------- | ---------------------------------------------------------------------------- | ------------------------------------------- |
-| `[0..4]`   | u32      | property word: `0x00010001` = shown as content, `0x00010004` = shown as icon | observed values only; other bits unverified |
-| `[4..8]`   | i32      | extent width, equal to HWPX `<hc:extent x>`                                  | confirmed                                   |
-| `[8..12]`  | i32      | extent height, equal to HWPX `<hc:extent y>`                                 | confirmed                                   |
-| `[12..14]` | u16      | BinData id (1-based)                                                         | confirmed                                   |
-| `[14..26]` | 12 bytes | 0 observed                                                                   | unverified, not read                        |
-| `[26..30]` | u32      | equal to HWPX `<hp:ole instid>`                                              | confirmed; not read                         |
+| Offset     | Width    | Field                                                                                                                                                                                                            | Status                                      |
+| ---------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `[0..4]`   | u32      | property word: `0x00010001` = shown as content, `0x00010004` = shown as icon                                                                                                                                     | observed values only; other bits unverified |
+| `[4..8]`   | i32      | extent width, equal to HWPX `<hc:extent x>`                                                                                                                                                                      | confirmed                                   |
+| `[8..12]`  | i32      | extent height, equal to HWPX `<hc:extent y>`                                                                                                                                                                     | confirmed                                   |
+| `[12..14]` | u16      | BinData reference; 1 observed. Whether it counts DocInfo `BIN_DATA` records by position or names the stored id is not told apart here; the decoder reads it by position and warns when the two readings disagree | observed values only                        |
+| `[14..26]` | 12 bytes | 0 observed                                                                                                                                                                                                       | unverified, not read                        |
+| `[26..30]` | u32      | equal to HWPX `<hp:ole instid>`                                                                                                                                                                                  | confirmed; not read                         |
 
 HWPX `<hp:ole>` therefore takes `id` from the `CTRL_HEADER` and `instid`
 from the end of the `0x54` record; the two numbers differ. Only
@@ -1566,4 +1566,5 @@ dropped with `Hwp5Warning::DroppedControl { control: "ole_object", .. }`
 whose reason is `ole_payload_not_chart binary_data_id=N`. The HWPX decoder
 does not open the payload: charts arrive as `<hp:switch>`/`<hp:case>`/`<hp:chart>`,
 and an `<hp:ole>` run child is discarded while parsing and reported as lost
-content of kind `ole`.
+content of kind `ole` (`group_nested_unknown` when it sits inside a group
+child).
