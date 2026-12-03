@@ -751,7 +751,7 @@ impl HwpForgeServer {
     /// Targeted text read: paragraph range, table grid, or field by name.
     #[tool(
         name = "hwpforge_read",
-        description = "Read a targeted text projection without exporting the whole document. Exactly one target: section (paragraph range via optional paras \"A..B\") for text with outline/list kinds; table (ordinal) for the logical grid text matrix (merged regions appear once at their anchor with spans); field (name) for a named click-here field. Embedded tables, images and controls surface as explicit markers; content the document model does not carry, such as form objects, is left out and listed in warnings. Read-only: to change what you read, use hwpforge_fill / hwpforge_set_cell / hwpforge_patch."
+        description = "Read a targeted text projection without exporting the whole document. Exactly one target: section (paragraph range via optional paras \"A..B\") for text with outline/list kinds; table (ordinal) for the logical grid text matrix (merged regions appear once at their anchor with spans); field (name) for a named click-here field. Embedded tables, images and controls surface as explicit markers; content the document model does not carry is left out, and dropped form objects, for example, are listed in warnings. Read-only: to change what you read, use hwpforge_fill / hwpforge_set_cell / hwpforge_patch."
     )]
     async fn hwpforge_read(
         &self,
