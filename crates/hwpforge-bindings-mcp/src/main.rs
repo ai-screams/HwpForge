@@ -24,8 +24,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// JSON is escaped into the request string, so this keeps twice that room
 /// while bounding what one line can hold. This is a line length limit, not a
 /// cap on buffer allocation or process memory (the read buffer may grow past
-/// it before the line is rejected). A longer line is dropped with an error log
-/// and the connection stays open.
+/// it before the line is rejected). A longer line is discarded with an error log
+/// and never served, and the connection stays open. The transport keeps only
+/// the first 8 KiB of the line (the whole limit, if smaller). When it reaches
+/// the line's terminating newline and can recover a request `id` and `method`
+/// from that prefix, it answers that id with an Invalid Request error.
+/// Otherwise nothing is sent for that line, including when the input ends
+/// before the newline.
 const MAX_LINE: usize = 32 * 1024 * 1024;
 
 // Keep the two limits in the measured relation: an inline payload at the tool
@@ -73,8 +78,9 @@ mod tests {
     const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 
     /// Sends INIT, then a padded `ping` (id 2) of `pad` bytes, then a plain `ping` (id 3);
-    /// returns the ids of the responses received before EOF.
-    async fn response_ids(limit: usize, pad: usize) -> Vec<u64> {
+    /// returns `(id, error code)` for each response received before EOF, with
+    /// `None` as the code of a response without an error.
+    async fn responses(limit: usize, pad: usize) -> Vec<(u64, Option<i64>)> {
         let (client, server_io) = tokio::io::duplex(1 << 20);
         let (sr, sw) = tokio::io::split(server_io);
         let svc = tokio::spawn(async move {
@@ -96,26 +102,28 @@ mod tests {
             cw.shutdown().await.unwrap();
         });
         let mut lines = BufReader::new(cr).lines();
-        let mut ids = Vec::new();
+        let mut out = Vec::new();
         while let Some(l) = lines.next_line().await.unwrap() {
             let v: serde_json::Value = serde_json::from_str(&l).unwrap();
-            ids.push(v["id"].as_u64().unwrap());
+            let code = v.get("error").map(|e| e["code"].as_i64().unwrap());
+            out.push((v["id"].as_u64().unwrap(), code));
         }
         writer.await.unwrap();
         svc.await.unwrap();
-        ids
+        out
     }
 
-    // 이것을 실패시키는 것: bounded_transport 가 max_line 을 적용하지 않고 기본값(16 MiB)을 쓰는 변경 (id 2 에 응답이 와 버림).
+    // -32600 is the JSON-RPC Invalid Request code.
+    // 이것을 실패시키는 것: bounded_transport 가 max_line 을 적용하지 않고 기본값(16 MiB)을 쓰는 변경 (id 2 가 처리되어 오류 대신 결과가 옴).
     #[tokio::test]
-    async fn oversized_line_is_dropped_and_next_request_answered() {
-        assert_eq!(response_ids(4096, 64 * 1024).await, vec![1, 3]);
+    async fn oversized_line_is_rejected_and_next_request_answered() {
+        assert_eq!(responses(4096, 64 * 1024).await, vec![(1, None), (2, Some(-32600)), (3, None)]);
     }
 
-    // 이것을 실패시키는 것: `with_max_line_length(0)` 처럼 한도를 지나치게 작게 적용하는 변경 (정상 길이 줄까지 버려 id 2 응답이 사라짐).
+    // 이것을 실패시키는 것: `with_max_line_length(0)` 처럼 한도를 지나치게 작게 적용하는 변경 (정상 길이 줄까지 버려 initialize 부터 실패함).
     #[tokio::test]
     async fn line_within_limit_is_answered() {
-        assert_eq!(response_ids(4096, 100).await, vec![1, 2, 3]);
+        assert_eq!(responses(4096, 100).await, vec![(1, None), (2, None), (3, None)]);
     }
 }
 
