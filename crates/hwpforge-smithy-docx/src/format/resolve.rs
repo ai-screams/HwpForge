@@ -882,15 +882,23 @@ impl Resolver {
                 )?),
             }
         };
+        let decimal = self.measured_decimal_style(&effective, collapsed);
         let widths = if let MarkerGroup::Ready(lists::ListRef::Number(_, index))
         | MarkerGroup::Pending(_, index) = group
         {
-            Some(decimal_template_widths(&number_text, index, |reference| {
-                self.lists
-                    .current_reference(&self.definitions, &base.para, reference)
-                    .filter(|(format, _)| *format == hwpforge_foundation::NumberFormatType::Digit)
-                    .map(|(_, value)| value)
-            })?)
+            Some(decimal_template_widths(
+                &number_text,
+                index,
+                decimal.unwrap_or(line_height::CALIBRATED_DECIMAL),
+                |reference| {
+                    self.lists
+                        .current_reference(&self.definitions, &base.para, reference)
+                        .filter(|(format, _)| {
+                            *format == hwpforge_foundation::NumberFormatType::Digit
+                        })
+                        .map(|(_, value)| value)
+                },
+            )?)
         } else {
             None
         };
@@ -901,17 +909,14 @@ impl Resolver {
         if let ListTextStart::FromAnchor(g) = text_start {
             if first < 0 && align == ListMarkerAlign::Left && !tabs.values().any(|&number| number) {
                 if let Some(widths) = &widths {
-                    let ratio = self
-                        .measured_decimal_style(&effective, collapsed)
-                        .then_some(widths.ratio)
-                        .flatten();
-                    if ratio.is_some() {
+                    if let Some((profile, ratio)) = decimal.zip(widths.ratio) {
                         let decision = hanging_tab_decision(
                             anchor,
                             g.as_i32(),
                             marker.size,
-                            ratio,
+                            Some(ratio),
                             self.default_tab_stop,
+                            profile.denominator,
                         )?;
                         // Ordinary widths are lower bounds for bold markers. A fitting
                         // lower bound still needs the nominal upper-bound check below.
@@ -974,14 +979,21 @@ impl Resolver {
     }
     // Bold uses the ordinary width as a lower bound; Keep needs a nominal check.
     // 이것을 실패시키는 것: East Asian 글꼴만 보거나 기울임·수직 위치·축약 문맥을 허용.
-    fn measured_decimal_style(&self, effective: &Delta, collapsed: bool) -> bool {
+    fn measured_decimal_style(
+        &self,
+        effective: &Delta,
+        collapsed: bool,
+    ) -> Option<line_height::DecimalWidths> {
         let c = &effective.char;
-        c.line_fonts()[0].is_some_and(|font| {
-            matches!(self.definitions.fonts.name(font), "맑은 고딕" | "Malgun Gothic")
-        }) && c.size.is_some_and(|size| size > 0)
+        let widths = c.line_fonts()[0]
+            .and_then(|font| line_height::metrics(self.definitions.fonts.name(font)))?
+            .decimal?;
+        (c.size.is_some_and(|size| size > 0)
+            && (!c.toggles[0].unwrap_or(false) || widths.bold_lower_bound)
             && !c.toggles[1].unwrap_or(false)
             && c.vertical.unwrap_or(0) == 0
-            && !collapsed
+            && !collapsed)
+            .then_some(widths)
     }
     pub(crate) fn paragraph_style(&self, style: Option<StyleKey>) -> Option<StyleKey> {
         style.or(self.default_paragraph)
@@ -995,12 +1007,8 @@ impl Resolver {
     ) -> Result<()> {
         let measured_empty = !line.has_scalar
             && !line.uncertain
-            && c.line_fonts[0].is_some_and(|key| {
-                matches!(
-                    self.definitions.fonts.name(key),
-                    "Cambria" | "Calibri" | "맑은 고딕" | "Malgun Gothic"
-                )
-            });
+            && c.line_fonts[0]
+                .is_some_and(|key| pending::measured_face(self.definitions.fonts.name(key)));
         if measured_empty {
             self.add_line_height(line, (c, false, None), part, w)
         } else {
@@ -1485,6 +1493,7 @@ struct TemplateWidths {
 fn decimal_template_widths(
     text: &str,
     own: u8,
+    profile: line_height::DecimalWidths,
     mut decimal_value: impl FnMut(u8) -> Option<u64>,
 ) -> Result<TemplateWidths> {
     let mut chars = text.chars().peekable();
@@ -1515,10 +1524,10 @@ fn decimal_template_widths(
                     continue;
                 };
                 let digits = u64::from(n.checked_ilog10().unwrap_or(0)) + 1;
-                (digits, digits.checked_mul(606).ok_or_else(marker_arithmetic)?)
+                (digits, digits.checked_mul(profile.digit).ok_or_else(marker_arithmetic)?)
             }
-            '0'..='9' => (1, 606),
-            '.' => (1, 242),
+            '0'..='9' => (1, profile.digit),
+            '.' => (1, profile.dot),
             _ => {
                 nominal &= c.is_ascii();
                 measured = false;
@@ -1541,7 +1550,7 @@ fn measured_template_ratio(
     own: u8,
     decimal_value: impl FnMut(u8) -> Option<u64>,
 ) -> Result<Option<u64>> {
-    Ok(decimal_template_widths(text, own, decimal_value)?.ratio)
+    Ok(decimal_template_widths(text, own, line_height::CALIBRATED_DECIMAL, decimal_value)?.ratio)
 }
 fn marker_arithmetic() -> DocxError {
     DocxError::invalid("#format", "numPr", "default tab marker arithmetic out of range")
@@ -1549,10 +1558,15 @@ fn marker_arithmetic() -> DocxError {
 /// Scale the measured ordinary digit/dot ratios, or Symbol ratio for default tabs.
 /// Sum ratios first, then round half up once; ordinary widths are lower bounds for bold.
 fn measured_marker_width(size: i32, ratio: u64) -> Result<i32> {
+    scaled_marker_width(size, ratio, line_height::CALIBRATED_DECIMAL.denominator)
+}
+fn scaled_marker_width(size: i32, ratio: u64, denominator: u64) -> Result<i32> {
     let size = u64::try_from(size).map_err(|_| marker_arithmetic())?;
-    let width =
-        size.checked_mul(ratio).and_then(|v| v.checked_add(550)).ok_or_else(marker_arithmetic)?
-            / 1100;
+    let width = size
+        .checked_mul(ratio)
+        .and_then(|v| v.checked_add(denominator / 2))
+        .ok_or_else(marker_arithmetic)?
+        / denominator;
     let width = i32::try_from(width).map_err(|_| marker_arithmetic())?;
     unit(width)?;
     Ok(width)
@@ -1614,11 +1628,12 @@ fn hanging_tab_decision(
     size: i32,
     ratio: Option<u64>,
     tab: i32,
+    denominator: u64,
 ) -> Result<MeasuredTabDecision> {
     let Some(ratio) = ratio else {
         return Ok(MeasuredTabDecision::Uncertain);
     };
-    let width = i64::from(measured_marker_width(size, ratio)?);
+    let width = i64::from(scaled_marker_width(size, ratio, denominator)?);
     let delta = i64::from(size)
         .checked_mul(5)
         .and_then(|v| v.checked_add(1099))

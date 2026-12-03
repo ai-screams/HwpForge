@@ -73,11 +73,14 @@ pub(crate) fn numbering() -> String {
     }
     definitions
 }
+pub(crate) fn document() -> Vec<u8> {
+    docx::package_with_numbering_and_settings(&body(), &numbering(), Some("720"))
+}
 // 이것을 실패시키는 것: 무인자 실행에서도 출력 경로를 필수로 요구.
 #[allow(dead_code)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output =
         std::env::args_os().nth(1).unwrap_or_else(|| "word-alignment-controls.docx".into());
-    std::fs::write(output, docx::package_with_numbering(&body(), &numbering()))?;
+    std::fs::write(output, document())?;
     Ok(())
 }

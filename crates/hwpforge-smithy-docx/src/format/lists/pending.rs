@@ -101,7 +101,7 @@ pub(super) struct MarkerHeight {
     pub(super) diagnostic: bool,
 }
 pub(super) fn measured_face(name: &str) -> bool {
-    matches!(name, "맑은 고딕" | "Malgun Gothic" | "Cambria" | "Calibri")
+    line_height::metrics(name).is_some_and(|m| m.decimal.is_some())
 }
 /// Qualifies final text and computes its first-line, end, and marker ascents together.
 /// Only the character's own script selects its slot; line measurement state is not an input.
@@ -555,7 +555,8 @@ mod tests {
         r.defer_shape(delta, Some(id)).get()
     }
 
-    // 이것을 실패시키는 것: exact/atLeast/240 미만/미지 글꼴도 지연하거나 원본 Roman을 미리 제외.
+    // 이것을 실패시키는 것: exact/atLeast/240 미만/미지 글꼴도 지연하거나 원본 Roman을 미리 제외,
+    // 폭 자료 없는 글꼴을 번호 높이 측정에 허용.
     #[test]
     fn only_possible_number_candidates_defer_height() {
         for (format, rule, line, end_font, marker_font, deferred) in [
@@ -565,6 +566,7 @@ mod tests {
             ("decimal", 2, 320, "맑은 고딕", "맑은 고딕", false),
             ("decimal", 0, 239, "맑은 고딕", "맑은 고딕", false),
             ("bullet", 0, 240, "맑은 고딕", "맑은 고딕", false),
+            ("decimal", 0, 240, "바탕", "바탕", false),
             ("decimal", 0, 240, "Unknown", "맑은 고딕", false),
             ("decimal", 0, 240, "맑은 고딕", "Unknown", false),
         ] {

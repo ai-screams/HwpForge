@@ -786,33 +786,59 @@ fn docx_auto_spacing_uses_existing_cascade_order() {
 fn measured_tab_decision_respects_the_error_band() {
     use MeasuredTabDecision::{Advance, Keep, Uncertain};
     let decisions = [853, 852, 848, 844, 843]
-        .map(|slot| hanging_tab_decision(1800, slot, 1100, Some(848), 3600).unwrap());
+        .map(|slot| hanging_tab_decision(1800, slot, 1100, Some(848), 3600, 1100).unwrap());
     assert_eq!(decisions, [Keep, Uncertain, Uncertain, Uncertain, Advance(1800)]);
-    assert_eq!(hanging_tab_decision(1800, 1800, 1100, Some(2060), 3600).unwrap(), Advance(5400));
-    assert_eq!(hanging_tab_decision(1800, 900, 1100, Some(848), 3600).unwrap(), Keep);
-    assert_eq!(hanging_tab_decision(1800, 1800, 1100, None, 3600).unwrap(), Uncertain);
+    assert_eq!(
+        hanging_tab_decision(1800, 1800, 1100, Some(2060), 3600, 1100).unwrap(),
+        Advance(5400)
+    );
+    assert_eq!(hanging_tab_decision(1800, 900, 1100, Some(848), 3600, 1100).unwrap(), Keep);
+    assert_eq!(hanging_tab_decision(1800, 1800, 1100, None, 3600, 1100).unwrap(), Uncertain);
+    // 이것을 실패시키는 것: δ=0, 다음 격자를 한 칸으로 고정, 다음 탭 위험 띠 무시.
+    for width in [1800, 1801, 5400, 5399] {
+        assert_eq!(
+            hanging_tab_decision(1800, 1800, 1100, Some(width), 3600, 1100).unwrap(),
+            Uncertain
+        );
+    }
+    assert_eq!(
+        hanging_tab_decision(1800, 1800, 1100, Some(6000), 3600, 1100).unwrap(),
+        // 기존 탭 산술을 고정한 값이며 Word에서 관찰한 값은 아니다.
+        Advance(9000)
+    );
+    assert_eq!(
+        hanging_tab_decision(1800, 1800, 1100, Some(5300), 3600, 1100).unwrap(),
+        Advance(5400)
+    );
     // A marker near the next grid line is still uncertain even when it clearly overflows its old slot.
-    assert_eq!(hanging_tab_decision(2752, 500, 1100, Some(848), 3600).unwrap(), Uncertain);
+    assert_eq!(hanging_tab_decision(2752, 500, 1100, Some(848), 3600, 1100).unwrap(), Uncertain);
 }
 // 이것을 실패시키는 것: 크기를 1100으로 고정하거나 measured_marker_width의 checked 산술을 우회.
 #[test]
 fn hanging_measurement_scales_and_checks_arithmetic() {
     assert_eq!(measured_marker_width(1600, 2060).unwrap(), 2996);
     assert_eq!(
-        hanging_tab_decision(1800, 1800, 1600, Some(2060), 3600).unwrap(),
+        hanging_tab_decision(1800, 1800, 1600, Some(2060), 3600, 1100).unwrap(),
         MeasuredTabDecision::Advance(5400)
     );
     assert_eq!(
-        hanging_tab_decision(1800, 2400, 1600, Some(2060), 3600).unwrap(),
+        hanging_tab_decision(1800, 2400, 1600, Some(2060), 3600, 1100).unwrap(),
         MeasuredTabDecision::Advance(5400)
     );
     use MeasuredTabDecision::{Advance, Keep, Uncertain};
     assert_eq!(
-        [3004, 3003, 2989, 2988]
-            .map(|gap| hanging_tab_decision(1800, gap, 1600, Some(2060), 3600).unwrap()),
+        [3004, 3003, 2989, 2988].map(|gap| hanging_tab_decision(
+            1800,
+            gap,
+            1600,
+            Some(2060),
+            3600,
+            1100
+        )
+        .unwrap()),
         [Keep, Uncertain, Uncertain, Advance(5400)]
     );
-    assert!(hanging_tab_decision(1800, 1800, i32::MAX, Some(u64::MAX), 3600).is_err());
+    assert!(hanging_tab_decision(1800, 1800, i32::MAX, Some(u64::MAX), 3600, 1100).is_err());
 }
 
 // 이것을 실패시키는 것: 미해결 또는 0인 크기를 측정 가능한 보통체 문맥으로 인정.
@@ -821,10 +847,10 @@ fn measured_decimal_style_requires_a_resolved_positive_size() {
     let d = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Malgun Gothic' w:hAnsi='Malgun Gothic'/><w:sz w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults>");
     let r = Resolver::new(d, false, &mut vec![]).unwrap();
     let mut effective = r.definitions.defaults.clone();
-    assert!(r.measured_decimal_style(&effective, false));
+    assert!(r.measured_decimal_style(&effective, false).is_some());
     for size in [None, Some(0)] {
         effective.char.size = size;
-        assert!(!r.measured_decimal_style(&effective, false));
+        assert!(r.measured_decimal_style(&effective, false).is_none());
     }
 }
 
@@ -852,14 +878,15 @@ fn measured_compound_ratio_counts_each_ancestor_reference() {
 // 이것을 실패시키는 것: 명목 경로에서 참조 자릿수를 1로 고정하거나 문장부호를 누락.
 #[test]
 fn nominal_compound_counts_share_source_digits_with_measured_ratios() {
-    let widths = decimal_template_widths("^1.^1.^2", 1, |i| {
+    let widths = decimal_template_widths("^1.^1.^2", 1, line_height::CALIBRATED_DECIMAL, |i| {
         [Some(1234), Some(2)].get(usize::from(i)).copied().flatten()
     })
     .unwrap();
     assert_eq!(widths.count, Some(11));
     assert_eq!(widths.ratio, Some(5938));
     assert!(widths.compound);
-    let widths = decimal_template_widths("(^1)", 0, |_| Some(99)).unwrap();
+    let widths =
+        decimal_template_widths("(^1)", 0, line_height::CALIBRATED_DECIMAL, |_| Some(99)).unwrap();
     assert_eq!(widths.count, Some(4));
     assert_eq!(widths.ratio, None);
 }
@@ -945,4 +972,50 @@ fn unknown_metrics_warning_describes_line_height_measurement() {
         reason,
         "Unknown natural line metrics for 'Unknown'; line-height measurement uses fallback metrics"
     );
+}
+
+// 이것을 실패시키는 것: 숫자·점 advance나 분모 변경, 문자마다 반올림한 뒤 합산.
+#[test]
+fn regular_decimal_advances_round_the_sum_once() {
+    for (font, size, value, expected) in [
+        ("Cambria", 1600, 8, 1214),
+        ("Cambria", 1600, 10, 2100),
+        ("Calibri", 1600, 10, 2026),
+        ("Malgun Gothic", 1100, 100, 2060),
+        ("Cambria", 1300, 10, 1706),
+        // The larger size detects a one-unit change to the dot advance.
+        ("Cambria", 5500, 10, 7219),
+    ] {
+        let profile = line_height::metrics(font).unwrap().decimal.unwrap();
+        let ratio =
+            decimal_template_widths("^1.", 0, profile, |_| Some(value)).unwrap().ratio.unwrap();
+        assert_eq!(
+            scaled_marker_width(size, ratio, profile.denominator).unwrap(),
+            expected,
+            "{font}/{size}/{value}"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 새 글꼴의 굵은 번호를 하한으로 승인하거나 기울임·수직 위치·축약을 허용.
+#[test]
+fn decimal_profiles_preserve_formatting_admission() {
+    for (font, bold_allowed) in
+        [("Cambria", false), ("Calibri", false), ("맑은 고딕", true), ("Malgun Gothic", true)]
+    {
+        let d = definitions(&format!("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='{font}' w:hAnsi='{font}'/><w:sz w:val='32'/></w:rPr></w:rPrDefault></w:docDefaults>"));
+        let r = Resolver::new(d, false, &mut vec![]).unwrap();
+        let effective = r.definitions.defaults.clone();
+        assert!(r.measured_decimal_style(&effective, false).is_some());
+        let mut bold = effective.clone();
+        bold.char.toggles[0] = Some(true);
+        assert_eq!(r.measured_decimal_style(&bold, false).is_some(), bold_allowed);
+        let mut italic = effective.clone();
+        italic.char.toggles[1] = Some(true);
+        assert!(r.measured_decimal_style(&italic, false).is_none());
+        let mut raised = effective.clone();
+        raised.char.vertical = Some(1);
+        assert!(r.measured_decimal_style(&raised, false).is_none());
+        assert!(r.measured_decimal_style(&effective, true).is_none());
+    }
 }

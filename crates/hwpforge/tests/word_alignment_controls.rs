@@ -114,3 +114,115 @@ fn alignment_controls_define_number_instances_and_page_geometry() {
         assert_eq!(section.child("w:pgMar").attr(attr), Some(value));
     }
 }
+
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod package;
+
+// 이것을 실패시키는 것: 예제 settings 생략 또는 기본 탭을 1000으로 변경.
+#[test]
+fn alignment_controls_package_declares_its_default_tab() {
+    let bytes = controls::document();
+    let settings = xml::Element::parse(&package::part(&bytes, "options.xml"));
+    assert_eq!(settings.child("w:defaultTabStop").attr("w:val"), Some("720"));
+    let rels = xml::Element::parse(&package::part(&bytes, "_rels/body.xml.rels"));
+    let rel = rels.children.iter().find(|r| r.attr("Id") == Some("options")).unwrap();
+    assert_eq!(rel.attr("Target"), Some("options.xml"));
+    assert_eq!(
+        rel.attr("Type"),
+        Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings")
+    );
+    let types = xml::Element::parse(&package::part(&bytes, "[Content_Types].xml"));
+    let part = types.children.iter().find(|r| r.attr("PartName") == Some("/options.xml")).unwrap();
+    assert_eq!(
+        part.attr("ContentType"),
+        Some("application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml")
+    );
+}
+
+// 이것을 실패시키는 것: 넘침 측정 제외, 정의 전체의 칸 확대, 구간 시작값 복사,
+// autoIndent·intent 투영을 원래 칸으로 고정하거나 예제의 원본 번호 크기를 변경.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn alignment_controls_overflow_keeps_neighbors_and_vertical_metrics() {
+    use std::collections::BTreeMap;
+    let out = hwpforge::ops::convert_docx(&controls::document()).unwrap();
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let s = xml::Element::parse(&package::section_xml(&out.bytes));
+    let ps = s.descendants("hp:p");
+    assert_eq!(ps.len(), 29);
+    let definitions = h.descendants("hh:numbering");
+    assert_eq!(definitions.len(), 13);
+    let mut values = Vec::new();
+    let mut counts = BTreeMap::new();
+    for (index, p) in ps.iter().enumerate() {
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|n| n.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        let heading = shape.child("hh:heading");
+        if heading.attr("type") != Some("NUMBER") {
+            continue;
+        }
+        let definition =
+            definitions.iter().find(|n| n.attr("id") == heading.attr("idRef")).unwrap();
+        let head = definition.descendants("hh:paraHead")[0];
+        let value = counts
+            .entry(heading.attr("idRef").unwrap())
+            .or_insert_with(|| head.attr("start").unwrap().parse::<u32>().unwrap());
+        values.push(*value);
+        *value += 1;
+        if !(7..=10).contains(&index) {
+            continue;
+        }
+        let overflow = index >= 9;
+        assert_eq!(
+            heading.attr("idRef"),
+            Some(match index {
+                9 => "13",
+                10 => "7",
+                _ => "6",
+            })
+        );
+        assert_eq!(head.attr("start"), Some(if overflow { "10" } else { "8" }));
+        assert_eq!(definition.attr("start"), Some(if overflow { "10" } else { "8" }));
+        for (attr, value) in [
+            ("align", "LEFT"),
+            ("useInstWidth", "0"),
+            ("textOffsetType", "PERCENT"),
+            ("textOffset", "0"),
+            ("widthAdjust", if overflow { "3800" } else { "200" }),
+            ("autoIndent", if overflow { "0" } else { "1" }),
+        ] {
+            assert_eq!(head.attr(attr), Some(value), "p[{index}]/{attr}");
+        }
+        let character = h
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|c| c.attr("id") == head.attr("charPrIDRef"))
+            .unwrap();
+        assert_eq!(character.attr("height"), Some("1600"));
+        assert_eq!(character.child("hh:relSz").attr("latin"), Some("100"));
+        assert_eq!(character.child("hh:offset").attr("latin"), Some("0"));
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some("BASELINE"));
+        for (branch, left, intent, prev) in [
+            ("hp:case", "1800", if overflow { "-1800" } else { "0" }, "370"),
+            ("hp:default", "3600", if overflow { "-3600" } else { "0" }, "740"),
+        ] {
+            let b = shape.child("hp:switch").child(branch);
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some("87"));
+            let margin = b.child("hh:margin");
+            for (name, value) in [("hc:left", left), ("hc:intent", intent), ("hc:prev", prev)] {
+                assert_eq!(
+                    margin.child(name).attr("value"),
+                    Some(value),
+                    "p[{index}]/{branch}/{name}"
+                );
+            }
+        }
+    }
+    assert_eq!(values, [1, 1, 1, 2, 1, 8, 9, 10, 10, 1, 1, 1, 2, 3, 4, 5, 6, 1]);
+    assert!(!out.warnings.iter().any(
+        |w| matches!(w, hwpforge::ops::OpsWarning::Docx(w) if w.loss() == "list_marker_overflow")
+    ));
+}

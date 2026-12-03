@@ -16,9 +16,18 @@ fn input(start: u32, align: &str, items: &[(i32, i32, &str)]) -> Vec<u8> {
     input_with_font(start, align, items, "Malgun Gothic")
 }
 fn input_with_font(start: u32, align: &str, items: &[(i32, i32, &str)], font: &str) -> Vec<u8> {
+    input_with_settings(start, align, items, font, Some("720"))
+}
+fn input_with_settings(
+    start: u32,
+    align: &str,
+    items: &[(i32, i32, &str)],
+    font: &str,
+    settings: Option<&str>,
+) -> Vec<u8> {
     let numbering = format!("<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='{start}'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:lvlJc w:val='{align}'/><w:suff w:val='tab'/><w:pPr><w:ind w:left='720' w:hanging='360'/></w:pPr></w:lvl></w:abstractNum><w:num w:numId='7'><w:abstractNumId w:val='1'/></w:num>");
     let body = items.iter().map(|(left,hanging,mark)| format!("<w:p><w:pPr><w:numPr><w:numId w:val='7'/></w:numPr><w:ind w:left='{left}' w:hanging='{hanging}'/><w:rPr><w:rFonts w:ascii='{font}' w:hAnsi='{font}' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/>{mark}</w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii='{font}' w:hAnsi='{font}' w:eastAsia='맑은 고딕'/><w:sz w:val='22'/></w:rPr><w:t>body</w:t></w:r></w:p>")).collect::<String>();
-    docx::package_with_numbering_and_settings(&body, &numbering, Some("720"))
+    docx::package_with_numbering_and_settings(&body, &numbering, settings)
 }
 struct Item {
     definition: u32,
@@ -189,6 +198,60 @@ fn docx_and_hwpx_share_decimal_measurements_and_font_names() {
                     "{font}/{value}/{gap}"
                 );
             }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 새 폭 자료를 사용하지 않음, 기본 탭을 4000으로 변경,
+// Keep 뒤에도 명목 폭 경고 발생.
+#[test]
+fn imported_regular_decimal_tabs_split_only_overflowing_items() {
+    for font in ["Cambria", "Calibri"] {
+        // Measured 10. fits 2300 while its nominal three half-em cells need 2400.
+        let keep = convert_docx(&input_with_settings(
+            10,
+            "left",
+            &[(720, 460, "<w:sz w:val='32'/>")],
+            font,
+            Some("720"),
+        ))
+        .unwrap();
+        let kept = items(&keep.bytes);
+        assert_eq!((kept[0].left, kept[0].intent, kept[0].width), (1300, 0, 700));
+        assert!(!keep
+            .warnings
+            .iter()
+            .any(|w| matches!(w, OpsWarning::Docx(w) if w.loss() == "list_marker_overflow")));
+
+        for (tab, width) in [(None, 3800), (Some("720"), 3800), (Some("1000"), 1600)] {
+            let o = convert_docx(&input_with_settings(
+                8,
+                "left",
+                &[
+                    (720, 360, "<w:sz w:val='32'/>"),
+                    (720, 360, "<w:sz w:val='32'/>"),
+                    (720, 360, "<w:sz w:val='32'/>"),
+                    (720, 360, ""),
+                ],
+                font,
+                tab,
+            ))
+            .unwrap();
+            let ps = items(&o.bytes);
+            assert_eq!(
+                ps.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+                ["8.", "9.", "10.", "11."]
+            );
+            assert_eq!(ps.iter().map(|p| p.definition).collect::<Vec<_>>(), [2, 2, 3, 4]);
+            assert_eq!(
+                ps.iter().map(|p| (p.left, p.intent, p.width)).collect::<Vec<_>>(),
+                [(1800, 0, 200), (1800, 0, 200), (1800, -1800, width), (1800, 0, 700)]
+            );
+            assert!(!o
+                .warnings
+                .iter()
+                .any(|w| matches!(w, OpsWarning::Docx(w) if w.loss() == "list_marker_overflow")));
+            check_warnings(&o.warnings, 1);
         }
     }
 }

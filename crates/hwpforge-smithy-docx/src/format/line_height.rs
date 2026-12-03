@@ -8,37 +8,71 @@ pub(super) struct Metrics {
     ascent: u16,
     descent: u16,
     expansion: [bool; 2],
+    /// Decimal marker widths. Presence also admits number-height correction, marker ascent measurement,
+    /// and empty-line height supply. Width and vertical eligibility share this field.
+    pub(super) decimal: Option<DecimalWidths>,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct DecimalWidths {
+    pub(super) digit: u64,
+    pub(super) dot: u64,
+    pub(super) denominator: u64,
+    pub(super) bold_lower_bound: bool,
+}
+// Also preserves the existing font-independent first-line tab approximation.
+pub(super) const CALIBRATED_DECIMAL: DecimalWidths =
+    DecimalWidths { digit: 606, dot: 242, denominator: 1100, bold_lower_bound: true };
 
 pub(super) fn metrics(name: &str) -> Option<Metrics> {
     // Same exact spelling comparison as Fonts::intern. Aliases do not merge source IDs.
     // All listed Regular faces have OS/2 USE_TYPO_METRICS clear; omit hhea lineGap.
-    let (upm, ascent, descent) = match name {
+    let (upm, ascent, descent, expansion, decimal) = match name {
         // Microsoft Malgun Gothic 6.67 (6.50M has the same Win metrics).
-        "맑은 고딕" | "Malgun Gothic" => (2048, 2229, 495),
+        // Decimal widths retain the calibrated 11pt contract, not raw font advances.
+        "맑은 고딕" | "Malgun Gothic" => {
+            (2048, 2229, 495, [true, true], Some(CALIBRATED_DECIMAL))
+        }
         // Microsoft batang.ttc: Batang, BatangChe, Gungsuh, GungsuhChe 5.00.
         "바탕" | "Batang" | "바탕체" | "BatangChe" | "궁서" | "Gungsuh" | "궁서체"
-        | "GungsuhChe" => (1024, 879, 145),
+        | "GungsuhChe" => (1024, 879, 145, [false, true], None),
         // Microsoft gulim.ttc: Gulim 5.01; GulimChe, Dotum, DotumChe 5.00.
         "굴림" | "Gulim" | "굴림체" | "GulimChe" | "돋움" | "Dotum" | "돋움체" | "DotumChe" => {
-            (1024, 879, 145)
+            (1024, 879, 145, [false, true], None)
         }
         // Hancom HCR Batang 2.100 (not Haansoft Batang).
-        "함초롬바탕" | "HCR Batang" => (1000, 1070, 230),
+        "함초롬바탕" | "HCR Batang" => (1000, 1070, 230, [false, true], None),
         // Hancom HCR Dotum 2.100.
-        "함초롬돋움" | "HCR Dotum" => (1000, 1070, 230),
-        // Microsoft Calibri 6.20.
-        "Calibri" => (2048, 1950, 550),
+        "함초롬돋움" | "HCR Dotum" => (1000, 1070, 230, [false, true], None),
+        // Microsoft Calibri 6.20: regular hmtx advances / unitsPerEm.
+        "Calibri" => (
+            2048,
+            1950,
+            550,
+            [false, false],
+            Some(DecimalWidths {
+                digit: 1038,
+                dot: 517,
+                denominator: 2048,
+                bold_lower_bound: false,
+            }),
+        ),
         // Microsoft Cambria 6.90i; Cambria Math is deliberately not an alias.
-        "Cambria" => (2048, 1946, 455),
+        "Cambria" => (
+            2048,
+            1946,
+            455,
+            [false, false],
+            Some(DecimalWidths {
+                digit: 1134,
+                dot: 420,
+                denominator: 2048,
+                bold_lower_bound: false,
+            }),
+        ),
         _ => return None,
     };
-    let expansion = match name {
-        "맑은 고딕" | "Malgun Gothic" => [true, true],
-        "Cambria" | "Calibri" => [false, false],
-        _ => [false, true],
-    };
-    Some(Metrics { upm, ascent, descent, expansion })
+    Some(Metrics { upm, ascent, descent, expansion, decimal })
 }
 
 pub(super) fn east_asian(c: char) -> bool {
