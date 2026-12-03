@@ -248,9 +248,12 @@ impl HwpxReader {
     /// Reads the text projection of a paragraph range in a section.
     ///
     /// `range` is an inclusive `(from, to)` pair of top-level paragraph
-    /// indexes; `None` reads the whole section. Paragraphs whose content is
-    /// not plain text are never silently dropped: embedded tables, images,
-    /// and controls surface as [`EmbeddedContent`] markers.
+    /// indexes; `None` reads the whole section. Embedded tables, images and
+    /// controls that Core carries surface as [`EmbeddedContent`] markers.
+    /// Content Core does not carry, such as form objects, is left out of the
+    /// projection; the decoder reports it as a warning, which this function
+    /// discards. [`Self::read_paragraphs_with_diagnostics`] keeps those
+    /// warnings.
     ///
     /// # Errors
     ///
@@ -514,8 +517,11 @@ pub enum ParaKindView {
     Body,
 }
 
-/// Non-text content embedded in a paragraph or cell (never silently
-/// dropped).
+/// Non-text content embedded in a paragraph or cell.
+///
+/// Only content that Core carries appears here. Content Core does not carry
+/// is reported as a decoder warning instead, which the `*_with_diagnostics`
+/// readers return.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
