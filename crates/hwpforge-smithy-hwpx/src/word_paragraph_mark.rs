@@ -150,10 +150,13 @@ fn plain(shape: &HwpxCharShape) -> bool {
 fn font<'a>(store: &'a HwpxStyleStore, lang: &str, index: usize) -> Option<&'a str> {
     Some(store.iter_fonts().filter(|f| f.lang == lang).nth(index)?.face_name.as_str())
 }
+fn latin_scalar(c: char) -> bool {
+    matches!(c, ' '..='~' | '\n' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
+}
 pub(crate) struct TextFacts<'a> {
     pub(crate) text: String,
     pub(crate) all_text: bool,
-    pub(crate) ascii: bool,
+    pub(crate) latin_text: bool,
     pub(crate) identity: Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)>,
     pub(crate) last_body: Option<&'a HwpxCharShape>,
     plain: bool,
@@ -171,11 +174,11 @@ impl<'a> TextFacts<'a> {
                 all_text = false;
             }
         }
-        let ascii = text.chars().all(|c| (' '..='~').contains(&c) || c == '\n');
+        let latin_text = text.chars().all(latin_scalar);
         let mut facts = Self {
             text,
             all_text,
-            ascii,
+            latin_text,
             identity: None,
             last_body: None,
             plain: true,
@@ -201,7 +204,7 @@ impl<'a> TextFacts<'a> {
                 uniform = false;
             }
             facts.identity = Some(current);
-            if !ascii {
+            if !latin_text {
                 let refs = &shape.font_ref;
                 facts.all_scripts &= [
                     ("HANGUL", refs.hangul),
@@ -1934,6 +1937,293 @@ mod tests {
             Some((CharShapeIndex::new(0), 0))
         );
     }
+    // 이것을 실패시키는 것: 각 허용 구간의 상하한 이동, 틈·제어·공백·다른 문자 허용,
+    // LF 제외, 결합 악센트 정규화. 빈 문자열은 all의 항등값을 유지한다.
+    #[test]
+    fn latin_text_scalar_boundaries() {
+        for (text, expected) in [
+            ("", true),
+            ("\n", true),
+            (" ", true),
+            ("~", true),
+            ("\u{1f}", false),
+            ("\u{7f}", false),
+            ("\t", false),
+            ("\r", false),
+            ("¿", false),
+            ("À", true),
+            ("Ö", true),
+            ("×", false),
+            ("Ø", true),
+            ("ö", true),
+            ("÷", false),
+            ("ø", true),
+            ("ÿ", true),
+            ("Ā", false),
+            ("e\u{301}", false),
+            ("é", true),
+            ("\u{a0}", false),
+            ("ª", false),
+            ("º", false),
+            ("é\nñ", true),
+            ("‘é’", false),
+            ("Α", false),
+            ("Я", false),
+        ] {
+            let (mut p, store) = fixture();
+            p.runs[0].content = RunContent::Text(text.into());
+            assert_eq!(TextFacts::collect(&p, &store).latin_text, expected, "{text:?}");
+        }
+    }
+    fn latin_wire(
+        out: &crate::EncodeOutcome,
+        q: &str,
+        vertical: &str,
+        before: [&str; 2],
+        end: &str,
+        marker: [&str; 4],
+        warnings: u64,
+    ) {
+        use crate::test_support::xml::Element;
+        let h = Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let s = Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        for p in s.descendants("hp:p") {
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|c| c.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical));
+            for (branch, value) in ["hp:case", "hp:default"].into_iter().zip(before) {
+                let b = shape.child("hp:switch").child(branch);
+                assert_eq!(b.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+                assert_eq!(b.child("hh:lineSpacing").attr("value"), Some(q));
+                assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some(value));
+            }
+            let heading = shape.child("hh:heading");
+            let definition = h
+                .descendants("hh:numbering")
+                .into_iter()
+                .find(|n| n.attr("id") == heading.attr("idRef"))
+                .unwrap();
+            let head = definition
+                .descendants("hh:paraHead")
+                .into_iter()
+                .find(|n| n.attr("level") == Some("1"))
+                .unwrap();
+            assert_eq!(head.attr("widthAdjust"), Some(marker[3]));
+            let cp =
+                |id| h.descendants("hh:charPr").into_iter().find(|c| c.attr("id") == id).unwrap();
+            let mc = cp(head.attr("charPrIDRef"));
+            assert_eq!(mc.attr("height"), Some(marker[0]));
+            for slot in ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"] {
+                assert_eq!(mc.child("hh:relSz").attr(slot), Some(marker[1]));
+                assert_eq!(mc.child("hh:offset").attr(slot), Some(marker[2]));
+            }
+            let runs: Vec<_> = p.children.iter().filter(|r| r.name == "hp:run").collect();
+            let ec = cp(runs.last().unwrap().attr("charPrIDRef"));
+            assert_eq!(ec.attr("height"), Some(end));
+            for r in runs {
+                let c = cp(r.attr("charPrIDRef"));
+                assert_eq!(c.child("hh:relSz").attr("latin"), Some("100"));
+                assert_eq!(c.child("hh:offset").attr("latin"), Some("0"));
+            }
+        }
+        assert_eq!(
+            out.warnings
+                .iter()
+                .filter_map(|w| match w {
+                    EncodeWarning::ParagraphEndMarkReplaced { count, .. } => Some(*count),
+                    _ => None,
+                })
+                .sum::<u64>(),
+            warnings
+        );
+    }
+    // 이것을 실패시키는 것: candidate를 종전 ASCII 집합으로 되돌림.
+    #[test]
+    fn latin_letter_number_replaces_end_mark() {
+        let (mut p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        p.runs[0].content = RunContent::Text("Refé".into());
+        let original = s.clone();
+        let doc = number_document(vec![p]);
+        let out = encode_numbers(&doc, &s);
+        latin_wire(&out, "87", "BASELINE", ["474", "948"], "1100", ["1470", "109", "0", "330"], 1);
+        assert_eq!(out.bytes, encode_numbers(&doc, &s).bytes);
+        assert_eq!(s, original);
+    }
+    fn unused_slots(store: &mut HwpxStyleStore, slots: &[usize]) {
+        for (i, lang) in
+            ["HANGUL", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"].into_iter().enumerate()
+        {
+            store.push_font(crate::HwpxFont::new(1, format!("Unused {lang}"), lang));
+            if slots.contains(&i) {
+                for id in [0, 1] {
+                    let f = &mut store.char_shape_mut(CharShapeIndex::new(id)).unwrap().font_ref;
+                    let r = match i {
+                        0 => &mut f.hangul,
+                        1 => &mut f.hanja,
+                        2 => &mut f.japanese,
+                        3 => &mut f.other,
+                        4 => &mut f.symbol,
+                        _ => &mut f.user,
+                    };
+                    *r = FontIndex::new(1);
+                }
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 미사용 여섯 칸을 승인된 알파벳에도 항상 검사.
+    #[test]
+    fn latin_number_ignores_unused_font_slots() {
+        for slots in [vec![0], vec![1], vec![2], vec![3], vec![4], vec![5], vec![0, 1, 2, 3, 4, 5]]
+        {
+            let (mut p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+            p.runs[0].content = RunContent::Text("Refé".into());
+            unused_slots(&mut s, &slots);
+            latin_wire(
+                &encode_numbers(&number_document(vec![p]), &s),
+                "87",
+                "BASELINE",
+                ["474", "948"],
+                "1100",
+                ["1470", "109", "0", "330"],
+                1,
+            );
+        }
+    }
+    // 이것을 실패시키는 것: numbered_facts의 all_scripts 거부 삭제.
+    #[test]
+    fn unselected_scripts_keep_number_end_guard() {
+        let (mut p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        p.runs[0].content = RunContent::Text("Ref×".into());
+        unused_slots(&mut s, &[0, 1, 2, 3, 4, 5]);
+        latin_wire(
+            &encode_numbers(&number_document(vec![p]), &s),
+            "100",
+            "BASELINE",
+            ["0", "0"],
+            "1600",
+            ["1600", "100", "0", "200"],
+            0,
+        );
+    }
+    // 이것을 실패시키는 것: numbered_facts에 latin_text 필수조건 추가.
+    #[test]
+    fn unselected_scripts_keep_legacy_end_replacement() {
+        let (mut p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        p.runs[0].content = RunContent::Text("Ref×".into());
+        latin_wire(
+            &encode_numbers(&number_document(vec![p]), &s),
+            "100",
+            "BASELINE",
+            ["354", "708"],
+            "1100",
+            ["1600", "100", "0", "200"],
+            1,
+        );
+    }
+    // 이것을 실패시키는 것: 끝 표시 불변이면 정렬 전에 반환.
+    #[test]
+    fn latin_number_alignment_keeps_marker_offset() {
+        let (mut p, s) = latin_number("Cambria", 1100, 1100, 115., 0);
+        p.runs[0].content = RunContent::Text("Refé".into());
+        latin_wire(
+            &encode_numbers(&number_document(vec![p]), &s),
+            "100",
+            "BOTTOM",
+            ["0", "0"],
+            "1100",
+            ["1100", "100", "-20", "700"],
+            0,
+        );
+    }
+    // 이것을 실패시키는 것: Latin 알파벳 문단을 정의별 참조 상한에서 누락.
+    #[test]
+    fn latin_number_keeps_conservative_digit_bound() {
+        let (mut p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        p.runs[0].content = RunContent::Text("Refé".into());
+        let mut definition = s.numbering_at(0).unwrap().clone();
+        definition.start = 8;
+        definition.levels[0].start = 8;
+        s.push_numbering(definition);
+        s.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
+        let out = encode_numbers(&number_document(vec![p.clone(), p.clone(), p]), &s);
+        latin_wire(&out, "87", "BASELINE", ["370", "740"], "1100", ["1600", "100", "0", "200"], 3);
+        let h = crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let s =
+            crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let refs: Vec<_> = s.descendants("hp:p").iter().map(|p| p.attr("paraPrIDRef")).collect();
+        assert_eq!(refs, [refs[0]; 3]);
+        let shape =
+            h.descendants("hh:paraPr").into_iter().find(|n| n.attr("id") == refs[0]).unwrap();
+        let numbering = h
+            .descendants("hh:numbering")
+            .into_iter()
+            .find(|n| n.attr("id") == shape.child("hh:heading").attr("idRef"))
+            .unwrap();
+        assert_eq!(numbering.descendants("hh:paraHead")[0].attr("start"), Some("8"));
+    }
+    // 이것을 실패시키는 것: compatible의 전체 font_ref 비교를 LATIN 비교로 축소.
+    #[test]
+    fn latin_letter_tail_keeps_full_format_compatibility() {
+        let (mut p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+        p.runs[0].content = RunContent::Text("Refé".into());
+        s.push_font(crate::HwpxFont::new(1, "Unused end", "HANGUL"));
+        s.char_shape_mut(CharShapeIndex::new(1)).unwrap().font_ref.hangul = FontIndex::new(1);
+        latin_wire(
+            &encode_numbers(&number_document(vec![p]), &s),
+            "100",
+            "BASELINE",
+            ["0", "0"],
+            "1600",
+            ["1600", "100", "0", "200"],
+            0,
+        );
+    }
+    // 이것을 실패시키는 것: 빈 논리 줄 보호 삭제, run마다 빈 줄 판정, 연결 중 빈 줄 제거.
+    #[test]
+    fn latin_logical_lines_use_joined_runs() {
+        for (runs, vertical) in [
+            (vec![""], "BASELINE"),
+            (vec![" "], "BASELINE"),
+            (vec!["\n"], "BASELINE"),
+            (vec!["\né"], "BASELINE"),
+            (vec!["é\n\nñ"], "BASELINE"),
+            (vec!["é\n"], "BASELINE"),
+            (vec!["é\n \nñ"], "BASELINE"),
+            (vec!["é\nñ"], "BOTTOM"),
+            (vec!["é", "\n", "ñ"], "BOTTOM"),
+            (vec!["é", "\n", "\n", "ñ"], "BASELINE"),
+        ] {
+            let (mut p, mut store) = latin_number("Cambria", 1100, 1100, 150., 0);
+            store.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+            store.list_marker_layouts.clear();
+            p.runs = runs
+                .iter()
+                .map(|text| hwpforge_core::Run::text(*text, CharShapeIndex::new(0)))
+                .collect();
+            let out = encode_numbers(&number_document(vec![p]), &store);
+            let h =
+                crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+            let s = crate::test_support::xml::Element::parse(&part(
+                &out.bytes,
+                "Contents/section0.xml",
+            ));
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|n| n.attr("id") == s.child("hp:p").attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical), "{runs:?}");
+            for b in ["hp:case", "hp:default"] {
+                let b = shape.child("hp:switch").child(b);
+                assert_eq!(b.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+                assert_eq!(b.child("hh:lineSpacing").attr("value"), Some("131"));
+                assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+            }
+        }
+    }
     fn latin_number(
         family: &str,
         end: i32,
@@ -2366,7 +2656,7 @@ mod tests {
         store.list_marker_layouts.clear();
         p.end_char_shape = Some(CharShapeIndex::new(0));
         let mut excluded = p.clone();
-        excluded.runs[0].content = RunContent::Text("Refé".into());
+        excluded.runs[0].content = RunContent::Text("Ref×".into());
         let mut tiny = store.char_shape(CharShapeIndex::new(0)).unwrap().clone();
         tiny.height = HwpUnit::new(200).unwrap();
         let tiny_id = store.push_char_shape(tiny);
@@ -2561,7 +2851,8 @@ mod tests {
         store.push_numbering(definition);
         store.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
         let mut excluded = p.clone();
-        excluded.runs[0].content = RunContent::Text("Refé".into());
+        // 이것을 실패시키는 것: 선택 집합 밖 문단을 정의별 참조 상한에서 누락.
+        excluded.runs[0].content = RunContent::Text("Ref×".into());
         let (_, plan) = prepare(&number_document(vec![p.clone(), p, excluded]), &store).unwrap();
         assert_eq!(
             plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]].decision.before,
@@ -3020,7 +3311,7 @@ mod tests {
     // 이것을 실패시키는 것: 비ASCII 기존 치환 차단, 작은 끝 호환성 삭제, 같은 끝에 불필요한 plain 제한, 마지막 공백 trim.
     #[test]
     fn numbered_end_and_non_ascii_boundaries_preserve_existing_selection() {
-        for text in ["A\tB", "A\rB", "é", "A–B", "한글"] {
+        for text in ["A\tB", "A\rB", "Ref×", "A–B", "한글"] {
             let (mut p, s) = latin_number("Cambria", 1600, 1600, 100., 0);
             p.runs[0].content = RunContent::Text(text.into());
             let result =

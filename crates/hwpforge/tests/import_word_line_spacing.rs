@@ -349,3 +349,137 @@ fn default_digit_lists_correct_spacing_only_with_explicit_marker_layout() {
         assert!(!output.warnings.iter().any(|w| w.info().code == "PARAGRAPH_END_MARK_REPLACED"));
     }
 }
+
+fn latin_source(ascii: &str, hansi: &str, texts: &[&str]) -> Vec<u8> {
+    let props = format!(
+        "<w:rFonts w:ascii='{ascii}' w:hAnsi='{hansi}' w:eastAsia='{hansi}'/><w:sz w:val='22'/>"
+    );
+    let body: String = texts.iter().map(|text| format!("<w:p><w:pPr><w:spacing w:before='0' w:line='360' w:lineRule='auto'/><w:rPr>{props}</w:rPr></w:pPr><w:r><w:rPr>{props}</w:rPr><w:t>{text}</w:t></w:r></w:p>")).collect();
+    docx::package_with_defaults(&body, "")
+}
+fn latin_output(bytes: &[u8], expected: &[(&str, &str)], expected_fonts: &[&str]) {
+    let h = tree(bytes, "Contents/header.xml");
+    let s = tree(bytes, "Contents/section0.xml");
+    let ps = s.descendants("hp:p");
+    assert_eq!(ps.len(), expected.len());
+    for (p, &(q, vertical)) in ps.iter().zip(expected) {
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|n| n.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical));
+        for branch in ["hp:case", "hp:default"] {
+            let b = shape.child("hp:switch").child(branch);
+            assert_eq!(b.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some(q));
+            assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+        }
+        let last = p.children.iter().rfind(|r| r.name == "hp:run").unwrap();
+        let c = h
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|c| c.attr("id") == last.attr("charPrIDRef"))
+            .unwrap();
+        assert_eq!(c.attr("height"), Some("1100"));
+        assert_eq!(c.child("hh:relSz").attr("latin"), Some("100"));
+        assert_eq!(c.child("hh:offset").attr("latin"), Some("0"));
+        let runs: Vec<_> = p
+            .children
+            .iter()
+            .filter(|r| r.name == "hp:run" && !r.descendants("hp:t").is_empty())
+            .collect();
+        assert_eq!(runs.len(), expected_fonts.len());
+        for (r, font) in runs.iter().zip(expected_fonts.iter()) {
+            let c = h
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == r.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(c.attr("height"), Some("1100"));
+            assert_eq!(c.child("hh:relSz").attr("latin"), Some("100"));
+            assert_eq!(c.child("hh:offset").attr("latin"), Some("0"));
+            assert_eq!(fonts(&h, r.attr("charPrIDRef").unwrap())[1], *font);
+        }
+    }
+}
+// 이것을 실패시키는 것: candidate에서 승인된 알파벳 대신 ASCII만 허용.
+#[test]
+fn latin_letters_share_spacing_and_alignment() {
+    use hwpforge_smithy_docx::decode_docx;
+    use hwpforge_smithy_hwpx::{HwpxEncoder, HwpxRegistryBridge};
+    let bytes = latin_source("Cambria", "Cambria", &["Selected ASCII", "Refé", "Ref×"]);
+    let imported = decode_docx(&bytes).unwrap();
+    let registry = imported.registry.clone();
+    let bridge =
+        HwpxRegistryBridge::from_registry_for_import(&registry, Default::default()).unwrap().value;
+    let store = bridge.style_store().clone();
+    let doc = bridge.rebind_draft_document(imported.document).unwrap().validate().unwrap();
+    let a = HwpxEncoder::encode(&doc, &store, &imported.image_store).unwrap();
+    let b = HwpxEncoder::encode(&doc, &store, &imported.image_store).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(registry, imported.registry);
+    assert_eq!(store, *bridge.style_store());
+    latin_output(&a, &[("131", "BOTTOM"), ("131", "BOTTOM"), ("150", "BASELINE")], &["Cambria"]);
+    let s = tree(&a, "Contents/section0.xml");
+    for (p, text) in s.descendants("hp:p").iter().zip(["Selected ASCII", "Refé", "Ref×"]) {
+        assert_eq!(p.descendants("hp:t")[0].text, text);
+    }
+}
+// 이것을 실패시키는 것: 단일 identity 수집에서 서로 다른 본문 글꼴을 무시.
+#[test]
+fn latin_letters_keep_uniform_identity() {
+    let base = latin_source("Cambria", "Cambria", &["Ref"]);
+    let mut z = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+    let mut body = String::new();
+    z.by_name("body.xml").unwrap().read_to_string(&mut body).unwrap();
+    let extra = "<w:r><w:rPr><w:rFonts w:ascii='Calibri' w:hAnsi='Calibri' w:eastAsia='Calibri'/><w:sz w:val='22'/></w:rPr><w:t>é</w:t></w:r>";
+    let body = body
+        .split("<w:body>")
+        .nth(1)
+        .unwrap()
+        .split("</w:body>")
+        .next()
+        .unwrap()
+        .replace("</w:p>", &format!("{extra}</w:p>"));
+    let out = convert_docx(&docx::package_with_defaults(&body, "")).unwrap();
+    latin_output(&out.bytes, &[("150", "BASELINE")], &["Cambria", "Calibri"]);
+    let s = tree(&out.bytes, "Contents/section0.xml");
+    let runs = s.child("hp:p").descendants("hp:t");
+    assert_eq!(runs[0].text, "Ref");
+    assert_eq!(runs[1].text, "é");
+}
+fn collapsed_warning(out: &hwpforge::ops::ImportOutput) {
+    let warnings: Vec<_> = out
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            hwpforge::ops::OpsWarning::Docx(w) if w.code() == "DOCX_SCRIPT_FORMAT_COLLAPSED" => {
+                Some(w)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!warnings.is_empty());
+    for w in warnings {
+        assert_eq!(w.loss(), "script_format");
+        assert_eq!(w.action(), "select_supported_slots");
+    }
+}
+// 이것을 실패시키는 것: DOCX의 script-format 접힘 경고 방출 삭제.
+#[test]
+fn latin_hansi_projection_reports_collapsed_ascii() {
+    // 혼합 Refé 행은 기존 근사를 고정하는 시험이다. Word의 실제 글꼴 일치를 보증하지 않는다.
+    for text in ["é", "Refé"] {
+        let out = convert_docx(&latin_source("Calibri", "Cambria", &[text])).unwrap();
+        latin_output(&out.bytes, &[("131", "BOTTOM")], &["Cambria"]);
+        collapsed_warning(&out);
+    }
+}
+// 이것을 실패시키는 것: line_fonts를 ascii 우선으로 변경.
+#[test]
+fn latin_hansi_precedence_keeps_unmeasured_text() {
+    let out = convert_docx(&latin_source("Cambria", "Unmeasured Latin", &["Refé"])).unwrap();
+    latin_output(&out.bytes, &[("150", "BASELINE")], &["Unmeasured Latin"]);
+    collapsed_warning(&out);
+}

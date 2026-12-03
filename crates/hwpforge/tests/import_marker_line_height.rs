@@ -1296,7 +1296,7 @@ fn assert_numbered_boundary(bytes: &[u8], total: i32, replaced: bool, minimum: O
     }
 }
 
-// 이것을 실패시키는 것: 탭을 인쇄 가능한 ASCII로 취급하거나 비ASCII의 일곱 글꼴 칸 조건 생략.
+// 이것을 실패시키는 것: 탭을 선택 집합으로 취급하거나 선택 집합 밖 문자의 일곱 글꼴 칸 조건 생략.
 #[test]
 fn numbered_nonprintable_body_requires_uniform_font_slots() {
     for cell in [false, true] {
@@ -1911,5 +1911,64 @@ fn offset_marker_preserves_right_aligned_nominal_width_and_margins() {
                 assert_eq!(marker.child("hh:offset").attr(language), Some(offset));
             }
         }
+    }
+}
+
+// 이것을 실패시키는 것: 승인된 알파벳에도 미사용 칸 검사를 항상 적용하거나 q 후보를 ASCII로 제한.
+#[test]
+fn latin_number_ignores_unused_font_slots() {
+    for east in ["Cambria", "Unused East"] {
+        let props = format!("<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='{east}'/>");
+        let numbering = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:lvlJc w:val='left'/><w:pPr><w:ind w:left='720' w:hanging='360'/></w:pPr></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>";
+        let body = format!("<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr><w:spacing w:before='0' w:line='240' w:lineRule='auto'/><w:rPr>{props}<w:sz w:val='32'/></w:rPr></w:pPr><w:r><w:rPr>{props}<w:sz w:val='22'/></w:rPr><w:t>Refé</w:t></w:r></w:p>");
+        let source = docx::package_with_numbering(&body, numbering);
+        let imported = hwpforge::docx::decode_docx(&source).unwrap();
+        let registry = imported.registry.clone();
+        let out = convert_docx(&source).unwrap();
+        let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+        let s = xml::Element::parse(&package::section_xml(&out.bytes));
+        let p = s.child("hp:p");
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|n| n.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some("BASELINE"));
+        for (branch, before) in [("hp:case", "474"), ("hp:default", "948")] {
+            let b = shape.child("hp:switch").child(branch);
+            assert_eq!(b.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some("87"));
+            assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some(before));
+        }
+        let number = h
+            .descendants("hh:numbering")
+            .into_iter()
+            .find(|n| n.attr("id") == shape.child("hh:heading").attr("idRef"))
+            .unwrap();
+        let head = number
+            .descendants("hh:paraHead")
+            .into_iter()
+            .find(|n| n.attr("level") == Some("1"))
+            .unwrap();
+        assert_eq!(head.attr("widthAdjust"), Some("330"));
+        let marker = h
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|n| n.attr("id") == head.attr("charPrIDRef"))
+            .unwrap();
+        assert_eq!(marker.attr("height"), Some("1470"));
+        assert_eq!(marker.child("hh:relSz").attr("latin"), Some("109"));
+        assert_eq!(marker.child("hh:offset").attr("latin"), Some("0"));
+        let end = h
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|n| n.attr("id") == p.children.last().unwrap().attr("charPrIDRef"))
+            .unwrap();
+        assert_eq!(end.attr("height"), Some("1100"));
+        assert_eq!(
+            out.warnings.iter().filter(|w| w.info().code == "PARAGRAPH_END_MARK_REPLACED").count(),
+            1
+        );
+        assert_eq!(registry, imported.registry);
     }
 }

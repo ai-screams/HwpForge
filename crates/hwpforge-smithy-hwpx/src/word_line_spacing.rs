@@ -1,5 +1,6 @@
 //! Output-only projection of imported percentage spacing for measured Latin faces.
-//! Printable ASCII text and line breaks in one measured face and size are corrected
+//! Printable ASCII, LF, and Latin-1 letters in U+00C0–U+00D6, U+00D8–U+00F6,
+//! and U+00F8–U+00FF in one measured face and size are corrected
 //! in the body and table cells. Eligible digit-numbered paragraphs are also corrected
 //! when they contain text and their last line is not empty. Numbered paragraphs
 //! require an explicit marker layout request and share their marker eligibility and
@@ -10,7 +11,9 @@
 //! spacing narrower than Word's. Text in another face typed later into a corrected
 //! empty paragraph retains the corrected percentage. Oversized number boxes can
 //! retain local baseline differences, and an oversized marker without end-mark
-//! replacement can retain a repeated advance difference.
+//! replacement can retain a repeated advance difference. Distinct source ascii/hAnsi
+//! fonts remain subject to the importer's script-format approximation warning;
+//! matching the collapsed Latin slot does not guarantee matching Word's effective fonts.
 use crate::{HwpxCharShape, HwpxResult, HwpxStyleStore, PathSeg};
 use hwpforge_core::Paragraph;
 use hwpforge_foundation::{CharShapeIndex, LineSpacingType, ParaShapeIndex, VerticalPosition};
@@ -113,7 +116,7 @@ pub(crate) fn candidate(
     end: Option<CharShapeIndex>,
     original: f64,
 ) -> Option<i32> {
-    if !facts.all_text || !facts.ascii {
+    if !facts.all_text || !facts.latin_text {
         return None;
     }
     let metrics = if facts.text.is_empty() || facts.text.ends_with('\n') {

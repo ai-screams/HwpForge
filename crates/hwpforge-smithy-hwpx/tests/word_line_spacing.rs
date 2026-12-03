@@ -101,9 +101,9 @@ fn word_line_spacing_ascii_sizes_faces_and_fractional_percentages() {
         }
     }
 }
-// 이것을 실패시키는 것: 허용 문자 상하한 제거, 비ASCII 예외 추가, 제어문자 허용.
+// 이것을 실패시키는 것: 허용 문자 상하한 제거, 선택 집합 밖 문자 허용, 제어문자 허용.
 #[test]
-fn word_line_spacing_rejects_non_ascii_and_controls() {
+fn word_line_spacing_rejects_unselected_characters_and_controls() {
     for family in ["Cambria", "Calibri"] {
         for text in [
             "2009–2013",
@@ -117,7 +117,7 @@ fn word_line_spacing_rejects_non_ascii_and_controls() {
             "a\u{a0}B",
             "a\u{7f}B",
             "한글",
-            "é",
+            "×",
             "a\u{301}",
             "Ａ",
             "漢",
@@ -1242,4 +1242,62 @@ fn empty_paragraphs_in_cells_and_excluded_containers() {
     for p in master.descendants("hp:p") {
         assert_eq!(p.attr("paraPrIDRef"), Some(original.as_str()));
     }
+}
+
+// 이것을 실패시키는 것: 원본 배수가 없을 때 현재 q를 원본으로 합성.
+#[test]
+fn latin_letters_preserve_import_authority() {
+    let (d, s) = fixture("Cambria", 1100, 150., "Refé");
+    let original = s.clone();
+    let out = encode(d.clone(), &s);
+    assert_eq!(values(&out.bytes), [131]);
+    let check = |bytes: &[u8], q, vertical| {
+        let h = xml::Element::parse(&package::part(bytes, "Contents/header.xml"));
+        let sec = xml::Element::parse(&package::part(bytes, "Contents/section0.xml"));
+        let p = sec.child("hp:p");
+        let def = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|n| n.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(def.child("hh:align").attr("vertical"), Some(vertical));
+        for b in ["hp:case", "hp:default"] {
+            let b = def.child("hp:switch").child(b);
+            assert_eq!(b.child("hh:lineSpacing").attr("type"), Some("PERCENT"));
+            assert_eq!(b.child("hh:lineSpacing").attr("value"), Some(q));
+            assert_eq!(b.child("hh:margin").child("hc:prev").attr("value"), Some("0"));
+        }
+    };
+    check(&out.bytes, "131", "BOTTOM");
+    let json: HwpxStyleStore = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    check(&encode(d.clone(), &json).bytes, "150", "BASELINE");
+    // Decode the unprojected input: decode has no source Word percentage authority.
+    let raw = encode(d.clone(), &json).bytes;
+    let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&raw).unwrap();
+    check(&encode(decoded.document, &decoded.style_store).bytes, "150", "BASELINE");
+    let mut registry: StyleRegistry = serde_json::from_value(serde_json::json!({"fonts":["Cambria"],"char_shapes":[],"para_shapes":[],"style_entries":{}})).unwrap();
+    let mut c = PartialCharShape::default();
+    c.font = Some("Cambria".into());
+    c.size = Some(HwpUnit::new(1100).unwrap());
+    registry.char_shapes.push(c.resolve("body").unwrap());
+    let mut para = ParaShape::default();
+    para.line_spacing_value = 150.;
+    registry.para_shapes.push(para);
+    let bridge = HwpxRegistryBridge::from_registry(&registry).unwrap();
+    let mut doc = Document::new();
+    doc.set_layout_profile(LayoutProfile::WordCompatible);
+    doc.add_section(Section::with_paragraphs(
+        vec![Paragraph::with_runs(
+            vec![Run::text("Refé", CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        )],
+        PageSettings::a4(),
+    ));
+    check(
+        &encode(bridge.rebind_draft_document(doc).unwrap(), bridge.style_store()).bytes,
+        "150",
+        "BASELINE",
+    );
+    assert_eq!(s, original);
+    assert_eq!(out.bytes, encode(d, &s).bytes);
 }
