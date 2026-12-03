@@ -331,19 +331,19 @@ Naming conventions observed:
 A `gso` CtrlHeader is followed by **nested sub-records** at deeper `level`s.
 The schema parses these by family:
 
-| Sub-tag | Hex                        | Family                                                                              |
-| ------- | -------------------------- | ----------------------------------------------------------------------------------- |
-| `0x4C`  | LIST_HEADER → `ListHeader` | Shape component header                                                              |
-| `0x4E`  | `ShapeComponentLine`       | line / connect-line discriminated by leading 4-byte type tag (`$col` = ConnectLine) |
-| `0x4F`  | `ShapeComponentRect`       | rectangle                                                                           |
-| `0x50`  | `ShapeComponentEllipse`    | ellipse + arc (arc inferred via `hasArcPr=1`)                                       |
-| `0x51`  | `ShapeComponentArc`        | (rarely emitted directly; usually inferred from `0x50`)                             |
-| `0x52`  | `ShapeComponentPolygon`    | polygon (close with first vertex repeated)                                          |
-| `0x53`  | `ShapeComponentCurve`      | curve / spline                                                                      |
-| `0x54`  | `ShapeComponentOle`        | OLE container (Chart, embed)                                                        |
-| `0x55`  | `ShapePicture`             | picture / image                                                                     |
-| `0x56`  | `ShapeContainer`           | group container                                                                     |
-| `0x5A`  | `ShapeTextArt`             | TextArt (글맵시) — see §10.1                                                        |
+| Sub-tag | Hex                                | Family                                                                              |
+| ------- | ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `0x4C`  | SHAPE_COMPONENT → `ShapeComponent` | Shape component header                                                              |
+| `0x4E`  | `ShapeComponentLine`               | line / connect-line discriminated by leading 4-byte type tag (`$col` = ConnectLine) |
+| `0x4F`  | `ShapeComponentRect`               | rectangle                                                                           |
+| `0x50`  | `ShapeComponentEllipse`            | ellipse + arc (arc inferred via `hasArcPr=1`)                                       |
+| `0x51`  | `ShapeComponentArc`                | (rarely emitted directly; usually inferred from `0x50`)                             |
+| `0x52`  | `ShapeComponentPolygon`            | polygon (close with first vertex repeated)                                          |
+| `0x53`  | `ShapeComponentCurve`              | curve / spline                                                                      |
+| `0x54`  | `ShapeComponentOle`                | OLE container (chart, or a general embedded object, §30)                            |
+| `0x55`  | `ShapePicture`                     | picture / image                                                                     |
+| `0x56`  | `ShapeContainer`                   | group container                                                                     |
+| `0x5A`  | `ShapeTextArt`                     | TextArt (글맵시) — see §10.1                                                        |
 
 ConnectLine vs Line (both `0x4E`): differentiated by the leading 4-byte
 type tag on the parent `ShapeComponent` (`0x4C`) — `"$col"` discriminator
@@ -820,7 +820,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 ## 20. What This Document Is Not
 
 - Not a complete HWP5 spec — many records (Bullet detail, Numbering inner
-  layout, TabDef, BinData inner format, …) are read by HwpForge but not
+  layout, TabDef, BinData inner format other than OLE (§30.1), …) are read by HwpForge but not
   recorded here. Add when new work produces a wire-level discovery.
 - Not a substitute for reading the source. When in doubt, the
   `parse()` methods are the truth.
@@ -857,6 +857,7 @@ Source: `layout_hint_patch.rs::write_linesegarray`.
 | 옵션별 enum 정렬: 번호 형식 / 쪽번호 형식 / 이미지 채우기 / 대각선 (§22)                                          |
 | `secd` start numbers, line-number tail and show flag (§28)                                                        |
 | `form` + `FORM_OBJECT` (0x5B) property-string layout, read from saved documents only (§29)                        |
+| General OLE: `0x54` display word and instid, length-prefixed CFB storage shared with HWPX (§30)                   |
 
 ---
 
@@ -1443,3 +1444,127 @@ ctrl id (`dropped_unknown`), and `project_to_core_internal` turns the counts int
 whose reason names `form` and the number of drops. At most 16 distinct ctrl
 ids get their own warning; further ids are summarized in one more warning. Core carries no form
 content, so captions, values and edit text are absent from the output.
+
+## 30. General OLE Objects (`$ole` components that are not charts)
+
+Confirmed against documents saved by Hancom Office 2024 for Windows with
+their HWPX companions, each holding one embedded spreadsheet shown either as
+content or as an icon. The component prefix is parsed by
+`Hwp5ShapeComponentOle` in `src/schema/section.rs`; the chart test lives in
+`src/decoder/chart_ole.rs` and the drop in `src/projection/mod.rs` (last
+paragraph). Offsets are into the record data and all multi-byte values are
+little-endian.
+
+The control is a three-level chain: `CTRL_HEADER` (`0x47`, ctrl id `gso`) →
+`SHAPE_COMPONENT` (`0x4C`, one level deeper) → `SHAPE_COMPONENT_OLE` (`0x54`,
+one level deeper again). In `ParaText` it occupies one `0x0B` extended
+control slot (§8) whose ctrl id is `gso`. The observed record lengths are 160,
+196 and 30 bytes.
+
+`CTRL_HEADER` payload, only the fields compared with the HWPX companion:
+
+| Offset        | Width    | Field                                                                | Status                         |
+| ------------- | -------- | -------------------------------------------------------------------- | ------------------------------ |
+| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                   | observed values only           |
+| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                      | confirmed                      |
+| `[24..28]`    | u32      | equal to HWPX `zOrder`; 1 observed                                   | observed values only           |
+| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                      | confirmed                      |
+| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units             | confirmed; one length observed |
+| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included | confirmed; one string observed |
+
+`SHAPE_COMPONENT` (`0x4C`) payload. The type tag is written twice:
+
+| Offset       | Width   | Field                                                                                       | Status               |
+| ------------ | ------- | ------------------------------------------------------------------------------------------- | -------------------- |
+| `[0..8]`     | 2 × u32 | component type `$ole`, written twice (bytes `65 6C 6F 24`); the fixed tag of this component | confirmed            |
+| `[20..28]`   | 2 × u32 | original width and height, equal to HWPX `<hp:orgSz>`                                       | confirmed            |
+| `[28..36]`   | 2 × u32 | current width and height; see the content/icon table                                        | confirmed            |
+| `[42..50]`   | 2 × i32 | rotation centre, equal to HWPX `centerX`/`centerY`                                          | confirmed            |
+| `[52..100]`  | 6 × f64 | translation matrix; identity observed                                                       | observed values only |
+| `[100..148]` | 6 × f64 | scale matrix, equal to HWPX `<hc:scaMatrix>` rounded to six decimals                        | confirmed            |
+| `[148..196]` | 6 × f64 | rotation matrix; identity observed                                                          | observed values only |
+
+`SHAPE_COMPONENT_OLE` (`0x54`) payload, 30 bytes:
+
+| Offset     | Width    | Field                                                                                                                                                                                                            | Status                                      |
+| ---------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `[0..4]`   | u32      | property word: `0x00010001` = shown as content, `0x00010004` = shown as icon                                                                                                                                     | observed values only; other bits unverified |
+| `[4..8]`   | i32      | extent width, equal to HWPX `<hc:extent x>`                                                                                                                                                                      | confirmed                                   |
+| `[8..12]`  | i32      | extent height, equal to HWPX `<hc:extent y>`                                                                                                                                                                     | confirmed                                   |
+| `[12..14]` | u16      | BinData reference; 1 observed. Whether it counts DocInfo `BIN_DATA` records by position or names the stored id is not told apart here; the decoder reads it by position and warns when the two readings disagree | observed values only                        |
+| `[14..26]` | 12 bytes | 0 observed                                                                                                                                                                                                       | unverified, not read                        |
+| `[26..30]` | u32      | equal to HWPX `<hp:ole instid>`                                                                                                                                                                                  | confirmed; not read                         |
+
+HWPX `<hp:ole>` therefore takes `id` from the `CTRL_HEADER` and `instid`
+from the end of the `0x54` record; the two numbers differ. Only
+`objectType="EMBEDDED"` and `hasMoniker="0"` were observed, so which bits of
+the property word carry them is unverified, as is every display value other
+than the two above.
+
+How the two display modes differ:
+
+| Value                                    | Shown as content                        | Shown as icon                         |
+| ---------------------------------------- | --------------------------------------- | ------------------------------------- |
+| `0x54` `[0..4]`                          | `0x00010001`                            | `0x00010004`                          |
+| HWPX `drawAspect`                        | `CONTENT`                               | `ICON`                                |
+| `0x4C` `[20..28]` and HWPX `orgSz`       | larger than the shown size              | equal to the shown size               |
+| `0x4C` `[28..36]`                        | shown size                              | shown size                            |
+| HWPX `curSz`                             | shown size                              | `0` × `0`                             |
+| `0x4C` `[100..148]` and HWPX `scaMatrix` | shown size ÷ original size on both axes | identity                              |
+| presentation streams in the stored CFB   | `\x02OlePres000`                        | `\x02OlePres000` and `\x02OlePres001` |
+
+### 30.1 Storage
+
+DocInfo `BIN_DATA` (`0x12`) for the object is 12 bytes:
+`02 00 01 00 03 00 4F 00 4C 00 45 00`: property word `0x0002` (type 2,
+`Hwp5BinDataType::Storage`), id 1, then the extension as a u16 length and
+UTF-16LE text, `OLE`. The bytes live in the CFB stream
+`BinData/BIN0001.OLE`, stored as raw DEFLATE like the record streams (§1) in
+a file whose `FileHeader` compression flag is set.
+
+Inflated, the stream is a u32 length followed by that many bytes, and those
+bytes are a complete CFB file (`D0 CF 11 E0 A1 B1 1A E1`). The HWPX
+companion keeps the same framing, 4-byte length included, in
+`BinData/ole1.ole`, compressed with DEFLATE inside the ZIP. Inflated HWP5 bytes and the HWPX
+part have the same length and differ only inside the modification-time field
+of the inner CFB root directory entry; every stream of the inner CFB is
+byte-identical between the two formats.
+
+The inner CFB of the observed spreadsheet object holds `\x01Ole`,
+`\x01CompObj`, `Workbook`, `\x05SummaryInformation`,
+`\x05DocumentSummaryInformation` and the presentation streams. `Workbook`
+is identical in both display modes. `\x02OlePres000` is present in both
+modes and `\x02OlePres001` only when the object is shown as an icon; the
+layout of these streams is unverified. No `/OOXMLChartContents` stream is
+present, which is what separates this object from a chart.
+
+### 30.2 HWPX companion
+
+`<hp:ole>` is a direct child of `<hp:run>`, with no `<hp:switch>`,
+`<hp:ctrl>` or `<hp:pic>` around it. `binaryItemIDRef="ole1"` names the
+`content.hpf` item
+`<opf:item id="ole1" href="BinData/ole1.ole" media-type="application/ole" isEmbeded="0"/>`
+(the attribute is spelled `isEmbeded`); `META-INF/manifest.xml` has no entry
+for it. Child order is `offset`, `orgSz`, `curSz`, `flip`, `rotationInfo`,
+`renderingInfo` (`transMatrix`, `scaMatrix`, `rotMatrix`), `extent`,
+`lineShape`, `sz`, `pos`, `outMargin`, `shapeComment`. Attributes seen with
+one value only: `numberingType="PICTURE"`, `textWrap="SQUARE"`,
+`textFlow="BOTH_SIDES"`, `lock="0"`, `dropcapstyle="None"`, `href=""`,
+`groupLevel="0"`, `objectType="EMBEDDED"`, `hasMoniker="0"`,
+`eqBaseLine="0"`, and `<hp:pos treatAsChar="0">`.
+
+### 30.3 Current behaviour
+
+`Hwp5ShapeComponentOle::parse` reads `[0..14]` of the `0x54` record;
+`[14..30]` is not read and the property word is not carried further.
+`project_ole_object_run` in `src/projection/mod.rs` hands the inflated
+BinData bytes to `extract_chart_payload_from_inflated` in
+`src/decoder/chart_ole.rs`, which strips the 4-byte length, opens the inner
+CFB and looks for `/OOXMLChartContents`. With that stream the object becomes
+a chart; without it the result is `ChartOleError::NotChart` and the object is
+dropped with `Hwp5Warning::DroppedControl { control: "ole_object", .. }`
+whose reason is `ole_payload_not_chart binary_data_id=N`. The HWPX decoder
+does not open the payload: charts arrive as `<hp:switch>`/`<hp:case>`/`<hp:chart>`,
+and an `<hp:ole>` run child is discarded while parsing and reported as lost
+content of kind `ole` (`group_nested_unknown` when it sits inside a group
+child).
