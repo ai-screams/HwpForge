@@ -28,11 +28,13 @@ type Key = (usize, i32, Option<Align>, Option<MarkerProjection>);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Align {
     Bottom,
+    Top,
 }
 impl Align {
     fn wire(self) -> &'static str {
         match self {
             Self::Bottom => "BOTTOM",
+            Self::Top => "TOP",
         }
     }
 }
@@ -533,13 +535,17 @@ fn decide(
         best = bottom.abs();
         align = Some(Align::Bottom);
     }
-    let _ = best;
+    let top = f64::from(result.before) + ascent + 0.2 * f64::from(size) - target;
+    if marker_size <= size && top.abs() < best {
+        align = Some(Align::Top);
+    }
     if let Some(align) = align {
         if let Some(source) = marker_source {
             let delta = match align {
                 Align::Bottom => {
                     (f64::from(marker_size) - marker_ascent) - (1.2 * f64::from(size) - ascent)
                 }
+                Align::Top => ascent + 0.2 * f64::from(size) - marker_ascent,
             };
             let offset = (100.0 * delta / f64::from(marker_size)).round();
             if !offset.is_finite() || !(-100.0..=100.0).contains(&offset) {
@@ -2018,6 +2024,97 @@ mod tests {
             assert_eq!(result.marker, None);
         }
     }
+    // 이것을 실패시키는 것: 원본 배수 보호/작은 BASELINE 잔차 보호/출력 배수 경계 삭제,
+    // TOP 후보 생략, 큰 표지의 TOP 허용, offset 범위 실패의 부분 적용.
+    #[test]
+    fn minimum_residual_alignment_respects_source_spacing_and_marker_bounds() {
+        for (family, percent, expected, spacing) in [
+            ("Cambria", 100., None, 87),
+            ("Cambria", 259. / 240. * 100., Some(Align::Top), 94),
+            ("Cambria", 115., Some(Align::Bottom), 100),
+            ("Cambria", 150., Some(Align::Bottom), 131),
+            ("Calibri", 100., None, 85),
+            ("Calibri", 259. / 240. * 100., Some(Align::Top), 91),
+            ("Calibri", 115., Some(Align::Top), 97),
+            ("Calibri", 150., Some(Align::Top), 127),
+        ] {
+            for size in [900, 1100, 1400, 2000] {
+                let (p, mut store) = latin_number(family, size, size, percent, 0);
+                store.char_shape_mut(CharShapeIndex::new(0)).unwrap().height =
+                    HwpUnit::new(size).unwrap();
+                store.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+                let decision =
+                    decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                        .unwrap();
+                assert_eq!(decision.spacing, Some(spacing));
+                assert_eq!(decision.align, expected, "{family}/{percent}/{size}");
+            }
+        }
+        // BASELINE remains because its residual is the smallest, even without the small-change guard.
+        let (p, mut store) = latin_number("Cambria", 1100, 1100, 242. / 240. * 100., 0);
+        store.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+        assert_eq!(
+            decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                .unwrap()
+                .align,
+            None
+        );
+        for marker in [100, 1200, 1600] {
+            let (p, store) = latin_number("Cambria", 1100, marker, 259. / 240. * 100., 0);
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.align, None);
+            assert_eq!(result.marker, None);
+        }
+    }
+    // 이것을 실패시키는 것: TOP 표지 가지 생략, 본문/끝 offset 변경, 끝 표시 불변 조기 반환.
+    #[test]
+    fn top_number_alignment_offsets_only_the_marker_and_keeps_end_formatting() {
+        for family in ["Cambria", "Calibri"] {
+            let (p, store) = latin_number(family, 1100, 1100, 259. / 240. * 100., 0);
+            let original = store.clone();
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.align, Some(Align::Top));
+            assert_eq!(result.marker.unwrap().offset, 20);
+            let out = encode_numbers(&number_document(vec![p]), &store);
+            assert_number_output(&out, &[(if family == "Cambria" { 94 } else { 91 }, 0, 1)]);
+            let header =
+                crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+            let section = crate::test_support::xml::Element::parse(&part(
+                &out.bytes,
+                "Contents/section0.xml",
+            ));
+            let shape = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|shape| shape.attr("id") == section.child("hp:p").attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some("TOP"));
+            let head = header.descendants("hh:paraHead")[0];
+            let marker = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == head.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(marker.child("hh:offset").attr("latin"), Some("20"));
+            for id in ["0", "1"] {
+                let character = header
+                    .descendants("hh:charPr")
+                    .into_iter()
+                    .find(|c| c.attr("id") == Some(id))
+                    .unwrap();
+                assert_eq!(character.child("hh:offset").attr("latin"), Some("0"));
+            }
+            assert!(!out
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, EncodeWarning::ParagraphEndMarkReplaced { .. })));
+            assert_eq!(store, original);
+        }
+    }
     // 이것을 실패시키는 것: 미지원 경로/도형 캡션/공유 표 캡션의 사전 억제를 생략하거나 전체 변환 거부.
     #[test]
     fn shared_approximate_definitions_keep_the_original_marker_projection() {
@@ -2343,7 +2440,7 @@ mod tests {
             decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
                 .unwrap()
                 .align,
-            None
+            Some(Align::Top)
         );
         for id in [0, 1] {
             store.char_shape_mut(CharShapeIndex::new(id)).unwrap().height =
