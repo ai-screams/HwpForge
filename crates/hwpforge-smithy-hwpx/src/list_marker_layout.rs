@@ -175,7 +175,7 @@ fn font_context(
     Ok((size, reference, measured))
 }
 /// Placement keeps the original coordinates until the effective head is known.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MarkerPlacement {
     Unrequested,
     FixedLeft,
@@ -190,7 +190,7 @@ pub(crate) struct MarkerCoordinates {
     pub indent: i32,
     pub indent_unit: &'static str,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MarkerRequirement {
     pub key: MarkerKey,
     pub native_level: u32,
@@ -544,6 +544,7 @@ pub(crate) fn unsupported_path(path: &[crate::PathSeg]) -> bool {
         )
     })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

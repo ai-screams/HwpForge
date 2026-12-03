@@ -909,3 +909,48 @@ fn deep_splits_keep_other_approximation_guards() {
         assert!(!warnings.iter().any(|w| matches!(w, EncodeWarning::ListNumberingSplit { .. })));
     }
 }
+
+// 이것을 실패시키는 것: 준비된 상대 크기 표지를 재측정하거나 늦은 예산 근사를 변환 오류로 처리.
+#[test]
+fn prepared_compressed_markers_complete_with_one_budget_conflict() {
+    use hwpforge_core::{Document, LayoutProfile, PageSettings, Section};
+    let mut source = store();
+    source.replace_font("맑은 고딕", "Cambria");
+    source.imported_paragraph_marks = true;
+    let character = source.char_shape_mut(CharShapeIndex::new(1)).unwrap();
+    character.bold = false;
+    character.height = HwpUnit::new(1600).unwrap();
+    source.list_marker_layouts.get_mut(&0).unwrap().char_shape = Some(CharShapeIndex::new(1));
+    source.list_marker_layouts.get_mut(&1).unwrap().char_shape = Some(CharShapeIndex::new(0));
+    for id in [0, 1] {
+        source.para_shape_mut(ParaShapeIndex::new(id)).unwrap().line_spacing = 100;
+        source.imported_percentages.insert(id as u32, 100.);
+    }
+    let mut first = paragraph(0);
+    first.end_char_shape = Some(CharShapeIndex::new(1));
+    let mut second = paragraph(1);
+    second.end_char_shape = Some(CharShapeIndex::new(0));
+    let mut document = Document::new();
+    document.set_layout_profile(LayoutProfile::WordCompatible);
+    document.add_section(Section::with_paragraphs(vec![first, second], PageSettings::a4()));
+    let document = document.validate().unwrap();
+    let (output, mut projection) = crate::word_paragraph_mark::prepare(&document, &source).unwrap();
+    let mut ledger = ListLedger::new(&output).unwrap().unwrap();
+    ledger.budget.definitions = 0;
+    let mut xml = String::from("<hs:sec>");
+    for (i, p) in document.sections()[0].paragraphs.iter().enumerate() {
+        let path = [crate::PathSeg::Section(0), crate::PathSeg::BodyParagraph(i)];
+        let (_, position) = projection.output(p, &path).unwrap();
+        let requirement = projection.marker(&path);
+        if i == 0 {
+            assert_eq!(requirement.as_ref().unwrap().base, 1470);
+            assert_eq!(requirement.as_ref().unwrap().metrics.width_adjust, 330);
+        }
+        let marker = ledger.record(p, position, &path, requirement).unwrap().unwrap();
+        xml += &format!("<hp:p hwpforgeList=\"{marker}\" paraPrIDRef=\"{}\"/>", position.get());
+    }
+    xml += "</hs:sec>";
+    projection.finish().unwrap();
+    let (_, warnings) = ledger.finish(&mut parts(xml)).unwrap();
+    assert_eq!(warnings.iter().filter(|warning| matches!(warning,EncodeWarning::ContentLost{kind,..} if kind=="list_marker_conflict")).count(),1);
+}

@@ -1,17 +1,18 @@
-//! Output-only selection of imported paragraph-end formatting.
+//! Output-only selection of imported paragraph-end formatting and vertical alignment.
 //! One decision from the original style store determines the emitted end mark,
-//! percentage spacing, and numbered-paragraph space-before addition. Only changed
-//! results are retained by paragraph path; an absent result preserves the source
-//! output. The rise supplied by a replaced mark is retained in space before, less
-//! Hancom's marker-box growth at the output percentage. An unrepresentable addition
-//! cancels end-mark replacement and percentage correction together. The line-height
-//! model is calibrated to font versions measured with Hancom on macOS. A dominant
-//! number box can leave a local baseline difference while preserving advance;
-//! marker-box growth is not subtracted from existing space before when no end mark
-//! is replaced, so a repeated advance difference can remain. In the list ledger's
-//! approximation path, the first use supplies the shared head. Later uses retain
-//! their requested marker's rise, and the existing marker-conflict warning reports
-//! that approximation.
+//! percentage spacing, space before, and marker projection. Only changed results
+//! are retained by paragraph path. Alignment minimizes the calculated absolute
+//! residual among allowed candidates, retaining BASELINE within 0.5pt of its target.
+//! Marker projections either offset the glyph alone or compress its box while
+//! preserving effective glyph size and the requested slot. Known approximate list
+//! definitions do not receive either projection. Replaced end-mark rise is retained
+//! in space before, less marker-box growth at the output percentage. An
+//! unrepresentable addition cancels replacement and percentage correction together.
+//! The model is calibrated to measured font versions. Selecting a better alignment
+//! can still leave a local residual for a dominant number box. Without end-mark
+//! replacement, existing space before retains marker-box growth, so a repeated
+//! advance difference can remain. In list approximation, the first use supplies
+//! the shared head; later uses retain requested rise and report marker conflicts.
 use crate::{
     EncodeWarning, HwpxCharShape, HwpxError, HwpxResult, HwpxStyleStore, ParagraphPath, PathSeg,
 };
@@ -23,7 +24,18 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
-type Key = (usize, i32, Option<MarkerProjection>);
+type Key = (usize, i32, Option<Align>, Option<MarkerProjection>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Align {
+    Bottom,
+}
+impl Align {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Bottom => "BOTTOM",
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum Tail {
@@ -256,7 +268,20 @@ struct MarkerProjection {
     base: i32,
     relative: i32,
     offset: i32,
-    width: i32,
+    kind: MarkerProjectionKind,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MarkerProjectionKind {
+    OffsetOnly,
+    Compressed { width: i32 },
+}
+#[derive(Clone, Copy)]
+struct NumberGeometry {
+    size: i32,
+    rise: f64,
+    same_face: bool,
+    source: CharShapeIndex,
+    metrics: crate::word_line_spacing::FontMetrics,
 }
 #[derive(Clone, Copy)]
 struct Admission {
@@ -268,22 +293,32 @@ impl Default for Admission {
         Self { marker: true, single_digit: true }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Decision {
     output_end: Option<CharShapeIndex>,
     spacing: Option<i32>,
     before: i32,
     marker: Option<MarkerProjection>,
+    align: Option<Align>,
+    requirement: Option<crate::list_marker_layout::MarkerRequirement>,
 }
 impl Decision {
     fn identity(p: &Paragraph) -> Self {
-        Self { output_end: p.end_char_shape, spacing: None, before: 0, marker: None }
+        Self {
+            output_end: p.end_char_shape,
+            spacing: None,
+            before: 0,
+            marker: None,
+            align: None,
+            requirement: None,
+        }
     }
-    fn changed(self, p: &Paragraph) -> bool {
+    fn changed(&self, p: &Paragraph) -> bool {
         self.output_end != p.end_char_shape
             || self.spacing.is_some()
             || self.before > 0
             || self.marker.is_some()
+            || self.align.is_some()
     }
 }
 // Own the complete output choice before any derived style is allocated.
@@ -301,7 +336,9 @@ fn decide(
     let para = store.para_shape(p.para_shape_id)?;
     let facts = TextFacts::collect(p, store);
     let original = crate::word_line_spacing::source_percentage(p, store);
-    if para.heading_type == HeadingType::None {
+    let mut marker_requirement = None;
+    let mut number_geometry = None;
+    let mut result = if para.heading_type == HeadingType::None {
         let output_end = output_end_char_shape(p, store, profile)?;
         let spacing = if in_body {
             original.and_then(|value| {
@@ -310,101 +347,223 @@ fn decide(
         } else {
             None
         };
-        return Ok(Decision { output_end, spacing, before: 0, marker: None });
-    }
-    if para.heading_type != HeadingType::Number || !in_body || !store.imported_paragraph_marks {
-        return Ok(identity);
-    }
-    let Some(original) = original else {
-        return Ok(identity);
-    };
-    let Some((marker, marker_metrics)) = numbered_facts(p, store, &facts, original) else {
-        return Ok(identity);
-    };
-    let output_end = replacement(p, store)?;
-    let spacing = crate::word_line_spacing::candidate(p, store, &facts, output_end, original);
-    if output_end == p.end_char_shape {
-        return Ok(Decision { output_end, spacing, before: 0, marker: None });
-    }
-    let (_, size, metrics) = facts.identity.expect("numbered facts require a body identity");
-    let mark_size =
-        store.char_shape(p.end_char_shape.expect("replacement requires an end"))?.height.as_i32();
-    let rise =
-        (metrics.word_ascent(mark_size).min(marker_metrics.word_ascent(marker.height.as_i32()))
+        Decision { output_end, spacing, before: 0, marker: None, align: None, requirement: None }
+    } else {
+        if para.heading_type != HeadingType::Number || !in_body || !store.imported_paragraph_marks {
+            return Ok(identity);
+        }
+        let Some(original) = original else {
+            return Ok(identity);
+        };
+        let Some((marker, marker_metrics)) = numbered_facts(p, store, &facts, original) else {
+            return Ok(identity);
+        };
+        let output_end = replacement(p, store)?;
+        let spacing = crate::word_line_spacing::candidate(p, store, &facts, output_end, original);
+        if admission.marker && spacing.is_some() {
+            marker_requirement =
+                crate::list_marker_layout::paragraph_requirement(store, p, p.para_shape_id)?;
+        }
+        let (family, size, metrics) =
+            facts.identity.expect("numbered facts require a body identity");
+        let mark_size = p
+            .end_char_shape
+            .map(|id| store.char_shape(id))
+            .transpose()?
+            .map_or(size, |shape| shape.height.as_i32());
+        let marker_size = marker.height.as_i32();
+        let same_face = crate::word_line_spacing::text_shape(store, marker)
+            .is_some_and(|(name, _, _)| name == family);
+        let rise = (metrics.word_ascent(mark_size).min(marker_metrics.word_ascent(marker_size))
             - metrics.word_ascent(size))
         .max(0.0);
-    let grow = f64::from(spacing.unwrap_or(para.line_spacing)) / 100.0
-        * (f64::from(marker.height.as_i32()) - f64::from(size) * metrics.hancom_height / 2048.0)
-            .max(0.0);
-    let before = (rise - grow).max(0.0).round();
-    let (source, unit) = crate::paragraph_measure::parts(para.spacing_before);
-    if before > f64::from(HwpUnit::MAX_VALUE) || unit != "HWPUNIT" {
-        return Ok(identity);
-    }
-    let mut before = before as i32;
-    let mut projection = None;
-    if let Some(q) = spacing.filter(|_| {
-        admission.marker
+        number_geometry = Some(NumberGeometry {
+            size: marker_size,
+            rise,
+            same_face,
+            source: store.list_marker_layouts[&(p.para_shape_id.get() as u32)].char_shape.unwrap(),
+            metrics: marker_metrics,
+        });
+        let grow = f64::from(spacing.unwrap_or(para.line_spacing)) / 100.0
+            * (f64::from(marker_size) - f64::from(size) * metrics.hancom_height / 2048.0).max(0.0);
+        let replaced = output_end != p.end_char_shape;
+        let before = if replaced { (rise - grow).max(0.0).round() } else { 0.0 };
+        let (source, unit) = crate::paragraph_measure::parts(para.spacing_before);
+        if before > f64::from(HwpUnit::MAX_VALUE) || (replaced && unit != "HWPUNIT") {
+            return Ok(identity);
+        }
+        let mut before = before as i32;
+        let mut projection = None;
+        if replaced
+            && admission.marker
             && admission.single_digit
             && para.vertical_align == "BASELINE"
             && facts.text.split('\n').all(|line| !line.trim().is_empty())
-    }) {
-        if let Some((family, size, metrics)) = facts.identity {
-            if let Some(alignment) = metrics.alignment {
-                let request =
-                    crate::list_marker_layout::paragraph_requirement(store, p, p.para_shape_id)?;
-                if let Some(request) = request {
-                    let layout = store.list_marker_layouts[&(p.para_shape_id.get() as u32)];
-                    let source_head = store
-                        .header_fidelity
-                        .numbering
-                        .get(&request.key.position)
-                        .and_then(|levels| levels.get(&request.key.level));
-                    let marker_size = marker.height.as_i32();
-                    let height = (f64::from(size) * f64::from(alignment.cache_height)
-                        / f64::from(alignment.reference_size))
-                    .round();
-                    let base = height - 10.0;
-                    let relative = (100.0 * f64::from(marker_size) / base).round();
-                    let width =
-                        f64::from(request.metrics.width_adjust) + f64::from(marker_size) - base;
-                    let same = crate::word_line_spacing::text_shape(store, marker)
-                        .is_some_and(|(name, _, _)| name == family);
-                    if q < 100
-                        && f64::from(marker_size) > height
+        {
+            if let (Some((_, size, metrics)), Some(percent)) = (facts.identity, spacing) {
+                if let Some(alignment) = metrics.alignment {
+                    if let Some(request) = &marker_requirement {
+                        let layout = store.list_marker_layouts[&(p.para_shape_id.get() as u32)];
+                        let source_head = store
+                            .header_fidelity
+                            .numbering
+                            .get(&request.key.position)
+                            .and_then(|levels| levels.get(&request.key.level));
+                        let height = (f64::from(size) * f64::from(alignment.cache_height)
+                            / f64::from(alignment.reference_size))
+                        .round();
+                        let base = height - 10.0;
+                        let relative = (100.0 * f64::from(marker_size) / base).round();
+                        let width =
+                            f64::from(request.metrics.width_adjust) + f64::from(marker_size) - base;
+                        if percent < 100
+                            && f64::from(marker_size) > height
                             // The slot correction assumes a one-em nominal marker width.
-                            && request.base == marker_size && same
-                        && layout.align == hwpforge_blueprint::ListMarkerAlign::Left
-                        && matches!(layout.text_start, hwpforge_blueprint::ListTextStart::FromAnchor(_))
-                        && source_head.is_none_or(|head| head.use_inst_width == 0 && head.text_offset == 0
-                            && head.text_offset_type == "PERCENT" && head.align == "LEFT")
-                        && base > 0.0 && base <= f64::from(HwpUnit::MAX_VALUE)
-                        && relative.is_finite() && (10.0..=250.0).contains(&relative)
-                        && width.is_finite() && width >= f64::from(HwpUnit::MIN_VALUE) && width <= f64::from(HwpUnit::MAX_VALUE)
-                    {
-                        let addition =
-                            (f64::from(q) / 100.0 * (f64::from(marker_size) - height)).round();
-                        if addition.is_finite() && addition <= f64::from(HwpUnit::MAX_VALUE) {
-                            before = before.checked_add(addition as i32).unwrap_or(i32::MAX);
-                            projection = Some(MarkerProjection {
-                                source: store.list_marker_layouts[&(p.para_shape_id.get() as u32)]
-                                    .char_shape
-                                    .unwrap(),
-                                base: base as i32,
-                                relative: relative as i32,
-                                offset: 0,
-                                width: width as i32,
-                            });
+                            && request.base == marker_size
+                            && same_face
+                            && layout.align == hwpforge_blueprint::ListMarkerAlign::Left
+                            && matches!(
+                                layout.text_start,
+                                hwpforge_blueprint::ListTextStart::FromAnchor(_)
+                            )
+                            && source_head.is_none_or(|head| {
+                                head.use_inst_width == 0
+                                    && head.text_offset == 0
+                                    && head.text_offset_type == "PERCENT"
+                                    && head.align == "LEFT"
+                            })
+                            && base > 0.0
+                            && base <= f64::from(HwpUnit::MAX_VALUE)
+                            && relative.is_finite()
+                            && (10.0..=250.0).contains(&relative)
+                            && width.is_finite()
+                            && width >= f64::from(HwpUnit::MIN_VALUE)
+                            && width <= f64::from(HwpUnit::MAX_VALUE)
+                        {
+                            let addition = (f64::from(percent) / 100.0
+                                * (f64::from(marker_size) - height))
+                                .round();
+                            if addition.is_finite() && addition <= f64::from(HwpUnit::MAX_VALUE) {
+                                before = before.checked_add(addition as i32).unwrap_or(i32::MAX);
+                                projection = Some(MarkerProjection {
+                                    source: store.list_marker_layouts
+                                        [&(p.para_shape_id.get() as u32)]
+                                        .char_shape
+                                        .unwrap(),
+                                    base: base as i32,
+                                    relative: relative as i32,
+                                    offset: 0,
+                                    kind: MarkerProjectionKind::Compressed { width: width as i32 },
+                                });
+                            }
                         }
                     }
                 }
             }
         }
+        // An unchanged character-count margin is not a physical length.
+        if replaced && source.checked_add(before).and_then(|sum| HwpUnit::new(sum).ok()).is_none() {
+            return Ok(identity);
+        }
+        Decision {
+            output_end,
+            spacing,
+            before,
+            marker: projection,
+            align: None,
+            requirement: projection.and(marker_requirement.clone()),
+        }
+    };
+    if result.spacing.is_none()
+        || original.is_none_or(|value| value <= 100.0)
+        || !in_body
+        || para.vertical_align != "BASELINE"
+        || facts.text.split('\n').any(|line| line.trim().is_empty())
+    {
+        return Ok(result);
     }
-    if source.checked_add(before).and_then(|sum| HwpUnit::new(sum).ok()).is_none() {
-        return Ok(identity);
+    let Some((_, size, metrics)) = facts.identity else {
+        return Ok(result);
+    };
+    let Some(alignment) = metrics.alignment else {
+        return Ok(result);
+    };
+    let mut marker_size = 0;
+    let mut marker_ascent = 0.0;
+    let mut marker_source = None;
+    let mut rise = 0.0;
+    if para.heading_type == HeadingType::Number {
+        if !admission.marker {
+            return Ok(result);
+        }
+        let geometry = number_geometry.expect("numbered facts supply marker geometry");
+        if !geometry.same_face {
+            return Ok(result);
+        }
+        let Some(marker_alignment) = geometry.metrics.alignment else {
+            return Ok(result);
+        };
+        marker_size = geometry.size;
+        marker_source = Some(geometry.source);
+        marker_ascent = f64::from(marker_size) * marker_alignment.hhea_ascent / 2048.0;
+        rise = geometry.rise;
     }
-    Ok(Decision { output_end, spacing, before, marker: projection })
+    let height = f64::from(size) * metrics.hancom_height / 2048.0;
+    let box_height = height.max(f64::from(marker_size));
+    let ascent = f64::from(size) * alignment.hhea_ascent / 2048.0;
+    let q = f64::from(result.spacing.unwrap()) / 100.0;
+    let natural =
+        f64::from(size) * f64::from(alignment.baseline) / f64::from(alignment.reference_size);
+    let baseline_y = if q < 1.0 {
+        0.8 * q * box_height
+    } else if f64::from(marker_size) > height {
+        natural.max(0.85 * f64::from(marker_size))
+    } else {
+        natural
+    };
+    let target = metrics.word_ascent(size) + rise;
+    let residual = f64::from(result.before) + baseline_y - target;
+    if residual.abs() <= 50.0 {
+        return Ok(result);
+    }
+    let mut best = residual.abs();
+    let mut align = None;
+    let bottom = f64::from(result.before) + box_height - 1.2 * f64::from(size) + ascent - target;
+    if q >= 1.0 && bottom.abs() < best {
+        best = bottom.abs();
+        align = Some(Align::Bottom);
+    }
+    let _ = best;
+    if let Some(align) = align {
+        if let Some(source) = marker_source {
+            let delta = match align {
+                Align::Bottom => {
+                    (f64::from(marker_size) - marker_ascent) - (1.2 * f64::from(size) - ascent)
+                }
+            };
+            let offset = (100.0 * delta / f64::from(marker_size)).round();
+            if !offset.is_finite() || !(-100.0..=100.0).contains(&offset) {
+                return Ok(result);
+            }
+            let Some(_) = &marker_requirement else {
+                return Ok(result);
+            };
+            if offset != 0.0 {
+                result.marker = Some(MarkerProjection {
+                    source,
+                    base: marker_size,
+                    relative: 100,
+                    offset: offset as i32,
+                    kind: MarkerProjectionKind::OffsetOnly,
+                });
+            }
+        }
+        if result.marker.is_some() {
+            result.requirement = marker_requirement.take();
+        }
+        result.align = Some(align);
+    }
+    Ok(result)
 }
 #[cfg(test)]
 fn numbered(
@@ -425,7 +584,6 @@ struct Record {
     original_end: Option<CharShapeIndex>,
     decision: Decision,
     final_position: ParaShapeIndex,
-    requirement: Option<crate::list_marker_layout::MarkerRequirement>,
 }
 #[derive(Default)]
 pub(crate) struct Projection {
@@ -463,8 +621,11 @@ impl Projection {
         } else {
             record.source.get()
         };
-        if record.decision.before > 0 || record.decision.marker.is_some() {
-            let key = (base, record.decision.before, record.decision.marker);
+        if record.decision.before > 0
+            || record.decision.marker.is_some()
+            || record.decision.align.is_some()
+        {
+            let key = (base, record.decision.before, record.decision.align, record.decision.marker);
             if self.definitions.get(&key) != Some(&record.final_position.get()) {
                 return Err(invalid("Missing numbered paragraph projection"));
             }
@@ -485,7 +646,7 @@ impl Projection {
         &self,
         path: &[PathSeg],
     ) -> Option<crate::list_marker_layout::MarkerRequirement> {
-        self.records.get(path)?.requirement.clone()
+        self.records.get(path)?.decision.requirement.clone()
     }
     pub(crate) fn finish(&self) -> HwpxResult<()> {
         self.spacing.finish()?;
@@ -577,15 +738,8 @@ pub(crate) fn prepare<'a>(
             crate::word_line_spacing::body_scope(&path),
             admission,
         )?;
-        if decision.changed(p) {
-            let requirement = decision
-                .marker
-                .map(|_| {
-                    crate::list_marker_layout::paragraph_requirement(store, p, p.para_shape_id)
-                })
-                .transpose()?
-                .flatten();
-            if result
+        if decision.changed(p)
+            && result
                 .records
                 .insert(
                     path,
@@ -594,13 +748,11 @@ pub(crate) fn prepare<'a>(
                         original_end: p.end_char_shape,
                         decision,
                         final_position: p.para_shape_id,
-                        requirement,
                     },
                 )
                 .is_some()
-            {
-                return Err(invalid("Paragraph projection prepared more than once"));
-            }
+        {
+            return Err(invalid("Paragraph projection prepared more than once"));
         }
     }
     if result.records.is_empty() {
@@ -620,43 +772,63 @@ pub(crate) fn prepare<'a>(
             result.spacing.definitions[&(record.source.get(), value)]
         });
         record.final_position = ParaShapeIndex::new(base);
-        if record.decision.before > 0 || record.decision.marker.is_some() {
+        if record.decision.before > 0
+            || record.decision.marker.is_some()
+            || record.decision.align.is_some()
+        {
             result
                 .definitions
-                .entry((base, record.decision.before, record.decision.marker))
+                .entry((
+                    base,
+                    record.decision.before,
+                    record.decision.align,
+                    record.decision.marker,
+                ))
                 .or_insert(0);
         }
     }
     let mut markers = BTreeMap::new();
     for record in result.records.values() {
         if let Some(marker) = record.decision.marker {
-            markers.entry(marker).or_insert(CharShapeIndex::new(0));
+            markers
+                .entry((marker.source, marker.base, marker.relative, marker.offset))
+                .or_insert(CharShapeIndex::new(0));
         }
     }
-    for (marker, target) in &mut markers {
-        let mut shape = output.char_shape(marker.source)?.clone();
-        shape.height = HwpUnit::new(marker.base)?;
-        shape.rel_sz = marker.relative;
-        shape.char_offset = marker.offset;
+    for (&(source, base, relative, offset), target) in &mut markers {
+        let mut shape = output.char_shape(source)?.clone();
+        shape.height = HwpUnit::new(base)?;
+        shape.rel_sz = relative;
+        shape.char_offset = offset;
         *target = output.to_mut().push_char_shape(shape);
     }
     for record in result.records.values_mut() {
-        if let (Some(marker), Some(requirement)) = (record.decision.marker, &mut record.requirement)
+        if let (Some(marker), Some(requirement)) =
+            (record.decision.marker, &mut record.decision.requirement)
         {
-            requirement.base = marker.base;
-            requirement.metrics.char_pr_id_ref = u32::try_from(markers[&marker].get())
-                .map_err(|_| invalid("Marker position overflow"))?;
-            requirement.metrics.width_adjust = marker.width;
+            if let MarkerProjectionKind::Compressed { width } = marker.kind {
+                requirement.base = marker.base;
+                requirement.metrics.width_adjust = width;
+            }
+            requirement.metrics.char_pr_id_ref = u32::try_from(
+                markers[&(marker.source, marker.base, marker.relative, marker.offset)].get(),
+            )
+            .map_err(|_| invalid("Marker position overflow"))?;
         }
     }
-    for (&(position, before, _marker), target) in &mut result.definitions {
+    for (&(position, before, align, _marker), target) in &mut result.definitions {
         let mut shape = output.para_shape(ParaShapeIndex::new(position))?.clone();
+        if let Some(align) = align {
+            shape.vertical_align = align.wire().into();
+        }
         let (source_before, _) = crate::paragraph_measure::parts(shape.spacing_before);
-        shape.spacing_before = hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(
-            source_before
-                .checked_add(before)
-                .ok_or_else(|| invalid("Numbered paragraph spacing overflow"))?,
-        )?);
+        if before > 0 {
+            shape.spacing_before = hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(
+                source_before
+                    .checked_add(before)
+                    .ok_or_else(|| invalid("Numbered paragraph spacing overflow"))?,
+            )?);
+        }
         let source = u32::try_from(position).map_err(|_| invalid("Paragraph position overflow"))?;
         let layout = output.list_marker_layouts.get(&source).copied();
         let auto = output.header_fidelity.auto_spacing.get(&source).copied();
@@ -671,11 +843,15 @@ pub(crate) fn prepare<'a>(
         *target = id;
     }
     for record in result.records.values_mut() {
-        if record.decision.before > 0 || record.decision.marker.is_some() {
+        if record.decision.before > 0
+            || record.decision.marker.is_some()
+            || record.decision.align.is_some()
+        {
             record.final_position = ParaShapeIndex::new(
                 result.definitions[&(
                     record.final_position.get(),
                     record.decision.before,
+                    record.decision.align,
                     record.decision.marker,
                 )],
             );
@@ -1032,9 +1208,10 @@ mod tests {
                         spacing: None,
                         before: 0,
                         marker: None,
+                        align: None,
+                        requirement: None,
                     },
                     final_position: ParaShapeIndex::new(0),
-                    requirement: None,
                 },
             );
         }
@@ -1677,7 +1854,7 @@ mod tests {
         let (out, mut plan) = prepare(&d, &s).unwrap();
         assert_eq!(out.para_shape_count(), s.para_shape_count() + 2);
         assert_eq!(plan.definitions.len(), 2);
-        for ((source, _, _), target) in &plan.definitions {
+        for ((source, _, _, _), target) in &plan.definitions {
             assert_eq!(
                 out.list_marker_layouts.get(&(*target as u32)),
                 s.list_marker_layouts.get(&(*source as u32))
@@ -1801,6 +1978,387 @@ mod tests {
             assert_eq!(last.attr("charPrIDRef"), Some(end.to_string().as_str()));
         }
     }
+    // 이것을 실패시키는 것: 상자 높이/자연 기준선 경쟁/원본 rise/추가 before를 본문 잔차로 대체.
+    // These are independently calculated competing residuals, not new visual measurements.
+    #[test]
+    fn oversized_marker_alignment_uses_first_line_box_residuals() {
+        for (end, marker, before, align, offset) in [
+            (1100, 3000, 0, Some(Align::Bottom), Some(7)),
+            (1100, 3200, 0, None, None),
+            (3000, 3000, 285, None, None),
+            (1600, 1600, 354, Some(Align::Bottom), Some(-7)),
+        ] {
+            let (p, store) = latin_number("Cambria", end, marker, 115., 0);
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.spacing, Some(100));
+            assert_eq!(result.before, before);
+            assert_eq!(result.align, align, "{end}/{marker}");
+            assert_eq!(result.marker.map(|marker| marker.offset), offset);
+            assert_eq!(
+                result.output_end,
+                Some(CharShapeIndex::new(if end > 1100 { 0 } else { 1 }))
+            );
+        }
+    }
+    // 이것을 실패시키는 것: 본문과 표지의 서로 다른 측정 글꼴을 같은 조합으로 취급.
+    #[test]
+    fn marker_projection_requires_the_same_measured_font_identity() {
+        for percent in [100., 115.] {
+            let (p, mut store) = latin_number("Cambria", 1600, 1600, percent, 0);
+            store.push_font(crate::HwpxFont::new(1, "Calibri", "LATIN"));
+            store.char_shape_mut(CharShapeIndex::new(2)).unwrap().font_ref.latin =
+                FontIndex::new(1);
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.before, if percent == 100. { 370 } else { 354 });
+            assert_eq!(result.align, None);
+            assert_eq!(result.marker, None);
+        }
+    }
+    // 이것을 실패시키는 것: 미지원 경로/도형 캡션/공유 표 캡션의 사전 억제를 생략하거나 전체 변환 거부.
+    #[test]
+    fn shared_approximate_definitions_keep_the_original_marker_projection() {
+        use hwpforge_core::{
+            caption::{Caption, CaptionSide},
+            control::Control,
+            Table, TableCell, TableRow,
+        };
+        for context in [
+            "footer",
+            "shape_caption",
+            "table_caption",
+            "zero_start",
+            "invalid_level",
+            "floating_textbox",
+            "ellipse",
+            "polygon",
+            "image_caption",
+        ] {
+            let (p, mut store) = latin_number(
+                "Cambria",
+                1600,
+                1600,
+                if context == "zero_start" { 115. } else { 100. },
+                0,
+            );
+            if context == "zero_start" {
+                let mut definition = store.numbering_at(0).unwrap().clone();
+                definition.levels[0].start = 0;
+                store.push_numbering(definition);
+                store.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
+            }
+            if context == "invalid_level" {
+                let mut definition = store.numbering_at(0).unwrap().clone();
+                definition.levels[0].level = 11;
+                definition.levels[0].text = "^11.".into();
+                store.push_numbering(definition);
+                let para = store.para_shape_mut(p.para_shape_id).unwrap();
+                para.heading_id_ref = 2;
+                para.heading_level = 10;
+            }
+            let mut document: Document<hwpforge_core::Draft> = serde_json::from_value(
+                serde_json::to_value(number_document(vec![p.clone()])).unwrap(),
+            )
+            .unwrap();
+            let section = &mut document.sections_mut()[0];
+            match context {
+                "zero_start" | "invalid_level" => {}
+                "footer" => section
+                    .footers
+                    .push(hwpforge_core::section::HeaderFooter::all_pages(vec![p.clone()])),
+                "shape_caption" => {
+                    let mut shape = Control::text_box(
+                        vec![p.clone()],
+                        HwpUnit::new(10000).unwrap(),
+                        HwpUnit::new(10000).unwrap(),
+                    );
+                    if let Control::TextBox { caption, .. } = &mut shape {
+                        *caption = Some(Caption::new(vec![p.clone()], CaptionSide::Bottom));
+                    }
+                    section.paragraphs.push(Paragraph::with_runs(
+                        vec![Run {
+                            content: RunContent::Control(Box::new(shape)),
+                            char_shape_id: CharShapeIndex::new(0),
+                        }],
+                        p.para_shape_id,
+                    ));
+                }
+                "floating_textbox" | "ellipse" | "polygon" => {
+                    let unit = HwpUnit::new(10000).unwrap();
+                    let shape = if context == "ellipse" {
+                        Control::ellipse_with_text(unit, unit, vec![p.clone()])
+                    } else if context == "polygon" {
+                        let mut shape = Control::polygon(vec![
+                            hwpforge_core::control::ShapePoint::new(0, 0),
+                            hwpforge_core::control::ShapePoint::new(10000, 0),
+                            hwpforge_core::control::ShapePoint::new(0, 10000),
+                        ])
+                        .unwrap();
+                        if let Control::Polygon { paragraphs, .. } = &mut shape {
+                            *paragraphs = vec![p.clone()];
+                        }
+                        shape
+                    } else {
+                        let mut shape = Control::text_box(vec![p.clone()], unit, unit);
+                        if let Control::TextBox { placement, .. } = &mut shape {
+                            *placement = Some(
+                                hwpforge_core::ObjectPlacement::legacy_inline_defaults()
+                                    .with_treat_as_char(false),
+                            );
+                        }
+                        shape
+                    };
+                    section.paragraphs.push(Paragraph::with_runs(
+                        vec![Run {
+                            content: RunContent::Control(Box::new(shape)),
+                            char_shape_id: CharShapeIndex::new(0),
+                        }],
+                        p.para_shape_id,
+                    ));
+                }
+                "image_caption" => {
+                    let mut image = hwpforge_core::image::Image::new(
+                        "",
+                        HwpUnit::new(10000).unwrap(),
+                        HwpUnit::new(10000).unwrap(),
+                        hwpforge_core::image::ImageFormat::Png,
+                    );
+                    image.caption = Some(Caption::new(vec![p.clone()], CaptionSide::Bottom));
+                    section.paragraphs.push(Paragraph::with_runs(
+                        vec![Run {
+                            content: RunContent::Image(image),
+                            char_shape_id: CharShapeIndex::new(0),
+                        }],
+                        p.para_shape_id,
+                    ));
+                }
+                _ => {
+                    let mut table = Table::new(vec![TableRow::new(vec![TableCell::new(
+                        vec![p.clone()],
+                        HwpUnit::new(10000).unwrap(),
+                    )])]);
+                    table.caption = Some(Caption::new(vec![p.clone()], CaptionSide::Bottom));
+                    section.paragraphs.push(Paragraph::with_runs(
+                        vec![Run {
+                            content: RunContent::Table(Box::new(table)),
+                            char_shape_id: CharShapeIndex::new(0),
+                        }],
+                        p.para_shape_id,
+                    ));
+                }
+            }
+            let document = document.validate().unwrap();
+            let (_, plan) = prepare(&document, &store).unwrap();
+            let record = &plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]];
+            assert_eq!(
+                record.decision.before,
+                if context == "zero_start" { 354 } else { 370 },
+                "{context}"
+            );
+            assert_eq!(record.decision.marker, None, "{context}");
+            assert_eq!(record.decision.align, None, "{context}");
+            // The encoder independently rejects this invalid source level before emission.
+            if context != "invalid_level" {
+                let _ = encode_numbers(&document, &store);
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 표지 글자 intern 키에 슬롯을 포함하거나 표지/정렬 없는 문단 키로 합침.
+    #[test]
+    fn marker_glyph_interning_is_independent_of_slot_and_body_geometry() {
+        let (p, mut store) = latin_number("Cambria", 1600, 1600, 100., 0);
+        let other = store.push_para_shape(store.para_shape(p.para_shape_id).unwrap().clone());
+        store.imported_percentages.insert(other.get() as u32, 100.);
+        let mut layout = store.list_marker_layouts[&0];
+        layout.text_start =
+            hwpforge_blueprint::ListTextStart::FromAnchor(HwpUnit::new(2835).unwrap());
+        store.list_marker_layouts.insert(other.get() as u32, layout);
+        let mut q = p.clone();
+        q.para_shape_id = other;
+        let original_chars = store.char_shape_count();
+        let (out, plan) = prepare(&number_document(vec![p, q]), &store).unwrap();
+        assert_eq!(out.char_shape_count(), original_chars + 1);
+        assert_eq!(
+            plan.records
+                .values()
+                .map(|record| record.decision.requirement.as_ref().unwrap().metrics.width_adjust)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([330, 1365])
+        );
+        let (p, mut store) = latin_number("Cambria", 1100, 1600, 115., 0);
+        let mut body = store.char_shape(CharShapeIndex::new(0)).unwrap().clone();
+        body.height = HwpUnit::new(1400).unwrap();
+        let body = store.push_char_shape(body);
+        let mut q = p.clone();
+        q.runs[0].char_shape_id = body;
+        q.end_char_shape = Some(body);
+        let (output, plan) = prepare(&number_document(vec![p, q]), &store).unwrap();
+        assert_eq!(
+            plan.records
+                .values()
+                .map(|record| record.decision.marker.unwrap().offset)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([-15, -7])
+        );
+        assert_eq!(
+            plan.records
+                .values()
+                .map(|record| record.final_position)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            2
+        );
+        assert_eq!(
+            plan.records
+                .values()
+                .map(|record| {
+                    let id = record.decision.requirement.as_ref().unwrap().metrics.char_pr_id_ref;
+                    output.char_shape(CharShapeIndex::new(id as usize)).unwrap().char_offset
+                })
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([-15, -7])
+        );
+    }
+    // 이것을 실패시키는 것: 번호 없는 정렬 생략, 끝 표시 불변 조기 반환, 작은 번호 offset 0,
+    // offset 부호 반전, 본문 크기와 무관한 여백, 파생 키의 정렬/표지 누락, 원본 제자리 수정.
+    #[test]
+    fn bottom_alignment_moves_only_selected_paragraphs_and_marker_glyphs() {
+        for (body, marker, offset) in [(1100, 1600, -7), (1400, 1600, -15), (1100, 1100, -20)] {
+            let (p, mut store) = latin_number("Cambria", body, marker, 115., 0);
+            store.char_shape_mut(CharShapeIndex::new(0)).unwrap().height =
+                HwpUnit::new(body).unwrap();
+            let original = store.clone();
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.output_end, p.end_char_shape);
+            assert_eq!(result.before, 0);
+            assert_eq!(result.align, Some(Align::Bottom));
+            assert_eq!(result.marker.unwrap().offset, offset);
+            let out = encode_numbers(&number_document(vec![p]), &store);
+            let header =
+                crate::test_support::xml::Element::parse(&part(&out.bytes, "Contents/header.xml"));
+            let section = crate::test_support::xml::Element::parse(&part(
+                &out.bytes,
+                "Contents/section0.xml",
+            ));
+            let shape = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|shape| shape.attr("id") == section.child("hp:p").attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some("BOTTOM"));
+            assert_number_output(&out, &[(100, 0, 1)]);
+            let head = header.descendants("hh:paraHead")[0];
+            let character = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == head.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(
+                character.child("hh:offset").attr("latin"),
+                Some(offset.to_string().as_str())
+            );
+            assert_eq!(store, original);
+        }
+        let (mut p, mut store) = latin_number("Cambria", 1100, 1100, 150., 0);
+        store.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+        store.list_marker_layouts.clear();
+        p.end_char_shape = Some(CharShapeIndex::new(0));
+        let mut excluded = p.clone();
+        excluded.runs[0].content = RunContent::Text("Refé".into());
+        let mut tiny = store.char_shape(CharShapeIndex::new(0)).unwrap().clone();
+        tiny.height = HwpUnit::new(200).unwrap();
+        let tiny_id = store.push_char_shape(tiny);
+        let mut small = p.clone();
+        small.runs[0].char_shape_id = tiny_id;
+        small.end_char_shape = Some(tiny_id);
+        let original = store.clone();
+        let document = number_document(vec![p.clone(), excluded, small]);
+        let (output, plan) = prepare(&document, &store).unwrap();
+        assert_eq!(
+            plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]].decision.align,
+            Some(Align::Bottom)
+        );
+        assert!(!plan.records.contains_key(&vec![PathSeg::Section(0), PathSeg::BodyParagraph(1)]));
+        assert_eq!(
+            plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(2)]].decision.align,
+            None
+        );
+        assert_ne!(
+            plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]].final_position,
+            plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(2)]].final_position
+        );
+        let encoded = encode_numbers(&document, &store);
+        let header =
+            crate::test_support::xml::Element::parse(&part(&encoded.bytes, "Contents/header.xml"));
+        let section = crate::test_support::xml::Element::parse(&part(
+            &encoded.bytes,
+            "Contents/section0.xml",
+        ));
+        for (index, vertical) in [(0, "BOTTOM"), (1, "BASELINE"), (2, "BASELINE")] {
+            let paragraph = section.descendants("hp:p")[index];
+            let shape = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|shape| shape.attr("id") == paragraph.attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical));
+        }
+        assert_eq!(
+            output.para_shape(p.para_shape_id).unwrap(),
+            store.para_shape(p.para_shape_id).unwrap()
+        );
+        assert_eq!(store, original);
+        for vertical in ["TOP", "CENTER", "BOTTOM", "unrecognized"] {
+            store.para_shape_mut(p.para_shape_id).unwrap().vertical_align = vertical.into();
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.align, None);
+            assert_eq!(result.marker, None);
+        }
+    }
+    // 이것을 실패시키는 것: 연결된 본문의 빈 논리 줄 보호 삭제, 출력 100% 조건/작은 잔차 보호 삭제.
+    #[test]
+    fn alignment_requires_nonempty_logical_lines_and_improves_baseline() {
+        for text in ["A", "\nA", "A\n\nB", "A\n", "A\n \nB", ""] {
+            let (mut p, mut store) = latin_number("Cambria", 1100, 1100, 115., 0);
+            store.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+            p.runs = text
+                .split_inclusive('\n')
+                .map(|part| Run::text(part, CharShapeIndex::new(0)))
+                .collect();
+            let result =
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap();
+            assert_eq!(result.align, (text == "A").then_some(Align::Bottom));
+        }
+        let (mut p, mut store) = latin_number("Cambria", 1100, 1100, 259. / 240. * 100., 0);
+        store.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+        assert_eq!(
+            decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                .unwrap()
+                .align,
+            None
+        );
+        for id in [0, 1] {
+            store.char_shape_mut(CharShapeIndex::new(id)).unwrap().height =
+                HwpUnit::new(200).unwrap();
+        }
+        store.para_shape_mut(p.para_shape_id).unwrap().line_spacing = 150;
+        store.imported_percentages.insert(0, 150.);
+        p.end_char_shape = Some(CharShapeIndex::new(0));
+        assert_eq!(
+            decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                .unwrap()
+                .align,
+            None
+        );
+    }
     // 이것을 실패시키는 것: 캐시 열 혼동, base 여유 누락, 크기 복원 누락, 슬롯 상수화,
     // dB 누락, 연속 높이 사용, 반올림 합치기, 원본 before 중복 가산.
     #[test]
@@ -1850,7 +2408,7 @@ mod tests {
                 decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
                     .unwrap();
             assert_eq!(result.before, expected);
-            assert_eq!(result.marker, None);
+            assert_eq!(result.marker.map(|marker| marker.relative).unwrap_or(100), 100);
         }
         for (source, before, changed) in [(99_999_526, 474, true), (99_999_527, 0, false)] {
             let (p, store) = latin_number("Cambria", 1600, 1600, 100., source);
@@ -1900,6 +2458,18 @@ mod tests {
             .records
             .values()
             .all(|record| record.decision.before == 370 && record.decision.marker.is_none()));
+        let (p, mut store) = latin_number("Cambria", 1600, 1600, 100., 0);
+        let mut definition = store.numbering_at(0).unwrap().clone();
+        definition.levels[0].start = 8;
+        store.push_numbering(definition);
+        store.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
+        let mut excluded = p.clone();
+        excluded.runs[0].content = RunContent::Text("Refé".into());
+        let (_, plan) = prepare(&number_document(vec![p.clone(), p, excluded]), &store).unwrap();
+        assert_eq!(
+            plan.records[&vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]].decision.before,
+            370
+        );
         // 이것을 실패시키는 것: 한 em 명목폭 계약 삭제로 기존 슬롯 폭을 바꿈.
         for text in ["^1", "Prefix ^1."] {
             let (p, mut store) = latin_number("Cambria", 1600, 1600, 100., 0);
@@ -2694,7 +3264,7 @@ mod tests {
     // 이것을 실패시키는 것: CHAR 앞 간격을 물리 단위로 검증/변환하거나 spacing-only 보정을 취소.
     #[test]
     fn numbered_spacing_only_retains_character_unit_before() {
-        for (percentage, q, vertical) in [(100., "87", "BASELINE"), (150., "131", "BASELINE")] {
+        for (percentage, q, vertical) in [(100., "87", "BASELINE"), (150., "131", "BOTTOM")] {
             for (ticks, case, default) in [(1, "1", "3"), (100_000_001, "100000001", "200000003")] {
                 let (p, mut store) = latin_number("Cambria", 1100, 1100, percentage, 0);
                 store.para_shape_mut(p.para_shape_id).unwrap().spacing_before =

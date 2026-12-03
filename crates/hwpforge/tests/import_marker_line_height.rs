@@ -1850,3 +1850,66 @@ fn textless_numbered_fragment_retains_whole_height_difference() {
     assert_eq!(decoded.registry.para_shapes[p.para_shape_id.get()].space_before.as_i32(), 665);
     check_input(&bytes, ["665", "1330"], Some("approximate_space_before"));
 }
+
+// 이것을 실패시키는 것: offset만의 투영에서 명목 폭을 글자 높이로 덮어쓰기.
+#[test]
+fn offset_marker_preserves_right_aligned_nominal_width_and_margins() {
+    // Anchor 1800, continuation 3600, slot 1800. Three/one half-cell heads
+    // have nominal widths 1650/550, hence widthAdjust 150/1250 and margin 0.
+    // Continuation equals anchor + slot, so autoIndent supplies the hanging text.
+    for (text, width) in [("(%1)", "150"), ("%1", "1250")] {
+        for (line, vertical, offset) in [(240, "BASELINE", "0"), (276, "BOTTOM", "-20")] {
+            let bytes = input(22, "Cambria", &format!("<w:spacing w:line='{line}'/>"), &[22]);
+            let bytes = package::splice_part(&bytes, "body.xml", "본문 body", "ASCII body");
+            let bytes = package::splice_part(
+                &bytes,
+                "numbering.xml",
+                "w:val='%1.'",
+                &format!("w:val='{text}'"),
+            );
+            let bytes = package::splice_part(
+                &bytes,
+                "numbering.xml",
+                "<w:pPr>",
+                "<w:lvlJc w:val='right'/><w:pPr>",
+            );
+            let out = convert_docx(&bytes).unwrap();
+            let header = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+            let section = xml::Element::parse(&package::section_xml(&out.bytes));
+            let paragraph = section.descendants("hp:p")[0];
+            let para = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|p| p.attr("id") == paragraph.attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(para.child("hh:align").attr("vertical"), Some(vertical));
+            for branch in ["hp:case", "hp:default"] {
+                let margin = para.child("hp:switch").child(branch).child("hh:margin");
+                assert_eq!(margin.child("hc:left").attr("value"), Some("0"));
+                assert_eq!(margin.child("hc:intent").attr("value"), Some("0"));
+            }
+            let numbering = header
+                .descendants("hh:numbering")
+                .into_iter()
+                .find(|n| n.attr("id") == para.child("hh:heading").attr("idRef"))
+                .unwrap();
+            let head = numbering
+                .descendants("hh:paraHead")
+                .into_iter()
+                .find(|h| h.attr("level") == Some("1"))
+                .unwrap();
+            assert_eq!(head.attr("align"), Some("RIGHT"));
+            assert_eq!(head.attr("autoIndent"), Some("1"));
+            assert_eq!(head.attr("widthAdjust"), Some(width));
+            let marker = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == head.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(marker.attr("height"), Some("1100"));
+            for language in ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"] {
+                assert_eq!(marker.child("hh:offset").attr(language), Some(offset));
+            }
+        }
+    }
+}
