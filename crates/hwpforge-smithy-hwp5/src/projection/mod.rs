@@ -34,7 +34,9 @@ use hwpforge_core::placement::{
     HorzAlign, ObjectPlacement, ObjectRelativeTo, ObjectTextFlow, ObjectTextWrap, VertAlign,
 };
 use hwpforge_core::run::{Run, RunContent};
-use hwpforge_core::section::{HeaderFooter, MasterPage, PageBorderFillEntry, PageNumber, Section};
+use hwpforge_core::section::{
+    HeaderFooter, LineNumberShape, MasterPage, PageBorderFillEntry, PageNumber, Section,
+};
 use hwpforge_core::table::{CellLineWrap, CellZone, Table, TableCell, TableMargin, TableRow};
 use hwpforge_core::Control;
 use hwpforge_core::ObjectId;
@@ -285,12 +287,47 @@ fn project_to_core_internal(
             .unwrap_or_else(PageSettings::a4);
 
         let mut section = Section::new(page_settings);
-        // decode the `secd` ctrl property word (HWP 5.0 spec
-        // §4.3.10.1 표 130) into Core's `Visibility`. Bits 0~5 + 8/9 +
-        // 19 map 1:1 to the HWPX `<hp:visibility>` element. `None` →
-        // don't override the existing Core default.
+        // Carry only confirmed section semantics; unknown numbering settings
+        // continue with a warning rather than inventing restart behavior.
         if let Some(properties) = section_result.section_def_properties {
-            section.visibility = Some(hwp5_section_properties_to_visibility(properties));
+            let visibility = hwp5_section_properties_to_visibility(properties);
+            section.visibility = Some(visibility);
+            match section_result.section_def_line_numbers {
+                Some(n)
+                    if visibility.show_line_number
+                        || n.restart_type != 0
+                        || n.count_by != 0
+                        || n.distance != 0
+                        || n.start_number != 0 =>
+                {
+                    let distance =
+                        i32::try_from(n.distance).ok().and_then(|value| HwpUnit::new(value).ok());
+                    if let Some(distance) = distance {
+                        section.line_number_shape = Some(LineNumberShape {
+                            restart_type: n.restart_type,
+                            count_by: n.count_by,
+                            distance,
+                            start_number: u32::from(n.start_number),
+                        });
+                    } else {
+                        all_warnings.push(Hwp5Warning::ProjectionFallback {
+                            subject: "section.line_number_shape",
+                            reason: format!(
+                                "secd line-number distance {} is outside the HwpUnit range; line number settings not carried (raw restart={} count_by={} distance={} start={})",
+                                n.distance, n.restart_type, n.count_by, n.distance, n.start_number,
+                            ),
+                        });
+                    }
+                }
+                None if visibility.show_line_number => {
+                    all_warnings.push(Hwp5Warning::ProjectionFallback {
+                        subject: "section.line_number_shape",
+                        reason: "secd property bit 24 (show line numbers) is set but the record ends before the line-number fields [38..47]; line number settings not carried".to_string(),
+                    });
+                }
+                _ => {}
+            }
+
             // 시작번호 fail-safe: secd 속성 bits 20-21 의 의미는
             // 한컴 저장본으로 확인하지 못해 미확정 (실제 문서에서 드묾).
             // 실측 — bits==0 + 시작번호 필드 1 을 한컴 자신이
@@ -3399,6 +3436,7 @@ fn hwp5_header_property_to_apply_page_type(
 /// | 4 | 배경을 감출지 여부   | (informational; `fill` is `ShowMode`) |
 /// | 5 | 쪽 번호 위치를 감출지 여부 | `hide_first_page_num` |
 /// | 19 | 빈 줄 감춤 여부 | `hide_first_empty_line` |
+/// | 24 | 줄 번호 표시 여부 | `show_line_number` |
 ///
 /// `border` / `fill` themselves stay at their `ShowMode::ShowAll`
 /// default — these are full-section visibility, not first-page-only,
@@ -3410,6 +3448,7 @@ fn hwp5_section_properties_to_visibility(properties: u32) -> hwpforge_core::sect
         hide_first_master_page: (properties & (1 << 2)) != 0,
         hide_first_page_num: (properties & (1 << 5)) != 0,
         hide_first_empty_line: (properties & (1 << 19)) != 0,
+        show_line_number: (properties & (1 << 24)) != 0,
         ..hwpforge_core::section::Visibility::default()
     }
 }
@@ -5612,6 +5651,7 @@ mod tests {
             page_def,
             section_def_properties: None,
             section_def_start_numbers: None,
+            section_def_line_numbers: None,
             page_border_fills: Vec::new(),
             column_def: None,
             warnings: vec![],
@@ -5697,6 +5737,172 @@ mod tests {
         let p = &s.paragraphs[0];
         assert_eq!(p.para_shape_id, ParaShapeIndex::new(3));
         assert_eq!(p.text_content(), "Hello");
+    }
+
+    #[test]
+    fn secd_line_numbers_preserve_restart_and_visibility() {
+        // 이것을 실패시키는 것: restart를 0으로 고정, 255 정규화 또는 bit 24 전달 삭제.
+        use crate::decoder::section::Hwp5SectionLineNumbers;
+        use hwpforge_core::section::LineNumberShape;
+        for restart in [1, 2, 3, 255] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(1 << 24);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+            section.section_def_line_numbers = Some(Hwp5SectionLineNumbers {
+                restart_type: restart,
+                count_by: 1,
+                distance: 1417,
+                start_number: 1,
+            });
+            let (doc, warnings) = project_to_core(vec![section]).unwrap();
+            let section = &doc.sections()[0];
+            assert_eq!(
+                section.line_number_shape,
+                Some(LineNumberShape {
+                    restart_type: restart,
+                    count_by: 1,
+                    distance: HwpUnit::new(1417).unwrap(),
+                    start_number: 1,
+                })
+            );
+            assert!(section.visibility.unwrap().show_line_number);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn secd_line_numbers_activate_each_nonzero_field_without_show_flag() {
+        // 이것을 실패시키는 것: 활성 조건에서 restart/count_by/distance/start 중 하나를 빼기.
+        use crate::decoder::section::Hwp5SectionLineNumbers;
+        use hwpforge_core::section::LineNumberShape;
+        for (restart, count_by, distance, start) in
+            [(2, 0, 0, 0), (0, 5, 0, 0), (0, 0, 1417, 0), (0, 0, 0, 3)]
+        {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(0);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+            section.section_def_line_numbers = Some(Hwp5SectionLineNumbers {
+                restart_type: restart,
+                count_by,
+                distance,
+                start_number: start,
+            });
+            let (doc, warnings) = project_to_core(vec![section]).unwrap();
+            let section = &doc.sections()[0];
+            assert_eq!(
+                section.line_number_shape,
+                Some(LineNumberShape {
+                    restart_type: restart,
+                    count_by,
+                    distance: HwpUnit::new(i32::try_from(distance).unwrap()).unwrap(),
+                    start_number: u32::from(start),
+                })
+            );
+            assert!(!section.visibility.unwrap().show_line_number);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn secd_line_numbers_zero_tail_and_independent_visibility_bits() {
+        // 이것을 실패시키는 것: bit 19를 줄 번호로 쓰기, bit 24 활성 조건 삭제 또는 꼬리를 늘 Some 처리.
+        use crate::decoder::section::Hwp5SectionLineNumbers;
+        use hwpforge_core::section::LineNumberShape;
+        for (properties, shape, show, hide) in [
+            (0, None, false, false),
+            (1 << 19, None, false, true),
+            (1 << 24, Some(LineNumberShape::default()), true, false),
+        ] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(properties);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+            section.section_def_line_numbers = Some(Hwp5SectionLineNumbers {
+                restart_type: 0,
+                count_by: 0,
+                distance: 0,
+                start_number: 0,
+            });
+            let (doc, warnings) = project_to_core(vec![section]).unwrap();
+            let section = &doc.sections()[0];
+            assert_eq!(section.line_number_shape, shape);
+            let visibility = section.visibility.unwrap();
+            assert_eq!(visibility.show_line_number, show);
+            assert_eq!(visibility.hide_first_empty_line, hide);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+    }
+
+    #[test]
+    fn secd_line_numbers_missing_tail_warns_only_when_shown() {
+        // 이것을 실패시키는 것: 꼬리 부재 경고 삭제 또는 표시 플래그 없이도 경고.
+        for properties in [0, 1 << 24] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(properties);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+            let (doc, warnings) = project_to_core(vec![section]).unwrap();
+            assert_eq!(doc.sections()[0].line_number_shape, None);
+            assert_eq!(doc.sections()[0].visibility.unwrap().show_line_number, properties != 0);
+            if properties == 0 {
+                assert!(warnings.is_empty(), "{warnings:?}");
+            } else {
+                assert!(
+                    matches!(warnings.as_slice(), [Hwp5Warning::ProjectionFallback {
+                    subject: "section.line_number_shape", reason,
+                }] if reason.contains("bit 24") && reason.contains("[38..47]")),
+                    "{warnings:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn secd_line_numbers_distance_validates_unsigned_and_unit_bounds() {
+        // 이것을 실패시키는 것: i32::try_from을 as i32로 바꾸기, HwpUnit 검증 생략 또는 표시할 때만 검증.
+        use crate::decoder::section::Hwp5SectionLineNumbers;
+        use hwpforge_core::section::LineNumberShape;
+        for properties in [0, 1 << 24] {
+            for distance in [100_000_000, 100_000_001, 0x8000_0000, 0xffff_ffff] {
+                let mut section = make_section(vec![], None);
+                section.section_def_properties = Some(properties);
+                section.section_def_start_numbers =
+                    Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+                section.section_def_line_numbers = Some(Hwp5SectionLineNumbers {
+                    restart_type: 2,
+                    count_by: 5,
+                    distance,
+                    start_number: 3,
+                });
+                let (doc, warnings) = project_to_core(vec![section]).unwrap();
+                let section = &doc.sections()[0];
+                assert_eq!(section.visibility.unwrap().show_line_number, properties != 0);
+                if distance == 100_000_000 {
+                    assert_eq!(
+                        section.line_number_shape,
+                        Some(LineNumberShape {
+                            restart_type: 2,
+                            count_by: 5,
+                            distance: HwpUnit::new(100_000_000).unwrap(),
+                            start_number: 3,
+                        })
+                    );
+                    assert!(warnings.is_empty(), "{warnings:?}");
+                } else {
+                    assert_eq!(section.line_number_shape, None);
+                    assert!(
+                        matches!(warnings.as_slice(), [Hwp5Warning::ProjectionFallback {
+                        subject: "section.line_number_shape", reason,
+                    }] if reason.contains(&distance.to_string())
+                        && reason.contains("restart=2") && reason.contains("count_by=5")
+                        && reason.contains("start=3")),
+                        "{warnings:?}"
+                    );
+                }
+            }
+        }
     }
 
     // ── secd 시작번호 fail-safe ────────
@@ -5880,6 +6086,7 @@ mod tests {
             page_def: None,
             section_def_properties: None,
             section_def_start_numbers: None,
+            section_def_line_numbers: None,
             page_border_fills: Vec::new(),
             column_def: None,
             warnings: vec![warn],

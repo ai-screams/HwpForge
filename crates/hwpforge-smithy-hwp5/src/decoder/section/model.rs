@@ -839,13 +839,15 @@ pub(crate) struct SectionResult {
     pub page_def: Option<Hwp5PageDef>,
     /// Raw 4-byte property word from the `secd` ctrl (HWP 5.0 spec
     /// §4.3.10.1 표 130). `None` when no `secd` ctrl was encountered
-    /// (e.g. truncated fixtures); bits 0~5 + 8/9 + 19 are decoded by
-    /// projection into `Section.visibility` (gap B).
+    /// (e.g. truncated inputs). Projection carries bits 0, 1, 2, 5, 19
+    /// and 24 into `Section.visibility`.
     pub section_def_properties: Option<u32>,
     /// `secd` payload `[20..28]` 시작번호 (쪽/그림/표/수식 각 u16 — 실측,
     /// 한컴 실측). payload 가 28바이트 미만이면 부분 캡처 대신 `None`
     /// (all-or-none — 읽지 않은 값을 기본값으로 날조하지 않는다).
     pub section_def_start_numbers: Option<Hwp5SectionStartNumbers>,
+    /// Raw line-number fields `[38..47]`, captured only as a complete tail.
+    pub section_def_line_numbers: Option<Hwp5SectionLineNumbers>,
     /// Page border/fill records (`HWPTAG_PAGE_BORDER_FILL`, 0x4B) that
     /// follow the `secd` ctrl. 한글 emits them in `[BOTH, EVEN, ODD]`
     /// order; projection maps each to a `PageBorderFillEntry`.
@@ -890,6 +892,19 @@ pub(crate) struct Hwp5SectionStartNumbers {
     pub tbl: u16,
     /// 수식 시작번호 (`[26..28]`).
     pub equation: u16,
+}
+
+/// Raw `secd` line-number tail (offsets include the four-byte ctrl id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Hwp5SectionLineNumbers {
+    /// Restart type (`[38]`), preserved without normalization.
+    pub restart_type: u8,
+    /// Count-by interval (`[39..41]`, u16 LE).
+    pub count_by: u16,
+    /// Distance (`[41..45]`, u32 LE), validated during projection.
+    pub distance: u32,
+    /// Starting line number (`[45..47]`, u16 LE).
+    pub start_number: u16,
 }
 
 /// Decoded `cold` (column definition / 다단) ctrl payload.
