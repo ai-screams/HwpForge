@@ -650,15 +650,15 @@ jobs:
             exit 1
           fi
       - name: Verify every action in the publishing workflows is SHA-pinned
-        # 배포 워크플로(PyPI wheel, npm 패키지, crates.io·GitHub Release)는 게시
-        # 경로 전체다. 여기서는 서드파티뿐 아니라 `actions/*` 까지 **전부** 커밋
-        # SHA 로 고정한다 — 움직일 수 있는 major 태그는 그 경로에서 새 코드를
-        # 실행하게 만든다. `docker://` 참조(이미지 다이제스트 규칙이 다름)와 같은
-        # 레포의 재사용 워크플로(`./`, 레포와 함께 고정됨)는 제외한다.
+        # 배포 워크플로(PyPI wheel, npm 패키지, crates.io·GitHub Release, 문서
+        # 사이트)는 게시 경로 전체다. 여기서는 서드파티뿐 아니라 `actions/*` 까지
+        # **전부** 커밋 SHA 로 고정한다 — 움직일 수 있는 major 태그는 그 경로에서
+        # 새 코드를 실행하게 만든다. `docker://` 참조(이미지 다이제스트 규칙이
+        # 다름)와 같은 레포의 재사용 워크플로(`./`, 레포와 함께 고정됨)는 제외한다.
         run: |
           set -euo pipefail
           status=0
-          for wf in pypi-publish.yml npm-publish.yml release-plz.yml; do
+          for wf in pypi-publish.yml npm-publish.yml release-plz.yml pages.yml; do
             # 줄 앞에서만 잡는다 — 산문 주석 안의 `uses:` 를 참조로 오인하지 않도록.
             # 뒤에 붙은 ` # v1.2.3` 주석은 떼어내고 참조만 남긴다.
             refs="$(grep -hE '^[[:space:]]*(- )?uses:[[:space:]]*[^[:space:]#]+' ".github/workflows/$wf" \
