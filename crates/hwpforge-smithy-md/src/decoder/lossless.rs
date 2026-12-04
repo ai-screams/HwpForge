@@ -371,8 +371,7 @@ fn parse_empty_tag(empty: &BytesStart<'_>, stack: &mut [OpenNode]) -> MdResult<(
 
 /// Refuses a container element that would sit deeper than
 /// [`g::MAX_NESTING_DEPTH`] containers, before any node is built for it.
-/// 이것을 실패시키는 것: 이 검사를 지우기 · 한도 비교를 `>` 로
-/// (`nesting_depth_is_limited`).
+/// 이것을 실패시키는 것: 이 검사를 지우기 · 한도 비교를 `>` 로.
 fn check_depth(tag: &str, stack: &[OpenNode]) -> MdResult<()> {
     if !g::CONTAINER_TAGS.contains(&tag) {
         return Ok(());
@@ -1115,7 +1114,7 @@ impl Attrs {
     /// its kind, whose attributes must be exactly that kind's.
     /// 이것을 실패시키는 것: 표지 없는 속성 허용 · 화살표 일부 허용 · Solid 에 gradient
     /// 섞임 허용 · 빈 stops 거부 · 비유한 rotation 허용 · 부호 있는 `line_width`
-    /// (`shape_style_round_trips`, `shape_grammar_errors`).
+    /// (`shape_grammar_errors`).
     fn style(&self) -> MdResult<Option<ShapeStyle>> {
         let others = g::style_attributes();
         match self.get(g::STYLE) {

@@ -224,8 +224,8 @@ fn only_a_render_failure_exposes_the_renderer_code() {
 
 /// The CLI's `pdf_error_cause` expectations, variant for variant.
 ///
-/// Copied from `hwpforge-bindings-cli`'s `pdf_error_cause_maps_every_variant`
-/// so the two mappers cannot drift: `cause_info()` exists precisely so the CLI can
+/// Copied from the former CLI cause-mapping test so the two mappers cannot
+/// drift: `cause_info()` exists precisely so the CLI can
 /// delete the CLI's own 20-arm mapper and print this instead.
 fn cli_cause_cases() -> Vec<(PdfError, &'static str, Option<&'static str>, Option<&'static str>)> {
     let loc = || "s0/p1/t0r0c0".to_string();

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.3...hwpforge-foundation-v0.20.4) - 2026-12-03
+
+### Added
+
+- `UnderlineShape::DoubleWave`(이중 물결 밑줄, 판별값 12)를 더했다. serde(JSON·YAML) 이름은 `"DoubleWave"`, `Display`는 `DOUBLE_WAVE`이고, `FromStr`은 `DOUBLE_WAVE`·`DoubleWave`·`double_wave`를, `TryFrom<u8>`은 12를 받는다. HWPX 철자 `DOUBLEWAVE`는 `FromStr`이 받지 않는다(형식별 철자는 `hwpforge-smithy-hwpx`가 다룬다). 이 열거형은 이미 `#[non_exhaustive]`라 기존 코드는 그대로 컴파일된다. `FromStr`·`TryFrom<u8>` 오류의 `valid_values` 문구에 `DOUBLE_WAVE`가 더해졌다. `"DoubleWave"`가 든 JSON·YAML은 0.20.3 이하가 읽지 못한다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.2...hwpforge-foundation-v0.20.3) - 2026-12-01
+
+### Changed
+
+- 워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다.
+
+## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.1...hwpforge-foundation-v0.20.2) - 2026-11-23
+
+### Changed
+
+- 워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다.
+
 ## [0.20.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.0...hwpforge-foundation-v0.20.1) - 2026-11-16
 
 ### Changed
@@ -82,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- 브랜치 전체 리뷰 반영 — 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
+- 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
 
 - 공개 문서를 0.16.4 실측에 맞게 정정 — CLI 22·MCP 19·smithy-pdf·설치 명령·정책 문서
 
@@ -91,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(foundation)* **BREAKING** collapse RefContentType::BookmarkName into Contents (E6 slice B)
+- *(foundation)* **BREAKING** collapse RefContentType::BookmarkName into Contents
 
 
 ## [0.8.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.7.0...hwpforge-foundation-v0.8.0) - 2026-06-27
@@ -103,37 +122,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers (E6 slice A)
+- *(core)* **BREAKING** rename Summery typo to Summary in IR identifiers
 
-- *(foundation)* split enums.rs into domain submodules (E7 #1)
+- *(foundation)* split enums.rs into domain submodules
 
 
 ### Documentation
 
-- sync README/mdbook/CLAUDE for hwpforge-convert (E5) + refresh metrics
+- sync README/mdbook/CLAUDE for hwpforge-convert + refresh metrics
 
 
 ## [0.7.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.6.0...hwpforge-foundation-v0.7.0) - 2026-06-19
 
 ### Added
 
-- *(core)* **BREAKING** Wave 12m Phase 2 Step 3 — foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
+- *(core)* **BREAKING** foundation/core API breaking (RefType + RefContentType + RefTarget + Control::CrossRef target)
 
-- *(core)* **BREAKING** Wave 12n — 자동 필드 의미 분할 + HWPX carry
+- *(core)* **BREAKING** 자동 필드 의미 분할 + HWPX carry
 
 
 ### Documentation
 
-- Wave 12l + Phase 12 series 완료 반영 (CLAUDE/MEMORY/README)
+- 문서 현황 갱신 (README 등)
 
 
 ### Fixed
 
-- *(hwpx)* Wave 12p task #124 — SUMMERY editable per FieldType + Wave 12p Step 4 visual gate + fmt fallout
+- *(hwpx)* SUMMERY editable per FieldType
 
-- *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (Wave 12m fixup regression)
+- *(foundation)* **BREAKING** RefContentType::BookmarkName 부활 + Bookmark N2 매핑 native 일치 (regression 수정)
 
-- *(hwpx)* **BREAKING** Wave 12m fixup — fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
+- *(hwpx)* **BREAKING** fieldid `%xrf` magic + RefContentType::BookmarkName 폐기 (시각 검증 통과)
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.4.0...hwpforge-foundation-v0.5.0) - 2026-03-22

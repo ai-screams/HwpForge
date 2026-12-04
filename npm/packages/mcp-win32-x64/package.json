@@ -10,5 +10,5 @@
   "homepage": "https://ai-scream.ai/HwpForge/",
   "os": ["win32"],
   "cpu": ["x64"],
-  "files": ["bin/", "README.md"]
+  "files": ["bin/hwpforge-mcp.exe", "README.md"]
 }

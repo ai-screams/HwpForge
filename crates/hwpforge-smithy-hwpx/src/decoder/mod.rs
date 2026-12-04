@@ -59,9 +59,8 @@ pub(crate) const XML_MAX_NAMESPACE_BINDINGS: usize = 128;
 
 /// Maximum events buffered while replaying interleaved serde lists.
 ///
-/// On 2026-10-24, a SHA-256-deduplicated full corpus scan measured a maximum
-/// of 90 events across 3,671 HWPX documents and 7,717 header/section/master-page
-/// parts (3,999 paths, 3,757 unique files; 86 non-HWPX/invalid inputs excluded).
+/// A scan of the header, section and master-page parts of real HWPX
+/// documents measured a maximum of 90 events.
 /// Binary search found each part's minimum accepted positive limit using the
 /// production DTOs and whitespace preprocessing with quick-xml 0.42.0.
 /// 65,536 is over 728x that maximum; empty elements consume two events.
@@ -173,6 +172,12 @@ impl HwpxEditBase {
 impl HwpxDocument {
     pub(crate) fn requires_header_normalization(&self) -> bool {
         self.source_basis.as_ref().is_none_or(|basis| basis.requires_header_normalization)
+    }
+
+    /// Whether the original header prevents source-preserving paragraph deletion.
+    /// Without a decoder-owned source basis, deletion remains blocked.
+    pub(crate) fn header_blocks_preserving_delete(&self) -> bool {
+        self.source_basis.as_ref().is_none_or(|basis| basis.blocks_preserving_delete)
     }
 
     /// Decoder-owned original locations for a section's Core nodes.
@@ -781,6 +786,7 @@ pub(crate) struct SourceBasis {
     pub(crate) losses: Vec<preserved_loss::LossEvidence>,
     // Header-read fact belongs to the original package, not editable JSON styles.
     requires_header_normalization: bool,
+    blocks_preserving_delete: bool,
     package: std::sync::Arc<[u8]>,
     origins: std::collections::HashMap<
         hwpforge_core::node_path::CorePath,
@@ -1163,6 +1169,7 @@ impl HwpxDecoder {
             compatibility,
             losses,
             requires_header_normalization: header_result.requires_header_normalization,
+            blocks_preserving_delete: header_result.blocks_preserving_delete,
             package,
             origins: origins.into_iter().map(|origin| (origin.path().clone(), origin)).collect(),
         });
@@ -1579,6 +1586,7 @@ mod tests {
                 package,
                 origins: basis.origins.clone(),
                 requires_header_normalization: basis.requires_header_normalization,
+                blocks_preserving_delete: basis.blocks_preserving_delete,
             });
             base.source_basis = Some(stale.clone());
             let mut submitted = base.document.clone();

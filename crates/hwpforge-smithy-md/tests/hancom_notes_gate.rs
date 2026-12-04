@@ -7,7 +7,7 @@ use hwpforge_smithy_hwpx::{HwpxDecoder, HwpxEncoder, HwpxRegistryBridge, HwpxSty
 use hwpforge_smithy_md::{MdDecoder, MdEncoder};
 
 /// 우리 생성 HWPX 의 각주/미주 본문에 autoNum 번호 머리가 있어야 한다
-/// (시각 게이트 발견: 없으면 한컴 각주 영역에 번호가 표시되지 않음.
+/// (한컴에서 확인: 없으면 한컴 각주 영역에 번호가 표시되지 않음.
 ///  한컴 실측: num 은 종류별 실제 순번 캐시 — 1/2/3).
 #[test]
 fn generated_notes_carry_autonum_heads() {

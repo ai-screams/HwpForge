@@ -1,6 +1,6 @@
 //! Field run builders — hyperlink, bookmark span, ClickHere (누름틀),
 //! SUMMERY auto-fields, date-code, path, autonum, and cross-reference
-//! (task #92 split from `encoder/section.rs`; carry
+//! (split from `encoder/section.rs`; carry
 //! series). Includes the date helpers the SUMMERY builders evaluate
 //! and the cross-ref wire-code mappers (8-param Hancom-canonical
 //! Command — see HWP5_WIRE_SPEC.md §14).
@@ -247,14 +247,14 @@ pub(super) fn build_summary_field_xml(
 ) -> String {
     use hwpforge_foundation::FieldType;
     let command = field_type.summary_token().expect("caller guards SUMMERY variants");
-    // #120/#136: carry the cached resolved
+    // Carry the cached resolved
     // value in the body.
     //
     // History: the earlier implementation emitted an EMPTY body after observing that a
     // *synthesized* ISO date (`2026-06-06`) — locale-mismatched against
     // 한컴's `2026년 6월 …` — was treated as corrupted content and
     // triggered the "낮은 보안 수준 복구" warning. But an empty body ALSO
-    // triggers it (#120 stayed open). Byte-diff + 한컴 실측 (2026-06-13)
+    // triggers it (the warning remained). Byte-diff + 한컴 실측 (2026-06-13)
     // proved native 한컴 carries the verbatim locale value in the body and
     // opens cleanly; carrying the HWP5 source's own cached render (NOT a
     // synthesized value) reproduces that and closes the warning.
@@ -274,7 +274,7 @@ pub(super) fn build_summary_field_xml(
             _ => String::new(),
         }
     };
-    // task #124: editable depends on whether Hancom recomputes
+    // editable depends on whether Hancom recomputes
     // the field value (Author/Title → "0" lock to authored value;
     // LastSavedBy/CreatedTime/ModifiedTime → "1" Hancom recomputes).
     build_summary_run_xml_raw(
@@ -354,7 +354,7 @@ pub(super) fn build_summary_run_xml_raw(
 /// - `<hp:parameters cnt="3">` with `Prop` / `Command` / **`Format`**
 ///   (NOT the SUMMERY `Property`)
 /// - cached body value (`cached_value`): the absolute path/file name 한컴
-///   last evaluated. #120/#136 proved an empty body triggers the recovery
+///   last evaluated. An empty body was observed to trigger the recovery
 ///   warning; carrying the verbatim source value closes it. 한컴 still
 ///   recomputes `$P$F` against the file's on-disk path on save.
 pub(super) fn build_path_field_run_xml_raw(
@@ -365,7 +365,7 @@ pub(super) fn build_path_field_run_xml_raw(
 ) -> String {
     let begin_id = super::super::object_ids::field_id(begin_id);
     let escaped_cmd = escape_field_value(command);
-    // #120: the body between fieldBegin/fieldEnd carries
+    // The body between fieldBegin/fieldEnd carries
     // the cached resolved path (was a bare `<hp:t/>`; an empty body triggers
     // the "낮은 보안 수준 복구" warning — verified against
     // native field wire observations).
@@ -719,7 +719,7 @@ mod bookmarkname_collapse_tests {
 
     /// byte-불변 게이트: `BookmarkName` 흡수 후에도 Bookmark
     /// 의 "책갈피 이름"(`Contents`) 은 N2 wire code `2` 로 emit — 이전
-    /// 분리됐던 variant 와 동일. golden 12-fixture 매트릭스는 content-type
+    /// 분리됐던 variant 와 동일. 교차 참조 문서 대조 시험은 content-type
     /// 출력을 단언하지 않으므로 이 직접 단언이 진짜 byte-중립 게이트다.
     #[test]
     fn bookmark_contents_emits_n2_wire_code_2() {

@@ -124,7 +124,7 @@ fn encode_body(
             // A code block a list item holds is a fence of its own, in the
             // open item of its level, its text's bytes kept
             // (`ListIndent::block`); no open item, at column 0.
-            // 이것을 실패시키는 것: 일반 continuation 배치(`code_in_an_item_keeps_its_text`).
+            // 이것을 실패시키는 것: 일반 continuation 배치.
             if let Some(level) = code_continuation_level(paragraph, mapping, styles) {
                 let fence = Md::code_block(&raw_text(paragraph)).into_string();
                 let markdown = if lists.resume_continuation(level) {
@@ -770,8 +770,7 @@ fn container_pieces_at<S: Sink>(
 /// A picture's or table's caption as a paragraph after it, empty without
 /// one — the caption numbers ("그림 3") live there.
 /// In a cell the paragraph break is `<br><br>` (the cell's line endings).
-/// 이것을 실패시키는 것: 캡션 출력을 지우기
-/// (`f17_caption_numbers_reach_the_readable_views`).
+/// 이것을 실패시키는 것: 캡션 출력을 지우기.
 fn lossy_caption<S: Sink>(
     caption: Option<&hwpforge_core::caption::Caption>,
     warnings: &mut Vec<super::MdWarning>,

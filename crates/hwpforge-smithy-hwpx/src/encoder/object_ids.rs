@@ -345,7 +345,7 @@ fn push(out: &mut Vec<(&'static str, u64)>, kind: &'static str, id: Option<Objec
 
 /// Ids held by more than one object, with the holders' kinds in document
 /// order. An id held only by footnotes and endnotes is left out: Hancom
-/// itself saves several notes with one instance id (corpus: three
+/// itself saves several notes with one instance id (observed: three
 /// footnotes sharing 6029409 in one document, a footnote and an endnote
 /// sharing 1 in a source document), so such a share says nothing about a
 /// cross reference. An id a note shares with any other object is kept.

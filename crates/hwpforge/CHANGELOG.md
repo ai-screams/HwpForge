@@ -29,6 +29,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - DOCX 변환에서 표 주변과 표 칸 안의 번호 값을 보존하고, 고정 시작 구간으로 나눈 경우 번호 정의 분리 진단을 전달한다. 같은 구간 내부의 자동 번호는 유지되지만 구간을 넘는 편집은 뒤 시작값에 자동 반영되지 않는다.
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/v0.20.3...v0.20.4) - 2026-12-03
+
+### Added
+
+- 이중 물결 밑줄을 보존한다. HWPX `DOUBLEWAVE`와 `.hwp`의 활성 밑줄(위치 아래·위) 선 값 12를 `DoubleWave`로 읽고, HWPX에는 `DOUBLEWAVE`로 쓴다. 0.20.3은 실선으로 바꿨다. `to-json`·`from-json`의 `underline_shape`에는 `"DoubleWave"`가 쓰인다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### Changed
+
+- CLI `hwpforge schema`가 내는 JSON schema에서 줄 번호 `restart_type`의 `description`이 한컴 값의 뜻(1 쪽마다, 2 구역마다, 3 앞 번호에 이어서)으로 바뀌었다. schema의 구조와 타입은 그대로다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### Fixed
+
+- `.hwp`에서 짝수 쪽만·홀수 쪽만 쓰는 바탕쪽(구역 정의의 범위 값 2·4)을 그 범위의 바탕쪽으로 옮긴다. 0.20.3은 미확인 범위로 보고 바탕쪽을 버리며 `DROPPED_CONTROL` 경고를 냈다. 범위 값 3·5·7은 한컴 저장본에서 확인하지 못해 전처럼 버리고 경고한다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- `.hwp` 개체 정렬의 세로 가운데·아래와 가로 안쪽·바깥쪽에서 `PROJECTION_FALLBACK` 경고(`object_placement.align_unverified`)를 더 내지 않는다. 읽는 값은 0.20.3과 같다. 세로 안쪽·바깥쪽은 계속 경고한다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- `.hwp`를 HWPX로 바꿀 때 글자 밑줄·취소선의 파선과 점선이 서로 바뀌어 그려지던 문제를 고쳤다. 한컴은 HWPX `DOT`을 파선, `DASH`를 점선으로 그리는데, 0.20.3은 파선(`Dash`)을 `DASH`로 썼다. 이제 공유 값 `Dash`·`Dot`이 이름대로 그려지는 철자로 쓰인다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- 세 겹 밑줄·취소선을 한컴 철자 `SLIM_THICK_SLIM`으로 읽고 쓴다. 0.20.3은 이 철자의 밑줄을 실선, 취소선을 없음으로 읽었고, `.hwp` 변환과 HWPX 다시 쓰기에서 `THICK_SLIM_THICK`을 썼다. 세 겹 취소선이 있는 HWPX의 styled `to-md`에도 이제 취소선이 나온다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- HWPX 줄 번호 `restartType`이 `u8`로 읽히는 숫자(한컴의 3 = 앞 번호에 이어서 등)면 다시 쓴 뒤에도 그 값이 남는다. 0.20.3은 1·2가 아닌 숫자를 0으로 바꿨다. 비어 있지 않은 값이 이름도 `u8` 숫자도 아니면 전처럼 0으로 읽되 `UNKNOWN_ENUM_VALUE` 경고를 내고, 속성이 없거나 비어 있으면 경고 없이 0이다. 이 경고는 디코더 경고라 `from-json --base` 결과의 경고에는 전달되지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+- Python `hwpforge`의 `.hwp`·HWPX 읽기와 HWPX 쓰기도 같은 변환을 거치므로 위 변경이 같이 적용된다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### 업그레이드 주의
+
+- JSON(`to-json`·`from-json`)의 `underline_shape`·`strikeout_shape`에서 한컴 HWPX를 읽은 `Dash`·`Dot`이 0.20.3과 반대로 나온다. 밑줄 `type="NONE"`인 글자 모양에 저장된 모양도 같다. 예전 대응에 맞춰 값을 반대로 넣던 경우 그 보정을 빼야 한다.
+- 0.20.3 이하의 출력에서 이미 빠진 정보는 새 버전으로 다시 읽어도 돌아오지 않는다. `.hwp` 변환에서 버려진 짝수 쪽만·홀수 쪽만 바탕쪽, 실선으로 바뀐 이중 물결 밑줄, `SLIM_THICK_SLIM`을 읽어 실선·없음으로 저장한 세 겹 선, 0으로 바뀐 `restartType`이 그렇다. 0.20.3 이하가 만든 JSON의 `Dash`·`Dot`과 `.hwp`에서 변환한 HWPX의 파선·점선도 어느 대응으로 쓰였는지 자동으로 가릴 수 없다(이전 출력의 `shape="DASH"`는 이제 `Dot`으로 읽힌다). 원래 모양이 필요하면 원본에서 다시 변환한다.
+- `"DoubleWave"`가 든 JSON·YAML은 0.20.3 이하가 읽지 못하고, 0.20.3 이하의 HWPX 디코더는 `DOUBLEWAVE`를 실선으로 읽는다.
+- 원본을 보존하는 편집(`--base`의 무변경 경로, 원문 조각을 복사하는 경로)은 원본 바이트를 그대로 두고, 다시 인코딩하는 부분에만 새 대응을 쓴다.
+- 같은 입력이라도 HWPX 출력, `to-json` 결과, `.hwp` 변환 경고가 달라질 수 있으므로 이 출력을 고정한 시험은 갱신해야 한다.
+
+
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/v0.20.2...v0.20.3) - 2026-12-01
+
+### Changed
+
+- `.hwp`를 읽을 때 구역 정의의 시작 번호 비트 20–21이 0이 아니면 내는 `PROJECTION_FALLBACK` 경고의 사유 문구가 `secd property bits 20-21 = … are unverified; continuing page numbering instead of restarting (…)`로 바뀌었다. Python `hwpforge.convert_hwp5`가 돌려주는 경고 메시지(`section.begin_num: …`)와 CLI `convert-hwp5 --json`의 `warning_details`에 이 문구가 들어간다. 경고가 나는 조건과 쪽 번호를 이어 매기는 동작은 그대로다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+- CLI `hwpforge schema`가 내는 JSON schema의 `description` 일부가 Core 타입의 rustdoc을 따라 바뀌었다. schema의 구조와 타입은 그대로다 ([#370](https://github.com/ai-screams/HwpForge/pull/370))
+
+### Fixed
+
+- Markdown을 HWPX로 바꾼 문서(`ops::convert_md`)에서 한컴 기본 스타일(바탕글·본문·개요·각주·미주 등)이 템플릿 본문 글꼴을 쓴다. 0.20.2 출력에서는 이 스타일들이 두 번째 글꼴 칸(기본 템플릿에서는 코드용 D2Coding)을 가리켜, 한컴에서 Enter로 새로 쓴 문단과 새로 넣은 각주가 D2Coding으로 보였다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 이 문서를 한컴에서 고칠 때 제목 끝에 Enter를 치면 본문 스타일이 이어지고(제목이 코드·목록 같은 이어지는 역할이나 Markdown 예약 스타일과 같은 스타일을 쓰면 그 스타일), 본문·목록·코드 문단 끝에 Enter를 치면 같은 스타일이 이어진다. 0.20.2는 템플릿 스타일이 모두 바탕글로 이어졌고, 한컴에서 새로 쓴 문단을 다시 Markdown으로 바꾸면 코드 블록이 됐다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- Python `hwpforge.convert_md`도 같은 변환을 거치므로 같은 수정이 적용된다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+- 한컴이 저장한 HWP 문서(`.hwp`)를 HWPX로 바꿀 때, 취소선을 쓰지 않은 글자에 한컴이 기록해 두는 취소선 모양 15를 실선 취소선으로 읽던 문제를 고쳤다. 이 값은 한컴이 같은 문서를 HWPX로 저장할 때 쓰는 `3D`와 같으므로, 이제 취소선 없음으로 읽고 취소선 색도 남기지 않는다. 0.20.2에서는 변환한 문서를 한컴에서 열면 원본에 없던 취소선이 본문에 그어졌고, styled `to-md`·`to-json` 결과에도 취소선이 실렸다. 실선·이중선처럼 실제로 그은 취소선은 그대로다. `.hwp`를 읽는 CLI 명령(`convert-hwp5`, `to-md`, `to-json` 등)과 Python(`hwpforge.convert_hwp5`, `.hwp` 입력)에 적용된다 ([#369](https://github.com/ai-screams/HwpForge/pull/369))
+
+### 업그레이드 주의
+
+- 같은 Markdown과 템플릿이라도 HWPX 출력의 `header.xml`이 달라진다. 바뀌는 곳은 기본 글자 모양 0·3의 글꼴 칸과 스타일의 `nextStyleIDRef`다. 출력 바이트를 고정한 시험은 갱신해야 한다.
+- 취소선 모양 15를 쓰는 `.hwp`를 변환하거나 읽은 결과가 달라진다. HWPX `header.xml`의 취소선 모양(원래 색이 검정이 아니면 색도), `to-json`의 글자 모양, styled `to-md`의 `~~`·`<del>`가 바뀌므로 이 출력을 고정한 시험은 갱신해야 한다.
+- 위 `PROJECTION_FALLBACK` 경고 문구를 문자열로 비교하던 코드는 갱신해야 한다.
+
+## [0.20.2](https://github.com/ai-screams/HwpForge/compare/v0.20.1...v0.20.2) - 2026-11-23
+
+### Added
+
+- `ops::delete_para`의 원문 보존 삭제가 옛 한컴의 직접 문단 치수·탭 정의 꼴 header를 가진 HWPX를 받는다. header는 입력 바이트 그대로 남는다. 허용하는 꼴과 거부 규칙은 `hwpforge-smithy-hwpx`를 따르며, 공개 시그니처는 바뀌지 않는다 ([#143](https://github.com/ai-screams/HwpForge/issues/143), [#359](https://github.com/ai-screams/HwpForge/pull/359))
+
+### 업그레이드 주의
+
+- 0.20.1이 admission 오류로 거부하던 일부 `delete_para` 요청이 성공하고, `PARAGRAPH_MEASURE_NORMALIZED` 같은 입력 경고를 함께 돌려줄 수 있다.
+
 ## [0.20.1](https://github.com/ai-screams/HwpForge/compare/v0.20.0...v0.20.1) - 2026-11-16
 
 한컴오피스가 저장한 HWPX에서 `delete_para`와 `set_cell`이 열리는 릴리스다. 조건과 거부 규칙은 `hwpforge-smithy-hwpx`를 따른다.
@@ -161,7 +219,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 ### Changed
 
-- HWPX 파트를 읽을 때 XML 이벤트 재생 버퍼가 65,536 이벤트를 넘게 필요하면 한도를 밝힌 오류로 거부한다. 측정한 실제 HWPX 3,671개 중 해당하는 문서는 없다 (#254, #205)
+- HWPX 파트를 읽을 때 XML 이벤트 재생 버퍼가 65,536 이벤트를 넘게 필요하면 한도를 밝힌 오류로 거부한다. 측정한 실제 HWPX 문서 중 해당하는 문서는 없다 (#254, #205)
 - `Document::validate` 와 사용자 `Section` 을 받는 편집 입구(보존형 patch·preservation export·`set-cell`·provenance·JSON `from-json`·`patch`)가 중첩 깊이 32단계를 넘는 문서를 기존 오류로 거부한다. 전에는 아주 깊게 중첩한 값에서 스택이 넘쳐 프로세스가 죽을 수 있었다 (#267)
 - HWP 파일의 다각형·곡선 레코드 하나가 점을 1,048,576개 넘게 선언하면 메모리를 잡기 전에 그 도형을 거부하고 기존 경고를 낸다. 실제 문서에서 측정한 최대는 33점이다 (#265)
 
@@ -177,7 +235,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 - **새로 거부하는 입력**: XML 이벤트를 65,536개 넘게 버퍼링해야 읽히는 HWPX 파트(#254), 중첩 깊이 32단계를 넘는 문서(#267), 점 1,048,576개를 넘게 선언한 HWP 다각형·곡선(#265). 측정한 실제 문서에는 셋 다 해당하지 않는다.
 - **`CONTENT_LOST` 증가 (#263)**: run 밖 글·요소가 문단 바로 아래에 있는 문서는 `CONTENT_LOST (paragraph_content)` 경고를 내고, `restyle`·`set-cell`·`stamp` 는 그 문서를 거부한다. 읽은 내용은 그대로다.
-- **출력 바이트 변화**: 본문 CR 은 모든 경로에서 `&#13;` 로 나간다(#262). HWP→HWPX 변환에서 여러 문단 누름틀의 범위와 줄 캐시가 바뀐다(표본 259개 중 5개, #258). 자산 없는 그림이 출력에 남는다(#266). 한컴이 다시 저장할 때 CR 을 지우는 문제(#207)는 다음 minor 에서 다룬다.
+- **출력 바이트 변화**: 본문 CR 은 모든 경로에서 `&#13;` 로 나간다(#262). HWP→HWPX 변환에서 여러 문단 누름틀의 범위와 줄 캐시가 바뀐다(측정한 문서 중 일부, #258). 자산 없는 그림이 출력에 남는다(#266). 한컴이 다시 저장할 때 CR 을 지우는 문제(#207)는 다음 minor 에서 다룬다.
 - **MCP 입력 상한 (#264)**: `hwpforge-bindings-mcp` 항목을 본다.
 
 ### Tests
@@ -279,7 +337,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 - *(hwp5)* HWP 를 HWPX 로 바꿀 때 차트 데이터를 제한 없이 풀던 문제를 고친다. 차트는 다른 HWP5 스트림과 같은 한도(스트림 500 MB, 압축비 100배)를 따르고, 이미지·차트 해제는 모두 문서 전체 예산(2 GiB)에 합산된다(이미지는 압축비 제외 — 정상 BMP 가 93배까지 나옴). 한도를 넘은 차트는 `DroppedControl` 경고와 함께 빠지고, 예산을 넘으면 문서 변환이 실패한다. 예전에 빠지던 zlib 형식 차트는 이제 변환되고, 손상된 차트의 경고 문구에 `Record parse error at offset 0: decompression failed:` 가 붙는다
 
-- *(md)* `to-md` 의 수식 변환이 깊게 중첩된 수식에서 스택을 넘쳐 프로세스가 죽던 문제를 고친다. 중첩 32단에서 멈추고, 그보다 깊은 수식은 `[수식 변환 생략: 중첩 깊이 초과] ` 뒤에 공백을 접은 원문을 그 자리의 일반 텍스트처럼 이스케이프해 쓴다. 실제 문서 수식(측정 코퍼스 최대 3단)의 출력은 그대로다
+- *(md)* `to-md` 의 수식 변환이 깊게 중첩된 수식에서 스택을 넘쳐 프로세스가 죽던 문제를 고친다. 중첩 32단에서 멈추고, 그보다 깊은 수식은 `[수식 변환 생략: 중첩 깊이 초과] ` 뒤에 공백을 접은 원문을 그 자리의 일반 텍스트처럼 이스케이프해 쓴다. 실제 문서 수식(측정한 문서에서 최대 3단)의 출력은 그대로다
 
 
 ## [0.16.9](https://github.com/ai-screams/HwpForge/compare/v0.16.8...v0.16.9) - 2026-10-03
@@ -361,7 +419,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 - README 퀵스타트와 Rust 예시가 적힌 그대로 실행되게 한다
 
-- *(hwpforge,bindings-cli,bindings-mcp)* 리뷰 상환 — 문서가 재는 것과 한도를 정확히 말한다
+- *(hwpforge,bindings-cli,bindings-mcp)* 문서가 재는 것과 한도를 정확히 말한다
 
 - *(python)* Python 바인딩 0.16.5 첫 wheel 배포를 문서에 반영
 
@@ -378,17 +436,17 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 - *(hwpforge)* read_bounded 의 상한 덧셈을 포화시켜 u64::MAX 상한에서 오버플로하지 않는다
 
-- *(hwpforge,bindings-cli)* 리뷰 상환 — CLI 심층 계수는 raw 스캔으로 통일, 창구 합의 테스트를 도구별로, 순회 하나로
+- *(hwpforge,bindings-cli)* CLI 심층 계수는 raw 스캔으로 통일, 창구 합의 테스트를 도구별로, 순회 하나로
 
-- *(bindings-cli)* validate 의 무효 문서를 종료코드 3 으로 분리, to_pdf 경고 렌더를 ops 에서 가져오고, 남은 감사 지적을 정리한다
+- *(bindings-cli)* validate 의 무효 문서를 종료코드 3 으로 분리, to_pdf 경고 렌더를 ops 에서 가져온다
 
 - *(hwpforge,bindings-mcp)* restyle 가 디코드 경고를 잇고, MCP 구조 편집 도구가 디코드 경고를 걸러내지 않는다
 
-- *(hwpforge,bindings-mcp)* 재평결 상환 — 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
+- *(hwpforge,bindings-mcp)* 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
 
-- *(hwpforge,bindings-mcp)* 리뷰 상환 — 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
+- *(hwpforge,bindings-mcp)* 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
 
-- *(hwpforge)* W2 에서 더한 Meta 필드에 serde 기본값 — 0.16.5 가 쓴 JSON 을 계속 읽는다
+- *(hwpforge)* 새로 더한 Meta 필드에 serde 기본값 — 0.16.5 가 쓴 JSON 을 계속 읽는다
 
 
 ## [0.16.5](https://github.com/ai-screams/HwpForge/compare/v0.16.4...v0.16.5) - 2026-09-17
@@ -410,7 +468,7 @@ I/O와 validate의 종료 값 변경은 다음과 같다. 편집기의 네 변�
 
 ### Documentation
 
-- 브랜치 전체 리뷰 반영 — 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
+- 릴리스 이력 포인터·architecture mermaid·MSRV 예외 정정
 
 - 공개 문서를 0.16.4 실측에 맞게 정정 — CLI 22·MCP 19·smithy-pdf·설치 명령·정책 문서
 

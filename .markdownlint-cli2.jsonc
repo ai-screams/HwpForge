@@ -8,7 +8,7 @@
     "MD025": false,
     // Allow inline HTML (used in HWPX docs)
     "MD033": false,
-    // Allow emphasis as heading (AGENTS.md uses **Step N:** pattern)
+    // Allow emphasis as heading (**Step N:** labels)
     "MD036": false,
     // Allow bare URLs
     "MD034": false,
@@ -29,7 +29,6 @@
     "**/temp/**",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "**/CHANGELOG.md",
-    "examples/hwpx2md/**",
     "examples/interop/hwpx_md_convert/hwpx2md/**"
   ]
 }

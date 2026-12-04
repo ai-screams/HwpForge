@@ -252,7 +252,8 @@ pub(crate) fn parse_section_with_references(
                             visibility = extract_visibility(sec_pr);
                         }
                         if line_number_shape.is_none() {
-                            line_number_shape = extract_line_number_shape(sec_pr);
+                            line_number_shape =
+                                extract_line_number_shape(sec_pr, &mut ctx.warnings);
                         }
                         if page_border_fills.is_none() {
                             page_border_fills = extract_page_border_fills(sec_pr);
@@ -844,7 +845,7 @@ pub(crate) fn build_wire_map_over_runs(
                                 zero(&mut b, 8, T::Silent);
                             }
                             // markpen 은 HWP5 range-tag (스트림 유닛 0) —
-                            // corpus 프로브: native 327본 중 markpen 1본,
+                            // 살펴본 native 문서에서 markpen 은 드물고
                             // 전부 한 줄.
                             HxTextPart::MarkpenBegin {} | HxTextPart::MarkpenEnd {} => {}
                             HxTextPart::Other => {
@@ -1168,7 +1169,7 @@ fn convert_paragraph_from(
                     line.flags = s.flags;
                     // where among the zero-length tokens at its Core
                     // position the line starts (`None` = before them all).
-                    // 이것을 실패시키는 것: 경계 기록 삭제(`hancom_boundary_round_trips`).
+                    // 이것을 실패시키는 것: 경계 기록 삭제.
                     line.boundary = tokens.boundary_at(textpos, s.textpos);
                     // The boundaries' skipped tokens stay within a
                     // bound, so N tokens at one place cannot grow N²/2 kinds.
@@ -1224,7 +1225,7 @@ pub(crate) fn is_end_mark_run(hx: &HxRun) -> bool {
         // holding only a marker (highlight end, track change, title mark)
         // is not an end mark, though the decoder drops the marker.
         // 이것을 실패시키는 것: 내용 없는 표지 `<hp:t>` 를 끝 run
-        // 으로 보기(`marker_runs_are_not_end_marks`).
+        // 으로 보기.
         [(HxRunChildKind::Text, idx)] => hx.texts.get(idx).is_some_and(|t| {
             t.parts.iter().all(|part| matches!(part, HxTextPart::Text(s) if s.as_str().is_empty()))
         }),
@@ -1835,14 +1836,12 @@ fn decode_cell_zones(hx: &HxTable, table: &Table, ctx: &mut DecodeCtx) -> Vec<Ce
 /// default.
 ///
 /// 이것을 실패시키는 것: 접기 조건을 `legacy_inline_defaults` 로(우리 API 표가
-/// `Some` 으로) / 새 네 필드 중 하나를 접기 비교에서 빼기
-/// (`table_placement_folds_only_the_full_default`).
+/// `Some` 으로) / 새 네 필드 중 하나를 접기 비교에서 빼기.
 fn decode_table_placement(hx: &HxTable, ctx: &mut DecodeCtx) -> Option<ObjectPlacement> {
     let default = crate::encoder::table_default_placement();
     // Without `<hp:pos>` the position reads as the default, but the table's
     // own `textWrap`/`textFlow` still count (previously dropped).
-    // 이것을 실패시키는 것: pos 없을 때 조기 반환으로 되돌리기
-    // (`table_without_pos_keeps_its_wrap`).
+    // 이것을 실패시키는 것: pos 없을 때 조기 반환으로 되돌리기.
     let Some(pos) = hx.pos.as_ref() else {
         let mut placement = default.clone();
         if !hx.text_wrap.is_empty() {
@@ -1900,8 +1899,7 @@ fn table_pos_is_default_flow(pos: Option<&crate::schema::section::HxTablePos>) -
 /// Drops a cell's dormant margin that equals the table's padding — the
 /// value the encoder writes for such a cell anyway — so only values that
 /// would otherwise be lost are carried.
-/// 이것을 실패시키는 것: 이 정리를 지우기(같은 값도 실림 —
-/// `dormant_cell_margins_round_trip`).
+/// 이것을 실패시키는 것: 이 정리를 지우기(같은 값도 실림).
 fn keep_only_distinct_dormant_margins(table: &mut Table) {
     let padding = table.in_margin.unwrap_or(TableMargin {
         left: HwpUnit::new(510).expect("510"),
@@ -1971,8 +1969,8 @@ fn convert_table_cell(
     };
 
     // `subList@lineWrap`; an unknown value is reported and read
-    // as BREAK. 이것을 실패시키는 것: 읽지 않기(`cell_line_wrap_round_trips`) /
-    // 미지 값 경고 삭제(`unknown_cell_line_wrap_is_reported`).
+    // as BREAK. 이것을 실패시키는 것: 읽지 않기 /
+    // 미지 값 경고 삭제.
     let line_wrap = match hx.sub_list.as_ref().map(|s| s.line_wrap.as_str()) {
         None | Some("" | "BREAK") => CellLineWrap::Break,
         Some("SQUEEZE") => CellLineWrap::Squeeze,
@@ -2598,7 +2596,7 @@ fn decode_field_control(
         },
         "CLICK_HERE" | "DATE" | "TIME" | "DOC_SUMMARY" | "USER_INFO" => {
             let ft = fb.field_type.parse::<hwpforge_foundation::FieldType>().ok()?;
-            // #120/#136: round-trip the cached body value. ClickHere 의 본문
+            // Round-trip the cached body value. ClickHere 의 본문
             // `<hp:t>` 는 사용자가 채운 값이다 — 미채움 상태에서는 본문 ==
             // Direction 힌트이고, 인코더가 이를 그대로 방출하므로 verbatim
             // carry 가 byte-중립이다 (encoder/section/field.rs).
@@ -2625,7 +2623,7 @@ fn decode_field_control(
         "SUMMERY" => {
             // 한글 uses type="SUMMERY" (typo for Summary) for SUMMERY auto-fields.
             // Map Command $token to semantic FieldType. Unknown tokens
-            // are preserved verbatim as Control::UnknownSummary. #120/#136: the
+            // are preserved verbatim as Control::UnknownSummary. The
             // run's body text is the cached resolved value — round-trip it.
             let cmd = get_field_param(fb, "Command").unwrap_or_default();
             match hwpforge_foundation::FieldType::from_summary_token(&cmd) {
@@ -2644,8 +2642,8 @@ fn decode_field_control(
             // the path/file-name format code in the `Format` parameter (NOT
             // `Property` like SUMMERY). Round-trips back to `Control::PathField`.
             // Falls back to the raw Command string via
-            // `PathFieldCommand::Unknown` for any non-canonical token. #120/#136:
-            // the run's body text is the cached resolved path — round-trip it.
+            // `PathFieldCommand::Unknown` for any non-canonical token.
+            // The run's body text is the cached resolved path — round-trip it.
             let cmd = get_field_param(fb, "Format")
                 .or_else(|| get_field_param(fb, "Command"))
                 .unwrap_or_default();
@@ -2934,7 +2932,7 @@ pub(crate) fn convert_hx_caption(
     ctx.leave();
     let paragraphs = result?;
 
-    // D: `fullSz` and `lastWidth` (31/31 HWP5 twins). 이것을 실패시키는 것:
+    // D: `fullSz` and `lastWidth` (every HWP5 twin examined). 이것을 실패시키는 것:
     // `fullSz` 무시 · `lastWidth` 정규화 생략/반전(`caption_full_size_and_last_width_round_trip`).
     // A value Core cannot hold is a loss, not "equal to the object width".
     // 이것을 실패시키는 것: 이 손실 진단 삭제
@@ -3063,16 +3061,40 @@ fn extract_visibility(
 }
 
 /// Extracts [`LineNumberShape`] from an `HxSecPr`.
+///
+/// `restartType` is read as one of the names `PAGE` (1), `SECTION` (2) or
+/// `CONTINUOUS` (0), or as a decimal number that fits `u8`, which is kept as
+/// that number. Any other non-empty string is read as 0 and reported as an
+/// `UnknownEnumValue` warning that carries the original string.
+///
+/// An empty string is read as 0 without a warning. The schema gives a missing
+/// attribute and an explicit `restartType=""` the same empty string, so the
+/// two cannot be told apart here.
 fn extract_line_number_shape(
     sec_pr: &crate::schema::section::HxSecPr,
+    warnings: &mut Vec<super::DecodeWarning>,
 ) -> Option<hwpforge_core::section::LineNumberShape> {
     let hx = sec_pr.line_number_shape.as_ref()?;
 
-    // restart_type: CONTINUOUS=0, PAGE=1, SECTION=2
+    // Hancom writes the number of the chosen restart option: 1 = per page,
+    // 2 = per section, 3 = continue from the previous number (Windows Hangul
+    // 2024 saves). A number is kept as written so the encoder writes it back;
+    // the named forms keep their earlier meaning.
     let restart_type = match hx.restart_type.as_str() {
-        "PAGE" | "1" => 1,
-        "SECTION" | "2" => 2,
-        _ => 0, // CONTINUOUS
+        "PAGE" => 1,
+        "SECTION" => 2,
+        "CONTINUOUS" | "" => 0,
+        other => match other.parse::<u8>() {
+            Ok(number) => number,
+            Err(_) => {
+                warnings.push(super::DecodeWarning::UnknownEnumValue {
+                    attribute: "hp:lineNumberShape@restartType",
+                    raw: other.to_string(),
+                    fallback: "0",
+                });
+                0
+            }
+        },
     };
 
     Some(hwpforge_core::section::LineNumberShape {
@@ -3283,8 +3305,8 @@ fn parse_mm_width(s: &str) -> HwpUnit {
 /// (recursively), and anchors each to that paragraph (`para_idx`).
 ///
 /// Only table cells and text boxes (`<hp:rect>` with `<hp:drawText>`) are
-/// searched: those are where Hancom documents put them (84 nested
-/// ones in the corpus, all in table cells). Header/footer controls in other
+/// searched: those are where Hancom documents put them (the nested
+/// ones observed were all in table cells). Header/footer controls in other
 /// nested places (footnotes, captions, group children) are still dropped by
 /// run conversion. The patch preservation walker (`patch.rs`) must search
 /// exactly the same places, or its text slots stop lining up.
@@ -3494,8 +3516,7 @@ pub(crate) fn parse_master_page_with_references(
         ),
         other => {
             // 이것을 실패시키는 것: 이 손실 보고를 지우기 — 경고만 남으면 재인코드
-            // 편집기가 거부하지 못하고 그 바탕쪽이 모든 쪽에 번진다
-            // (`an_unknown_master_page_type_is_content_lost_and_set_cell_refuses_it`).
+            // 편집기가 거부하지 못하고 그 바탕쪽이 모든 쪽에 번진다.
             ctx.warnings.push(super::DecodeWarning::UnknownEnumValue {
                 attribute: "masterPage@type",
                 raw: other.to_string(),
@@ -3873,7 +3894,7 @@ mod tests {
 
     #[test]
     fn table_sz_height_zero_or_missing_margins_normalize_to_none() {
-        // blank-HPC 실측: native 저작 분할 표는 sz height=0 — absent 취급.
+        // 한컴 저장 정부 서식 실측: native 저작 분할 표는 sz height=0 — absent 취급.
         let xml = r#"<sec>
             <p paraPrIDRef="0">
                 <run charPrIDRef="0">
@@ -6287,7 +6308,7 @@ mod tests {
         // encoder emits). The decoder must unwrap the envelope before the
         // `#<u64>` boundary lift; the old `trim_start_matches("?#")` left the
         // trailing `;` in place so Object lifting never fired and every
-        // decode→encode cycle accumulated `?`/`;` (16/53 corpus fixtures).
+        // decode→encode cycle accumulated `?`/`;`.
         let xml = r#"<sec>
             <p paraPrIDRef="0">
                 <run charPrIDRef="0">
@@ -6560,6 +6581,8 @@ mod tests {
         assert_eq!(lns.count_by, 5);
         assert_eq!(lns.distance.as_i32(), 1000);
         assert_eq!(lns.start_number, 3);
+        // 이것을 실패시키는 것: 정상 이름에도 경고하기.
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     }
 
     // ── 미지 enum 경고 표면화 (증거 세탁 방지) ─────────
@@ -6853,8 +6876,11 @@ mod tests {
             distance: 2000,
             start_number: 1,
         });
-        let lns = extract_line_number_shape(&sec_pr).unwrap();
+        let mut warnings = Vec::new();
+        let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
         assert_eq!(lns.restart_type, 2, "SECTION restart_type must be 2");
+        // 이것을 실패시키는 것: 정상 이름에도 경고하기.
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -6867,8 +6893,144 @@ mod tests {
             distance: 0,
             start_number: 0,
         });
-        let lns = extract_line_number_shape(&sec_pr).unwrap();
+        let mut warnings = Vec::new();
+        let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
         assert_eq!(lns.restart_type, 0, "CONTINUOUS restart_type must be 0");
+        // 이것을 실패시키는 것: 정상 이름에도 경고하기.
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // Hancom saves "이전 번호에 이어서 매기기" as restartType="3" (and per page as "1",
+    // per section as "2").
+    // 이것을 실패시키는 것: 숫자 3 을 0 으로 접기(이전 동작) / 숫자를 해석하지 않고 기본값으로 두기.
+    #[test]
+    fn extract_line_number_shape_keeps_hancom_restart_numbers() {
+        use crate::schema::section::HxLineNumberShape;
+        for (wire, want) in [("1", 1), ("2", 2), ("3", 3), ("0", 0)] {
+            let mut sec_pr = make_empty_sec_pr();
+            sec_pr.line_number_shape = Some(HxLineNumberShape {
+                restart_type: wire.to_string(),
+                count_by: 1,
+                distance: 1417,
+                start_number: 1,
+            });
+            let mut warnings = Vec::new();
+            let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
+            assert_eq!(lns.restart_type, want, "restartType={wire}");
+            // 이것을 실패시키는 것: 숫자에 경고하기.
+            assert!(warnings.is_empty(), "restartType={wire}: {warnings:?}");
+        }
+    }
+
+    // 이것을 실패시키는 것: 경고 생략 / 빈 문자열 경고 / 대체값 변경 / 숫자에 경고 /
+    // 실패값을 1로 읽기 / 원문 공백 제거 / 속성명 변경 / 파싱 전 공백 제거.
+    #[test]
+    fn extract_line_number_shape_restart_type_values_and_warnings() {
+        use crate::decoder::DecodeWarning;
+        use crate::schema::section::HxLineNumberShape;
+
+        let cases = [
+            ("", 0, false),
+            ("PAGE", 1, false),
+            ("SECTION", 2, false),
+            ("CONTINUOUS", 0, false),
+            ("0", 0, false),
+            ("1", 1, false),
+            ("2", 2, false),
+            ("3", 3, false),
+            ("4", 4, false),
+            ("255", 255, false),
+            ("+3", 3, false),
+            ("007", 7, false),
+            ("page", 0, true),
+            (" 3", 0, true),
+            ("3.0", 0, true),
+            ("-1", 0, true),
+            ("256", 0, true),
+            ("abc", 0, true),
+        ];
+        for (wire, want, warns) in cases {
+            let mut sec_pr = make_empty_sec_pr();
+            sec_pr.line_number_shape = Some(HxLineNumberShape {
+                restart_type: wire.to_string(),
+                count_by: 1,
+                distance: 1417,
+                start_number: 1,
+            });
+            let mut warnings = Vec::new();
+            let lns = extract_line_number_shape(&sec_pr, &mut warnings).unwrap();
+            assert_eq!(lns.restart_type, want, "restartType={wire:?}");
+            if !warns {
+                assert!(warnings.is_empty(), "restartType={wire:?}: {warnings:?}");
+            } else {
+                assert_eq!(warnings.len(), 1, "restartType={wire:?}: {warnings:?}");
+                let DecodeWarning::UnknownEnumValue { attribute, raw, fallback } = &warnings[0]
+                else {
+                    panic!(
+                        "restartType={wire:?}: expected UnknownEnumValue, got: {:?}",
+                        warnings[0]
+                    );
+                };
+                assert_eq!(*attribute, "hp:lineNumberShape@restartType", "restartType={wire:?}");
+                assert_eq!(raw, wire, "restartType={wire:?}");
+                assert_eq!(*fallback, "0", "restartType={wire:?}");
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 경고 생략 / 대체값 변경 / 실패값을 1로 읽기 / 속성명 변경 / 결과에 전달하지 않는 경고.
+    #[test]
+    fn unreadable_line_number_restart_type_surfaces_warning_and_reads_zero() {
+        use crate::decoder::DecodeWarning;
+        let xml = r#"<sec>
+            <p paraPrIDRef="0">
+                <run charPrIDRef="0">
+                    <secPr textDirection="HORIZONTAL">
+                        <lineNumberShape restartType="page" countBy="5" distance="1000" startNumber="3"/>
+                    </secPr>
+                    <t>body</t>
+                </run>
+            </p>
+        </sec>"#;
+        let result = parse_section(xml, 0, &HashMap::new()).unwrap();
+        let lns = result.line_number_shape.expect("should have line_number_shape");
+        assert_eq!(lns.restart_type, 0);
+        assert_eq!(lns.count_by, 5);
+        assert_eq!(lns.distance.as_i32(), 1000);
+        assert_eq!(lns.start_number, 3);
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        let DecodeWarning::UnknownEnumValue { attribute, raw, fallback } = &result.warnings[0]
+        else {
+            panic!("expected UnknownEnumValue, got: {:?}", result.warnings[0]);
+        };
+        assert_eq!(*attribute, "hp:lineNumberShape@restartType");
+        assert_eq!(raw, "page");
+        assert_eq!(*fallback, "0");
+    }
+
+    // 이것을 실패시키는 것: 빈 문자열을 파싱 실패로 경고하기.
+    #[test]
+    fn missing_or_empty_line_number_restart_type_does_not_warn() {
+        for element in [
+            r#"<lineNumberShape countBy="5" distance="1000" startNumber="3"/>"#,
+            r#"<lineNumberShape restartType="" countBy="5" distance="1000" startNumber="3"/>"#,
+        ] {
+            let xml = format!(
+                r#"<sec>
+                <p paraPrIDRef="0">
+                    <run charPrIDRef="0">
+                        <secPr textDirection="HORIZONTAL">{element}</secPr>
+                        <t>body</t>
+                    </run>
+                </p>
+            </sec>"#
+            );
+            let result = parse_section(&xml, 0, &HashMap::new()).unwrap();
+            let lns = result.line_number_shape.expect("should have line_number_shape");
+            assert_eq!(lns.restart_type, 0, "{element}");
+            assert_eq!(lns.count_by, 5, "{element}");
+            assert!(result.warnings.is_empty(), "{element}: {:?}", result.warnings);
+        }
     }
 
     // ── PageBorderFillEntry decoding ─────────────────────────────

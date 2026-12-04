@@ -145,7 +145,7 @@ pub(crate) fn extract_chart_payload_from_inflated(
 pub(crate) mod tests {
     use super::*;
     pub(crate) fn chart_fixture_inflated() -> Vec<u8> {
-        crate::decoder::section::tests::r3_chart_asset(1).2
+        crate::decoder::section::tests::scope_chart_asset(1).2
     }
 
     #[test]

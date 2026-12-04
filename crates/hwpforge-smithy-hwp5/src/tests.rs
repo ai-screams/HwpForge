@@ -36,7 +36,7 @@ pub(crate) fn asset_package(extensions: &[&str], chart: bool) -> Vec<u8> {
             .unwrap()
             .write_all(&deflate(&payload))
             .unwrap();
-        let wire = decoder::section::tests::r3_asset_wire(id);
+        let wire = decoder::section::tests::scope_asset_wire(id);
         // Keep the picture or OLE control and its inline marker, respectively.
         let mut records = schema::record::Record::parse_stream(&mut Cursor::new(wire)).unwrap();
         let first = if chart { 2 } else { 5 };

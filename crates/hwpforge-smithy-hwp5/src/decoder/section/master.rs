@@ -144,7 +144,7 @@ impl BodyTextParserState {
         let bits = self.section_def_properties.unwrap_or(0) >> 29;
         let expected = match bits {
             0 => Some(0),
-            1 => Some(1),
+            1 | 2 | 4 => Some(1),
             6 => Some(2),
             _ => None,
         };
@@ -218,6 +218,8 @@ impl Hwp5MasterPage {
             }
             let apply = match (self.section_properties >> 29, self.ordinary_index) {
                 (1, 0) => ApplyPageType::Both,
+                (2, 0) => ApplyPageType::Even,
+                (4, 0) => ApplyPageType::Odd,
                 (6, 0) => ApplyPageType::Even,
                 (6, 1) => ApplyPageType::Odd,
                 _ => return Err("unverified secd scope bits/list ordinal".into()),
@@ -391,10 +393,44 @@ mod tests {
         }
     }
 
+    // Hancom saves an even-only master page as scope bits 2 and an odd-only one as 4, each with one
+    // list (Windows Hangul 2024 saves; the PDF draws it only on even or odd pages).
+    // 이것을 실패시키는 것: 단독 2·4 분기 삭제 / 두 분기의 Even·Odd 맞바꿈 / 2·4 의 목록 개수 기대값 1 삭제.
+    #[test]
+    fn master_single_side_scope_maps_to_that_side() {
+        for (bits, want) in [
+            (2, hwpforge_foundation::ApplyPageType::Even),
+            (4, hwpforge_foundation::ApplyPageType::Odd),
+        ] {
+            let mut records = para(0, "body");
+            records.push(secd(bits << 29, 0));
+            records.push(list(2, 1, 0));
+            records.extend(para(2, "one side"));
+            let result = parse(&records);
+            assert_eq!(result.master_pages.len(), 1);
+            assert_eq!(result.master_pages[0].core_metadata().unwrap().apply_page_type, want);
+            assert!(!result.warnings.iter().any(|w| matches!(
+                w,
+                Hwp5Warning::ParserFallback { subject: "master_page.list_count", .. }
+            )));
+
+            let mut two = para(0, "body");
+            two.push(secd(bits << 29, 0));
+            for text in ["first", "second"] {
+                two.push(list(2, 1, 0));
+                two.extend(para(2, text));
+            }
+            assert!(parse(&two).warnings.iter().any(|w| matches!(
+                w,
+                Hwp5Warning::ParserFallback { subject: "master_page.list_count", .. }
+            )));
+        }
+    }
+
     // 이것을 실패시키는 것: 미확정 단독 비트/selector를 BOTH로 확대 / 잘린 목록·문단수 불일치 무음 처리.
     #[test]
     fn master_unverified_scope_and_malformed_list_are_diagnosed() {
-        for properties in [1 << 30, 1 << 31, 7 << 29] {
+        for properties in [3 << 29, 5 << 29, 7 << 29] {
             let mut records = para(0, "body");
             records.push(secd(properties, 0));
             records.push(list(2, 2, 0));

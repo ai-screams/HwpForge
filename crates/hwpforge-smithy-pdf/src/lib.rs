@@ -76,8 +76,8 @@ pub enum PartialCachePolicy {
 
 /// 폰트 강등 정책 — 스타일 face 결손·언어축 불일치의 공통 처리.
 ///
-/// 실측 (blank-HPC): 한컴 문서의 charPr 언어축 불일치는 예외가 아니라
-/// 상례(렌더 run 30%)이고, bold 요청 face 미보유도 흔하다. 기본값은
+/// 실측 (한컴 저장 정부 서식): 한컴 문서의 charPr 언어축 불일치는 예외가 아니라
+/// 상례이고, bold 요청 face 미보유도 흔하다. 기본값은
 /// 조용한 오글리프 출력을 금지하는 [`Fatal`](Self::Fatal) — 실용 렌더가
 /// 필요하면 [`Degraded`](Self::Degraded) 를 명시 옵트인한다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -313,7 +313,7 @@ pub enum PdfWarning {
         location: String,
     },
     /// 줄 자연폭이 캐시 줄 상자를 초과 — 자간/장평 미carry 갭의 표면화
-    /// (줄 시작은 캐시-정확하나 우측으로 넘칠 수 있음 — corpus 실측).
+    /// (줄 시작은 캐시-정확하나 우측으로 넘칠 수 있음 — 실제 문서 실측).
     LineOverflow {
         /// 문서 내 위치.
         location: String,

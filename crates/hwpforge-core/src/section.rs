@@ -91,7 +91,9 @@ impl Default for Visibility {
 /// Maps to `<hp:lineNumberShape>` inside `<hp:secPr>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct LineNumberShape {
-    /// Restart type: 0 = continuous, 1 = per page, 2 = per section.
+    /// Restart type as Hancom writes it: 1 = per page, 2 = per section,
+    /// 3 = continue from the previous number. 0 is the value this crate writes
+    /// for continuous numbering when the source gives none.
     #[serde(default)]
     pub restart_type: u8,
     /// Count by N (show number every N lines, 0 = disabled).

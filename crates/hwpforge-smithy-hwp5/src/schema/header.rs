@@ -894,10 +894,16 @@ impl Hwp5RawCharShape {
 
     /// Returns the strikethrough shape encoded in bits 26-29.
     ///
-    /// the shared IR mirrors the full OWPML strike-shape
-    /// vocabulary, so HWP5 raw values 0..=12 carry directly. Out-of-range
-    /// values still fall back to `Solid` so the "struck through" semantic
-    /// survives.
+    /// Raw values 0..=11 carry directly into the shared strike-shape
+    /// vocabulary. Raw 15 reads as [`StrikeoutShape::None`] even when the
+    /// presence bits (18-20) are set: Hancom writes presence 1 with shape 15
+    /// on plain text that it does not strike through, and saves the same
+    /// character shape to HWPX as `<hh:strikeout shape="3D">`, which the HWPX
+    /// decoder also reads as no strikeout.
+    ///
+    /// Raw 12..=14 have no confirmed Hancom-saved example, so no mapping is
+    /// guessed for them; they stay `Solid` so that a set presence field still
+    /// reads as struck through.
     pub fn strikeout_shape(&self) -> StrikeoutShape {
         if !self.has_strikeout() {
             return StrikeoutShape::None;
@@ -916,11 +922,14 @@ impl Hwp5RawCharShape {
             9 => StrikeoutShape::ThickSlim,
             10 => StrikeoutShape::ThickSlimThick,
             11 => StrikeoutShape::Wave,
+            15 => StrikeoutShape::None,
             _ => StrikeoutShape::Solid,
         }
     }
 
-    /// Returns `true` if any strikethrough family is enabled in bits 18-20.
+    /// Returns `true` if the strikethrough presence field (bits 18-20) is
+    /// non-zero. This is the raw field only: [`Self::strikeout_shape`] decides
+    /// whether a strike line is drawn and reads shape 15 as no strikeout.
     pub fn has_strikeout(&self) -> bool {
         ((self.property >> 18) & 0b111) != 0
     }
@@ -1083,7 +1092,7 @@ impl Hwp5RawParaShape {
     /// Both ends are zero-based, so this helper returns the wire value
     /// verbatim.
     ///
-    /// Task #121: an earlier implementation applied
+    /// An earlier implementation applied
     /// `.saturating_sub(1)` under the (incorrect) assumption that the wire
     /// was 1-based, which produced an off-by-1 emit (level 1~6 became 0~5).
     /// Verified against the Hancom HWP5 PDF spec
@@ -1123,8 +1132,7 @@ impl Hwp5RawParaShape {
 
     /// Returns the Latin word-break policy encoded in `property1` bits 5-6.
     ///
-    /// HWP5 bits 5-6 encode the Latin line-break unit per the openhwp / HWP5
-    /// spec (see `EnglishLineBreakUnit` in `docs/office/LAYOUT.md`):
+    /// HWP5 bits 5-6 encode the Latin line-break unit (HWP 5.0 spec):
     ///
     /// - `0` = Word (KEEP_WORD)
     /// - `1` = Hyphenate (HYPHENATION)
@@ -1321,7 +1329,7 @@ fn parse_numbering_para_head(
     // flag. It is only meaningful for BULLET records — NUMBERING records leave
     // it clear — so reading it unconditionally is safe: numbering and
     // non-checkable bullets simply yield `false`. Verified against real Hancom
-    // BULLET records (`sample-checkable-bullet-*.hwp` carry attribute 0x28 with
+    // BULLET records (checkable bullets carry attribute 0x28 with
     // bit 5 set; a plain bullet carries 0x08 with bit 5 clear).
     let checkable = (attribute >> 5) & 1 != 0;
     let width_adjust = cur.read_i16::<LittleEndian>()?;
@@ -1933,6 +1941,69 @@ mod tests {
         ));
     }
 
+    fn char_shape_with_property(property: u32) -> Hwp5RawCharShape {
+        let mut data = vec![0u8; 68];
+        data[46..50].copy_from_slice(&property.to_le_bytes());
+        Hwp5RawCharShape::parse(&data).unwrap()
+    }
+
+    // Shape 15 denotes no visible strike even when the raw presence field is set.
+    // 이것을 실패시키는 것: `15 => None` 갈래 삭제 · 모양 15에서 has_strikeout을 거짓으로 변경.
+    // presence 1..=7 각각 무시 · 모양 마스크에 kerning 비트 또는 bit 31 포함.
+    #[test]
+    fn strikeout_shape_3d_reads_as_none_with_presence_set() {
+        for presence in 1..=7 {
+            let raw = char_shape_with_property((presence << 18) | (15 << 26));
+            assert_eq!(raw.strikeout_shape(), StrikeoutShape::None, "presence {presence}");
+            assert!(raw.has_strikeout(), "presence {presence}");
+            assert_eq!(raw.strike_shape_raw(), 15, "presence {presence}");
+        }
+        let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 30));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
+        let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
+        let raw = char_shape_with_property((1 << 18) | (15 << 26) | (1 << 30) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::None);
+    }
+
+    // Keep the other line families, the unconfirmed fallback, and the presence gate.
+    // 이것을 실패시키는 것: fallback을 None으로 변경 · `15`를 `12..=15`로 확대 ·
+    // raw가 0이 아니면 모두 None으로 변경 · `15 => None`을 `7 => None`으로 변경.
+    // raw 0..=11 각 갈래를 None으로 변경 · presence 검사 삭제 · 모양 마스크에 kerning 비트 또는 bit 31 포함.
+    #[test]
+    fn strikeout_shape_keeps_every_other_raw_value() {
+        for (raw, expected) in [
+            (0, StrikeoutShape::Solid),
+            (1, StrikeoutShape::Dash),
+            (2, StrikeoutShape::Dot),
+            (3, StrikeoutShape::DashDot),
+            (4, StrikeoutShape::DashDotDot),
+            (5, StrikeoutShape::LongDash),
+            (6, StrikeoutShape::Circle),
+            (7, StrikeoutShape::DoubleSlim),
+            (8, StrikeoutShape::SlimThick),
+            (9, StrikeoutShape::ThickSlim),
+            (10, StrikeoutShape::ThickSlimThick),
+            (11, StrikeoutShape::Wave),
+            (12, StrikeoutShape::Solid),
+            (13, StrikeoutShape::Solid),
+            (14, StrikeoutShape::Solid),
+        ] {
+            let shape = char_shape_with_property((1 << 18) | (raw << 26));
+            assert_eq!(shape.strikeout_shape(), expected, "raw {raw}");
+        }
+        for raw in [0, 7, 15] {
+            let shape = char_shape_with_property(raw << 26);
+            assert_eq!(shape.strikeout_shape(), StrikeoutShape::None, "no presence, raw {raw}");
+        }
+        let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 30));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
+        let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
+        let raw = char_shape_with_property((1 << 18) | (7 << 26) | (1 << 30) | (1 << 31));
+        assert_eq!(raw.strikeout_shape(), StrikeoutShape::DoubleSlim);
+    }
+
     #[test]
     fn parse_para_shape_base() {
         let mut data = vec![0u8; 42];
@@ -2123,7 +2194,7 @@ mod tests {
     fn parse_bullet_def_checkable_bit_is_decoded() {
         // Bit 5 of the paragraph-head attribute is the checkable flag.
         // Attribute 0x28 = bit 3 (auto-indent) + bit 5 (checkable), matching
-        // real `sample-checkable-bullet-*.hwp` records.
+        // real Hancom checkable-bullet records.
         let checkable = Hwp5RawBulletDef::parse(&make_bullet_def_bytes_full(false, 0x2611, 0x28))
             .expect("bullet parse should succeed");
         assert!(checkable.paragraph_head.checkable);

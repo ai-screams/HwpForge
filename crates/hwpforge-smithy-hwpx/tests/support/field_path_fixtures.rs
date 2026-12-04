@@ -149,7 +149,7 @@ pub fn fixtures() -> Vec<(&'static str, Document)> {
         ("group", group),
         ("depth33", make(vec![p])),
     ];
-    cases.extend(review_fixtures());
+    cases.extend(scope_and_nesting_fixtures());
     cases
 }
 
@@ -162,7 +162,7 @@ fn start_ann(id: &str, kind: &str, ann: Option<Vec<Paragraph>>) -> Run {
     control(Control::FieldBoundary { boundary: FieldBoundary::Start(Box::new(s)) })
 }
 
-fn review_fixtures() -> Vec<(&'static str, Document)> {
+fn scope_and_nesting_fixtures() -> Vec<(&'static str, Document)> {
     let make = |ps| {
         let mut d = Document::new();
         d.add_section(Section::with_paragraphs(ps, PageSettings::a4()));

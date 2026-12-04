@@ -1,4 +1,4 @@
-//! Inline picture (`<hp:pic>`) builders (task #92 split from
+//! Inline picture (`<hp:pic>`) builders (split from
 //! `encoder/section.rs`). Floating-shape pictures live in
 //! `encoder/shapes.rs`; this module builds the paragraph-inline
 //! variant.

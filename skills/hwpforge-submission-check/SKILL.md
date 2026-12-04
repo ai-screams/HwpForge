@@ -88,7 +88,7 @@ Most checks assume the user will submit a **filled** document. If the file looks
 - **Cell candidates stay in the report,** even when the label looks like a heading or a sentence. `GUARDED` or `[guard …]` means stamp-plan saw a protected or special region; mention it. A `skipped table` line means stamp-plan could not build that table's grid, so none of its cells were checked: report the table number and path, and ask the user to look at it in 한컴 (or `hwpforge read --table N`).
 - **Seal and date blanks** (`(인)`, `년 월 일`) are often filled after printing: 확인 필요.
 - **Guidance text is a heuristic.** The patterns find words, not intent; the user decides. Red or blue guide text cannot be detected; tell the user to look in 한컴.
-- **Properties.** `[risk]` is a hint, not a verdict. `last_saved_by` is always shown; it is usually the saving computer's account name (for example `hanyul`), so ask whether it may go out. An author that is a person's name (Korean or Latin) is normal unless it is not the submitter.
+- **Properties.** `[risk]` is a hint, not a verdict. `last_saved_by` is always shown; it is usually the saving computer's account name (for example `user01`), so ask whether it may go out. An author that is a person's name (Korean or Latin) is normal unless it is not the submitter.
 - **`LAYOUT_CACHE_DROPPED`** repeats on many 한컴-saved files: HwpForge could not reuse part of the saved line layout. Report it once with the count.
 
 Where each property appears (0.16.6):

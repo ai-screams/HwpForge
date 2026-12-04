@@ -9,8 +9,8 @@
 //!
 //! - **Covered coordinates resolve silently to their anchor**, and every
 //!   result always reports `requested` / `anchor` / `resolution` so callers
-//!   cannot miss the redirection (28.8% of grid positions in the government
-//!   corpus are covered).
+//!   cannot miss the redirection (covered grid positions are common in
+//!   public-sector forms).
 //! - **Label matching is normalized exact match only** — Unicode NFC +
 //!   whitespace trim/collapse, plus trailing `:`/`：` equivalence only when
 //!   it selects a unique cell. No substring or fuzzy matching for mutation

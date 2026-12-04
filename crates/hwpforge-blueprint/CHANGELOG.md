@@ -17,6 +17,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ListMarkerAlign`, `ListTextStart`, `ListMarkerLayout::new` 및 문단의 optional `list_marker`를 추가한다. 명시적 배치에서 `indent_left`는 후속 줄 시작 C, 부호 있는 `indent_first_line`은 F이며 번호 anchor는 C+F다. 거리는 정수 HwpUnit이며 0과 미지정을 구별한다. 목록 서식은 객체 전체를 상속하고 참조·범위를 출력 경계에서 다시 검증한다.
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.3...hwpforge-blueprint-v0.20.4) - 2026-12-03
+
+### Added
+
+- 스타일 템플릿 YAML의 `underline_shape`에 `DoubleWave`(이중 물결 밑줄)를 쓸 수 있다. `hwpforge-foundation`의 `UnderlineShape::DoubleWave` 추가에서 온 변화이고, 이 크레이트의 구현 변경은 없다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.2...hwpforge-blueprint-v0.20.3) - 2026-12-01
+
+### Added
+
+- `StyleRegistry::body_style()`와 `StyleEntry::next_style()`를 더했다. 앞의 것은 이어지는 본문 글에 쓸 스타일을, 뒤의 것은 그 스타일의 문단 끝에서 새 문단이 받을 스타일을 돌려준다. `next_style()`이 `None`이면 그 스타일 자신이다. 직렬화한 JSON에는 값이 있을 때만 `body_style`·`next_style` 칸이 들어가므로, 0.20.2가 쓴 JSON도 그대로 읽힌다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
+### Fixed
+
+- `StyleRegistry::from_template`과 `markdown::apply_markdown_heading_levels`가 Markdown 역할에 따라 본문 스타일과 다음 스타일을 기록한다. 본문·코드·인용·목록 항목처럼 이어지는 역할과 Markdown 예약 스타일은 자기 자신으로 이어진다. 제목 1–6은 본문으로 이어지되, 제목이 이런 스타일과 같은 스타일을 쓰면 그 스타일 자신으로 이어진다. 0.20.2 레지스트리에는 이 정보가 없어서 HWPX 출력에서 템플릿 스타일이 모두 바탕글로 이어졌다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
+## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.1...hwpforge-blueprint-v0.20.2) - 2026-11-23
+
+### Changed
+
+- 워크스페이스 버전을 맞춘다. 이 크레이트 자체의 구현 변경은 없다.
+
 ## [0.20.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.0...hwpforge-blueprint-v0.20.1) - 2026-11-16
 
 ### Changed
@@ -87,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- Wave 12l + Phase 12 series 완료 반영 (CLAUDE/MEMORY/README)
+- 문서 현황 갱신 (README 등)
 
 
 ### Fixed
@@ -158,12 +181,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(mcp)* Phase 7c MCP Extended — 3 tools + 4 resources + 3 prompts
+- *(mcp)* MCP Extended — 3 tools + 4 resources + 3 prompts
 
 
 ### Documentation
 
-- *(readme)* update stats and MCP tool list for Phase 7c
+- *(readme)* update stats and MCP tool list
 
 - *(readme)* simplify MCP setup and update AI tool list
 

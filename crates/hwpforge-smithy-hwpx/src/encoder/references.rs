@@ -288,7 +288,7 @@ mod tests {
         );
     }
 
-    /// 한컴 header 의 `hh:substFont binaryItemIDRef=""` (코퍼스 3,256 문서)와
+    /// 한컴 header 의 `hh:substFont binaryItemIDRef=""` (한컴 저장 문서에 흔하다)와
     /// 한컴이 다시 저장한 깨진 그림의 빈 참조는 참조가 아니다.
     ///
     /// 이것을 실패시키는 것: 빈 값 건너뛰기를 지우는 것.

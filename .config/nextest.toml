@@ -1,3 +1,13 @@
+[profile.default]
+# Report a test as slow every 60 s. At the fifth period (5 min) nextest
+# starts terminating the test, and the result is TIMEOUT: on Unix it sends
+# SIGTERM, and SIGKILL if the test process is still running after a 10 s
+# grace period.
+# The limit applies to each attempt. The `ci` profile inherits it, and the
+# coverage run uses the default profile. The slowest test took 27 s in a CI
+# run (21 s under coverage instrumentation).
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 [profile.ci]
 retries = 1
 

@@ -587,7 +587,7 @@ fn validate_control_run(
         // 스킵하므로 validation 통과.
         Control::AutoNumber { .. } | Control::NewNumber { .. } => Ok(()),
         // (2026-08-12): 감추기 — 6 bool 전 조합이 유효 (빈 mask 도
-        // corpus 실측 존재, 렌더 no-op).
+        // 실제 문서 실측 존재, 렌더 no-op).
         Control::PageHiding { .. } => Ok(()),
         // Group (묶음 객체): recursively validate each child (nested groups +
         // per-child dimension/empty checks at the same chokepoint). Only

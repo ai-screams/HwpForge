@@ -39,6 +39,7 @@ This enables:
 - Shared integration-test helpers live in `crates/<crate>/tests/support/<concern>.rs`, included with `#[path = "support/<concern>.rs"] mod <concern>;`. Reuse them before adding a helper.
 - CLI integration tests are one binary split by command: `crates/hwpforge-bindings-cli/tests/cli_integration/<command>.rs`.
 - Generated `.hwpx` inputs must be reproducible from `crates/*/examples` (see `crates/hwpforge-smithy-hwpx/tests/generated_inputs.rs`).
+- Every example must run with no arguments and exit 0: `make run-examples` runs each one in an empty temp folder (CI does the same). An example that needs arguments or outside inputs goes in `SKIP` of `scripts/run_examples.py` with the reason.
 - Assert output XML through the parsed tree in `crates/hwpforge-smithy-hwpx/tests/support/xml.rs` (`Element`: exact attribute values, child order), not `contains`. Expected wire values stay literal; never reference the encoder constants.
 
 ---
@@ -46,7 +47,7 @@ This enables:
 ## Development Commands
 
 ```bash
-make ci               # required before push — alias of ci-fast (fixture-policy, fmt, clippy, test, deny, lint-md; same flags as CI)
+make ci               # required before push — alias of ci-fast (fixture-policy, fmt, clippy, test, run-examples, deny, lint-md; same flags as CI)
 make ci-full          # the above + coverage + MSRV (before a release or a large change)
 make py-all           # Python bindings (lint, types, Rust/Python tests, coverage)
 make site-check       # docs site build + post-processing (same path as CI Docs Build; needs mdBook 0.4)
@@ -56,7 +57,7 @@ cargo clippy -p <crate> --all-targets -- -D warnings   # pre-check the crates yo
 bacon / bacon test    # watch mode
 ```
 
-`make ci` is the six fast lanes, not all of CI. CI also runs Coverage, MSRV, Docs Build, Python (including release-only tests) and Workflow Lint.
+`make ci` is only the fast lanes listed above, not all of CI. CI also runs Coverage, MSRV, Docs Build, Python (including release-only tests) and Workflow Lint.
 
 ---
 
@@ -64,7 +65,7 @@ bacon / bacon test    # watch mode
 
 - **Warning-first for unknowns**: if source truth is missing or a value is unsupported, emit a warning or validation signal first.
 - **No fake support**: do not silently normalize unknown semantics into arbitrary defaults just to keep output green.
-- **Unhandled enum ≠ bug**: an unmatched enum arm is a real gap only if that value actually exists in the reference enum (hwpxlib/libhwp) or in a document saved by Hancom Office. Verify existence first — otherwise `_ => default` is correct and a guessed mapping is fake support. (See `HWP5_WIRE_SPEC.md §22`: numbering code 11 and image fill mode were real bugs; 가나다 numbering and diagonal types 1/4/5 were false positives.)
+- **Unhandled enum ≠ bug**: an unmatched enum arm is a real gap only if that value actually exists in the format specification or in a document saved by Hancom Office. Verify existence first — otherwise `_ => default` is correct and a guessed mapping is fake support. (See `HWP5_WIRE_SPEC.md §22`: numbering code 11 and image fill mode were real bugs; 가나다 numbering and diagonal types 1/4/5 were false positives.)
 - **Shared-model first**: if HWP5 discovers a semantic that Core/HWPX cannot carry, extend the shared representation first and wire HWP5 after.
 - **Layer ownership, no cross-layer patches**: Core holds format-neutral structure and references only, Blueprint holds style definitions, Smithy alone maps them to format numbers and wire values. Never compute or correct one format's detail (output positions, built-in style-set size, wire literals) in another layer; move the value to its owner or add a query there (`Paragraph.style_ref` → `HwpxStyleStore` is the example, #279).
 - **Semver-first for public API**: if a design touches public structs, enums, or externally constructible types, surface the breakage before implementation and get approval first.
@@ -81,6 +82,6 @@ Always: **TDD edge-first** · **atomic conventional commits** (breaking = `type(
 3. **`Cargo.lock` and `uv.lock` are not tracked** — they are in `.gitignore`, so `git add` refuses them. CI resolves the latest dependencies.
 4. **Do not edit sources while tests run** (it triggers a rebuild). nextest filters are **substrings** (`'a|b'` does not work).
 5. PR titles are **English conventional commits** (squash makes the PR title the main commit and the release-plz input; breaking = `type!:`).
-6. **Do not commit documents saved by other apps** — `scripts/check_fixture_policy.py` rejects `.hwp`, `.pdf` and `.hwpx` without the HwpForge encoder signature. Test inputs must be reproducible from examples or code in the repo.
+6. **Do not commit documents saved by other apps** — `.gitignore` hides Office, OpenDocument, PDF and Hancom files. `scripts/check_fixture_policy.py` skips the inputs listed in its `EXCEPTIONS`, rejects a `.hwpx` unless it carries the HwpForge encoder's appVersion `12.0.0.0`, and rejects any other tracked file by extension (`.hwp`, `.pdf`, `.hml`) or by leading file signature (OLE, ZIP, PDF, RTF), whatever its name. Text formats such as Word XML are not detected. Test inputs must be reproducible from examples or code in the repo.
 7. **Test temp paths use a drop guard** — use `tempfile::TempDir` or the CLI `test_tmp()` and bind the value to a variable (`test_tmp().join(..)` deletes the directory at the end of that statement). A directory made with `std::env::temp_dir().join(..)` and never removed piles up by hundreds per nextest run.
 8. **Tracked files carry no work-phase labels** — comments, doc text, messages, test names and file names must not cite work-phase names (Wave/W/Phase/E/S numbers such as `W4a`), review rounds, or documents outside the repo; state the reason directly and name things by what they do. Public issue/PR numbers and `HWP5_WIRE_SPEC.md §N` are fine.

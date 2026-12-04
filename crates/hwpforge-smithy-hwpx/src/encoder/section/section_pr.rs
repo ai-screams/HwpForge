@@ -1,5 +1,5 @@
-//! `<hp:secPr>` / `<hp:colPr>` builders and enrichment (task #92
-//! split from `encoder/section.rs`). Covers page settings, section
+//! `<hp:secPr>` / `<hp:colPr>` builders and enrichment (split
+//! from `encoder/section.rs`). Covers page settings, section
 //! visibility (hideFirst* bits), and column layout.
 
 use super::*;

@@ -72,8 +72,8 @@ pub struct InlineTabAttr {
     /// show this is the original HWP5 raw value, NOT the halved
     /// HwpUnitChar form used by `<hh:tabPr>` stops.
     pub width: HwpUnit,
-    /// Raw HWP5 fill_type byte (0..=4 known; openhwp: 0=None, 1=Dot,
-    /// 2=LongDash, 3=Dash, 4=Underscore).
+    /// Raw HWP5 fill_type byte (0..=4 known: 0 = none, 1 = dot,
+    /// 2 = long dash, 3 = dash, 4 = underscore).
     pub leader: u8,
     /// Raw HWP5 tab_type byte (0=Left, 1=Right, 2=Center, 3=Decimal).
     pub tab_type: u8,

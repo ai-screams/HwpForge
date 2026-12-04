@@ -363,7 +363,7 @@ mod tests {
         TableCell::with_span(vec![text_para("칸")], HwpUnit::new(8000).unwrap(), col_span, row_span)
     }
 
-    /// blank-HPC #11 layout: 4×3, 8 anchors.
+    /// A native government-form layout: 4×3, 8 anchors.
     fn merged_table() -> Table {
         Table::new(vec![
             TableRow::new(vec![cell(2, 1), cell(1, 2)]),
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     #[ignore = "performance measurement: run manually on a 100 x 100 table"]
     fn perf_probe_annotate_and_verify_on_large_table() {
-        // 100×100 = 10,000 cells — well above the largest corpus table
+        // 100×100 = 10,000 cells — well above the largest table observed
         // (414 logical positions). Measures the per-cell root-`nav` cost
         // in annotation; refactor only if these numbers matter.
         let big = Table::new(

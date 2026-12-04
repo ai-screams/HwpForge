@@ -77,7 +77,7 @@ struct ValidateResult {
 /// command).
 ///
 /// Every exit code is its own class, not shared with a different kind of
-/// failure (audit finding — exit 1 used to cover both a file/argument
+/// failure (exit 1 used to cover both a file/argument
 /// error and a decoded-but-invalid document, so a script could not branch
 /// on exit code alone the way this doc claimed):
 ///
@@ -132,7 +132,7 @@ pub fn run(file: &Path, json_mode: bool) {
     };
 
     if json_mode {
-        // `to_string`, not `.unwrap()` (audit finding): `ValidateResult`'s
+        // `to_string`, not `.unwrap()`: `ValidateResult`'s
         // fields are all plain data (`bool`/`usize`/`WarningInfo`s built
         // from `String`s already round-tripped through JSON once by the
         // decoder), so this cannot fail today — but a panic path here would

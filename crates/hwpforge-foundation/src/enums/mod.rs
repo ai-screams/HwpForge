@@ -430,6 +430,7 @@ mod tests {
         assert_eq!(UnderlineShape::ThickSlim.to_string(), "THICK_SLIM");
         assert_eq!(UnderlineShape::ThickSlimThick.to_string(), "THICK_SLIM_THICK");
         assert_eq!(UnderlineShape::Wave.to_string(), "WAVE");
+        assert_eq!(UnderlineShape::DoubleWave.to_string(), "DOUBLE_WAVE");
     }
 
     #[test]
@@ -441,13 +442,15 @@ mod tests {
         assert!(UnderlineShape::from_str("invalid").is_err());
     }
 
+    // 이것을 실패시키는 것: `TryFrom<u8>` 의 12 갈래 삭제.
     #[test]
     fn underline_shape_try_from_u8() {
         assert_eq!(UnderlineShape::try_from(0u8).unwrap(), UnderlineShape::Solid);
         assert_eq!(UnderlineShape::try_from(1u8).unwrap(), UnderlineShape::Dash);
         assert_eq!(UnderlineShape::try_from(7u8).unwrap(), UnderlineShape::DoubleSlim);
         assert_eq!(UnderlineShape::try_from(11u8).unwrap(), UnderlineShape::Wave);
-        assert!(UnderlineShape::try_from(12u8).is_err());
+        assert_eq!(UnderlineShape::try_from(12u8).unwrap(), UnderlineShape::DoubleWave);
+        assert!(UnderlineShape::try_from(13u8).is_err());
     }
 
     #[test]
@@ -465,11 +468,32 @@ mod tests {
             UnderlineShape::ThickSlim,
             UnderlineShape::ThickSlimThick,
             UnderlineShape::Wave,
+            UnderlineShape::DoubleWave,
         ] {
             let s = v.to_string();
             let back = UnderlineShape::from_str(&s).unwrap();
             assert_eq!(&back, v);
         }
+    }
+
+    // The double wave is value 12, displays with an underscore and serializes
+    // as its variant name; the spelling without an underscore is not a shared name.
+    // 이것을 실패시키는 것: 변형 값을 13 으로 / `Display` 를 "DOUBLEWAVE" 로 / `FromStr` 이
+    // "DOUBLEWAVE" 도 받게 하기 / 변형에 `#[serde(rename = "DOUBLE_WAVE")]` 붙이기.
+    #[test]
+    fn underline_shape_double_wave_contract() {
+        assert_eq!(UnderlineShape::DoubleWave as u8, 12);
+        assert_eq!(UnderlineShape::DoubleWave.to_string(), "DOUBLE_WAVE");
+        assert_eq!(UnderlineShape::from_str("DOUBLE_WAVE").unwrap(), UnderlineShape::DoubleWave);
+        assert_eq!(UnderlineShape::from_str("DoubleWave").unwrap(), UnderlineShape::DoubleWave);
+        assert_eq!(UnderlineShape::from_str("double_wave").unwrap(), UnderlineShape::DoubleWave);
+        assert!(UnderlineShape::from_str("DOUBLEWAVE").is_err());
+        assert_eq!(serde_json::to_string(&UnderlineShape::DoubleWave).unwrap(), "\"DoubleWave\"");
+        assert_eq!(
+            serde_json::from_str::<UnderlineShape>("\"DoubleWave\"").unwrap(),
+            UnderlineShape::DoubleWave
+        );
+        assert!(serde_json::from_str::<UnderlineShape>("\"DOUBLE_WAVE\"").is_err());
     }
 
     // ===================================================================

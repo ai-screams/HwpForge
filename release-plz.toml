@@ -46,6 +46,11 @@ commit_parsers = [
   { message = "^doc", group = "Documentation" },
   { message = "^style", skip = true },
   { message = "^test", skip = true },
+  # release-plz writes one of these two messages as the only commit of some crates
+  # it updates without commits of their own. Keep it so they get a version section;
+  # skipped, release-plz 0.4.3 writes none and, in a CHANGELOG with `## [Unreleased]`
+  # under its title, repeats the `header` above there.
+  { message = "^chore: updated (the following local packages|workspace version)", group = "Changed" },
   { message = "^chore", skip = true },
   { message = "^ci", skip = true },
   { message = "^build", skip = true },

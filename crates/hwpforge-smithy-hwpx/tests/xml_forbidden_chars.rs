@@ -423,7 +423,7 @@ fn a_page_number_decoration_reports_its_removal() {
 
 #[test]
 fn the_package_writer_parts_report_controls_the_escape_used_to_drop() {
-    // 이것을 실패시키는 것: `escape_xml`·`escape_xml_text_safe` 에 U+0001 을 지우는 갈래를 되살리는 것.
+    // 이것을 실패시키는 것: `escape_xml` 에 U+0001 을 지우는 갈래를 되살리는 것.
     let mut chart =
         Control::chart(ChartType::Column, ChartData::category(&["C\u{1}1"], &[("S1", &[1.0])]));
     if let Control::Chart { title, .. } = &mut chart {

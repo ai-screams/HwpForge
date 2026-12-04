@@ -1,5 +1,5 @@
 //! Header/footer, masterpage-reference, and page-number injection
-//! builders (task #92 split from `encoder/section.rs`;
+//! builders (split from `encoder/section.rs`;
 //! per-ctrl applyPageType carry).
 
 use super::*;

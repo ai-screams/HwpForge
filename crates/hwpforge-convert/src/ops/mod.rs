@@ -316,8 +316,7 @@ impl ConvertOpsError {
         // writes a missing layout cache, but does not make content the replay
         // does not support renderable.
         // 이것을 실패시키는 것: 원인 분기 삭제(미지원 내용에도 재저장 안내),
-        // `InvalidCache` 를 미지원 내용 안내로 합치기
-        // (`the_hint_tells_a_missing_cache_from_unsupported_content`).
+        // `InvalidCache` 를 미지원 내용 안내로 합치기.
         match self.cause() {
             Some(PdfErrorCode::MissingLayoutCache | PdfErrorCode::NoRenderableCache) => Some(
                 "paragraphs without a layout cache: re-saving the document in Hancom writes one",

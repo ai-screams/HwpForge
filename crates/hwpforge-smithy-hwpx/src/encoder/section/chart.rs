@@ -1,6 +1,6 @@
 //! Run-level embedded chart (OLE-backed) builders — the
-//! `<hp:switch>` block and BinData-referencing run XML (task #92
-//! split from `encoder/section.rs`). The chart *document* XML
+//! `<hp:switch>` block and BinData-referencing run XML (split
+//! from `encoder/section.rs`). The chart *document* XML
 //! lives in `encoder/chart.rs`; this module only builds the
 //! section-side run that references it.
 

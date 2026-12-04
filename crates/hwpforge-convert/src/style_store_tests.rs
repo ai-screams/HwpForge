@@ -26,6 +26,9 @@ use hwpforge_smithy_hwp5::{
 };
 use hwpforge_smithy_hwpx::style_store::HwpxFill;
 
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml;
+
 fn border_fill_slot(id: u32, fill: Hwp5RawBorderFill) -> Hwp5DocInfoBorderFillSlot {
     Hwp5DocInfoBorderFillSlot { id, fill: Some(fill) }
 }
@@ -607,6 +610,36 @@ fn hwp5_char_shape_maps_supported_style_surface() {
     assert_eq!(hwpx.border_fill_id, Some(7));
 }
 
+// An invisible strike must not carry a strike color into the shared style.
+// 이것을 실패시키는 것: HWP5의 `15 => None` 갈래 삭제 · 취소선이 None이어도 색 유지.
+#[test]
+fn hwp5_char_shape_strikeout_3d_carries_no_strike_and_no_color() {
+    let mut raw = default_char_shape();
+    raw.property = (1 << 18) | (15 << 26);
+    raw.strike_color = Some(0x00332211);
+
+    let hwpx = hwp5_char_shape_to_hwpx(&raw);
+
+    assert_eq!(hwpx.strikeout_shape, StrikeoutShape::None);
+    assert_eq!(hwpx.strikeout_color, None);
+}
+
+// Hancom's single and double strikes retain their shape and explicit color.
+// 이것을 실패시키는 것: raw가 0이 아니면 모두 None으로 변경 · 모든 취소선 색을 None으로 변경.
+#[test]
+fn hwp5_char_shape_real_strikeouts_keep_shape_and_color() {
+    for (shape, expected) in [(0, StrikeoutShape::Solid), (7, StrikeoutShape::DoubleSlim)] {
+        let mut raw = default_char_shape();
+        raw.property = (1 << 18) | (shape << 26);
+        raw.strike_color = Some(0x00332211);
+
+        let hwpx = hwp5_char_shape_to_hwpx(&raw);
+
+        assert_eq!(hwpx.strikeout_shape, expected, "shape {shape}");
+        assert_eq!(hwpx.strikeout_color, Some(bgr_colorref_to_color(0x00332211)), "shape {shape}");
+    }
+}
+
 #[test]
 fn hwp5_char_shape_maps_engrave_and_subscript() {
     let mut raw = default_char_shape();
@@ -782,8 +815,8 @@ fn some(hex: &str) -> Option<String> {
     Some(hex.to_string())
 }
 
-/// 법무부 charPr 114 (kind 1, 0x00C0C0C0, gaps 5·5) — the shadow Hancom drew
-/// under 붙임 on page 3.
+/// A charPr from a real document (kind 1, 0x00C0C0C0, gaps 5·5) — a shadow
+/// Hancom draws.
 /// 이것을 실패시키는 것: 색·간격 하드코딩(`#B2B2B2` 10 10) 복귀.
 #[test]
 fn hwp5_discrete_shadow_keeps_color_and_offsets() {
@@ -1151,7 +1184,7 @@ fn hwp5_para_shape_single_line_input_maps_to_line_wrap() {
 
 #[test]
 fn hwp5_para_shape_heading_bits_map_to_kind_level_and_ref() {
-    // Task #121: HWP5 wire bit 25-27 is a 3-bit zero-based
+    // HWP5 wire bit 25-27 is a 3-bit zero-based
     // ordinal (`0..=7`) — the previous `saturating_sub(1)` assumption was
     // wrong: the first outline level is 0, the second is 1, and so on.
     let mut raw = default_para_shape();
@@ -1283,14 +1316,14 @@ fn hwp5_para_shape_preserves_custom_tab_ids() {
 #[test]
 fn hwp5_tab_def_maps_stops_and_auto_flags() {
     // Coverage matrix below mirrors what 한컴 actually writes.
-    // `position` is halved on the way through
-    // `hwp5_tab_position_to_hwp_unit` because the HWPX encoder treats
+    // `position` is halved on the way through the tab conversion
+    // because the HWPX encoder treats
     // `TabStop.position` as HwpUnitChar (= HWP5 raw HwpUnit / 2). The
     // leader mapping preserves each supported wire style.
     let raw = Hwp5RawTabDef {
         property: 0b11,
         tab_stops: vec![
-            // fill_type=2 → openhwp IR LongDash → HWPX "DASH_DOT_DOT"
+            // fill_type=2 → HWPX "DASH_DOT_DOT"
             hwpforge_smithy_hwp5::schema::header::Hwp5RawTabStop {
                 position: 4000,
                 tab_type: 0,
@@ -1359,7 +1392,7 @@ fn to_hwpx_style_store_carries_tab_defs() {
     assert!(tabs[0].auto_tab_left);
     assert_eq!(tabs[0].stops.len(), 1);
     assert_eq!(tabs[0].stops[0].align, TabAlign::Right);
-    // HWP5 fill_type=1 → openhwp IR Dot → HWPX "DOT".
+    // HWP5 fill_type=1 → HWPX "DOT".
     assert_eq!(tabs[0].stops[0].leader.as_hwpx_str(), "DOT");
     // HWP5 raw position 12000 HwpUnit halves to 6000 HwpUnitChar.
     assert_eq!(tabs[0].stops[0].position.as_hwp_unit().unwrap().as_i32(), 6000);
@@ -2527,6 +2560,9 @@ fn hwp5_char_shape_shade_color_null_sentinel_maps_to_none() {
 //             underline_shape_raw = bits 4-7 ((property >> 4) & 0b1111)
 // ──────────────────────────────────────────────────────────────────────────
 
+// 이것을 실패시키는 것: 활성 밑줄의 12 갈래 삭제 / 나머지 값의 기본을 DoubleWave 로
+// (13–15 줄) / 밑줄이 꺼진 글자 모양에서도 선 모양 읽기(위치 0) / 12 를 위치 1 에서만
+// DoubleWave 로 읽기(위치 3).
 #[test]
 fn hwp5_char_shape_underline_shape_variants_all_map_correctly() {
     use hwpforge_foundation::UnderlineShape;
@@ -2547,7 +2583,10 @@ fn hwp5_char_shape_underline_shape_variants_all_map_correctly() {
         (9 << 4, UnderlineShape::ThickSlim),
         (10 << 4, UnderlineShape::ThickSlimThick),
         (11 << 4, UnderlineShape::Wave),
-        (12 << 4, UnderlineShape::Solid), // fallback: raw 12 → Solid
+        (12 << 4, UnderlineShape::DoubleWave),
+        (13 << 4, UnderlineShape::Solid),
+        (14 << 4, UnderlineShape::Solid),
+        (15 << 4, UnderlineShape::Solid),
     ];
 
     for &(shape_bits, expected) in cases {
@@ -2559,6 +2598,83 @@ fn hwp5_char_shape_underline_shape_variants_all_map_correctly() {
             "shape_bits=0x{shape_bits:04X}: expected {expected:?}"
         );
     }
+
+    // Raw shape 12 is read only where the position bits (2-3) turn the
+    // underline on: 1 is BOTTOM and 3 is TOP, 0 and 2 read as no underline.
+    let by_position = [
+        (0u32, UnderlineShape::Solid),
+        (1, UnderlineShape::DoubleWave),
+        (2, UnderlineShape::Solid),
+        (3, UnderlineShape::DoubleWave),
+    ];
+    for (position, expected) in by_position {
+        let mut raw = default_char_shape();
+        raw.property = (position << 2) | (12 << 4);
+        let hwpx = hwp5_char_shape_to_hwpx(&raw);
+        assert_eq!(hwpx.underline_shape, expected, "position bits {position}");
+    }
+}
+
+// HWP5 line value 1 is the dashed line and value 2 the dotted line; Hancom
+// saves them to HWPX as DOT and DASH for both the underline and the strikeout.
+// 이것을 실패시키는 것: HWP5 밑줄 값 1·2 의 대응 맞바꾸기 / HWPX 인코더의 밑줄 Dash
+// 갈래 또는 Dot 갈래 삭제 / 취소선 Dash·Dot 을 "DASH"·"DOT" 로 쓰기 / HWPX 쪽 두 철자
+// 상수의 값 맞바꾸기.
+#[test]
+fn hwp5_dash_and_dot_char_lines_reach_hwpx_with_hancom_spellings() {
+    let mut source = Hwp5StyleStore::from_doc_info(&empty_doc_info());
+    source.para_shapes.push(default_para_shape());
+    for property in
+        [(1 << 2) | (1 << 4), (1 << 2) | (2 << 4), (1 << 18) | (1 << 26), (1 << 18) | (2 << 26)]
+    {
+        let mut raw = default_char_shape();
+        raw.property = property;
+        source.char_shapes.push(raw);
+    }
+    let store = crate::hwp5_style_store_to_hwpx(&source).unwrap().0;
+    let bytes = encode_test_header(&store);
+    let header = xml::Element::parse(
+        &hwpforge_smithy_hwpx::PackageReader::new(&bytes).unwrap().read_header_xml().unwrap(),
+    );
+    let char_prs = header.descendants("hh:charPr");
+    let shape_of = |id: &str, line: &str| {
+        let matching: Vec<_> = char_prs.iter().filter(|c| c.attr("id") == Some(id)).collect();
+        assert_eq!(matching.len(), 1, "charPr id {id}");
+        matching[0].child(line).attr("shape").map(str::to_owned)
+    };
+    assert_eq!(shape_of("0", "hh:underline").as_deref(), Some("DOT"));
+    assert_eq!(shape_of("1", "hh:underline").as_deref(), Some("DASH"));
+    assert_eq!(shape_of("2", "hh:strikeout").as_deref(), Some("DOT"));
+    assert_eq!(shape_of("3", "hh:strikeout").as_deref(), Some("DASH"));
+}
+
+// HWP5 underline line value 12 is the double wavy line; Hancom saves it to
+// HWPX as DOUBLEWAVE, and reading it reports no fallback.
+// 이것을 실패시키는 것: HWP5 활성 밑줄의 12 갈래 삭제 / HWPX 인코더의 DoubleWave 갈래
+// 삭제 / HWPX 쪽 이중 물결 상수 값을 "DOUBLE_WAVE" 로.
+#[test]
+fn hwp5_double_wave_underline_reaches_hwpx_as_doublewave() {
+    let mut source = Hwp5StyleStore::from_doc_info(&empty_doc_info());
+    source.para_shapes.push(default_para_shape());
+    let mut raw = default_char_shape();
+    raw.property = (1 << 2) | (12 << 4);
+    source.char_shapes.push(raw);
+    let (store, warnings) = crate::hwp5_style_store_to_hwpx(&source).unwrap();
+    assert!(!warnings.iter().any(|warning| matches!(
+        warning,
+        Hwp5Warning::ProjectionFallback { subject, .. }
+            if *subject == "style.char_shape.underline_shape"
+    )));
+    let bytes = encode_test_header(&store);
+    let header = xml::Element::parse(
+        &hwpforge_smithy_hwpx::PackageReader::new(&bytes).unwrap().read_header_xml().unwrap(),
+    );
+    let char_prs = header.descendants("hh:charPr");
+    let matching: Vec<_> = char_prs.iter().filter(|c| c.attr("id") == Some("0")).collect();
+    assert_eq!(matching.len(), 1);
+    let underline = matching[0].child("hh:underline");
+    assert_eq!(underline.attr("shape"), Some("DOUBLEWAVE"));
+    assert_eq!(underline.attr("type"), Some("BOTTOM"));
 }
 
 // ──────────────────────────────────────────────────────────────────────────

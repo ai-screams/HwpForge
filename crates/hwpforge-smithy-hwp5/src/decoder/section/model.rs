@@ -619,7 +619,7 @@ pub(crate) struct Hwp5Table {
     /// header is too short to hold them.
     pub ctrl: Option<Hwp5TableCtrl>,
     /// Default cell padding: table body record bytes 10..18 (left, right,
-    /// top, bottom; 5,131/5,131 Hancom twins match `inMargin`).
+    /// top, bottom; every Hancom twin examined matches `inMargin`).
     /// `None` when the record is too short.
     pub inner_margin: Option<Hwp5TableCellMargin>,
     /// Whether the cell sizes are fixed: table body record property bit 3
@@ -635,8 +635,8 @@ pub(crate) struct Hwp5Table {
 
 /// A table caption (`LIST_HEADER` before the `TABLE` record, 표 71–73):
 /// the caption property word, width, gap and last width at bytes 8..22 of
-/// the list header (31/31 Hancom twins equal `<hp:caption>` attribute for
-/// attribute), and the caption paragraphs.
+/// the list header (every Hancom twin examined equals `<hp:caption>`
+/// attribute for attribute), and the caption paragraphs.
 #[derive(Debug, Clone)]
 pub(crate) struct Hwp5TableCaption {
     /// Property bits 0-1: 0 left, 1 right, 2 top, 3 bottom.
@@ -676,7 +676,7 @@ impl Hwp5TableCaption {
 
 /// One cell zone of a table body record: 10 bytes, five `u16` in wire
 /// order (start row, start column, end row, end column, border fill id —
-/// 90/94 Hancom twins equal `<hp:cellzone>` value for value).
+/// most Hancom twins examined equal `<hp:cellzone>` value for value).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hwp5TableCellZone {
     pub start_row: u16,
@@ -696,7 +696,7 @@ pub(crate) struct Hwp5TableCtrl {
     /// `height` is the table's height as Hancom saved it.
     pub geometry: crate::schema::section::Hwp5ShapeComponentGeometry,
     /// Outer margin: bytes 28..36 (left, right, top, bottom;
-    /// 5,131/5,131 Hancom twins match `outMargin`). `None` when the header
+    /// every Hancom twin examined matches `outMargin`). `None` when the header
     /// is too short.
     pub outer_margin: Option<Hwp5TableCellMargin>,
 }
@@ -783,8 +783,8 @@ pub(crate) struct Hwp5TableCell {
     /// Whether this cell is marked as belonging to a title/header row.
     pub is_header: bool,
     /// Property bit 16: the cell has its own margin. Without it the cell
-    /// uses the table's default padding (61,246/61,246 Hancom
-    /// twin cells match `hasMargin`).
+    /// uses the table's default padding (every Hancom twin cell
+    /// examined matches `hasMargin`).
     pub has_margin: bool,
     /// Property bits 3–4: line wrap (0 break, 1 squeeze, 2 keep;
     /// 0 and 1 match `lineWrap` in all Hancom twin cells, 2 has no
@@ -839,13 +839,15 @@ pub(crate) struct SectionResult {
     pub page_def: Option<Hwp5PageDef>,
     /// Raw 4-byte property word from the `secd` ctrl (HWP 5.0 spec
     /// §4.3.10.1 표 130). `None` when no `secd` ctrl was encountered
-    /// (e.g. truncated fixtures); bits 0~5 + 8/9 + 19 are decoded by
-    /// projection into `Section.visibility` (gap B).
+    /// (e.g. truncated inputs). Projection carries bits 0, 1, 2, 5, 19
+    /// and 24 into `Section.visibility`.
     pub section_def_properties: Option<u32>,
     /// `secd` payload `[20..28]` 시작번호 (쪽/그림/표/수식 각 u16 — 실측,
     /// 한컴 실측). payload 가 28바이트 미만이면 부분 캡처 대신 `None`
     /// (all-or-none — 읽지 않은 값을 기본값으로 날조하지 않는다).
     pub section_def_start_numbers: Option<Hwp5SectionStartNumbers>,
+    /// Raw line-number fields `[38..47]`, captured only as a complete tail.
+    pub section_def_line_numbers: Option<Hwp5SectionLineNumbers>,
     /// Page border/fill records (`HWPTAG_PAGE_BORDER_FILL`, 0x4B) that
     /// follow the `secd` ctrl. 한글 emits them in `[BOTH, EVEN, ODD]`
     /// order; projection maps each to a `PageBorderFillEntry`.
@@ -877,9 +879,10 @@ pub(crate) struct Hwp5MasterPage {
 /// `secd` ctrl 의 시작번호 묶음 (payload `[20..28]`, 각 u16 LE).
 ///
 /// 한컴 새 번호 문서 실측 (2026-08-12): 한컴은 이 필드가 `1` 이고 속성
-/// bits 20-21 이 0 인 구역을 `<hp:startNum page="0">`(이어서) 로 변환한다 —
-/// "필드값 = 재시작" 이 아니다. bits ≠ 0 의 의미는 레퍼런스 3사 충돌로
-/// 미확정 (corpus 0.12%) — projection 이 경고로 표면화한다.
+/// bits 20-21 이 0 인 구역을 `<hp:startNum page="0">`(이어서) 로 변환한다.
+/// projection 은 첫 구역의 쪽/그림/표 값이 2 이상일 때만 그 값을 옮긴다.
+/// bits ≠ 0 의 의미는 한컴 저장본으로 확인하지 못해 projection 이 경고한다.
+/// 전체 전달 규칙은 `HWP5_WIRE_SPEC.md` §28을 따른다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hwp5SectionStartNumbers {
     /// 쪽 시작번호 (`[20..22]`).
@@ -890,6 +893,19 @@ pub(crate) struct Hwp5SectionStartNumbers {
     pub tbl: u16,
     /// 수식 시작번호 (`[26..28]`).
     pub equation: u16,
+}
+
+/// Raw `secd` line-number tail (offsets include the four-byte ctrl id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Hwp5SectionLineNumbers {
+    /// Restart type (`[38]`), preserved without normalization.
+    pub restart_type: u8,
+    /// Count-by interval (`[39..41]`, u16 LE).
+    pub count_by: u16,
+    /// Distance (`[41..45]`, u32 LE), validated during projection.
+    pub distance: u32,
+    /// Starting line number (`[45..47]`, u16 LE).
+    pub start_number: u16,
 }
 
 /// Decoded `cold` (column definition / 다단) ctrl payload.

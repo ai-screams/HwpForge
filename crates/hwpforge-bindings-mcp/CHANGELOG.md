@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.3...hwpforge-bindings-mcp-v0.20.4) - 2026-12-03
+
+### Changed
+
+- HWPX를 읽거나 쓰는 도구에 `hwpforge` 0.20.4의 글자 선 모양·줄 번호 대응이 적용된다. 한컴 HWPX의 글자 밑줄·취소선 `DOT`은 `Dash`로, `DASH`는 `Dot`으로 읽고(0.20.3과 반대), 세 겹 선 `SLIM_THICK_SLIM`과 이중 물결 밑줄 `DOUBLEWAVE`는 `ThickSlimThick`·`DoubleWave`로 읽어 같은 철자로 쓴다. 줄 번호 `restartType`이 `u8`로 읽히는 숫자(예: 3)면 0으로 바뀌지 않는다. 그래서 `hwpforge_to_json`이 돌려주는 글자 모양 값과 `hwpforge_from_json`이 쓰는 HWPX가 0.20.3과 다를 수 있다. 도구의 입력과 출력 형식은 바뀌지 않는다 ([#373](https://github.com/ai-screams/HwpForge/pull/373))
+
+### Fixed
+
+- 표준 입력 JSON-RPC 한 줄이 길이 상한(32 MiB)을 넘으면, 그 줄은 전처럼 처리하지 않고 버리되 요청의 id로 `Invalid Request`(-32600) 오류를 돌려준다. 줄 끝 개행까지 읽은 뒤 줄 앞 8 KiB에서 요청의 `id`와 `method`를 찾을 수 있을 때만 답하고, 찾지 못하거나 개행 전에 입력이 끝나면 전처럼 응답하지 않는다. `rmcp` 3.12.0 이하로 빌드한 서버는 이런 요청에 응답하지 않아 클라이언트가 기다리기만 했다. 이 동작은 `rmcp` 3.12.1에서 오므로 요구 버전을 3.12.1로 올렸다 ([#375](https://github.com/ai-screams/HwpForge/pull/375))
+- initialize 요청보다 먼저 온 클라이언트 알림은 버리고 initialize를 계속 기다린다. `rmcp` 3.12.0 이하로 빌드한 서버는 이 경우 응답 없이 끝났다. 같은 `rmcp` 3.12.1 요구 버전에서 온다 ([#375](https://github.com/ai-screams/HwpForge/pull/375))
+
+## [0.20.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.2...hwpforge-bindings-mcp-v0.20.3) - 2026-12-01
+
+### Changed
+
+- `hwpforge_convert`(Markdown → HWPX)의 출력에 `hwpforge` 0.20.3의 수정이 적용된다. 한컴 기본 스타일이 템플릿 본문 글꼴을 쓰고, 스타일마다 한컴에서 Enter 뒤에 이어질 스타일이 기록된다. 도구의 입력과 출력 형식은 바뀌지 않는다 ([#367](https://github.com/ai-screams/HwpForge/pull/367))
+
+## [0.20.2](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.1...hwpforge-bindings-mcp-v0.20.2) - 2026-11-23
+
+### Changed
+
+- `hwpforge_delete_para`의 원문 보존 삭제가 옛 한컴의 직접 문단 치수·탭 정의 꼴 header를 가진 HWPX를 받는다. header는 입력 바이트 그대로 남고 `PARAGRAPH_MEASURE_NORMALIZED` 경고는 나올 수 있다. 도구 설명에 이 점을 더했다 ([#143](https://github.com/ai-screams/HwpForge/issues/143), [#359](https://github.com/ai-screams/HwpForge/pull/359))
+
 ## [0.20.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.0...hwpforge-bindings-mcp-v0.20.1) - 2026-11-16
 
 ### Changed
@@ -112,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- *(hwpforge,bindings-cli,bindings-mcp)* 리뷰 상환 — 문서가 재는 것과 한도를 정확히 말한다
+- *(hwpforge,bindings-cli,bindings-mcp)* 문서가 재는 것과 한도를 정확히 말한다
 
 - *(bindings-mcp)* to_json 인라인 게이트가 재는 것과 실효 상한
 
@@ -127,11 +150,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(bindings-mcp)* 거부 힌트가 통하는 길을 말하게 한다
 
-- *(bindings-mcp,bindings-cli)* 리뷰 상환 — 동결 문구와 문맥 의존 힌트를 제자리에
+- *(bindings-mcp,bindings-cli)* 동결 문구와 문맥 의존 힌트를 제자리에
 
 - *(hwpforge,bindings-mcp)* 진단 정확화 — 거짓 NOTE 제거, Io 힌트 함정 수리, read 죽은 reason 단일화
 
-- *(bindings-cli,bindings-mcp)* 리뷰 상환 — convert-hwp5 단일 유계 읽기, to_json 게이트 무할당 측정, validate 종료코드 문구 통일, to_pdf 변형 전수 테스트
+- *(bindings-cli,bindings-mcp)* convert-hwp5 단일 유계 읽기, to_json 게이트 무할당 측정, validate 종료코드 문구 통일, to_pdf 변형 전수 테스트
 
 - *(bindings-mcp)* validate 가 디코드 실패를 오류로 보고하고, to_json 게이트가 warnings 를 포함해 재며, 이전으로 은퇴한 코드를 분리한다
 
@@ -139,9 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(hwpforge,bindings-mcp)* restyle 가 디코드 경고를 잇고, MCP 구조 편집 도구가 디코드 경고를 걸러내지 않는다
 
-- *(hwpforge,bindings-mcp)* 재평결 상환 — 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
+- *(hwpforge,bindings-mcp)* 메모 anchor_runs 캐시 탐지 복원, 그룹 자식 번호를 인코더 기준으로, 테스트 잠금
 
-- *(hwpforge,bindings-mcp)* 리뷰 상환 — 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
+- *(hwpforge,bindings-mcp)* 캡션 캐시 탐지, 경고 경로 모양, 인라인 크기 게이트, 직렬화 단언
 
 - *(bindings-mcp)* 호환 표 정정 — 결합 arm 복원, admission 오류 행, 힌트 오타, to_json 디코드 경고, read 검증 순서
 
@@ -164,16 +187,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(smithy-hwpx)* 각주 번호부여 6차 평결 상환 — 정확 일치 가드·경고 표면 확대
+- *(smithy-hwpx)* 각주 번호부여 — 정확 일치 가드·경고 표면 확대
 
-- *(smithy-hwpx)* 각주 번호부여 5차 평결 상환 — 마커 가드 전종화·경고 관통
+- *(smithy-hwpx)* 각주 번호부여 — 마커 가드 전종화·경고 관통
 
 
 ## [0.16.3](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.16.2...hwpforge-bindings-mcp-v0.16.3) - 2026-08-26
 
 ### Fixed
 
-- *(smithy-md)* 임베드 리뷰 상환 — 단독 문단 보존·bare 경로 base·BMP 구조검사
+- *(smithy-md)* 임베드 — 단독 문단 보존·bare 경로 base·BMP 구조검사
 
 - *(smithy-md)* md→hwpx 이미지 참조를 BinData 로 실제 임베드
 
@@ -189,24 +212,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- insert-para 배치·delete-para 경고를 CLI/MCP 표면에 노출 (E4 후속)
+- insert-para 배치·delete-para 경고를 CLI/MCP 표면에 노출
 
 
 ## [0.11.6](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.5...hwpforge-bindings-mcp-v0.11.6) - 2026-07-24
 
 ### Added
 
-- feat(mcp)+docs(skill): E4 W4b — insert_para/delete_para 툴 + 스킬
+- feat(mcp)+docs(skill): insert_para/delete_para 툴 + 스킬
 
 
 ### Changed
 
-- refactor(hwpx)+test: E4 구조 편집 admission/self-verify DRY + 안전망 커버
+- refactor(hwpx)+test: 구조 편집 admission/self-verify DRY + 안전망 커버
 
 
 ### Fixed
 
-- *(hwpx)* E4 독립 리뷰 상환 — 문단 id 재번호(H1) + strip depth-aware(M1) 외
+- *(hwpx)* 문단 id 재번호 + strip depth-aware 외
 
 
 ## [0.11.5](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.4...hwpforge-bindings-mcp-v0.11.5) - 2026-07-23
@@ -227,7 +250,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(hwpx)* diff 필드 스트립을 field 축 커버리지로 한정 + 리뷰 상환
+- *(hwpx)* diff 필드 스트립을 field 축 커버리지로 한정
 
 
 ## [0.11.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.3...hwpforge-bindings-mcp-v0.11.4) - 2026-07-22
@@ -241,7 +264,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- set-cell — 논리 격자 주소 기반 표 셀 편집 (E3 Wave 3)
+- set-cell — 논리 격자 주소 기반 표 셀 편집
 
 - JSON export 에 표 셀 논리 격자 주소(addr) 노출 + import 검증-후-폐기
 
@@ -255,9 +278,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- 후속 검증 잔여 Low 상환 — MCP escape 일관성·manifest 경로 충돌 가드
+- MCP escape 일관성·manifest 경로 충돌 가드
 
-- 리뷰 확정 이슈 상환 — 탐지기 O(n²) DoS·부분 산출물·엔트리명 escape
+- 탐지기 O(n²) DoS·부분 산출물·엔트리명 escape
 
 
 ## [0.11.1](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.11.0...hwpforge-bindings-mcp-v0.11.1) - 2026-07-13
@@ -278,11 +301,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(mcp)* deny sensitive-path writes in write_output_file (E1 #4 HIGH-1)
+- *(mcp)* deny sensitive-path writes in write_output_file
 
-- *(hwp5,mcp)* address E1 audit findings
+- *(hwp5,mcp)* check that character-shape runs stay sorted and correct the output-path note
 
-- *(mcp)* reject path traversal in write_output_file (E1 #4)
+- *(mcp)* reject path traversal in write_output_file
 
 
 ## [0.5.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.4.0...hwpforge-bindings-mcp-v0.5.0) - 2026-03-22
@@ -343,7 +366,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- *(mcp)* Phase 7c MCP Extended — 3 tools + 4 resources + 3 prompts
+- *(mcp)* MCP Extended — 3 tools + 4 resources + 3 prompts
 
 
 ### Changed
@@ -353,9 +376,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- *(mcp)* address quality review — font contract docs, extension guard, range format
+- *(mcp)* font contract docs, extension guard, range format
 
-- *(mcp)* apply PR review fixes — TOCTOU comment, tests, error handling
+- *(mcp)* TOCTOU comment, tests, error handling
 
 - *(mcp)* fix restyle index mismatch and convert font override bugs
 
@@ -389,6 +412,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(mcp)* fix duplicate step comments and CLI-style hint text
 
-- *(mcp)* harden security and correctness from audit
+- *(mcp)* harden security and correctness
 
-- *(mcp)* address code review findings (P1-P3)
+- *(mcp)* validate the convert preset, mark the inspect styles parameter as reserved, and drop unused dependencies

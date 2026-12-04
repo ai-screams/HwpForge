@@ -1,7 +1,6 @@
 //! CI-runnable 렌더 e2e — 커밋된 테스트 폰트 + 합성 문서.
 //!
-//! `render_pdf.rs` 의 실물 fixture 게이트는 한컴 폰트가 설치된 머신 전용이다
-//! (fixture-optional). 이 파일은 렌더 파이프라인(source→shape/align→paint→
+//! 이 파일은 렌더 파이프라인(source→shape/align→paint→
 //! krilla)이 전 환경에서 실행되도록 자체 제작 테스트 폰트
 //! (`tests/fonts/`, `generate_test_fonts.py` — space 0.3em / Latin 0.6em /
 //! 한글 1.0em 고정 메트릭)로 e2e 를 돈다.
@@ -338,7 +337,7 @@ fn whitespace_only_line_renders_without_glyphs() {
 
 #[test]
 fn missing_glyph_is_fatal_by_default() {
-    // corpus 실측: 폴백 폰트에 없는 한자/기호가 조용히 □ 로 찍혔다 — 기본 fatal.
+    // 실제 문서 실측: 폴백 폰트에 없는 한자/기호가 조용히 □ 로 찍혔다 — 기본 fatal.
     let doc = doc_of(vec![para_with_cache("高", vec![seg(0, 0)])]);
     let styles = TestStyles::default();
     let err =

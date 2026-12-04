@@ -60,7 +60,7 @@ fn attr_u32(xml: &str, pos: usize, name: &str) -> u32 {
 
 #[test]
 fn encoded_cell_addresses_match_table_grid_anchors() {
-    // Native government-form layout (blank-HPC table #11): 4×3 grid,
+    // Native government-form layout: 4×3 grid,
     // 8 anchors, 4 covered positions — the encoder's wire cellAddr must
     // agree with the format-neutral TableGrid derivation.
     let width = HwpUnit::new(8000).unwrap();

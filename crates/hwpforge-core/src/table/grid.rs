@@ -26,8 +26,8 @@ use super::Table;
 
 /// Maximum number of logical grid positions (`rows × cols`) a grid may have.
 ///
-/// Real-world documents are far below this (the largest table observed in a
-/// 3,999-file government corpus has 414 logical positions); the cap exists to
+/// Real-world documents are far below this (the largest table observed in
+/// the public-sector documents examined has 414 logical positions); the cap exists to
 /// stop pathological spans (e.g. `65535×65535`) from exhausting memory.
 pub const MAX_GRID_POSITIONS: u64 = 1_048_576;
 
@@ -457,8 +457,8 @@ mod tests {
     }
 
     #[test]
-    fn hpc_form_layout_resolves_covered_positions_to_anchors() {
-        // Real layout from a native government form (blank-HPC table #11):
+    fn government_form_layout_resolves_covered_positions_to_anchors() {
+        // Real layout from a native government form:
         // 4×3 grid, 8 anchors, 4 covered positions.
         //   row 0: (0,0,rs2) (0,1,cs2)
         //   row 1: cells land at col 1, 2 (col 0 covered from above)

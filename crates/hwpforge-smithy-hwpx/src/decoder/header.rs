@@ -12,6 +12,9 @@ use hwpforge_foundation::{
 
 use crate::decoder::{xml_error_detail, xml_from_str};
 use crate::encoder::package::HEADER_PART;
+use crate::encoder::wire_rules::{
+    DASHED_CHAR_LINE_SHAPE, DOTTED_CHAR_LINE_SHAPE, DOUBLE_WAVE_UNDERLINE_SHAPE, TRIPLE_LINE_SHAPE,
+};
 use crate::error::{HwpxError, HwpxResult};
 use crate::list_bridge::bullet_def_from_hwpx;
 use crate::paragraph_measure::{
@@ -34,6 +37,8 @@ use hwpforge_core::ParagraphMeasure;
 #[derive(Debug)]
 pub struct HeaderParseResult {
     pub(crate) requires_header_normalization: bool,
+    /// Whether the original header prevents source-preserving paragraph deletion.
+    pub(crate) blocks_preserving_delete: bool,
     /// Style information parsed from `header.xml`.
     pub style_store: HwpxStyleStore,
     /// Starting auto-numbering values from `<hh:beginNum>`, if present.
@@ -134,11 +139,14 @@ pub(crate) fn parse_header_with_losses(
         warn_definition_order(&kind, mismatches, &mut warnings);
     }
     let mut normalize_measures = false;
+    let mut blocks_preserving_delete = false;
     if let Some(ref_list) = &mut head.ref_list {
         let renumbered = normalize_definition_ids(ref_list, &mut warnings);
         populate_store_from_ref_list(&mut store, ref_list, &mut warnings)?;
         store.header_fidelity.capture(ref_list);
-        normalize_measures = renumbered || requires_header_normalization(ref_list, &store);
+        let difference = compare_header_measures(ref_list, &store);
+        normalize_measures = renumbered || difference != HeaderMeasureDifference::None;
+        blocks_preserving_delete = renumbered || difference == HeaderMeasureDifference::Other;
         warnings.extend(per_language_scalar_losses(ref_list, xml, warnings.len(), &mut losses));
         warnings.extend(border_offset_losses(ref_list));
         warnings.extend(char_shadow_losses(ref_list));
@@ -156,6 +164,7 @@ pub(crate) fn parse_header_with_losses(
             track_change_count,
             track_change_author_count,
             requires_header_normalization: normalize_measures,
+            blocks_preserving_delete,
         },
         losses,
     ))
@@ -266,51 +275,74 @@ fn warn_definition_order(
     }
 }
 
+/// Payload differences relevant to header rewriting and source-preserving deletion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderMeasureDifference {
+    None,
+    LegacyOnly,
+    Other,
+}
+
 /// Compare the parsed measure payloads with the ordinary encoder's payloads.
-/// Diagnostics are deliberately not an input: the decision rests on the payloads,
-/// so it holds whether or not a form was reported. Output-invalid
-/// values (e.g. odd physical line spacing) remain readable; save preflight rejects them.
-fn requires_header_normalization(refs: &HxRefList, store: &HwpxStyleStore) -> bool {
+/// `None` means all selected measure payloads match the encoder's payloads.
+/// `LegacyOnly` means differences consist solely of these accepted forms:
+///
+/// - Direct paragraph margin and line spacing, with neither measure in a switch.
+/// - Direct tab items without a switch.
+/// - A CHAR default tab unit where source default, expected default, and case positions are all zero.
+///
+/// `Other` includes output validation failures, since no valid encoder payload can be compared.
+/// All remaining payload differences are `Other`, since their equivalence is unverified.
+/// Diagnostics are not an input: classification depends only on the payloads.
+fn compare_header_measures(refs: &HxRefList, store: &HwpxStyleStore) -> HeaderMeasureDifference {
     if crate::paragraph_measure::validate_measure_output(store).is_err() {
-        return true;
+        return HeaderMeasureDifference::Other;
     }
+    let mut difference = HeaderMeasureDifference::None;
     if let Some(paras) = &refs.para_properties {
         for (raw, shape) in paras.items.iter().zip(store.iter_para_shapes()) {
+            let margin_branch = select_measure_branch(raw, false).expect("decoded margin branch");
+            let line_branch = select_measure_branch(raw, true).expect("decoded spacing branch");
+            // Unrelated switches are harmless when both measures are direct.
+            if raw.margin.is_some()
+                && raw.line_spacing.is_some()
+                && margin_branch.is_none()
+                && line_branch.is_none()
+            {
+                difference = HeaderMeasureDifference::LegacyOnly;
+                continue;
+            }
             let expected = crate::encoder::header::build_margin_switch(shape);
             // Ignore switches for unrelated paragraph properties. Margin and
             // spacing may occupy separate switches; compare their payloads.
             let case = &expected.cases[0];
             let default = expected.default.as_ref().unwrap();
-            let margin_matches = select_measure_branch(raw, false)
-                .expect("decoded margin branch")
-                .is_some_and(|(sw, supported)| {
-                    supported
-                        && sw
-                            .cases
-                            .iter()
-                            .find(|c| c.required_namespace == MEASURE_NAMESPACE)
-                            .unwrap()
-                            .margin
-                            == case.margin
-                        && sw.default.as_ref().and_then(|d| d.margin.as_ref())
-                            == default.margin.as_ref()
-                });
-            let line_matches = select_measure_branch(raw, true)
-                .expect("decoded spacing branch")
-                .is_some_and(|(sw, supported)| {
-                    supported
-                        && sw
-                            .cases
-                            .iter()
-                            .find(|c| c.required_namespace == MEASURE_NAMESPACE)
-                            .unwrap()
-                            .line_spacing
-                            == case.line_spacing
-                        && sw.default.as_ref().and_then(|d| d.line_spacing.as_ref())
-                            == default.line_spacing.as_ref()
-                });
+            let margin_matches = margin_branch.is_some_and(|(sw, supported)| {
+                supported
+                    && sw
+                        .cases
+                        .iter()
+                        .find(|c| c.required_namespace == MEASURE_NAMESPACE)
+                        .unwrap()
+                        .margin
+                        == case.margin
+                    && sw.default.as_ref().and_then(|d| d.margin.as_ref())
+                        == default.margin.as_ref()
+            });
+            let line_matches = line_branch.is_some_and(|(sw, supported)| {
+                supported
+                    && sw
+                        .cases
+                        .iter()
+                        .find(|c| c.required_namespace == MEASURE_NAMESPACE)
+                        .unwrap()
+                        .line_spacing
+                        == case.line_spacing
+                    && sw.default.as_ref().and_then(|d| d.line_spacing.as_ref())
+                        == default.line_spacing.as_ref()
+            });
             if !margin_matches || !line_matches {
-                return true;
+                return HeaderMeasureDifference::Other;
             }
         }
     }
@@ -318,8 +350,13 @@ fn requires_header_normalization(refs: &HxRefList, store: &HwpxStyleStore) -> bo
         for (raw, tab) in tabs.items.iter().zip(store.iter_tabs()) {
             if tab.stops.is_empty() {
                 if !raw.switches.is_empty() {
-                    return true;
+                    return HeaderMeasureDifference::Other;
                 }
+                continue;
+            }
+            // Direct packed tab items are already decoded without a switch.
+            if raw.switches.is_empty() && !raw.items.is_empty() {
+                difference = HeaderMeasureDifference::LegacyOnly;
                 continue;
             }
             let items = |default| {
@@ -357,11 +394,32 @@ fn requires_header_normalization(refs: &HxRefList, store: &HwpxStyleStore) -> bo
                     .flat_map(|sw| &sw.default.as_ref().unwrap().items)
                     .eq(&expected.default.as_ref().unwrap().items)
             {
-                return true;
+                // CHAR and packed default units coincide only at a shared zero position.
+                let zero_default_unit = raw.switches.len() == 1
+                    && raw.switches[0].cases.len() == 1
+                    && raw.switches[0].cases[0] == expected.cases[0]
+                    && raw.switches[0].default.as_ref().is_some_and(|default| {
+                        let expected = &expected.default.as_ref().unwrap().items;
+                        default.items.len() == expected.len()
+                            && default.items.iter().zip(expected).all(|(raw, expected)| {
+                                // The case already equals the expected case, so an expected
+                                // packed default of 0 means the case position is 0 HWPUNIT too.
+                                raw == expected
+                                    || (raw.pos == 0
+                                        && expected.pos == 0
+                                        && raw.unit == "CHAR"
+                                        && raw.tab_type == expected.tab_type
+                                        && raw.leader == expected.leader)
+                            })
+                    });
+                if !zero_default_unit {
+                    return HeaderMeasureDifference::Other;
+                }
+                difference = HeaderMeasureDifference::LegacyOnly;
             }
         }
     }
-    false
+    difference
 }
 
 /// A `paraPr` border offset outside the HWPUNIT range: the style store
@@ -487,8 +545,8 @@ fn per_language_scalar_losses(
 /// (`<hh:substFont isEmbedded="1">` or a `binaryItemIDRef`): the style store
 /// keeps neither the flag nor the reference, so a re-encode writes the font
 /// as not embedded and its link to the package binary is cut. Reported as
-/// lost (editors then refuse the input); the Hancom corpus has none (3,828
-/// header parts, 59,531 substitutes, 0 embedded), so carrying the binary
+/// lost (editors then refuse the input); none was observed in the
+/// Hancom-saved documents examined, so carrying the binary
 /// link is left until one is seen.
 /// 이것을 실패시키는 것: 이 보고를 지우기 · 대체 글꼴 참조를 보지 않기
 /// (`embedded_fonts_are_reported_as_lost`).
@@ -732,7 +790,7 @@ fn collect_tab_items(
                 hx.id
             )));
         }
-        // 12 original HWPX/HWP5 twins, 24 direct definitions: positions equal
+        // In the HWPX/HWP5 twins examined, direct definitions' positions equal
         // HWP5 packed raw; preserve that unit conversion for direct definitions.
         normalized(
             warnings,
@@ -847,19 +905,36 @@ fn parse_underline_type(s: &str) -> UnderlineType {
 
 /// Parses a HWPX underline shape string to [`UnderlineShape`].
 ///
-/// Unknown values fall back to [`UnderlineShape::Solid`] (warning-first principle:
-/// non-recognized shapes are tolerated rather than causing a fatal error).
+/// Hancom's spellings that differ from the shared names are matched first,
+/// ignoring ASCII case: `DOT` is the line Hancom draws as long dashes
+/// ([`UnderlineShape::Dash`]), `DASH` the one it draws as short dots
+/// ([`UnderlineShape::Dot`]) and `DOUBLEWAVE` is the double wavy line
+/// ([`UnderlineShape::DoubleWave`]). Every other string goes through `FromStr`; a
+/// string it does not know reads as [`UnderlineShape::Solid`] without a warning.
 fn parse_underline_shape(s: &str) -> UnderlineShape {
+    if s.eq_ignore_ascii_case(TRIPLE_LINE_SHAPE) {
+        return UnderlineShape::ThickSlimThick;
+    }
+    if s.eq_ignore_ascii_case(DASHED_CHAR_LINE_SHAPE) {
+        return UnderlineShape::Dash;
+    }
+    if s.eq_ignore_ascii_case(DOTTED_CHAR_LINE_SHAPE) {
+        return UnderlineShape::Dot;
+    }
+    if s.eq_ignore_ascii_case(DOUBLE_WAVE_UNDERLINE_SHAPE) {
+        return UnderlineShape::DoubleWave;
+    }
     s.parse::<UnderlineShape>().unwrap_or(UnderlineShape::Solid)
 }
 
 /// Parses a HWPX strikeout shape string to [`StrikeoutShape`].
+/// `DOT` is the line Hancom draws as long dashes and `DASH` the one it draws as short dots.
 fn parse_strikeout_shape(s: &str) -> StrikeoutShape {
     match s.to_ascii_uppercase().as_str() {
         "NONE" => StrikeoutShape::None,
         "SOLID" | "SLASH" => StrikeoutShape::Solid,
-        "DASH" => StrikeoutShape::Dash,
-        "DOT" => StrikeoutShape::Dot,
+        DOTTED_CHAR_LINE_SHAPE => StrikeoutShape::Dot,
+        DASHED_CHAR_LINE_SHAPE => StrikeoutShape::Dash,
         "DASH_DOT" => StrikeoutShape::DashDot,
         "DASH_DOT_DOT" => StrikeoutShape::DashDotDot,
         "LONG_DASH" => StrikeoutShape::LongDash,
@@ -867,7 +942,7 @@ fn parse_strikeout_shape(s: &str) -> StrikeoutShape {
         "DOUBLE_SLIM" => StrikeoutShape::DoubleSlim,
         "SLIM_THICK" => StrikeoutShape::SlimThick,
         "THICK_SLIM" => StrikeoutShape::ThickSlim,
-        "THICK_SLIM_THICK" => StrikeoutShape::ThickSlimThick,
+        "THICK_SLIM_THICK" | TRIPLE_LINE_SHAPE => StrikeoutShape::ThickSlimThick,
         "WAVE" => StrikeoutShape::Wave,
         _ => StrikeoutShape::None,
     }
@@ -1585,8 +1660,108 @@ mod tests {
     use super::*;
     use hwpforge_foundation::{
         Alignment, BorderFillIndex, BreakType, Color, LineSpacingType, StrikeoutShape,
-        UnderlineType, WordBreakType,
+        UnderlineShape, UnderlineType, WordBreakType,
     };
+
+    // HWPX 3D is the same value as HWP5 shape 15, so both decoders must yield
+    // the same Core value: no strikeout, while real single and double strikes survive.
+    // 이것을 실패시키는 것: `"3D" => StrikeoutShape::Solid` 갈래 추가.
+    // `3d`만 Solid로 처리 · `SOLID` 또는 `DOUBLE_SLIM`을 None으로 변경.
+    #[test]
+    fn parse_strikeout_shape_reads_3d_as_none() {
+        assert_eq!(parse_strikeout_shape("3D"), StrikeoutShape::None);
+        assert_eq!(parse_strikeout_shape("3d"), StrikeoutShape::None);
+        assert_eq!(parse_strikeout_shape("SOLID"), StrikeoutShape::Solid);
+        assert_eq!(parse_strikeout_shape("DOUBLE_SLIM"), StrikeoutShape::DoubleSlim);
+    }
+
+    // Hancom writes the thin-thick-thin triple line as SLIM_THICK_SLIM for both
+    // underline and strikeout; the older THICK_SLIM_THICK spelling still reads.
+    // 이것을 실패시키는 것: 밑줄 쪽 SLIM_THICK_SLIM 갈래 삭제(Solid 로 떨어짐) /
+    // 취소선 쪽 갈래 삭제(None 으로 떨어짐).
+    #[test]
+    fn hancom_triple_line_spelling_reads_as_triple_line() {
+        assert_eq!(parse_underline_shape("SLIM_THICK_SLIM"), UnderlineShape::ThickSlimThick);
+        assert_eq!(parse_underline_shape("THICK_SLIM_THICK"), UnderlineShape::ThickSlimThick);
+        assert_eq!(parse_strikeout_shape("SLIM_THICK_SLIM"), StrikeoutShape::ThickSlimThick);
+        assert_eq!(parse_strikeout_shape("THICK_SLIM_THICK"), StrikeoutShape::ThickSlimThick);
+    }
+
+    // Hancom draws the character line it spells DOT as long dashes and the one
+    // it spells DASH as short dots, so the two spellings read as the drawn shape.
+    // 이것을 실패시키는 것: `parse_underline_shape` 의 DOT 갈래 또는 DASH 갈래 삭제 /
+    // 그 두 갈래를 `==` 비교로 바꾸기(소문자 줄) / `parse_strikeout_shape` 두 갈래의
+    // 결과 맞바꾸기 / `wire_rules` 두 상수의 값 맞바꾸기.
+    #[test]
+    fn char_line_dot_and_dash_spellings_read_as_the_drawn_shape() {
+        assert_eq!(parse_underline_shape("DOT"), UnderlineShape::Dash);
+        assert_eq!(parse_underline_shape("DASH"), UnderlineShape::Dot);
+        assert_eq!(parse_underline_shape("dot"), UnderlineShape::Dash);
+        assert_eq!(parse_underline_shape("Dot"), UnderlineShape::Dash);
+        assert_eq!(parse_underline_shape("dash"), UnderlineShape::Dot);
+        assert_eq!(parse_underline_shape("Dash"), UnderlineShape::Dot);
+        assert_eq!(parse_underline_shape("DASH_DOT"), UnderlineShape::DashDot);
+        assert_eq!(parse_underline_shape("LONG_DASH"), UnderlineShape::LongDash);
+        assert_eq!(parse_strikeout_shape("DOT"), StrikeoutShape::Dash);
+        assert_eq!(parse_strikeout_shape("DASH"), StrikeoutShape::Dot);
+        assert_eq!(parse_strikeout_shape("dot"), StrikeoutShape::Dash);
+        assert_eq!(parse_strikeout_shape("DASH_DOT"), StrikeoutShape::DashDot);
+    }
+
+    // Hancom spells the double wavy underline DOUBLEWAVE, without an underscore.
+    // The strikeout has no double wave, so the same spelling reads as no strikeout.
+    // 이것을 실패시키는 것: `parse_underline_shape` 의 DOUBLEWAVE 갈래 삭제 / 그 갈래를
+    // `==` 비교로 바꾸기(소문자 줄) / `parse_strikeout_shape` 에 DOUBLEWAVE → Wave 갈래
+    // 추가 / `wire_rules` 의 이중 물결 상수 값을 "DOUBLE_WAVE" 로.
+    #[test]
+    fn double_wave_underline_spelling_reads_as_double_wave() {
+        assert_eq!(parse_underline_shape("DOUBLEWAVE"), UnderlineShape::DoubleWave);
+        assert_eq!(parse_underline_shape("doublewave"), UnderlineShape::DoubleWave);
+        assert_eq!(parse_underline_shape("DOUBLE_WAVE"), UnderlineShape::DoubleWave);
+        assert_eq!(parse_underline_shape("WAVE"), UnderlineShape::Wave);
+        assert_eq!(parse_strikeout_shape("DOUBLEWAVE"), StrikeoutShape::None);
+    }
+
+    // The header parser sends every character shape's underline and strikeout
+    // spelling through the two functions above, also when the underline is off.
+    // 이것을 실패시키는 것: 밑줄 호출부를 `u.shape.parse().unwrap_or(Solid)` 로 /
+    // 취소선 호출부를 `s.shape.parse().unwrap_or(None)` 로 바꾸기 / 밑줄의 DOT 갈래
+    // 또는 DASH 갈래 삭제 / 취소선 두 갈래의 결과 맞바꾸기 / `wire_rules` 두 상수의
+    // 값 맞바꾸기 / 밑줄의 DOUBLEWAVE 갈래 삭제 / `wire_rules` 의 이중 물결 상수 값을
+    // "DOUBLE_WAVE" 로(DOUBLEWAVE 줄).
+    #[test]
+    fn char_line_dot_and_dash_reach_the_char_shape_from_header_xml() {
+        let char_pr = |id: u32, underline_type: &str, underline: &str, strikeout: &str| {
+            format!(
+                r##"<charPr id="{id}" height="1000" textColor="#000000" shadeColor="none"
+                        useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="0">
+                    <fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/>
+                    <underline type="{underline_type}" shape="{underline}" color="#000000"/>
+                    <strikeout shape="{strikeout}" color="#000000"/>
+                </charPr>"##
+            )
+        };
+        let xml = format!(
+            r#"<head version="1.4" secCnt="1"><refList><charProperties itemCnt="6">{}{}{}{}{}{}</charProperties></refList></head>"#,
+            char_pr(0, "BOTTOM", "DOT", "NONE"),
+            char_pr(1, "BOTTOM", "DASH", "NONE"),
+            char_pr(2, "NONE", "DOT", "NONE"),
+            char_pr(3, "NONE", "SOLID", "DOT"),
+            char_pr(4, "NONE", "SOLID", "DASH"),
+            char_pr(5, "BOTTOM", "DOUBLEWAVE", "NONE"),
+        );
+        let store = parse_header(&xml).unwrap().style_store;
+        assert_eq!(store.char_shape_count(), 6);
+        let shape = |i| store.char_shape(hwpforge_foundation::CharShapeIndex::new(i)).unwrap();
+        assert_eq!(shape(0).underline_type, UnderlineType::Bottom);
+        assert_eq!(shape(0).underline_shape, UnderlineShape::Dash);
+        assert_eq!(shape(1).underline_shape, UnderlineShape::Dot);
+        assert_eq!(shape(2).underline_type, UnderlineType::None);
+        assert_eq!(shape(2).underline_shape, UnderlineShape::Dash);
+        assert_eq!(shape(3).strikeout_shape, StrikeoutShape::Dash);
+        assert_eq!(shape(4).strikeout_shape, StrikeoutShape::Dot);
+        assert_eq!(shape(5).underline_shape, UnderlineShape::DoubleWave);
+    }
 
     // 이것을 실패시키는 것: 손실 검사 전에 digest를 강제로 평가하기.
     #[test]

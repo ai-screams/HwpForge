@@ -80,7 +80,7 @@ fn name_policy_diagnostics_distinguish_invalid_utf8_and_replacement_character() 
                 )), "{case}: {error}");
             } else {
                 assert!(
-                    error.contains("opaque ZIP name exceeds portable reference evidence:"),
+                    error.contains("opaque ZIP name exceeds the portable name limit:"),
                     "{case}: {error}"
                 );
             }
@@ -109,7 +109,7 @@ fn name_policy_diagnostics_escape_and_show_short_names_once() {
             let expected = if let Some(effective) = effective {
                 format!("opaque ZIP entry has different raw/effective names: raw {name:?}, effective {effective:?}")
             } else {
-                format!("opaque ZIP name exceeds portable reference evidence: non-ASCII=true; length={} bytes, maximum=259 bytes; raw/effective {name:?}", name.len())
+                format!("opaque ZIP name exceeds the portable name limit: non-ASCII=true; length={} bytes, maximum=259 bytes; raw/effective {name:?}", name.len())
             };
             assert_eq!(detail, expected, "{case}");
             assert_eq!(detail.matches("Unused/./").count(), 1, "{case}: {detail}");
@@ -143,7 +143,7 @@ fn name_policy_diagnostics_bound_maximum_length_names() {
                     "{case}: {error}"
                 );
             } else {
-                assert!(error.contains(&format!("opaque ZIP name exceeds portable reference evidence: non-ASCII={}; length=65535 bytes, maximum=259 bytes;", !name.is_ascii())), "{case}: {error}");
+                assert!(error.contains(&format!("opaque ZIP name exceeds the portable name limit: non-ASCII={}; length=65535 bytes, maximum=259 bytes;", !name.is_ascii())), "{case}: {error}");
             }
             if unit == "한" {
                 // 9 ASCII bytes + 18 complete Hangul scalars = 63 bytes.
@@ -449,7 +449,7 @@ fn name_policy_new_names_require_portable_evidence() {
         let error = open_package(&bytes, Default::default()).expect_err(&case).to_string();
         assert!(
             error.contains(&format!(
-                "opaque ZIP name exceeds portable reference evidence: {reason}; raw/effective "
+                "opaque ZIP name exceeds the portable name limit: {reason}; raw/effective "
             )),
             "{case}: {error}"
         );

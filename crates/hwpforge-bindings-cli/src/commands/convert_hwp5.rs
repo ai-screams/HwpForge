@@ -26,7 +26,7 @@ struct ConvertHwp5Result {
     paragraphs: usize,
     warnings: usize,
     /// 경고 상세 (최대 [`MAX_WARNING_DETAILS`]건 — 개수만으로는 무엇이
-    /// 드롭됐는지 알 수 없다는 지적 상환).
+    /// 드롭됐는지 알 수 없어서 내용도 싣는다).
     warning_details: Vec<String>,
     size_bytes: u64,
 }

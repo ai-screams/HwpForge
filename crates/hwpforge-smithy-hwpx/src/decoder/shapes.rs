@@ -345,9 +345,8 @@ fn settle_standalone_shape(
 /// coordinates in the original box. A group's direct children take their
 /// frame with the group, not here.
 ///
-/// 이것을 실패시키는 것: 이 호출을 지우기(`r6_circle_keeps_its_original_box`) /
-/// 잠금을 읽지 않기(같은 테스트) / frame 을 버릴 때 잠금까지 지우기
-/// (`dropping_the_original_box_keeps_the_lock`).
+/// 이것을 실패시키는 것: 이 호출을 지우기(`shape_circle_keeps_its_original_box`) /
+/// 잠금을 읽지 않기(같은 테스트) / frame 을 버릴 때 잠금까지 지우기.
 pub(crate) fn settle_shape_frame(
     control: &mut Control,
     source_id: &str,
@@ -516,7 +515,7 @@ fn text_bytes_of(control: &Control) -> usize {
 /// the group.
 ///
 /// 이것을 실패시키는 것: 이 호출을 지우기(`picture_and_table_protect_round_trip`) /
-/// 음수 원래 크기 보고를 지우기(`negative_original_size_is_reported`).
+/// 음수 원래 크기 보고를 지우기.
 fn settle_standalone_picture(
     image: &mut hwpforge_core::image::Image,
     pic: &crate::schema::section::HxPic,
@@ -749,8 +748,8 @@ fn decode_object_placement(
 /// ([`UnknownEnumValue`](super::DecodeWarning::UnknownEnumValue)) and read as
 /// top/left; an empty attribute is the default without a report.
 ///
-/// 이것을 실패시키는 것: 이 호출을 지우기(정렬이 재인코드에서 TOP/LEFT 로,
-/// `object_alignment_and_flags_round_trip`) / 미지값 경고 삭제.
+/// 이것을 실패시키는 것: 이 호출을 지우기(정렬이 재인코드에서 TOP/LEFT 로)
+/// / 미지값 경고 삭제.
 pub(crate) fn with_pos_alignment(
     placement: ObjectPlacement,
     pos: &HxTablePos,
@@ -843,7 +842,7 @@ pub(crate) fn decode_textbox(
     );
     // 모서리 곡률. 0 = 각진 모서리(`None`), 51 이상은 Core
     // 범위 밖이라 보고하고 50 으로 자른다.
-    // 이것을 실패시키는 것: 이 읽기를 지우기(`corner_ratio_round_trips`) /
+    // 이것을 실패시키는 것: 이 읽기를 지우기 /
     // 범위 밖 경고 삭제.
     let style = match rect.ratio {
         0 => style,
@@ -871,7 +870,7 @@ pub(crate) fn decode_textbox(
             Control::TextBox {
                 frame: hwpforge_core::ObjectFrame::new(),
                 // The wire value, also when it is 283 everywhere.
-                // 이것을 실패시키는 것: 읽지 않기(`shape_text_margins_round_trip`).
+                // 이것을 실패시키는 것: 읽지 않기.
                 text_margin: draw_text_margin(draw_text.text_margin.as_ref())?,
                 paragraphs,
                 width,
@@ -1207,7 +1206,7 @@ pub(crate) const IMAGE_FILL_MODES: [(&str, hwpforge_foundation::ImageFillMode); 
 /// contrast, transparency or an effect other than `REAL_PIC`, which Core
 /// `Fill::Image` has no fields for.
 ///
-/// 이것을 실패시키는 것: 조건 하나를 지우기(`picture_fill_core_cannot_carry_is_reported`).
+/// 이것을 실패시키는 것: 조건 하나를 지우기.
 fn image_fill_loss(fill: &HxFillBrush) -> Option<String> {
     let brush = fill.img_brush.as_ref()?;
     if fill.gradation.is_some() {
@@ -1322,8 +1321,7 @@ pub(crate) fn decode_shape_style_full(
                     .collect(),
                 // wire 값을 그대로 `Some` — 인코더 기본값과 같아도 접지
                 // 않는다(다시 읽은 Core 가 같아야 왕복이 정확하다).
-                // 이것을 실패시키는 것: 기본값과 같으면 `None` 으로 접기
-                // (`gradient_center_and_steps_round_trip`).
+                // 이것을 실패시키는 것: 기본값과 같으면 `None` 으로 접기.
                 center_x: Some(g.center_x),
                 center_y: Some(g.center_y),
                 step: u32::try_from(g.step).ok(),
@@ -1384,7 +1382,7 @@ pub(crate) fn decode_shape_style_full(
             // 굵기 0 도 실제 값이다 — `None` 으로 받으면 인코더가 기본 굵기 33 을
             // 쓴다. 속성이 없을 때(`LINE_WIDTH_ABSENT`, 음수)만 `None`.
             // 이것을 실패시키는 것: 0 을 `None` 으로 되돌리기
-            // (`zero_line_width_decodes_as_zero`, `tests/shape_no_fill.rs`).
+            // (`zero_line_width_decodes_as_zero`).
             u32::try_from(ls.width).ok(),
             if ls.style.is_empty() {
                 None
@@ -3196,7 +3194,7 @@ fn normalize_group_child(
     };
     // an axis-aligned leaf keeps its points in its original
     // box. Non-aligned picture geometry is saved separately for the later trial.
-    // 이것을 실패시키는 것: 이 갈래를 지우기(`aligned_leaves_keep_their_original_box`).
+    // 이것을 실패시키는 것: 이 갈래를 지우기.
     // An aligned leaf whose `orgSz` cannot be a frame value is reported as
     // at the top level and folds without an original box.
     // 이것을 실패시키는 것: 이 보고를 지우기(`negative_original_size_in_a_group_is_reported`).
@@ -3294,8 +3292,7 @@ fn fits_hwpunit(values: &[i32]) -> bool {
 /// A drawn shape's text margin (`<hp:drawText><hp:textMargin>`) as a Core
 /// margin; `None` when absent. A side outside the HWPUNIT range
 /// is an error, as for table margins — not a silent fall back to 283.
-/// 이것을 실패시키는 것: 범위 밖 한 변을 `None` 으로 접기
-/// (`out_of_range_text_margin_is_refused`).
+/// 이것을 실패시키는 것: 범위 밖 한 변을 `None` 으로 접기.
 fn draw_text_margin(
     margin: Option<&crate::schema::section::HxTableMargin>,
 ) -> crate::error::HwpxResult<Option<hwpforge_core::table::TableMargin>> {
@@ -3316,7 +3313,7 @@ fn draw_text_margin(
 /// An ellipse's or polygon's text margin other than 283 on every side: Core
 /// carries a text margin for text boxes only, so the re-encode writes 283 —
 /// reported, not refused (the text stays; only its inset changes).
-/// 이것을 실패시키는 것: 이 보고를 지우기(`shape_text_margins_round_trip`).
+/// 이것을 실패시키는 것: 이 보고를 지우기.
 fn report_shape_text_margin(
     margin: Option<&crate::schema::section::HxTableMargin>,
     ctx: &mut super::section::DecodeCtx,
@@ -3337,8 +3334,7 @@ fn report_shape_text_margin(
 /// an inline default still collapses to `None`; any other margin is carried,
 /// on the inline default when there was no placement. A side outside the
 /// HWPUNIT range is an error, as for table and text box margins.
-/// 이것을 실패시키는 것: 여백을 싣지 않기 / 0 여백도 `Some` 으로
-/// (`object_out_margins_round_trip`).
+/// 이것을 실패시키는 것: 여백을 싣지 않기 / 0 여백도 `Some` 으로.
 pub(super) fn with_object_out_margin(
     placement: Option<ObjectPlacement>,
     margin: Option<&crate::schema::section::HxTableMargin>,
@@ -4916,7 +4912,7 @@ mod tests {
         assert_eq!(text_art_core_text(&wire), "a\r\nb");
     }
 
-    /// 이것을 실패시키는 것: 끝 줄바꿈을 잘라 냄(로컬 corpus 56개는 `글맵시 1␍␊` 처럼 끝에 붙음).
+    /// 이것을 실패시키는 것: 끝 줄바꿈을 잘라 냄(살펴본 글맵시는 `글맵시 1␍␊` 처럼 끝에 줄바꿈이 있었다).
     #[test]
     fn textart_trailing_break_survives_round_trip() {
         use crate::wire_xml::textart_text_to_wire;
@@ -5198,8 +5194,7 @@ mod group_tests {
     }
 
     /// A rect mirrored and turned 30° by its group folds to a 30° turn with a
-    /// horizontal mirror, carried without loss (the writer side is pinned by
-    /// `f9_group_survives_our_writer` and `shape_rotation_flip`).
+    /// horizontal mirror, carried without loss.
     ///
     /// 이것을 실패시키는 것: 접기에서 반사(행렬식 음수) 판정을 지우는 것.
     #[test]
@@ -6634,7 +6629,7 @@ mod group_tests {
     /// valid and different → `picture_crop_order` lost; both empty →
     /// `picture_crop` lost. A reading within one pixel of the image's pixel
     /// size × 75 is the whole image; without the pixel size the reading is
-    /// kept as a crop with no extent. Corpus values: the 94 x 33 logo
+    /// kept as a crop with no extent. Values from real documents: the 94 x 33 logo
     /// (clip 7080 x 2460 = whole), the crop (0, 1113, 7260, 3851) written
     /// `right=1113 top=7260`, and the two-way (0, 7260, 5618, 9036).
     ///
@@ -6784,8 +6779,8 @@ mod group_tests {
         assert_eq!(pictures(&inner), [("BinData/image1".to_string(), 1000, 600, (0.0, 0.0))]);
     }
 
-    /// A group's own hyperlink (`<hp:container href>`, 59 groups in the
-    /// corpus) has no place in a Core group and is reported, for a top-level
+    /// A group's own hyperlink (`<hp:container href>`, observed in
+    /// Hancom documents) has no place in a Core group and is reported, for a top-level
     /// and a nested group alike.
     ///
     /// 이것을 실패시키는 것: `href` 검사 삭제 / 스키마에서 `@href` 를 읽지 않는 것.
@@ -7640,7 +7635,7 @@ mod frame_tests {
         .xml
     }
 
-    const R6_POINTS: &str = r#"<hc:center x="280" y="280"/><hc:ax1 x="280" y="0"/><hc:ax2 x="560" y="280"/><hc:start1 x="0" y="0"/><hc:end1 x="0" y="0"/><hc:start2 x="0" y="0"/><hc:end2 x="0" y="0"/>"#;
+    const SHAPE_POINTS: &str = r#"<hc:center x="280" y="280"/><hc:ax1 x="280" y="0"/><hc:ax2 x="560" y="280"/><hc:start1 x="0" y="0"/><hc:end1 x="0" y="0"/><hc:start2 x="0" y="0"/><hc:end2 x="0" y="0"/>"#;
 
     /// The frame check uses a geometry-only copy to try dropping the
     /// original box — an ellipse with
@@ -7658,7 +7653,7 @@ mod frame_tests {
             (850, 850),
             ("1.517943", "1.517943"),
             1,
-            &format!("{text}{R6_POINTS}"),
+            &format!("{text}{SHAPE_POINTS}"),
         );
         crate::work::WORK.with(|w| w.set(0));
         let (content, _) = decode(&xml);
@@ -7676,8 +7671,9 @@ mod frame_tests {
     /// 이것을 실패시키는 것: 디코더의 frame 호출을 지우기 / 잠금을 읽지 않기 /
     /// 인코더가 `orgSz` 를 현재 크기로 쓰기 / 점을 현재 상자로 옮겨 쓰기.
     #[test]
-    fn r6_circle_keeps_its_original_box() {
-        let xml = shape("ellipse", (560, 560), (850, 850), ("1.517943", "1.517943"), 1, R6_POINTS);
+    fn shape_circle_keeps_its_original_box() {
+        let xml =
+            shape("ellipse", (560, 560), (850, 850), ("1.517943", "1.517943"), 1, SHAPE_POINTS);
         let (content, lost) = decode(&xml);
         assert!(lost.is_empty(), "{lost:?}");
         let circle = control(content.clone());
@@ -7701,26 +7697,27 @@ mod frame_tests {
     }
 
     /// Hancom often stores a translation in the scale matrix itself
-    /// (`e3`/`e6`, 11,973 objects in the corpus) — the object is placed by
+    /// (`e3`/`e6`) — the object is placed by
     /// `<hp:pos>`, so it is no residual.
     /// 이것을 실패시키는 것: 원점 모서리 기준 비교를 지우기(이동 성분이
     /// `shape_drawn_extent` 로 보고된다).
     #[test]
     fn scale_translation_is_not_a_residual() {
-        let xml = shape("ellipse", (560, 560), (850, 850), ("1.517943", "1.517943"), 0, R6_POINTS)
-            .replace(r#"e5="1.517943" e6="0"/>"#, r#"e5="1.517943" e6="-613"/>"#)
-            .replace(
-                r#"<hc:scaMatrix e1="1.517943" e2="0" e3="0""#,
-                r#"<hc:scaMatrix e1="1.517943" e2="0" e3="907""#,
-            );
+        let xml =
+            shape("ellipse", (560, 560), (850, 850), ("1.517943", "1.517943"), 0, SHAPE_POINTS)
+                .replace(r#"e5="1.517943" e6="0"/>"#, r#"e5="1.517943" e6="-613"/>"#)
+                .replace(
+                    r#"<hc:scaMatrix e1="1.517943" e2="0" e3="0""#,
+                    r#"<hc:scaMatrix e1="1.517943" e2="0" e3="907""#,
+                );
         assert!(xml.contains(r#"e3="907""#) && xml.contains(r#"e6="-613""#), "{xml}");
         let (content, lost) = decode(&xml);
         assert!(lost.is_empty(), "{lost:?}");
         assert_eq!(control(content).frame().unwrap().original_size, Some(size(560, 560)));
     }
 
-    /// A picture mirrored by a negative scale (`scaMatrix e5 < 0`, 115 in the
-    /// corpus) keeps its original box: Core holds no mirror for a picture, so
+    /// A picture mirrored by a negative scale (`scaMatrix e5 < 0`, seen in real
+    /// documents) keeps its original box: Core holds no mirror for a picture, so
     /// the frame is judged on the scale's size, and the mirror is no frame
     /// residual.
     /// 이것을 실패시키는 것: 그림 원본 배율을 절댓값으로 보지 않기(`orgSz` 를
@@ -7840,7 +7837,7 @@ mod frame_tests {
     /// (`orgSz="4294967295"` 가 써진다).
     #[test]
     fn negative_original_size_is_not_written() {
-        let xml = shape("ellipse", (4_294_967_295, 560), (850, 850), ("1", "1"), 0, R6_POINTS);
+        let xml = shape("ellipse", (4_294_967_295, 560), (850, 850), ("1", "1"), 0, SHAPE_POINTS);
         let (content, lost) = decode(&xml);
         assert_eq!(lost, ["object_original_size"]);
         assert_eq!(control(content.clone()).frame().unwrap().original_size, None);
@@ -7870,15 +7867,15 @@ mod frame_tests {
     #[test]
     fn unusable_and_default_original_sizes() {
         let (content, lost) =
-            decode(&shape("ellipse", (0, 560), (850, 850), ("1", "1"), 0, R6_POINTS));
+            decode(&shape("ellipse", (0, 560), (850, 850), ("1", "1"), 0, SHAPE_POINTS));
         assert_eq!(lost, ["object_original_size"]);
         assert!(control(content).frame().unwrap().original_size.is_none());
         let (content, lost) =
-            decode(&shape("ellipse", (200_000_000, 560), (850, 850), ("1", "1"), 0, R6_POINTS));
+            decode(&shape("ellipse", (200_000_000, 560), (850, 850), ("1", "1"), 0, SHAPE_POINTS));
         assert_eq!(lost, ["object_original_size"]);
         assert!(control(content).frame().unwrap().original_size.is_none());
         let (content, lost) =
-            decode(&shape("ellipse", (850, 850), (850, 850), ("1", "1"), 0, R6_POINTS));
+            decode(&shape("ellipse", (850, 850), (850, 850), ("1", "1"), 0, SHAPE_POINTS));
         assert!(lost.is_empty(), "{lost:?}");
         assert!(control(content).frame().unwrap().is_unset());
     }

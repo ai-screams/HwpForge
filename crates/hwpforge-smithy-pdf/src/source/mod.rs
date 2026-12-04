@@ -1288,7 +1288,7 @@ fn replay_section(
             )?;
             // 흐름 앵커 (over-split 수정 — 두 모델 실측):
             // ① 글자취급(인라인) 표 = host lineseg 가 표를 담아 vertsize ≈
-            //   표높이 — 흐름 = host_v + vertsize (기재부 corpus 실측: 계산치
+            //   표높이 — 흐름 = host_v + vertsize (실제 문서 실측: 계산치
             //   의 outMargin 합산이 실제 간격보다 +190HU 과대 → 다음 문단을
             //   새 쪽으로 오판했다).
             // ② 앵커형 표 = host lineseg 는 순수 줄높이(vertsize ≪ 표높이) —
@@ -2633,7 +2633,7 @@ mod tests {
     }
 
     /// 음수 vert_offset (문단 위로 돌출) — doc 좌표 그대로 (clip 없음).
-    /// corpus 8/14 가 음수. 두 번째 문단이라 first_v>0.
+    /// 실제 문서에 음수가 흔하다. 두 번째 문단이라 first_v>0.
     #[test]
     fn body_anchored_image_negative_vert_offset_protrudes_above() {
         let mut p0 = para_with_cache("첫 문단", vec![seg(0, 0)]);
@@ -5139,7 +5139,7 @@ mod tests {
 
     #[test]
     fn unsplit_table_flow_uses_host_cache_not_computed_margins() {
-        // 기재부 corpus over-split 실측 (p64→p65): 미분할 표의 계산치
+        // 실제 문서의 over-split 실측: 미분할 표의 계산치
         // (outMargin 합산 = host_v + om.top + 표높이 + om.bottom)가 캐시
         // 흐름(host_v + vertsize + spacing)보다 커서, 다음 문단 v 를
         // "새 쪽"으로 오판해 한 쪽을 둘로 쪼갰다. 흐름 앵커 = host lineseg.
@@ -5151,12 +5151,12 @@ mod tests {
             bottom: HwpUnit::new(283).expect("283"),
         });
         let mut host = table_host(table, 0);
-        // 캐시 진실: host lineseg vertsize = 표높이 1000 (corpus 실측: vertsize
+        // 캐시 진실: host lineseg vertsize = 표높이 1000 (실제 문서 실측: vertsize
         // = sz.h, outMargin 미포함).
         host.layout_cache.as_mut().expect("host cache").lines[0].vertsize = 1000;
         // 다음 문단 = 캐시 흐름 그대로 (1000 + 문단 간격 376) — 계산치
         // 1566(= om 283 + 표높이 1000 + om 283) 보다 작아 구 코드는 새 쪽으로
-        // 오판했다 (corpus p64→p65 와 동일 비율).
+        // 오판했다 (실제 문서와 동일 비율).
         let next = para_with_cache("다음 문단", vec![seg(0, 1376)]);
         let doc = doc_of(vec![host, next]);
         let layout = replay(&doc, &PdfOptions::default()).expect("replay");
@@ -5302,7 +5302,7 @@ mod tests {
             matches!(err, PdfError::UnsupportedContent { kind: "nonzero table cellSpacing", .. }),
             "{err:?}"
         );
-        // 중첩 표 = 지원 (재귀 평면 배치 — blank-HPC p2 실물 대응).
+        // 중첩 표 = 지원 (재귀 평면 배치 — 한컴 저장 정부 서식의 실물 대응).
         let mut inner_host = para_with_cache("", vec![seg(0, 0)]);
         inner_host.add_run(Run::table(one_cell_cached_table(), CharShapeIndex::new(0)));
         let nested = Table::new(vec![TableRow::new(vec![TableCell::new(
@@ -5446,7 +5446,7 @@ mod tests {
         // "C"(행1 셀) baseline = body_top + 행0 높이(1000, 최소 유지) + 850
         // — 부족분이 행0 이 아니라 행1 하단으로 갔다는 증명.
         let follow = para_with_cache("후속", vec![seg(0, 5000)]);
-        // host lineseg vertsize = 표 흐름 소비(총높이 5000) — corpus 실측 규칙
+        // host lineseg vertsize = 표 흐름 소비(총높이 5000) — 실제 문서 실측 규칙
         // (미분할 표의 흐름 앵커 = 캐시). 이전 합성값 1000 은 실물과 다른 거짓말.
         let mut host = table_host(make(), 0);
         host.layout_cache.as_mut().expect("host cache").lines[0].vertsize = 5000;

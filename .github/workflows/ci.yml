@@ -197,7 +197,7 @@ jobs:
         with:
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: Install nextest
-        uses: taiki-e/install-action@v2.90.2
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-nextest
       - name: cargo nextest run (all features, ci profile)
@@ -212,6 +212,13 @@ jobs:
         run: >-
           cargo nextest run --workspace --all-features --profile ci
           --exclude hwpforge-bindings-py
+      - name: Run examples (each in an empty temp folder)
+        # clippy 는 예제를 컴파일만 하고 실행하지 않는다. 빌드는 되지만 실행하면
+        # 실패하는 예제(정의 없는 참조를 인코더가 거부, 옮겨진 입력 파일)를 여기서
+        # 잡는다. 위 단계와 같은 프로필(test)·기능·제외 목록으로 빌드해 컴파일된
+        # 의존성을 다시 쓴다.
+        # 건너뛰는 예제와 이유는 scripts/run_examples.py 의 SKIP.
+        run: make run-examples
 
   coverage:
     name: "Verify › Coverage (≥ 90%)"
@@ -231,7 +238,7 @@ jobs:
         with:
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: Install coverage tools
-        uses: taiki-e/install-action@v2.90.2
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-nextest,cargo-llvm-cov
       - name: cargo llvm-cov (fail-under-lines ${{ env.COVERAGE_THRESHOLD }}%)
@@ -270,7 +277,7 @@ jobs:
         with:
           save-if: ${{ github.event_name != 'merge_group' }}
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2.90.2
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-deny
       - name: cargo deny check
@@ -407,7 +414,7 @@ jobs:
       - uses: actions/checkout@v7
       # 서드파티 액션은 40자리 커밋 SHA 로 핀하고 태그는 주석으로만 남긴다
       # (아래 `Standalone › Workflow Lint` 가 단언한다).
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.12.13"
           enable-cache: true
@@ -455,7 +462,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: Install nextest
-        uses: taiki-e/install-action@v2.90.2
+        uses: taiki-e/install-action@v2.90.11
         with:
           tool: cargo-nextest
       - name: cargo nextest (bindings-py Rust unit tests)
@@ -648,23 +655,32 @@ jobs:
             echo "::error::Python toolchain action must be pinned to a 40-hex commit SHA"
             exit 1
           fi
-      - name: Verify every action in the publishing workflow is SHA-pinned
-        # 배포 워크플로는 wheel 을 만들어 PyPI 로 보내는 경로 전체다. 여기서는
-        # 서드파티뿐 아니라 `actions/*` 까지 **전부** 커밋 SHA 로 고정한다 —
-        # 움직일 수 있는 major 태그는 그 경로에서 새 코드를 실행하게 만든다.
-        # `docker://` 참조는 이미지 다이제스트 규칙이 달라 제외한다.
+      - name: Verify every action in the publishing workflows is SHA-pinned
+        # 배포 워크플로(PyPI wheel, npm 패키지, crates.io·GitHub Release, 문서
+        # 사이트)는 게시 경로 전체다. 여기서는 서드파티뿐 아니라 `actions/*` 까지
+        # **전부** 커밋 SHA 로 고정한다 — 움직일 수 있는 major 태그는 그 경로에서
+        # 새 코드를 실행하게 만든다. `docker://` 참조(이미지 다이제스트 규칙이
+        # 다름)와 같은 레포의 재사용 워크플로(`./`, 레포와 함께 고정됨)는 제외한다.
         run: |
           set -euo pipefail
-          # 줄 앞에서만 잡는다 — 산문 주석 안의 `uses:` 를 참조로 오인하지 않도록.
-          # 뒤에 붙은 ` # v1.2.3` 주석은 떼어내고 참조만 남긴다.
-          refs="$(grep -hE '^[[:space:]]*(- )?uses:[[:space:]]*[^[:space:]#]+' .github/workflows/pypi-publish.yml \
-            | sed -E 's/^[[:space:]]*(- )?uses:[[:space:]]*//; s/[[:space:]]+#.*$//' \
-            | grep -v 'docker://' || true)"
-          [ -n "$refs" ] || { echo "::error::no action references found in pypi-publish.yml"; exit 1; }
-          unpinned="$(printf '%s\n' "$refs" | grep -vE '@[0-9a-f]{40}$' || true)"
-          if [ -n "$unpinned" ]; then
-            echo "$unpinned"
-            echo "::error::every action in pypi-publish.yml must be pinned to a 40-hex commit SHA"
-            exit 1
-          fi
-          printf '%s\n' "$refs"
+          status=0
+          for wf in pypi-publish.yml npm-publish.yml release-plz.yml pages.yml; do
+            # 줄 앞에서만 잡는다 — 산문 주석 안의 `uses:` 를 참조로 오인하지 않도록.
+            # 뒤에 붙은 ` # v1.2.3` 주석은 떼어내고 참조만 남긴다.
+            refs="$(grep -hE '^[[:space:]]*(- )?uses:[[:space:]]*[^[:space:]#]+' ".github/workflows/$wf" \
+              | sed -E 's/^[[:space:]]*(- )?uses:[[:space:]]*//; s/[[:space:]]+#.*$//' \
+              | grep -vE '^(docker://|\./)' || true)"
+            if [ -z "$refs" ]; then
+              echo "::error::no action references found in $wf"
+              status=1
+              continue
+            fi
+            unpinned="$(printf '%s\n' "$refs" | grep -vE '@[0-9a-f]{40}$' || true)"
+            if [ -n "$unpinned" ]; then
+              echo "$unpinned"
+              echo "::error::every action in $wf must be pinned to a 40-hex commit SHA"
+              status=1
+            fi
+            printf '%s: %s\n' "$wf" "$refs"
+          done
+          exit "$status"

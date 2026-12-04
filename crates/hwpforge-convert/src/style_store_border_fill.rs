@@ -197,7 +197,7 @@ fn hwp5_fill_to_hwpx(
                     ),
                 );
             }
-            // HWP5 `blur` is HWPX `step` (Hancom twins 144/144). The spec
+            // HWP5 `blur` is HWPX `step` (every Hancom twin examined). The spec
             // says 0-100 but Hancom writes 255 too, so 0-255 is carried and a
             // larger value is clamped to 255 and reported.
             // 이것을 실패시키는 것: 255 고정 복귀(`gradient_blur_becomes_step`) /

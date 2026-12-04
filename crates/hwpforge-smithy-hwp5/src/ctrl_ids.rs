@@ -11,12 +11,12 @@
 //!
 //! # History
 //!
-//! Pre-#94 these constants lived inline across `decoder/section.rs`,
+//! These constants used to live inline across `decoder/section.rs`,
 //! `projection.rs`, `schema/section.rs`, and `semantic_adapter.rs` —
 //! sometimes with the *same* value defined twice under different names
 //! (drift hazard). This module is the single source of truth.
 //!
-//! # Naming (#94 canonicalised)
+//! # Naming
 //!
 //! Wire names (`SECD`, `FIELD_CROSSREF`, `ATNO`, …) are the canonical
 //! identifiers. Legacy aliases (`SECTION_DEF`, `CROSSREF`,

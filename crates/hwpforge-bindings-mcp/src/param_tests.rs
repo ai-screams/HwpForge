@@ -4,7 +4,20 @@ use rmcp::ServiceExt;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+/// How long one [`call`] may take. The exchange waits on server replies, so a
+/// caller with no time limit of its own would otherwise wait forever on a
+/// server that never answers (for example, a transport that drops the
+/// initialize line).
+// 이것을 실패시키는 것: `bounded_transport` 가 initialize 줄을 버리는 변경(`with_max_line_length(0)`).
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub(crate) async fn call(name: &str, arguments: Value) -> Result<CallToolResult, McpError> {
+    tokio::time::timeout(CALL_TIMEOUT, exchange(name, arguments)).await.unwrap_or_else(|_| {
+        panic!("{name}: MCP test exchange did not finish within {CALL_TIMEOUT:?}")
+    })
+}
+
+async fn exchange(name: &str, arguments: Value) -> Result<CallToolResult, McpError> {
     let (client, server_io) = tokio::io::duplex(1 << 20);
     let (sr, sw) = tokio::io::split(server_io);
     let service = tokio::spawn(async move {
