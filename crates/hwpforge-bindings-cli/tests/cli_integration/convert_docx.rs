@@ -586,3 +586,21 @@ fn external_links_and_target_losses_match_facade_json() {
     );
     assert_eq!(std::fs::read(&output).unwrap(), facade.bytes);
 }
+
+// 이것을 실패시키는 것: CLI가 빈 warnings를 생략하거나 다른 HWPX bytes를 쓰면 facade 결과와 달라진다.
+#[test]
+fn clean_import_matches_facade_bytes_and_json() {
+    let tmp = test_tmp();
+    let input = tmp.join("clean.docx");
+    let output = tmp.join("clean.hwpx");
+    let source = docx::package_with_defaults("<w:p><w:r><w:t>본문</w:t></w:r></w:p><w:sectPr><w:pgSz w:w='11906' w:h='16838'/><w:pgMar w:top='0' w:right='0' w:bottom='0' w:left='0' w:header='0' w:footer='0' w:gutter='0'/></w:sectPr>", "");
+    std::fs::write(&input, &source).unwrap();
+    let facade = hwpforge::ops::convert_docx(&source).unwrap();
+    let (value, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value} {stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(value["warnings"], serde_json::json!([]));
+    assert_eq!(value, serde_json::to_value(facade.meta()).unwrap());
+    assert_eq!(std::fs::read(&output).unwrap(), facade.bytes);
+}
