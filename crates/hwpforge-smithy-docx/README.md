@@ -1,0 +1,60 @@
+# hwpforge-smithy-docx
+
+Bounded Transitional Word DOCX decoding into HwpForge Core structure and effective Blueprint styles. This is an input decoder for body editing, with explicit loss diagnostics; it does not write DOCX or promise matching pagination.
+
+## Choose an entry point
+
+Most applications that need HWPX output should use the facade with `ops-docx`:
+
+```toml
+[dependencies]
+hwpforge = { version = "0.20", features = ["ops-docx"] }
+```
+
+```rust,no_run
+let source = std::fs::read("report.docx")?;
+let imported = hwpforge::ops::convert_docx(&source)?;
+for warning in &imported.warnings {
+    eprintln!("{warning:?}");
+}
+std::fs::write("report.hwpx", &imported.bytes)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`full` alone does not enable DOCX import. For direct access to decoded Core data, use this crate:
+
+```rust,no_run
+use hwpforge_smithy_docx::decode_docx;
+
+let source = std::fs::read("report.docx")?;
+let decoded = decode_docx(&source)?;
+for warning in &decoded.warnings {
+    eprintln!("{}: {}", warning.code(), warning.message());
+}
+// decoded.document: Document<Draft>, before output validation
+// decoded.registry: effective styles referenced by the document
+// decoded.image_store: imported internal inline PNG/JPEG bytes
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Input and losses
+
+- Imports supported paragraphs, effective character/paragraph styles, lists, tables, page settings, internal inline PNG/JPEG images and default header/footer text.
+- Preserves simple body/table-cell external http/https/mailto hyperlinks with one effective text style, including an http/https address and separately stored `#location`. Mixed-style, internal bookmark and relative targets retain text with target-loss warnings; header/footer hyperlinks retain text only.
+- Outline headings retain their level and omit overlapping list numbers with `DOCX_HEADING_NUMBER_LOST`.
+- First-page and even/odd header/footer distinctions use the default content with layout warnings. Ancillary tables, pictures and list markers are omitted. Eligible simple PAGE fields become current-page numbers; other fields retain saved results and warnings.
+- Floating/external/unsupported pictures are omitted. Unsupported picture effects use the original image box with warnings. Unsupported table borders are approximated and table/cell backgrounds are omitted.
+- Content controls retain displayed content without lock, binding or checkbox behavior. Alternate content selects the first Fallback branch with a warning.
+- Rejects tracked changes, Strict DOCX, encrypted or malformed packages, unsafe XML, ambiguous field boundaries and exceeded resource limits. Accept tracked changes in Word before retrying.
+
+Warnings preserve first-occurrence order and aggregate by code, loss and action. Each decoder warning exposes its first part/location when known and total occurrence count. Inspect warnings before saving or editing output. No external relationships are fetched. ODT import is not supported.
+
+See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples and current losses, including font-selection and layout differences.
+
+## Public API
+
+`decode_docx(&[u8]) -> DocxResult<DocxDecoded>` returns `document`, `registry`, `image_store` and `warnings`. `DocxDecoded`, `DocxError`, `DocxWarning`, and error/warning variants are non-exhaustive; downstream matches must allow additional variants and fields. The crate defines no optional features. The facade re-exports the decoder as `hwpforge::docx` under `docx`.
+
+## License
+
+MIT OR Apache-2.0.

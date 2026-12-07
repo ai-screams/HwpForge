@@ -8,10 +8,10 @@ edition.workspace = true
 homepage.workspace = true
 keywords.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
 repository.workspace = true
 rust-version.workspace = true
-description = "DOCX package reader for HwpForge"
+description = "Bounded Word DOCX importer with effective styles and loss diagnostics for HwpForge"
 
 [dependencies]
 hwpforge-blueprint = { path = "../hwpforge-blueprint", version = "0.20.4" }

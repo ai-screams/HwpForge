@@ -1,9 +1,17 @@
 //! Bounded Transitional DOCX decoding into Core and effective Blueprint styles.
 //!
-//! Saved field results, body paragraphs and supported effective formatting are retained.
+//! Body paragraphs, supported effective formatting, tables and lists are retained, along with
+//! internal inline PNG/JPEG images and default header/footer text. Simple body/table-cell external
+//! hyperlinks retain one effective text style and their targets, including external fragments.
+//! Saved field results remain; eligible simple PAGE fields in default headers/footers become
+//! current-page numbers. First-page and even/odd distinctions use default content with warnings.
 //! Unsupported effects, objects and ancillary content are reported as losses. Tracked changes are rejected
 //! throughout every selected WordprocessingML part, including excluded subtrees.
 //! This is a structural import, with no promise of matching displayed pages.
+//!
+//! For HWPX output, applications normally use `hwpforge::ops::convert_docx` with `ops-docx`.
+//! Direct consumers use [`decode_docx`] and inspect [`DocxDecoded::warnings`] before output.
+//! No DOCX writer or optional crate features are provided.
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
 
@@ -36,7 +44,7 @@ pub struct DocxDecoded {
     /// Omitted width is not zero. These widths describe source space costs and do not promise
     /// matching HWPX stroke thickness.
     pub registry: StyleRegistry,
-    /// Empty until image import is supported.
+    /// Original bytes of supported internal inline PNG/JPEG images, keyed by document references.
     pub image_store: ImageStore,
     /// Aggregated losses in first-occurrence order.
     pub warnings: Vec<DocxWarning>,
