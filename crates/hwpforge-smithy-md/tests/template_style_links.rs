@@ -1299,3 +1299,119 @@ fn template_note_styles_shared_with_headings_name_themselves_as_next() {
     assert_eq!(section.find("hp:footNote").find("hp:p").attr("styleIDRef"), Some("23"));
     assert_eq!(section.find("hp:endNote").find("hp:p").attr("styleIDRef"), Some("24"));
 }
+
+fn body_priority_template(mapping: &str, include_body: bool) -> Template {
+    let body =
+        if include_body { "  body:\n    char_shape: {font: Body, size: 10pt}\n" } else { "" };
+    let yaml = format!("meta:\n  name: body_selection\nstyles:\n  alpha:\n    char_shape: {{font: Alpha, size: 11pt, bold: true}}\n{body}  chosen:\n    char_shape: {{font: Chosen, size: 12pt}}\n{mapping}");
+    Template::from_yaml(&yaml).unwrap()
+}
+
+// 이것을 실패시키는 것: 명시 body mapping을 다른 유효 스타일로 바꾸기.
+#[test]
+fn body_style_selection_keeps_its_priority() {
+    for (template, name, font, size) in [
+        (
+            body_priority_template("markdown_mapping:\n  body: chosen", true),
+            "chosen",
+            "Chosen",
+            1200,
+        ),
+        (body_priority_template("", true), "body", "Body", 1000),
+        (body_priority_template("", false), "alpha", "Alpha", 1100),
+    ] {
+        assert_eq!(resolve_markdown_style_names(&template).unwrap().body.as_deref(), Some(name));
+        let decoded = MdDecoder::decode("BODY", &template).unwrap();
+        let entry = decoded.style_registry.get_style(name).unwrap();
+        assert_eq!(decoded.style_registry.body_style(), Some(entry.style_ref()));
+        let p = &decoded.document.sections()[0].paragraphs[0];
+        assert_eq!(p.style_ref, Some(entry.style_ref()));
+        let shape = decoded.style_registry.char_shape(p.runs[0].char_shape_id).unwrap();
+        assert_eq!(shape.font, font);
+        assert_eq!(shape.size.as_i32(), size);
+    }
+}
+
+// 이것을 실패시키는 것: 공유 템플릿의 body mapping을 서식이 다른 alpha로 바꾸기.
+#[test]
+fn notes_do_not_replace_document_body_style() {
+    use hwpforge_core::{classify_paragraph, ParaKind};
+    let template = body_priority_template("markdown_mapping:\n  body: chosen", true);
+    for markdown in ["BEFORE\n\nAFTER", "BEFORE[^a][^e1]\n\nAFTER\n\n[^a]: FOOT\n\n[^e1]: END\n"] {
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        let body = decoded.style_registry.get_style("chosen").unwrap();
+        assert_eq!(decoded.style_registry.body_style(), Some(body.style_ref()));
+        let bridge =
+            HwpxRegistryBridge::from_registry_with(&decoded.style_registry, HancomStyleSet::Modern)
+                .unwrap();
+        let original = bridge.rebind_draft_document(decoded.document).unwrap();
+        let images = ImageStore::new();
+        let source_lookup = HwpxStyleLookup::new(bridge.style_store(), &images);
+        let paragraph_semantics = |p: &hwpforge_core::Paragraph, lookup: &dyn StyleLookup| {
+            (
+                p.text_content(),
+                p.page_break,
+                p.column_break,
+                classify_paragraph(p, lookup),
+                p.runs
+                    .iter()
+                    .map(|run| {
+                        (
+                            std::mem::discriminant(&run.content),
+                            lookup.char_font_name(run.char_shape_id).map(str::to_owned),
+                            lookup.char_font_size(run.char_shape_id),
+                            lookup.char_bold(run.char_shape_id),
+                            lookup.char_italic(run.char_shape_id),
+                            lookup.char_underline(run.char_shape_id),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut source_paragraphs = Vec::new();
+        original.for_each_paragraph(|p| {
+            source_paragraphs.push(paragraph_semantics(p, &source_lookup));
+        });
+        for p in &original.sections()[0].paragraphs {
+            assert_eq!(classify_paragraph(p, &source_lookup), ParaKind::Body);
+            assert_eq!(source_lookup.char_font_name(p.runs[0].char_shape_id), Some("Chosen"));
+            assert_eq!(
+                source_lookup.char_font_size(p.runs[0].char_shape_id).unwrap().as_i32(),
+                1200
+            );
+            assert_eq!(source_lookup.char_bold(p.runs[0].char_shape_id), Some(false));
+        }
+        let bytes = HwpxEncoder::encode(
+            &original.validate().unwrap(),
+            bridge.style_store(),
+            &ImageStore::new(),
+        )
+        .unwrap();
+        let reread = HwpxDecoder::decode(&bytes).unwrap();
+        assert!(reread.warnings.is_empty());
+        let lookup = HwpxStyleLookup::new(&reread.style_store, &reread.image_store);
+        let mut reread_paragraphs = Vec::new();
+        reread.document.for_each_paragraph(|p| {
+            reread_paragraphs.push(paragraph_semantics(p, &lookup));
+        });
+        assert_eq!(reread_paragraphs, source_paragraphs);
+        assert_eq!(
+            reread.document.sections()[0]
+                .paragraphs
+                .iter()
+                .map(|p| p.text_content())
+                .collect::<Vec<_>>(),
+            ["BEFORE", "AFTER"]
+        );
+        let header = Element::parse(&part(&bytes, "Contents/header.xml"));
+        let section = Element::parse(&part(&bytes, "Contents/section0.xml"));
+        let styles = nodes(&header, "hh:style");
+        let shapes = nodes(&header, "hh:charPr");
+        let chosen = styles.iter().find(|s| s.attr("name") == Some("chosen")).unwrap();
+        let char_id = chosen.attr("charPrIDRef").unwrap().parse::<usize>().unwrap();
+        assert_eq!(shapes[char_id].attr("height"), Some("1200"));
+        for p in section.children.iter().filter(|e| e.name == "hp:p") {
+            assert_eq!(p.attr("styleIDRef"), chosen.attr("id"));
+        }
+    }
+}
