@@ -385,7 +385,7 @@ Lossless 모드는 표 칸·행의 제목 속성(아래 문법)과 아래 "보�
 
 반대 방향으로, 이전 버전이 쓴 lossless Markdown 은 이 버전이 읽을 수 있는 범위에서 그대로 읽습니다 — 이전 출력의 속성은 모두 새 디코더가 받는 속성 목록에 들어 있습니다. 다만 `<endnote>`·`<dutmal>`·`<compose>` 는 여전히 읽지 못하고, 컨테이너가 32 겹을 넘게 중첩된 파일은 새 깊이 한도로 이제 오류가 납니다.
 
-묶음 개체는 lossy·styled 모두 자식을 본문과 같은 방식으로 그 자리에 그립니다(그림은 링크, 글상자는 그 글). lossy 는 글상자·도형·각주 글자 안의 그림과 묶음을 그리지 않습니다(그 글은 평문). styled 는 쓴 그림 링크마다 그 그림 파일을 `images` 에 함께 내며, 메모(`<!-- memo: … -->`) 안의 그림은 링크 글자만 씁니다. 병합 칸(HTML 표) 안의 글상자 글은 HTML 서식(`<strong>` 등)으로 씁니다. 각주 안이나 메모 안의 각주는 `(주: …)` 로 본문에 넣습니다. 중첩 깊이는 보기마다 세는 법이 다릅니다. lossless 와 lossy 는 문서 구조의 깊이를 lossless 디코더와 같은 방식으로 셉니다 — 표·그림(캡션은 한 겹 더)·묶음·도형·각주·메모가 한 겹씩이고, 32 겹을 넘으면 오류를 냅니다. styled 는 그리면서 들어가는 깊이를 셉니다 — 표·캡션·도형 글·각주·메모만 한 겹씩이고 묶음과 그림 자체는 세지 않으므로, 같은 문서라도 lossless·lossy 가 거부하는 깊이를 styled 는 그릴 수 있습니다(예: 묶음 → 글상자 17번 반복은 구조 깊이 34 라 lossy 는 거부, styled 는 글상자 17 겹이라 그림). styled 는 32 겹을 넘는 자리에 오류 대신 `(중첩 깊이 초과로 생략)` 을 씁니다. lossy 는 표 안의 표가 8 단계를 넘으면 그 자리에 `(중첩 표 생략)` 을 씁니다. 생략한 자리는 경고로 알립니다 — Rust 는 `MdOutput::warnings`·`encode_lossy_with_report` 의 `MdWarning::ContainerTooDeep`, CLI·MCP·Python 은 경고 코드 `CONTAINER_TOO_DEEP`. styled 는 수식을 `$…$` LaTeX 로 쓰되 Markdown 글에서는 `<`·`>` 를 `\lt`·`\gt` 로 바꾸고, LaTeX 에 `$`·`](` 가 있거나 `\` 로 끝나면 수식 스크립트를 일반 글자로 쓴 뒤 `MdWarning::EquationAsText`(경고 코드 `EQUATION_AS_TEXT`)로 알립니다.
+묶음 개체는 lossy·styled 모두 자식을 본문과 같은 방식으로 그 자리에 그립니다(그림은 링크, 글상자는 그 글). lossy 는 글상자·도형·각주 글자 안의 그림과 묶음을 그리지 않습니다(그 글은 평문). styled 는 쓴 그림 링크마다 그 그림 파일을 `images` 에 함께 내며, 메모(`<!-- memo: … -->`) 안의 그림은 링크 글자만 씁니다. 병합 칸(HTML 표) 안의 글상자 글은 HTML 서식(`<strong>` 등)으로 씁니다. HTML 칸의 메모도 실제 `<!-- memo: … -->` 주석으로 씁니다. 되읽기에서는 앵커 글을 유지하고 메모 내용은 `CONTENT_LOST`와 함께 생략합니다. 각주 안이나 메모 안의 각주는 `(주: …)` 로 본문에 넣습니다. 중첩 깊이는 보기마다 세는 법이 다릅니다. lossless 와 lossy 는 문서 구조의 깊이를 lossless 디코더와 같은 방식으로 셉니다 — 표·그림(캡션은 한 겹 더)·묶음·도형·각주·메모가 한 겹씩이고, 32 겹을 넘으면 오류를 냅니다. styled 는 그리면서 들어가는 깊이를 셉니다 — 표·캡션·도형 글·각주·메모만 한 겹씩이고 묶음과 그림 자체는 세지 않으므로, 같은 문서라도 lossless·lossy 가 거부하는 깊이를 styled 는 그릴 수 있습니다(예: 묶음 → 글상자 17번 반복은 구조 깊이 34 라 lossy 는 거부, styled 는 글상자 17 겹이라 그림). styled 는 32 겹을 넘는 자리에 오류 대신 `(중첩 깊이 초과로 생략)` 을 씁니다. lossy 는 표 안의 표가 8 단계를 넘으면 그 자리에 `(중첩 표 생략)` 을 씁니다. 생략한 자리는 경고로 알립니다 — Rust 는 `MdOutput::warnings`·`encode_lossy_with_report` 의 `MdWarning::ContainerTooDeep`, CLI·MCP·Python 은 경고 코드 `CONTAINER_TOO_DEEP`. styled 는 수식을 `$…$` LaTeX 로 쓰되 Markdown 글에서는 `<`·`>` 를 `\lt`·`\gt` 로 바꾸고, LaTeX 에 `$`·`](` 가 있거나 `\` 로 끝나면 수식 스크립트를 일반 글자로 쓴 뒤 `MdWarning::EquationAsText`(경고 코드 `EQUATION_AS_TEXT`)로 알립니다.
 
 styled 로 각주·미주의 숫자 접두를 쓸 때는 구두점 앞을 escape 합니다(`1\.`, `1\)`, 줄 끝의 `1\.`). 정의 안 목록·인용·코드 블록의 읽기 제한은 그대로입니다.
 
@@ -431,13 +431,13 @@ lossy 는 문서 글자를 거의 그대로 씁니다. CommonMark 가 글자가 
 
 두 보기가 직접 쓰는 HTML 은 아래 것뿐입니다. 이 밖의 HTML 은 문서 글자에서 생기지 않습니다(`src/encoder/markup_safety_tests.rs` 가 공격 문자열을 모든 자리에 넣고 출력을 파싱해 확인합니다).
 
-| HTML                                                            | 쓰는 곳                                                                 |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `<br>`                                                          | 표 칸 안 줄바꿈(GFM 칸·HTML 칸), HTML 칸 캡션                           |
-| `<table>`·`<tbody>`·`<tr>`·`<td colspan rowspan>`               | styled 병합 칸·표 안 표                                                 |
-| `<strong>`·`<em>`·`<del>`·`<u>`·`<sup>`·`<sub>`                 | styled 서식                                                             |
-| `<a href>`·`<img src alt>`                                      | styled HTML 칸 링크·그림(속성은 HTML escape, 줄 끝은 문자 참조)         |
-| `<!-- hwpforge:section -->`·`<!-- chart -->`·`<!-- memo: … -->` | 구역 경계·차트 자리·메모(메모 본문은 한 줄, 줄바꿈은 공백, `-` 는 `\-`) |
+| HTML                                                            | 쓰는 곳                                                                                                                    |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `<br>`                                                          | 표 칸 안 줄바꿈(GFM 칸·HTML 칸), HTML 칸 캡션                                                                              |
+| `<table>`·`<tbody>`·`<tr>`·`<td colspan rowspan>`               | styled 병합 칸·표 안 표                                                                                                    |
+| `<strong>`·`<em>`·`<del>`·`<u>`·`<sup>`·`<sub>`                 | styled 서식                                                                                                                |
+| `<a href>`·`<img src alt>`                                      | styled HTML 칸 링크·그림(속성은 HTML escape, 줄 끝은 문자 참조)                                                            |
+| `<!-- hwpforge:section -->`·`<!-- chart -->`·`<!-- memo: … -->` | 구역 경계·차트 자리·메모(HTML 칸 포함, 되읽기는 `CONTENT_LOST`와 함께 내용 생략; 본문은 한 줄, 줄바꿈은 공백, `-` 는 `\-`) |
 
 styled 의 결과 `MdOutput` 에는 `markdown`·`images`·`warnings` 세 필드가 있습니다. `#[non_exhaustive]` 구조체라서 크레이트 밖에서는 구조체 리터럴로 만들 수 없고, `MdEncoder::encode_styled` 로만 만듭니다. 필드를 읽거나 `let MdOutput { markdown, images, .. } = out;` 처럼 `..` 를 넣어 분해합니다.
 

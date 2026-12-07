@@ -438,6 +438,9 @@ mod cases {
     /// Table-tail source whitespace leaves every row unchanged: these cases
     /// contain no table followed by a separate source-space piece.
     ///
+    /// HTML-cell memo comments leave these rows unchanged: no case puts a
+    /// memo in an HTML cell; memo-container rows still use Markdown comments.
+    ///
     /// ```sh
     /// git worktree add /tmp/g-base 496371cf
     /// mkdir -p /tmp/g-gen/src

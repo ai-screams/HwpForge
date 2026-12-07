@@ -554,6 +554,12 @@ impl Html {
         Self(mark.into_string())
     }
 
+    /// A memo comment already escaped and folded by the memo renderer.
+    /// Only that renderer's output enters here, without further escaping.
+    pub(crate) fn memo_comment(comment: Md) -> Self {
+        Self(comment.into_string())
+    }
+
     /// `<tag>inner</tag>` for one of the encoder's inline tags.
     pub(crate) fn wrap(tag: &'static str, inner: Html) -> Self {
         Self(format!("<{tag}>{}</{tag}>", inner.0))

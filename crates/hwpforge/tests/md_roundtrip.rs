@@ -959,31 +959,6 @@ mod known_differences {
         }
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 메모 본문 sentinel 한 글자를 바꾸기.
-    #[test]
-    fn html_cell_memos_leak_comment_markers() {
-        const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">&lt;!-- memo: MEMO --&gt;ANCHOR<br>NORMAL</td>\n</tr>\n</tbody>\n</table>";
-
-        for annotation in [false, true] {
-            let (doc, store, images) = memo_source(annotation);
-            let source = observed(&doc, &store, &images);
-            let output = encode(doc, &store, &images);
-            assert_eq!(output.markdown, EXPECTED_MARKDOWN);
-            assert!(output.warnings.is_empty());
-            let (actual, warnings) = read(&output, "html_memo").unwrap();
-            assert!(warnings.is_empty());
-            let template = &source["sections"][0]["paragraphs"][0];
-            let mut expected = source.clone();
-            let mut p = decoded_table(template, "<!-- memo: MEMO -->ANCHOR");
-            let cell = &mut p["runs"][0]["content"]["Table"]["rows"][0]["cells"][0];
-            cell["col_span"] = json!(2);
-            cell["paragraphs"].as_array_mut().unwrap().push(plain_value(template, "NORMAL", 1000));
-            expected["sections"][0]["paragraphs"] = json!([p]);
-            assert_eq!(actual, expected);
-        }
-    }
-
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 본문 sentinel 한 글자를 바꾸기.
     #[test]
     fn ops_body_round_trip_uses_the_default_preset_font() {
@@ -2364,4 +2339,129 @@ fn a_table_followed_by_whitespace_stays_a_table() {
     expected["sections"][0]["paragraphs"][0] =
         decoded_table(&source["sections"][0]["paragraphs"][0], "CELL");
     assert_eq!(actual, expected);
+}
+
+// 이것을 실패시키는 것: annotation의 메모 주석을 Html::text로 복구.
+#[test]
+fn html_cell_memos_remain_comments() {
+    const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: MEMO -->ANCHOR<br>NORMAL</td>\n</tr>\n</tbody>\n</table>";
+
+    for annotation in [false, true] {
+        let (doc, store, images) = memo_source(annotation);
+        let source = observed(&doc, &store, &images);
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, EXPECTED_MARKDOWN);
+        assert!(output.warnings.is_empty());
+        let (actual, warnings) = read(&output, "html_memo").unwrap();
+        assert_eq!(warnings, ["ContentLost { kind: \"memo\" }"]);
+        let template = &source["sections"][0]["paragraphs"][0];
+        let mut expected = source.clone();
+        let mut p = decoded_table(template, "ANCHOR");
+        let cell = &mut p["runs"][0]["content"]["Table"]["rows"][0]["cells"][0];
+        cell["col_span"] = json!(2);
+        cell["paragraphs"].as_array_mut().unwrap().push(plain_value(template, "NORMAL", 1000));
+        expected["sections"][0]["paragraphs"] = json!([p]);
+        assert_eq!(actual, expected);
+    }
+}
+
+fn nested_anchor_memo_source() -> (Document<Draft>, HwpxStyleStore, hwpforge::core::ImageStore) {
+    let (mut doc, store, images) = memo_source(false);
+    let hwpforge::core::RunContent::Table(table) =
+        &mut doc.sections_mut()[0].paragraphs[0].runs[0].content
+    else {
+        panic!()
+    };
+    let p = &mut table.rows[0].cells[0].paragraphs[0];
+    let id = p.runs[0].char_shape_id;
+    let inner = Run::control(
+        Control::memo_with_anchor(vec![cases::text(p, "INNER")], vec![Run::text("ANCHOR", id)]),
+        id,
+    );
+    p.runs = vec![Run::control(
+        Control::memo_with_anchor(
+            vec![cases::text(p, "OUTER")],
+            vec![Run::text("A", id), inner, Run::text("Z", id)],
+        ),
+        id,
+    )];
+    (doc, store, images)
+}
+
+// 이것을 실패시키는 것: 앵커 안에 남은 Memo 분기만 Html::text로 복구.
+#[test]
+fn html_cell_nested_anchor_memos_remain_comments() {
+    let (doc, store, images) = nested_anchor_memo_source();
+    let source = observed(&doc, &store, &images);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: OUTER -->AANCHOR<!-- memo: INNER -->Z<br>NORMAL</td>\n</tr>\n</tbody>\n</table>");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "nested_anchor_memo").unwrap();
+    assert_eq!(warnings, ["ContentLost { kind: \"memo\" }", "ContentLost { kind: \"memo\" }"]);
+    let template = &source["sections"][0]["paragraphs"][0];
+    let mut expected = source.clone();
+    let mut p = decoded_table(template, "AANCHORZ");
+    let cell = &mut p["runs"][0]["content"]["Table"]["rows"][0]["cells"][0];
+    cell["col_span"] = json!(2);
+    cell["paragraphs"].as_array_mut().unwrap().push(plain_value(template, "NORMAL", 1000));
+    expected["sections"][0]["paragraphs"] = json!([p]);
+    assert_eq!(actual, expected);
+}
+
+// 이것을 실패시키는 것: Memo 분기의 주석과 앵커 순서를 교환.
+#[test]
+fn html_cell_memo_comments_keep_anchors() {
+    let (doc, store, images) = nested_anchor_memo_source();
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: OUTER -->AANCHOR<!-- memo: INNER -->Z<br>NORMAL</td>\n</tr>\n</tbody>\n</table>");
+    assert!(output.warnings.is_empty());
+    let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
+    let table = decoded.document.sections()[0].paragraphs[0].runs[0].content.as_table().unwrap();
+    assert_eq!(
+        table.rows[0].cells[0].paragraphs.iter().map(|p| p.text_content()).collect::<Vec<_>>(),
+        ["AANCHORZ", "NORMAL"]
+    );
+}
+
+// 이것을 실패시키는 것: memo 생성자의 하이픈 escape를 우회.
+#[test]
+fn html_cell_memo_comments_escape_terminators() {
+    let (mut doc, store, images) = memo_source(false);
+    let hwpforge::core::RunContent::Table(table) =
+        &mut doc.sections_mut()[0].paragraphs[0].runs[0].content
+    else {
+        panic!()
+    };
+    let p = &mut table.rows[0].cells[0].paragraphs[0];
+    let id = p.runs[0].char_shape_id;
+    p.runs = vec![Run::control(
+        Control::memo_with_anchor(
+            vec![cases::text(p, "-- -->\r\n<&")],
+            vec![Run::text("<&ANCHOR>", id)],
+        ),
+        id,
+    )];
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: \\-\\- \\-\\-&gt; &lt;& -->&lt;&amp;ANCHOR&gt;<br>NORMAL</td>\n</tr>\n</tbody>\n</table>");
+    assert!(output.warnings.is_empty());
+    let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert_eq!(
+        decoded.warnings.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(),
+        ["ContentLost { kind: \"memo\" }"]
+    );
+    let table = decoded.document.sections()[0].paragraphs[0].runs[0].content.as_table().unwrap();
+    assert_eq!(
+        table.rows[0].cells[0].paragraphs.iter().map(|p| p.text_content()).collect::<Vec<_>>(),
+        ["<&ANCHOR>", "NORMAL"]
+    );
+}
+
+// 이것을 실패시키는 것: 두 메모 분기 중 Memo만 Html::text로 복구.
+#[test]
+fn html_cell_memo_loss_is_reported_once() {
+    let (doc, store, images) = nested_anchor_memo_source();
+    let output = encode(doc, &store, &images);
+    assert!(output.warnings.is_empty());
+    let (_, warnings) = read(&output, "memo_warning_count").unwrap();
+    assert_eq!(warnings, ["ContentLost { kind: \"memo\" }", "ContentLost { kind: \"memo\" }"]);
 }

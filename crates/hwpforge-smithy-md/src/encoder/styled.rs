@@ -1792,20 +1792,20 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx
         Control::CrossRef { .. } | Control::Field { .. } => {
             Html::text(&super::styled_display(control).unwrap_or_default())
         }
-        // The memo comment shown as cell text, as before.
+        // Memo comments stay syntax in a cell; anchors remain HTML text.
         Control::FieldBoundary {
             boundary: hwpforge_core::control::FieldBoundary::Start(start),
         } => start
             .annotation
             .as_ref()
-            .map_or_else(Html::new, |content| Html::text(memo(content, styles, st, ctx).as_str())),
+            .map_or_else(Html::new, |content| Html::memo_comment(memo(content, styles, st, ctx))),
         // HTML text makes no block, so the anchor's text runs as before.
         // 이것을 실패시키는 것: 문단 렌더러로(`memo_anchor_out_of_scope_is_base_output`).
         Control::Memo { content, anchor_runs, .. } => {
             let mut html = Html::text(
                 &anchor_runs.iter().filter_map(|r| r.content.plain_text()).collect::<String>(),
             );
-            html.push(Html::text(memo(content, styles, st, ctx).as_str()));
+            html.push(Html::memo_comment(memo(content, styles, st, ctx)));
             html
         }
         Control::AutoNumber { num, format, .. } => {
