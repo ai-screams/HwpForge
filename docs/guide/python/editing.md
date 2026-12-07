@@ -66,6 +66,10 @@ except hwpforge.HwpForgeError as exc:
 
 ## `fill` — 누름틀 채우기
 
+이름 있는 누름틀을 지정한 값으로 채웁니다.
+
+옛 한컴이 저장한 header 꼴(문단 여백·줄 간격을 직접 적는 꼴 등)이거나 기본 스타일이 없어 문서 전체를 다시 써야 하는 경우, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 `patch`도 이 경우 거부됩니다.
+
 ```python
 form = hwpforge.Document.open("form.hwpx")
 result = form.fill({"user_email": "kim@example.com"})
@@ -98,6 +102,8 @@ except hwpforge.HwpForgeError as exc:
 
 텍스트를 바꾸는 보존 우선 경로입니다. `export_section`이 낸 JSON의 텍스트를 고쳐 `patch`로 넣으면 그 구역의 텍스트를 바꿉니다. 변경의 영향을 받는 조판 캐시를 고칩니다. 기존 한컴 미리보기가 있던 문서에서는 내용을 실제로 바꾸면 미리보기와 그 연결 정보를 제거하며 `PREVIEW_REMOVED`를 보고합니다. 머리글 정규화 등 문서 재인코드가 필요한 경우는 이 보장 밖입니다.
 
+옛 한컴이 저장한 header 꼴(문단 여백·줄 간격을 직접 적는 꼴 등)이거나 기본 스타일이 없어 문서 전체를 다시 써야 하는 경우, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 `patch`도 이 경우 거부됩니다.
+
 ```python
 import json
 
@@ -105,7 +111,7 @@ exported = hancom.export_section(section=0)
 section = json.loads(exported.text)          # 키: section_index, section, styles, preservation
 patched = hancom.patch(section=0, patch=json.dumps(section, ensure_ascii=False))
 print(patched.report)                        # {'section': 0, 'warnings': []}
-print(hancom.diff(patched.document)["identical"])   # 바꾼 게 없으면 True
+print(hancom.diff(patched.document)["identical"])   # 문서 전체 재인코드가 필요 없고 바꾼 게 없으면 True
 ```
 
 - JSON의 **텍스트만** 바꿀 수 있습니다. 문단을 더하거나 빼거나 표 구조·서식 참조를 바꾸면 `PATCH_FAILED`(구조 변경 감지)로 거부됩니다. 구조 변경은 `insert_para`/`delete_para`/`set_cell` 또는 `from_json`의 몫입니다.

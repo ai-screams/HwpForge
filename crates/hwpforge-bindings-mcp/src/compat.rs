@@ -197,7 +197,7 @@ const TABLE: &[Row] = &[
 pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
     let canonical = err.code();
     if let OpsError::EncodeSemanticLoss { warnings, .. } = &err {
-        if let Some(info) = semantic_loss_error(tool, warnings) {
+        if let Some(info) = semantic_loss_error(tool, warnings, err.hint().unwrap_or_default()) {
             return info;
         }
     }
@@ -347,6 +347,7 @@ pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
 fn semantic_loss_error(
     tool: Tool,
     warnings: &[hwpforge_foundation::diagnostics::WarningInfo],
+    hint: &str,
 ) -> Option<ToolErrorInfo> {
     match tool {
         Tool::SetCell => {
@@ -372,6 +373,15 @@ fn semantic_loss_error(
                 message,
                 "Check that the file is valid HWPX.",
             ))
+        }
+        Tool::Patch | Tool::Fill => {
+            let message = match warnings.first() {
+                Some(w) => {
+                    format!("encode produced a semantic-loss warning (fail-closed): {}", w.message)
+                }
+                None => "encode produced a semantic-loss warning (fail-closed)".to_string(),
+            };
+            Some(ToolErrorInfo::new(OpsCode::EncodeSemanticLoss, message, hint))
         }
         Tool::Restyle => {
             let message =
@@ -404,6 +414,33 @@ mod tests {
     fn assert_code(tool: Tool, err: OpsError, expected: &str) {
         let got = tool_error(tool, err);
         assert_eq!(got.code, expected, "{tool:?}: {got:?}");
+    }
+
+    // 이것을 실패시키는 것: patch 또는 fill 메시지 갈래 삭제, 첫 경고 생략, 공용 hint 교체.
+    #[test]
+    fn patch_and_fill_semantic_loss_messages_include_the_first_warning() {
+        use hwpforge_foundation::diagnostics::WarningInfo;
+        for tool in [Tool::Patch, Tool::Fill] {
+            for warnings in [
+                vec![],
+                vec![
+                    WarningInfo::new("CONTENT_LOST", "ole lost"),
+                    WarningInfo::new("CONTENT_LOST", "second lost"),
+                ],
+            ] {
+                let expected =
+                    warnings.first().map(|w| format!(": {}", w.message)).unwrap_or_default();
+                let error = OpsError::EncodeSemanticLoss { warnings, others: vec![] };
+                let hint = error.hint().unwrap();
+                let got = tool_error(tool, error);
+                assert_eq!(got.code, "ENCODE_SEMANTIC_LOSS");
+                assert_eq!(
+                    got.message,
+                    format!("encode produced a semantic-loss warning (fail-closed){expected}")
+                );
+                assert_eq!(got.hint, hint);
+            }
+        }
     }
 
     #[test]

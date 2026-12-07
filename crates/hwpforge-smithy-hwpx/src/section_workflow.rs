@@ -207,6 +207,8 @@ impl HwpxPatcher {
     /// [`HwpxPatcher::patch_section_preserving_with_codec_diagnostics`]
     /// reports for text cleanup and derived Preview removal. Raw no-ops keep
     /// the original; fallback and legacy re-encoding have no removal guarantee.
+    /// Header re-encoding that emits semantic-loss warnings is refused without bytes
+    /// as [`SectionWorkflowError::PreservingPatch`] containing [`crate::PatchError::SemanticLoss`].
     ///
     /// # Errors
     ///

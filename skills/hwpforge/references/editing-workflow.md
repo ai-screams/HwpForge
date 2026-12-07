@@ -8,16 +8,18 @@ When every requested cell is in a direct body table with one paragraph and one T
 
 A document 한컴 has saved carries package entries HwpForge's encoder does not reproduce — `Preview/PrvText.txt`, `Preview/PrvImage.png`, `META-INF/container.rdf`. Nearly every `.hwpx` a person opened and saved in 한컴 has them. `insert-para`, `stamp` and set-cell outside its preserving subset refuse such inputs at their admission checks; `from-json --base` and `restyle` rebuild them with the losses described below.
 
-| Surface                 | 한컴-saved document              | CLI result                                                                                                           |
-| ----------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `fill`                  | works                            | writes named 누름틀; removes an existing Preview on text changes (except document re-encoding)                       |
-| `patch`                 | works                            | text inside existing paragraphs and cells; removes an existing Preview on text changes (except document re-encoding) |
-| `set-cell`              | supported subset                 | preserves direct body-table cells with one paragraph and one Text run; other batches keep existing checks            |
-| `insert-para`           | refused                          | `INPUT_ENTRIES_NOT_CARRIED` (or `INPUT_NOT_ROUNDTRIP_SAFE`), exit 1                                                  |
-| `delete-para`           | verified plain/empty body subset | success, otherwise the original admission error, exit 1                                                              |
-| `stamp`                 | refused                          | `INPUT_ENTRIES_NOT_CARRIED` (or `INPUT_NOT_ROUNDTRIP_SAFE`), exit 1                                                  |
-| `from-json --base`      | lossy                            | succeeds; inherits images and trusted unchanged caches, drops the entries above once anything changed                |
-| `restyle` (MCP, Python) | lossy                            | succeeds; re-encodes like `from-json` — see [templates.md](templates.md)                                             |
+| Surface                 | 한컴-saved document              | CLI result                                                                                                                                                                                                    |
+| ----------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fill`                  | works                            | writes named 누름틀; removes an existing Preview on text changes (except document re-encoding); refuses document re-encoding that would lose unread content with `ENCODE_SEMANTIC_LOSS`                       |
+| `patch`                 | works                            | text inside existing paragraphs and cells; removes an existing Preview on text changes (except document re-encoding); refuses document re-encoding that would lose unread content with `ENCODE_SEMANTIC_LOSS` |
+| `set-cell`              | supported subset                 | preserves direct body-table cells with one paragraph and one Text run; other batches keep existing checks                                                                                                     |
+| `insert-para`           | refused                          | `INPUT_ENTRIES_NOT_CARRIED` (or `INPUT_NOT_ROUNDTRIP_SAFE`), exit 1                                                                                                                                           |
+| `delete-para`           | verified plain/empty body subset | success, otherwise the original admission error, exit 1                                                                                                                                                       |
+| `stamp`                 | refused                          | `INPUT_ENTRIES_NOT_CARRIED` (or `INPUT_NOT_ROUNDTRIP_SAFE`), exit 1                                                                                                                                           |
+| `from-json --base`      | lossy                            | succeeds; inherits images and trusted unchanged caches, drops the entries above once anything changed                                                                                                         |
+| `restyle` (MCP, Python) | lossy                            | succeeds; re-encodes like `from-json` — see [templates.md](templates.md)                                                                                                                                      |
+
+If an older Hancom header (such as direct paragraph-margin or line-spacing definitions) or a missing default style requires the entire document to be re-encoded, `patch` and `fill` refuse with `ENCODE_SEMANTIC_LOSS` and produce no result when re-encoding would lose unread content. A `patch` that leaves the text unchanged is also refused in this case.
 
 The refusal codes differ by interface — Python and MCP name them differently; see [errors.md](errors.md).
 

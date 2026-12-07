@@ -307,7 +307,7 @@ hwpforge validate [OPTIONS] <FILE>
 
 ### fill
 
-이름 있는 누름틀을 값으로 채웁니다. 기존 한컴 미리보기가 있던 문서에서 내용을 실제로 바꾸면 미리보기(Preview)를 지우고 PREVIEW_REMOVED 경고를 냅니다. 한컴에서 다시 저장하면 미리보기가 다시 만들어집니다. 내용이 같으면 원본 파일을 돌려줍니다. 머리글 정규화·스타일 정의 변경 등 문서 재인코드가 필요하거나 이전 형식의 문서 전체 JSON을 쓰는 경우는 이 보장 밖입니다.
+이름 있는 누름틀을 값으로 채웁니다. 기존 한컴 미리보기가 있던 문서에서 내용을 실제로 바꾸면 미리보기(Preview)를 지우고 PREVIEW_REMOVED 경고를 냅니다. 한컴에서 다시 저장하면 미리보기가 다시 만들어집니다. 문서 재인코드가 필요 없고 내용이 같으면 원본 파일을 돌려줍니다. 머리글 정규화·스타일 정의 변경 등 문서 재인코드가 필요하거나 이전 형식의 문서 전체 JSON을 쓰는 경우는 이 보장 밖입니다. 옛 한컴이 저장한 header 꼴(문단 여백·줄 간격을 직접 적는 꼴 등)이거나 기본 스타일이 없어 문서 전체를 다시 써야 하는 경우, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 `patch`도 이 경우 거부됩니다.
 
 ```console
 hwpforge fill [OPTIONS] --output <OUTPUT> <FILE>
@@ -342,7 +342,7 @@ hwpforge set-cell [OPTIONS] --output <OUTPUT> <FILE>
 
 ### patch
 
-기존 HWPX의 섹션 하나를 교체합니다.
+기존 HWPX의 섹션 하나를 교체합니다. 옛 한컴이 저장한 header 꼴(문단 여백·줄 간격을 직접 적는 꼴 등)이거나 기본 스타일이 없어 문서 전체를 다시 써야 하는 경우, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 `patch`도 이 경우 거부됩니다.
 
 ```console
 hwpforge patch [OPTIONS] --section <SECTION> --output <OUTPUT> <BASE> <SECTION_JSON>

@@ -673,6 +673,101 @@ mod tests {
         assert_eq!(fields.fields()[1].current(), "raw");
     }
 
+    // 이것을 실패시키는 것: 재인코드 경고 분할에서 손상 벡터를 비우기.
+    #[test]
+    fn reencode_branch_refuses_semantic_loss_without_bytes() {
+        let mut p = preview();
+        let header = p.read_text_entry("Contents/header.xml").unwrap();
+        p.replace_text_entry(
+            "Contents/header.xml",
+            header.replace("<hh:charPr id=\"0\"", "<hh:charPr id=\"7\""),
+        );
+        let section = p.read_text_entry("Contents/section0.xml").unwrap();
+        p.replace_text_entry(
+            "Contents/section0.xml",
+            section.replacen("</hp:run>", "<hp:ole/></hp:run>", 1),
+        );
+        let base = p.write().unwrap();
+        let decoded = crate::HwpxDecoder::decode(&base).unwrap();
+        let lost: Vec<_> = decoded
+            .warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                crate::DecodeWarning::ContentLost { kind, .. } => Some(kind.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, ["ole"]);
+        let error = crate::HwpxFiller::fill_with_codec_diagnostics(
+            &base,
+            &[("first".into(), "normalized".into()), ("second".into(), "raw".into())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap_err();
+        let crate::FillError::Patch(crate::PatchError::SemanticLoss { warnings, .. }) = error
+        else {
+            panic!("expected semantic-loss refusal: {error:?}");
+        };
+        assert!(warnings.iter().all(crate::EncodeWarning::is_semantic_loss));
+        assert!(
+            matches!(&warnings[0], crate::EncodeWarning::ContentLost { kind, .. } if kind == "ole")
+        );
+        assert_eq!(
+            crate::patch::PRESERVING_BRANCHES.with(|branches| branches.borrow().clone()),
+            ["reencode"]
+        );
+    }
+
+    // 이것을 실패시키는 것: 누적 재인코드 변경 선언을 의미 손상 거부 앞으로 옮기기.
+    #[test]
+    fn a_refused_fill_patch_leaves_accumulated_changes_untouched() {
+        let mut p = generated();
+        let header = p.read_text_entry("Contents/header.xml").unwrap();
+        p.replace_text_entry(
+            "Contents/header.xml",
+            header.replace("<hh:charPr id=\"0\"", "<hh:charPr id=\"7\""),
+        );
+        let section = p.read_text_entry("Contents/section0.xml").unwrap();
+        p.replace_text_entry(
+            "Contents/section0.xml",
+            section.replacen("</hp:run>", "<hp:ole/></hp:run>", 1),
+        );
+        let base = p.write().unwrap();
+        let decoded = crate::HwpxDecoder::decode(&base).unwrap();
+        assert!(decoded.requires_header_normalization());
+        let inventory = hwpforge_core::field_inventory::FieldInventory::from_sections(
+            decoded.document.sections(),
+        );
+        let mut document = decoded.document.clone();
+        assert!(hwpforge_core::field_inventory::FieldInventory::replace_values(
+            document.sections_mut(),
+            &[(&inventory.fields()[1], "changed")],
+        ));
+        let preservation = crate::HwpxPatcher::export_section_preservation(
+            &base,
+            1,
+            &decoded.document.sections()[1],
+        )
+        .unwrap();
+        let mut changes = OutputChanges {
+            rewritten: vec!["existing.xml".into()],
+            deleted: vec!["removed.xml".into()],
+        };
+        let before = changes.clone();
+        let error = crate::HwpxPatcher::patch_section_preserving_with_changes(
+            &base,
+            1,
+            &document.sections()[1],
+            None,
+            Some(&preservation),
+            Some(&mut changes),
+        )
+        .unwrap_err();
+        assert!(matches!(error, crate::PatchError::SemanticLoss { .. }), "{error:?}");
+        assert_eq!(changes, before);
+    }
+
     // 이것을 실패시키는 것: OPF 내용 item에 파일명/media-type 허용 목록을 다시 적용.
     #[test]
     fn content_items_keep_their_role_for_arbitrary_names_and_media() {

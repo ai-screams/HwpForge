@@ -5,6 +5,8 @@
 //! connections when text changes, keeping other untouched entries byte-for-byte
 //! when the semantic change is text-only and a stable preservation plan exists.
 //! Document re-encoding, such as header normalization, is outside this guarantee.
+//! Re-encoding that emits semantic-loss warnings is refused without bytes as
+//! [`PatchError::SemanticLoss`].
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -75,6 +77,17 @@ pub enum PatchError {
     ProtectedFieldRange {
         /// What changed.
         detail: String,
+    },
+    /// Re-encoding would cause semantic loss, so no output bytes are returned.
+    ///
+    /// Classification is defined only by [`crate::EncodeWarning::is_semantic_loss`].
+    /// Both vectors retain encoder order; `warnings` is nonempty.
+    #[error("re-encoding the document would lose content (fail-closed){}", warnings.first().map(|warning| format!(": {warning}")).unwrap_or_default())]
+    SemanticLoss {
+        /// All semantic-loss warnings, in original order and nonempty.
+        warnings: Vec<crate::EncodeWarning>,
+        /// Remaining encode warnings, in original order, for diagnostics.
+        others: Vec<crate::EncodeWarning>,
     },
     /// An invariant the earlier checks established did not hold (a decoder
     /// source map or text locator was missing or inconsistent). This is a
@@ -209,16 +222,19 @@ impl HwpxPatcher {
     /// warnings come from decoding the base to check the replacement against
     /// it. Changed text in a document with existing Hancom previews removes
     /// Preview and reports PREVIEW_REMOVED. Document re-encoding, such as header
-    /// normalization, is outside this guarantee.
+    /// normalization, is outside this guarantee. Re-encoding that emits semantic-loss
+    /// warnings is refused without bytes as [`PatchError::SemanticLoss`].
     /// Preview consumers may lack that data until a Hancom re-save.
-    /// Unchanged text keeps the original; rewriting styles has no such warning guarantee. A
+    /// When whole-document re-encoding is unnecessary, unchanged text keeps the
+    /// original. Rewriting styles has no such warning guarantee. A
     /// replacement text that holds characters XML 1.0 cannot represent (the
     /// C0 controls other than TAB, LF, CR and U+001F, plus U+FFFE/U+FFFF) is
     /// written without them, and each such slot adds one
     /// [`EncodeWarning::XmlForbiddenCharsRemoved`](crate::EncodeWarning::XmlForbiddenCharsRemoved)
     /// whose `location` is the slot path.
     ///
-    /// Only slots whose text differs from the base are looked at. A slot
+    /// When whole-document re-encoding is unnecessary, only slots whose text
+    /// differs from the base are looked at. A slot
     /// handed back unchanged is kept byte for byte even when the base itself
     /// holds such characters, and a slot whose text equals the base once the
     /// characters are removed is kept too (with the warning). Changed candidates
@@ -250,7 +266,9 @@ impl HwpxPatcher {
     ///     patched document fails validation;
     /// 12. [`PatchError::Rejected`] when the metadata is stale (hash, slots)
     ///     or an edited slot holds inline markup the patch cannot recreate;
-    /// 13. [`PatchError::Codec`] at [`CodecStage::Encode`] when the output
+    /// 13. [`PatchError::SemanticLoss`] when the header must be rewritten and
+    ///     re-encoding emits semantic-loss warnings;
+    /// 14. [`PatchError::Codec`] at [`CodecStage::Encode`] when the output
     ///     cannot be written.
     ///
     /// [`PatchError::Invariant`] can come from any step after 6, when a
@@ -628,12 +646,18 @@ impl HwpxPatcher {
                 crate::EncodeOptions::default(),
             )
             .map_err(codec(CodecStage::Encode))?;
+            let (lost, kept) = crate::encoder::partition_semantic_loss(outcome.warnings);
+            // 이것을 실패시키는 것: 의미 손상 거부를 지우면 patch·fill 손실 거부 시험이 실패한다.
+            if !lost.is_empty() {
+                encode_warnings.extend(kept);
+                return Err(PatchError::SemanticLoss { warnings: lost, others: encode_warnings });
+            }
             if let Some(changes) = &mut accumulated {
                 changes.rewritten.extend(
                     crate::raw_package::OutputChanges::reencoded(validated.sections()).rewritten,
                 );
             }
-            encode_warnings.extend(outcome.warnings);
+            encode_warnings.extend(kept);
             return Ok(crate::diagnostics::WithCodecWarnings::new(
                 outcome.bytes,
                 decode_warnings,
