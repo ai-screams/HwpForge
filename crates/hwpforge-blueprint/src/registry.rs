@@ -142,6 +142,7 @@ struct StyleRegistryWire {
     /// All unique fonts referenced by character shapes.
     fonts: Vec<FontId>,
     /// All resolved character shapes.
+    #[serde(deserialize_with = "de_char_shapes")]
     char_shapes: Vec<CharShape>,
     /// All resolved paragraph shapes.
     para_shapes: Vec<ParaShape>,
@@ -198,8 +199,53 @@ impl TryFrom<StyleRegistryWire> for StyleRegistry {
             registry.validate_display_name_key(key)?;
         }
         validate_marker_references(&registry)?;
+        for (i, shape) in registry.char_shapes.iter().enumerate() {
+            for (j, range) in shape.font_ranges.iter().enumerate() {
+                if !registry.fonts.iter().any(|font| font.as_str() == range.family()) {
+                    return Err(FoundationError::InvalidField {
+                        field: format!("char_shapes[{i}].font_ranges[{j}].family"),
+                        reason: "unregistered_family".into(),
+                    }
+                    .into());
+                }
+            }
+        }
         Ok(registry)
     }
+}
+
+fn de_char_shapes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<CharShape>, D::Error> {
+    struct Shapes;
+    impl<'de> serde::de::Visitor<'de> for Shapes {
+        type Value = Vec<CharShape>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of character shapes")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut shapes = Vec::new();
+            loop {
+                let next = seq.next_element::<CharShape>().map_err(|e| {
+                    let message = e.to_string();
+                    let message = message
+                        .strip_prefix("invalid field 'font_ranges[")
+                        .map(|rest| {
+                            format!(
+                                "invalid field 'char_shapes[{}].font_ranges[{rest}",
+                                shapes.len()
+                            )
+                        })
+                        .unwrap_or(message);
+                    serde::de::Error::custom(message)
+                })?;
+                let Some(shape) = next else { return Ok(shapes) };
+                shapes.push(shape);
+            }
+        }
+    }
+    d.deserialize_seq(Shapes)
 }
 
 // This index covers only private identity metadata, never public shape Vecs.

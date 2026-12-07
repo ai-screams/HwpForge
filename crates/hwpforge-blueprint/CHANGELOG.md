@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 글자 범위별 글꼴 가족을 정의하는 `FontFamilyRange`와 `CharShape.font_ranges`를 추가한다. `FontFamilyRange`는 검증 생성자 `new`와 읽기 접근자 `start`·`end`·`family`를 제공하며, 범위표는 정렬·비중첩·같은 가족 인접 금지와 등록 가족 참조를 검증한다.
+
 - Registry-local border definitions support None sides with unspecified width and Solid sides with unspecified or positive source widths. Width participates in definition identity. Registration and JSON validation preserve insertion order, one-based reference identity and atomic failure through an internal deduplication index. Colors are unspecified and fills use Fill::default().
 
 - 문단의 optional `east_asian_auto_spacing`(`EastAsianAutoSpacing { latin, digit }`, `EastAsianAutoSpacing::new`)을 추가한다. 한글과 영문·숫자 사이 자동 간격의 사용 여부를 두 값 한 묶음으로 지정하고 상속하며, 생략하면 출력 형식의 원본 보존 또는 조판 프로필 기본값을 따른다.

@@ -439,6 +439,7 @@ impl PartialCharShape {
             })?,
             font_latin: self.font_latin.clone(),
             font_east_asian: self.font_east_asian.clone(),
+            font_ranges: Vec::new(),
             size: self.size.ok_or_else(|| BlueprintError::StyleResolution {
                 style_name: style_name.to_string(),
                 field: "size".to_string(),
@@ -994,6 +995,120 @@ impl PartialStyle {
 // Resolved (full) types
 // ---------------------------------------------------------------------------
 
+/// A requested font family for an inclusive range of Unicode scalar values.
+///
+/// Runtime validation checks start <= end and rejects intervals crossing the surrogate
+/// block. Character shapes require order, no overlap and no adjacent same-family ranges;
+/// the containing registry must register every requested family.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+#[serde(try_from = "FontFamilyRangeWire")]
+pub struct FontFamilyRange {
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    start: u32,
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    end: u32,
+    #[schemars(length(min = 1))]
+    family: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "FontFamilyRange")]
+struct FontFamilyRangeWire {
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    start: u32,
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    end: u32,
+    #[schemars(length(min = 1))]
+    family: String,
+}
+
+impl FontFamilyRange {
+    /// Creates an inclusive scalar range with an exact, nonempty font family name.
+    ///
+    /// # Errors
+    /// Returns an invalid-field error for reversed ranges, non-scalar intervals or
+    /// names rejected by [`hwpforge_foundation::FontId`].
+    pub fn new(start: u32, end: u32, family: String) -> BlueprintResult<Self> {
+        if start > end || end > 0x10ffff || (start <= 0xdfff && end >= 0xd800) {
+            return Err(range_error("start/end", "invalid_scalar_range"));
+        }
+        hwpforge_foundation::FontId::new(family.clone())
+            .map_err(|_| range_error("family", "empty_family"))?;
+        Ok(Self { start, end, family })
+    }
+
+    /// Returns the first scalar value, inclusive.
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+    /// Returns the last scalar value, inclusive.
+    pub fn end(&self) -> u32 {
+        self.end
+    }
+    /// Returns the exact requested family name.
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+}
+
+impl TryFrom<FontFamilyRangeWire> for FontFamilyRange {
+    type Error = BlueprintError;
+    fn try_from(wire: FontFamilyRangeWire) -> BlueprintResult<Self> {
+        Self::new(wire.start, wire.end, wire.family)
+    }
+}
+
+fn range_error(field: &str, reason: &str) -> BlueprintError {
+    hwpforge_foundation::FoundationError::InvalidField {
+        field: field.into(),
+        reason: reason.into(),
+    }
+    .into()
+}
+
+pub(crate) fn validate_font_ranges(ranges: &[FontFamilyRange]) -> BlueprintResult<()> {
+    for (i, pair) in ranges.windows(2).enumerate() {
+        let (previous, next) = (&pair[0], &pair[1]);
+        if previous.end >= next.start {
+            return Err(range_error(
+                &format!("font_ranges[{}].start", i + 1),
+                "unordered_or_overlapping",
+            ));
+        }
+        if previous.end + 1 == next.start && previous.family == next.family {
+            return Err(range_error(
+                &format!("font_ranges[{}].family", i + 1),
+                "adjacent_same_family",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn de_font_ranges<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<FontFamilyRange>, D::Error> {
+    let wires = Vec::<FontFamilyRangeWire>::deserialize(d)?;
+    let ranges = wires
+        .into_iter()
+        .enumerate()
+        .map(|(i, wire)| {
+            FontFamilyRange::try_from(wire).map_err(|error| match error {
+                BlueprintError::Foundation(
+                    hwpforge_foundation::FoundationError::InvalidField { field, reason },
+                ) => serde::de::Error::custom(range_error(
+                    &format!("font_ranges[{i}].{field}"),
+                    &reason,
+                )),
+                other => serde::de::Error::custom(other),
+            })
+        })
+        .collect::<Result<Vec<_>, D::Error>>()?;
+    validate_font_ranges(&ranges).map_err(serde::de::Error::custom)?;
+    Ok(ranges)
+}
+
 /// A fully-resolved character shape with optional language-specific font overrides.
 ///
 /// Construct via [`PartialCharShape::resolve`] (the canonical path) rather than
@@ -1010,6 +1125,11 @@ pub struct CharShape {
     /// East Asian font override. Falls back to `font` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_east_asian: Option<String>,
+    /// Requested families for inclusive scalar ranges, overriding the three fallback families.
+    /// Runtime checks enforce order, no overlap, no adjacent equal families and registry references.
+    /// An empty table or a scalar outside the table uses the existing family selection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_font_ranges")]
+    pub font_ranges: Vec<FontFamilyRange>,
     /// Font size.
     #[serde(serialize_with = "ser_dim", deserialize_with = "de_dim")]
     pub size: HwpUnit,
@@ -1690,6 +1810,7 @@ mod tests {
     #[test]
     fn char_shape_serde_roundtrip() {
         let original = CharShape {
+            font_ranges: Vec::new(),
             font_latin: None,
             font_east_asian: None,
             font: "한컴바탕".into(),
@@ -1726,6 +1847,7 @@ mod tests {
     #[test]
     fn char_shape_yaml_contains_human_readable() {
         let cs = CharShape {
+            font_ranges: Vec::new(),
             font_latin: None,
             font_east_asian: None,
             font: "Arial".into(),
