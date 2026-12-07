@@ -1357,20 +1357,32 @@ characters (HWPX `treatAsChar="1"`) were observed.
 
 `CTRL_HEADER` payload:
 
-| Offset     | Width   | Field                                                    | Status                                |
-| ---------- | ------- | -------------------------------------------------------- | ------------------------------------- |
-| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                     | confirmed                             |
-| `[4..8]`   | u32     | property word; `0x002A6211` and `0x002A6311` observed    | observed values only; bits unverified |
-| `[8..16]`  | 2 × u32 | 0 observed                                               | unverified, not read                  |
-| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`           | confirmed                             |
-| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`         | confirmed for one observed height     |
-| `[24..28]` | u32     | small integers observed (0–5)                            | unverified, not read                  |
-| `[28..36]` | 8 bytes | 0 observed                                               | unverified, not read                  |
-| `[36..40]` | u32     | differs per form; observed consecutive within a document | unverified, not read                  |
-| `[40..48]` | 8 bytes | 0 observed                                               | unverified, not read                  |
+| Offset     | Width   | Field                                                                                     | Status                                          |
+| ---------- | ------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                                                      | confirmed                                       |
+| `[4..8]`   | u32     | property word in the common object layout (§22.5); `0x002A6211` and `0x002A6311` observed | bits 8–9 confirmed; other fields one value each |
+| `[8..16]`  | 2 × u32 | 0 observed                                                                                | unverified, not read                            |
+| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                                            | confirmed                                       |
+| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                                          | confirmed for one observed height               |
+| `[24..28]` | u32     | small integers observed (0–5); not the tab order (below)                                  | unverified, not read                            |
+| `[28..36]` | 8 bytes | 0 observed                                                                                | unverified, not read                            |
+| `[36..40]` | u32     | differs per form; observed consecutive within a document                                  | unverified, not read                            |
+| `[40..48]` | 8 bytes | 0 observed                                                                                | unverified, not read                            |
 
-The two observed property words differ in bit 8 only; what that bit selects
-is unverified.
+The two observed property words differ in bit 8 only. The word follows the
+common object property layout of §22.5: bits 8–9 are `horzRelTo`, 2
+(`COLUMN`) in `0x002A6211` and 3 (`PARA`) in `0x002A6311`, matching
+`<hp:pos horzRelTo>` of each HWPX companion. The other fields read
+treatAsChar 1, vertRelTo 2 (`PARA`), vertAlign and horzAlign 0 (`TOP`,
+`LEFT`), flowWithText 1, allowOverlap 1, widthRelTo 4 and heightRelTo 2
+(both `ABSOLUTE`). These agree with the companions, but each was observed
+with one value only. Bits 21–23 read 1 (`TopAndBottom` in §22.5); HWPX form
+elements carry no `textWrap`, so that field has no companion value.
+
+`[24..28]` is not the tab order. In one document it reads 0, 1, 2, 3, 4, 5
+in record order while the companion's `tabOrder` values are 2, 3, 4, 5, 6,
+1; in another it is 0 for six forms whose `tabOrder` values are 1, 1, 2, 2,
+3, 4.
 
 `FORM_OBJECT` payload, with `len == 14 + 2N` in every record:
 
