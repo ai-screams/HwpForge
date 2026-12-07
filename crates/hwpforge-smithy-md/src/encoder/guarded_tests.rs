@@ -2981,3 +2981,146 @@ fn table_line_break_pieces_keep_their_bytes() {
         );
     }
 }
+
+// 이것을 실패시키는 것: 일반 정의의 검사에 참조 칸의 변환을 적용.
+#[test]
+fn note_definitions_ignore_the_reference_cell_context() {
+    for cell in [0, 1, 2] {
+        let host = body(vec![
+            t("a"),
+            footnote(vec![body(vec![styled_t("BOLD", BOLD), t("\n|a|\n|---|")])]),
+        ]);
+        let host = match cell {
+            0 => host,
+            1 => body(vec![table(one_cell(host))]),
+            _ => body(vec![table(merged(host))]),
+        };
+        let output = encode_styled(&doc(vec![host]), &Styles);
+        assert!(
+            output.markdown.ends_with("[^1]: <strong>BOLD</strong>\n|a|\n|---|"),
+            "{:?}",
+            output.markdown
+        );
+        assert!(output.warnings.is_empty());
+        let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+        assert!(decoded.warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 문단 후처리 전 글과 범위로 검사.
+#[test]
+fn emphasis_checks_follow_paragraph_layout() {
+    let cases = [
+        (
+            doc(vec![cases::p(HEADING, vec![styled_t("“혁\n신”", BOLD), t("을")])]),
+            "# <strong>“혁 신”</strong>을",
+        ),
+        (doc(vec![cases::p(HEADING, vec![t(" \n "), styled_t("BOLD", BOLD)])]), "# **BOLD**"),
+        (
+            doc(vec![body(vec![
+                t("a"),
+                footnote(vec![body(vec![t(" 1. "), styled_t("BOLD", BOLD)])]),
+            ])]),
+            "a[^1]\n\n[^1]: 1\\. **BOLD**",
+        ),
+        (
+            doc(vec![body(vec![captioned(
+                one_cell(body(vec![t("CELL")])),
+                vec![body(vec![chart(), t(" "), styled_t("BOLD", BOLD)])],
+            )])]),
+            "| CELL |\n| --- |\n\n**BOLD**<!-- chart -->",
+        ),
+    ];
+    for (input, expected) in cases {
+        let output = encode_styled(&input, &Styles);
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 태그 재표현 때 개체를 다시 렌더해 주석·자산을 중복 등록.
+#[test]
+fn emphasis_checks_keep_generated_tables_in_place() {
+    let input = doc(vec![cases::p(
+        HEADING,
+        vec![
+            styled_t("“혁신”", BOLD),
+            t("을"),
+            table(one_cell(body(vec![t("CELL")]))),
+            footnote(vec![body(vec![t("NOTE")])]),
+            image("A/one.png", None),
+        ],
+    )]);
+    let output = encode_styled(&input, &Styles);
+    assert_eq!(
+        output.markdown,
+        "# <strong>“혁신”</strong>을 | CELL | | --- |[^1] ![one](images/one.png)\n\n[^1]: NOTE"
+    );
+    assert!(output.warnings.is_empty());
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images["images/one.png"], b"1");
+    let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert!(decoded.warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 검사에 성공한 문단까지 태그로 강제.
+#[test]
+fn safe_emphasis_keeps_existing_markdown() {
+    for (input, expected) in [
+        (
+            doc(vec![cases::p(
+                HEADING,
+                vec![
+                    styled_t("BOLD", BOLD),
+                    t(" plain "),
+                    styled_t("ITALIC", emphasis(false, true, false)),
+                ],
+            )]),
+            "# **BOLD** plain *ITALIC*",
+        ),
+        (doc(vec![cases::p(HEADING, vec![styled_t("BOLD", BOLD)])]), "# **BOLD**"),
+        (
+            doc(vec![body(vec![t("a"), footnote(vec![body(vec![styled_t("BOLD\nLINE", BOLD)])])])]),
+            "a[^1]\n\n[^1]: **BOLD\nLINE**",
+        ),
+        (
+            doc(vec![body(vec![captioned(
+                one_cell(body(vec![t("CELL")])),
+                vec![body(vec![styled_t("BOLD", BOLD), t(" plain")])],
+            )])]),
+            "| CELL |\n| --- |\n\n**BOLD** plain",
+        ),
+    ] {
+        let output = encode_styled(&input, &Styles);
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 줄바꿈을 품은 범위에도 태그 대체 적용.
+#[test]
+fn multiline_captions_keep_each_paragraphs_existing_bytes() {
+    for raw in ["a\n\nb", "a\r\rb", "a\r\n\r\nb"] {
+        let paragraphs =
+            vec![body(vec![styled_t(raw, BOLD)]), body(vec![styled_t("“혁신”", BOLD), t("을")])];
+        for (object, expected) in [
+            (
+                captioned(one_cell(body(vec![t("CELL")])), paragraphs.clone()),
+                "| CELL |\n| --- |\n\n**a\n\nb**\n\n<strong>“혁신”</strong>을",
+            ),
+            (
+                image("images/image.png", Some(paragraphs.clone())),
+                "![image](images/image.png)\n\n**a\n\nb**\n\n<strong>“혁신”</strong>을",
+            ),
+        ] {
+            let output = encode_styled(&doc(vec![body(vec![object])]), &Styles);
+            assert_eq!(output.markdown, expected);
+            assert!(output.warnings.is_empty());
+            let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+            assert!(decoded.warnings.is_empty());
+            assert_eq!(decoded.document.sections()[0].paragraphs[1].text_content(), "**a");
+            assert_eq!(decoded.document.sections()[0].paragraphs[2].text_content(), "b**");
+            assert_eq!(decoded.document.sections()[0].paragraphs[3].text_content(), "“혁신”을");
+        }
+    }
+}

@@ -145,28 +145,39 @@ fn render_definition(label: &str, paragraphs: &[Md]) -> String {
 /// 이것을 실패시키는 것: 탭 무시 · 탭 뒤 숫자 앞에 `\` · 10자리 숫자를 목록으로
 /// (`tab_after_a_marker_makes_no_block`).
 fn escape_footnote_paragraph(paragraph: &str) -> String {
-    paragraph
-        .split('\n')
-        .map(|line| {
-            let trimmed = line.trim_start();
-            let at = if matches!(trimmed.as_bytes(), [b'-' | b'*' | b'+', b' ' | b'\t', ..])
-                || trimmed.starts_with('#')
-                || trimmed.starts_with('>')
-            {
-                Some(0)
-            } else {
-                ordered_marker_escape(trimmed)
-            };
-            match at {
-                Some(at) => {
-                    let at = line.len() - trimmed.len() + at;
-                    format!("{}\\{}", &line[..at], &line[at..])
-                }
-                None => line.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    escape_footnote_paragraph_placed(paragraph).0
+}
+
+/// The escaped definition text and insertion positions in its original bytes.
+fn escape_footnote_paragraph_placed(paragraph: &str) -> (String, Vec<usize>) {
+    let mut out = String::new();
+    let mut inserted = Vec::new();
+    let mut offset = 0;
+    for (i, line) in paragraph.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        let at = if matches!(trimmed.as_bytes(), [b'-' | b'*' | b'+', b' ' | b'\t', ..])
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('>')
+        {
+            Some(0)
+        } else {
+            ordered_marker_escape(trimmed)
+        };
+        if let Some(at) = at {
+            let at = line.len() - trimmed.len() + at;
+            out.push_str(&line[..at]);
+            out.push('\\');
+            out.push_str(&line[at..]);
+            inserted.push(offset + at);
+        } else {
+            out.push_str(line);
+        }
+        offset += line.len() + 1;
+    }
+    (out, inserted)
 }
 
 /// Where the `\` goes in a line starting `1. ` / `23) ` (or ending there):
@@ -727,11 +738,13 @@ fn encode_paragraph_styled(
 
     let body = !continuation && matches!(kind, ParaKind::Body);
     let guarded = !matches!(kind, ParaKind::Heading { .. });
-    let text = paragraph_text_styled(paragraph, styles, st, Ctx { guarded, ..ctx }).into_string();
+    let view = matches!(kind, ParaKind::Heading { .. }).then_some(EmphasisView::Heading);
+    let text = paragraph_text_styled_in_view(paragraph, styles, st, Ctx { guarded, ..ctx }, view)
+        .into_string();
     let markdown = match kind {
         ParaKind::Heading { level, .. } => {
             // Headings must be single-line: collapse lineBreak-originated newlines.
-            let heading_text = text.trim().replace('\n', " ");
+            let heading_text = heading_text(&text);
             if heading_text.is_empty() {
                 return (String::new(), Drawn::Other);
             }
@@ -831,8 +844,15 @@ fn comment_ends_line(block: &str) -> (String, Vec<(usize, usize, isize)>) {
 /// 이것을 실패시키는 것: 이 함수를 거치지 않기 · 주석만 남은 줄 남기기
 /// (`comment_led_items_and_notes_read_back`).
 fn comments_after_text(text: &str) -> String {
+    comments_after_text_placed(text).0
+}
+
+/// The existing comment layout and the source segments it copies, in output order.
+fn comments_after_text_placed(text: &str) -> (String, Vec<(std::ops::Range<usize>, usize)>) {
     let mut moved = String::new();
+    let mut moved_parts = Vec::new();
     let mut lines = Vec::new();
+    let mut offset = 0;
     for line in text.split('\n') {
         let mut rest = line;
         let mut took = false;
@@ -842,17 +862,45 @@ fn comments_after_text(text: &str) -> String {
             .and_then(|body| body.find("-->"))
         {
             let start = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            let at = offset + line.len() - rest.len() + start;
+            moved_parts.push((at..at + end + 7, moved.len()));
             moved.push_str(&rest[start..start + end + 7]);
             rest = &rest[start + end + 7..];
             took = true;
         }
         if !(took && rest.trim().is_empty()) {
-            lines.push(if took { rest.trim_start() } else { line });
+            let rest = if took { rest.trim_start() } else { line };
+            lines.push((rest, offset + line.len() - rest.len()));
         }
+        offset += line.len() + 1;
     }
-    let mut out = lines.join("\n");
+    let mut out = String::new();
+    let mut copied = Vec::new();
+    for (i, (line, at)) in lines.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if !line.is_empty() {
+            copied.push((at..at + line.len(), out.len()));
+        }
+        out.push_str(line);
+    }
+    copied.extend(moved_parts.into_iter().map(|(r, at)| (r, at + out.len())));
     out.push_str(&moved);
-    out
+    (out, copied)
+}
+
+/// The existing one-line heading layout, shared with its emphasis check.
+fn heading_text(text: &str) -> String {
+    text.trim().replace('\n', " ")
+}
+
+/// Only these unguarded paragraphs check their completed emphasis candidate.
+#[derive(Clone, Copy)]
+enum EmphasisView {
+    Heading,
+    Note,
+    Caption,
 }
 
 /// A paragraph in Markdown with inline formatting applied (`ctx.html` is
@@ -862,6 +910,16 @@ fn paragraph_text_styled(
     styles: &dyn StyleLookup,
     st: &mut State,
     ctx: Ctx,
+) -> Md {
+    paragraph_text_styled_in_view(paragraph, styles, st, ctx, None)
+}
+
+fn paragraph_text_styled_in_view(
+    paragraph: &Paragraph,
+    styles: &dyn StyleLookup,
+    st: &mut State,
+    ctx: Ctx,
+    view: Option<EmphasisView>,
 ) -> Md {
     if ctx.guarded {
         let mut line = Line::default();
@@ -880,7 +938,8 @@ fn paragraph_text_styled(
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
     let base = style_base(paragraph, styles);
-    let mut output = Md::new();
+    let mut output = Writer::default();
+    let mut items = Vec::new();
 
     // Group consecutive text runs by InlineFormat for proper wrapping.
     let mut current_format = InlineFormat::default();
@@ -889,7 +948,8 @@ fn paragraph_text_styled(
     for (part, cs) in super::spread_groups(&paragraph.runs) {
         // Anything but text first flushes the text group.
         if !matches!(part, Part::Text(_)) && !current_text.is_empty() {
-            output.push(current_format.wrap(&current_text, ctx));
+            output.place_joined(current_format.wrap_recorded(&current_text, ctx, false));
+            items.push(Item::Text(current_text.clone(), current_format));
             current_text.clear();
             current_format = InlineFormat::default();
         }
@@ -906,7 +966,12 @@ fn paragraph_text_styled(
                 let fmt = InlineFormat::from_style(cs, styles).beyond(base);
                 if fmt != current_format {
                     if !current_text.is_empty() {
-                        output.push(current_format.wrap(&current_text, ctx));
+                        output.place_joined(current_format.wrap_recorded(
+                            &current_text,
+                            ctx,
+                            false,
+                        ));
+                        items.push(Item::Text(current_text.clone(), current_format));
                         current_text.clear();
                     }
                     current_format = fmt;
@@ -914,29 +979,79 @@ fn paragraph_text_styled(
                 current_text.push_str(&cow);
             }
             Part::Image(image) => {
-                if !image.path.is_empty() && !output.is_empty() {
-                    output.push_syntax(" ");
+                if !image.path.is_empty() && !output.out.is_empty() {
+                    output.place(Md::syntax(" "));
+                    items.push(Item::Raw(Md::syntax(" ")));
                 }
-                output.push(emit_picture(image, styles, st, ctx));
-                output.push(styled_caption(image.caption.as_ref(), styles, st, ctx));
+                let md = emit_picture(image, styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
+                let md = styled_caption(image.caption.as_ref(), styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
             }
             Part::Table(table) => {
-                if !output.is_empty() {
-                    output.push_syntax("\n");
+                if !output.out.is_empty() {
+                    output.place(Md::syntax("\n"));
+                    items.push(Item::Raw(Md::syntax("\n")));
                 }
-                output.push(table_to_styled_markdown(table, styles, false, st, ctx));
-                output.push(styled_caption(table.caption.as_ref(), styles, st, ctx));
+                let md = table_to_styled_markdown(table, styles, false, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
+                let md = styled_caption(table.caption.as_ref(), styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
             }
-            Part::Control(control) => output.push(control_md(control, styles, st, ctx)),
+            Part::Control(control) => {
+                let md = control_md(control, styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
+            }
         }
     }
 
     // Flush remaining text.
     if !current_text.is_empty() {
-        output.push(current_format.wrap(&current_text, ctx));
+        output.place_joined(current_format.wrap_recorded(&current_text, ctx, false));
+        items.push(Item::Text(current_text.clone(), current_format));
     }
 
-    output
+    let Some(view) = view else { return output.out };
+    if output.markers.is_empty() {
+        return output.out;
+    }
+    // Inline tags cannot close across line or paragraph boundaries. Keep
+    // the original bytes until note blocks and explicit line breaks can be
+    // represented without moving text out of its paragraph. Headings fold
+    // normalized line breaks to spaces before the reader sees their tags.
+    if !matches!(view, EmphasisView::Heading)
+        && items.iter().any(|item| {
+            matches!(item, Item::Text(raw, fmt)
+            if *fmt != InlineFormat::default() && raw.trim().contains(['\n', '\r']))
+        })
+    {
+        return output.out;
+    }
+    let checked = output.clone().in_view(view);
+    if emphasis_kept_in_view(checked.out.as_str(), &checked.markers, &checked.texts, &checked.math)
+    {
+        output.out
+    } else {
+        tagged_items(&items, ctx)
+    }
+}
+
+/// Rewraps only stored Text groups; Raw objects have already been rendered once.
+fn tagged_items(items: &[Item], ctx: Ctx) -> Md {
+    let mut out = Md::new();
+    for item in items {
+        match item {
+            Item::Text(raw, fmt) => out.push(fmt.wrap_recorded(raw, ctx, true).out),
+            Item::Raw(md) => out.push(md.clone()),
+            _ => unreachable!("unguarded paragraphs store only text and rendered objects"),
+        }
+    }
+    out
 }
 
 /// A guarded paragraph's runs collected into `line`, in drawing order:
@@ -1367,7 +1482,7 @@ fn emit(pieces: &[Piece], keep_open: bool, by_length: bool, italic: &'static str
 
 /// [`emit`]'s state: the markdown, the spans open (outside first),
 /// whitespace not yet written, and where markers and texts went.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Writer {
     out: Md,
     open: Vec<Mark>,
@@ -1379,10 +1494,75 @@ struct Writer {
 }
 
 impl Writer {
+    /// A rendered Text group, excluding whitespace that need not become Text.
+    fn place_text(&mut self, md: Md, marks: Vec<Mark>) {
+        let visible = !md.as_str().trim().is_empty();
+        let at = self.place(md);
+        if visible && !at.is_empty() {
+            self.texts.push((at, marks));
+        }
+    }
+
+    /// Uses precisely the layout that the selected paragraph's reader sees.
+    fn in_view(mut self, view: EmphasisView) -> Self {
+        if matches!(view, EmphasisView::Heading | EmphasisView::Note) {
+            let start = self.out.len() - self.out.trim_start().len();
+            let end = self.out.trim_end().len().max(start);
+            let trim = |r: std::ops::Range<usize>| {
+                r.start.max(start).min(end) - start..r.end.max(start).min(end) - start
+            };
+            self.markers = self.markers.into_iter().map(trim).filter(|r| !r.is_empty()).collect();
+            self.texts = self
+                .texts
+                .into_iter()
+                .map(|(r, m)| (trim(r), m))
+                .filter(|(r, _)| !r.is_empty())
+                .collect();
+            if matches!(view, EmphasisView::Note) {
+                self.out = self.out.layout(|s| s.trim().to_string());
+            }
+        }
+        if matches!(view, EmphasisView::Heading) {
+            self.out = self.out.layout(|s| heading_text(&s));
+            return self;
+        }
+        let (text, copied) = comments_after_text_placed(self.out.as_str());
+        let move_range = |r: std::ops::Range<usize>| -> Vec<std::ops::Range<usize>> {
+            copied
+                .iter()
+                .filter_map(|(src, at)| {
+                    let start = r.start.max(src.start);
+                    let end = r.end.min(src.end);
+                    (start < end).then(|| at + start - src.start..at + end - src.start)
+                })
+                .collect()
+        };
+        self.markers = self.markers.into_iter().flat_map(&move_range).collect();
+        self.texts = self
+            .texts
+            .into_iter()
+            .flat_map(|(r, m)| move_range(r).into_iter().map(move |r| (r, m.clone())))
+            .collect();
+        self.out = self.out.layout(|_| text);
+        if matches!(view, EmphasisView::Note) {
+            let (text, inserted) = escape_footnote_paragraph_placed(self.out.as_str());
+            let shift = |r: std::ops::Range<usize>| {
+                r.start + inserted.partition_point(|&at| at <= r.start)
+                    ..r.end + inserted.partition_point(|&at| at < r.end)
+            };
+            self.markers = self.markers.into_iter().map(shift).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (shift(r), m)).collect();
+            self.out = self.out.layout(|_| text);
+        }
+        self.markers.sort_by_key(|r| r.start);
+        self.texts.sort_by_key(|(r, _)| r.start);
+        self
+    }
+
     /// Keep the old Md composition (including table-end trim and escapes),
     /// moving every child's marker/text range to its actual parent offset.
     /// 이것을 실패시키는 것: 자식 범위 버리기 · trim 보정 빼기
-    /// (`captions_are_checked_in_the_final_body`).
+    /// (`emphasis_checks_follow_paragraph_layout`).
     fn place_joined(&mut self, child: Writer) {
         let len = child.out.as_str().len();
         let at = self.place(child.out);
@@ -1449,7 +1629,6 @@ fn emphasis_kept(
     math: &[std::ops::Range<usize>],
     cell: bool,
 ) -> bool {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     // The text read, and where each byte of `markdown` went in it: a
     // cell's line in a one-cell table, as written there; a block's line
     // after its leading whitespace, with its comments ending their lines
@@ -1502,13 +1681,26 @@ fn emphasis_kept(
     let markers: Vec<_> = markers.iter().map(adjust()).collect();
     let ranges: Vec<_> = texts.iter().map(|(r, _)| r).map(adjust()).collect();
     let math: Vec<_> = math.iter().map(adjust()).collect();
+    let texts: Vec<_> = ranges.into_iter().zip(texts.iter().map(|(_, m)| m.clone())).collect();
+    emphasis_kept_in_view(&view, &markers, &texts, &math)
+}
+
+/// Parses already prepared text, without applying Body or cell layout again.
+fn emphasis_kept_in_view(
+    view: &str,
+    markers: &[std::ops::Range<usize>],
+    texts: &[(std::ops::Range<usize>, Vec<Mark>)],
+    math: &[std::ops::Range<usize>],
+) -> bool {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let ranges: Vec<_> = texts.iter().map(|(r, _)| r).collect();
     let (mut strike, mut bold, mut italic) = (0usize, 0usize, 0usize);
     let (mut m, mut t, mut q) = (0, 0, 0);
     // Where each open emphasis started: one opened inside an equation is
     // the equation's own; one opened before it reaches into it.
     let mut opened: Vec<usize> = Vec::new();
     let mut seen = vec![false; texts.len()];
-    for (event, range) in Parser::new_ext(&view, super::md_options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(view, super::md_options()).into_offset_iter() {
         match event {
             Event::Start(Tag::Strikethrough) => {
                 strike += 1;
@@ -1891,10 +2083,19 @@ fn extract_note_body(
     ctx: Ctx,
 ) -> Vec<Md> {
     let Some(inner) = ctx.enter() else { return vec![Md::syntax(TOO_DEEP)] };
-    let inner = Ctx { note_depth: ctx.note_depth + 1, guarded: false, ..inner };
+    let view = (ctx.note_depth == 0 && !ctx.in_comment).then_some(EmphasisView::Note);
+    let inner = Ctx {
+        cell: if view.is_some() { false } else { ctx.cell },
+        note_depth: ctx.note_depth + 1,
+        guarded: false,
+        ..inner
+    };
     paragraphs
         .iter()
-        .map(|p| paragraph_text_styled(p, styles, st, inner).layout(|s| s.trim().to_string()))
+        .map(|p| {
+            paragraph_text_styled_in_view(p, styles, st, inner, view)
+                .layout(|s| s.trim().to_string())
+        })
         .filter(|t| !t.is_empty())
         .collect()
 }
@@ -2006,23 +2207,31 @@ impl InlineFormat {
     ///   equivalent → HTML tags.
     /// - Otherwise → markdown markers (`**`, `*`, `~~`).
     fn wrap(&self, text: &str, ctx: Ctx) -> Md {
+        self.wrap_recorded(text, ctx, false).out
+    }
+
+    fn wrap_recorded(&self, text: &str, ctx: Ctx, tags: bool) -> Writer {
         let md = |raw: &str| self::text(raw, ctx);
         if text.is_empty() {
-            return Md::new();
+            return Writer::default();
         }
 
         let has_basic = self.bold || self.italic || self.strikeout;
         let has_any = has_basic || self.underline || self.superscript || self.subscript;
 
         if !has_any {
-            return md(text);
+            let mut out = Writer::default();
+            out.place_text(md(text), Vec::new());
+            return out;
         }
 
         // Move leading/trailing whitespace outside formatting markers.
         // CommonMark: `** text**` fails (space after opening marker).
         let trimmed = text.trim();
         if !shows_emphasis(text) {
-            return Md::text(text);
+            let mut out = Writer::default();
+            out.place(Md::text(text));
+            return out;
         }
         let leading = &text[..text.len() - text.trim_start().len()];
         let trailing = &text[text.trim_end().len()..];
@@ -2034,8 +2243,9 @@ impl InlineFormat {
             || trimmed.chars().next_back().is_some_and(|c| c.is_ascii_punctuation());
 
         // Whitespace alone: no rule can fire on it.
-        let mut out = Md::text(leading);
-        if needs_html_only || (has_basic && (has_marker_conflicts || has_boundary_punct)) {
+        let mut out = Writer::default();
+        out.place(Md::text(leading));
+        if tags || needs_html_only || (has_basic && (has_marker_conflicts || has_boundary_punct)) {
             // HTML tags around Markdown text: a renderer still reads Markdown
             // inside inline HTML, so the text is Markdown-escaped, not
             // HTML-escaped. 이것을 실패시키는 것: 태그 안을 `escape_html` 로
@@ -2052,11 +2262,11 @@ impl InlineFormat {
             .filter_map(|(on, tag)| on.then_some(tag))
             .collect();
             for tag in &tags {
-                out.push(Md::tag(tag, false));
+                out.place(Md::tag(tag, false));
             }
-            out.push(md(trimmed));
+            out.place_text(md(trimmed), Vec::new());
             for tag in tags.iter().rev() {
-                out.push(Md::tag(tag, true));
+                out.place(Md::tag(tag, true));
             }
         } else {
             // Markdown path: no conflicting chars, safe to use markers.
@@ -2067,16 +2277,24 @@ impl InlineFormat {
                 (false, false) => "",
             };
             if self.strikeout {
-                out.push_syntax("~~");
+                let at = out.place(Md::syntax("~~"));
+                out.markers.push(at);
             }
-            out.push_syntax(marker);
-            out.push(md(trimmed));
-            out.push_syntax(marker);
+            let at = out.place(Md::syntax(marker));
+            if !at.is_empty() {
+                out.markers.push(at);
+            }
+            out.place_text(md(trimmed), self.marks(text).unwrap_or_default());
+            let at = out.place(Md::syntax(marker));
+            if !at.is_empty() {
+                out.markers.push(at);
+            }
             if self.strikeout {
-                out.push_syntax("~~");
+                let at = out.place(Md::syntax("~~"));
+                out.markers.push(at);
             }
         }
-        out.push(Md::text(trailing));
+        out.place(Md::text(trailing));
         out
     }
 
@@ -2339,7 +2557,7 @@ fn extract_paragraph_text_html(
 /// does not finish (or parse) a child line. All its ranges reach the final
 /// Body/cell check, including nested captions and shape/memo-anchor text.
 /// 이것을 실패시키는 것: 캡션을 독립 검사한 Raw로 붙이기
-/// (`captions_are_checked_in_the_final_body`).
+/// (`emphasis_checks_follow_paragraph_layout`).
 fn guarded_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
@@ -2399,9 +2617,11 @@ fn styled_caption(
 ) -> Md {
     let Some(caption) = caption else { return Md::new() };
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
+    let view =
+        (!ctx.in_comment && ctx.note_depth == 0 && !ctx.cell).then_some(EmphasisView::Caption);
     let mut out = Md::new();
     for p in &caption.paragraphs {
-        let t = paragraph_text_styled(p, styles, st, ctx);
+        let t = paragraph_text_styled_in_view(p, styles, st, ctx, view);
         if !t.as_str().trim().is_empty() {
             out.push_syntax("\n\n");
             out.push(t.layout(|t| comments_after_text(&t)));
@@ -5490,6 +5710,31 @@ mod tests {
                 let md = encode_styled(&validated_document(doc), &styles).markdown;
                 assert!(md.contains("<a href=") || md.contains("]("), "{url:?}: {md}");
             }
+        }
+    }
+    // 이것을 실패시키는 것: 칸·메모·중첩 주석 문맥에서도 캡션 강조 검사 활성화.
+    #[test]
+    fn captions_in_cells_keep_existing_markers() {
+        let caption = hwpforge_core::caption::Caption::new(
+            vec![Paragraph::with_runs(
+                vec![
+                    Run::text("“혁신”", CharShapeIndex::new(1)),
+                    Run::text("을", CharShapeIndex::new(0)),
+                ],
+                ParaShapeIndex::new(0),
+            )],
+            hwpforge_core::caption::CaptionSide::Bottom,
+        );
+        let mut styles = MockStyles::new();
+        styles.bold_ids.push(1);
+        for ctx in [
+            Ctx { cell: true, ..Ctx::default() },
+            Ctx { in_comment: true, ..Ctx::default() },
+            Ctx { note_depth: 1, ..Ctx::default() },
+        ] {
+            let mut st = State::new();
+            assert_eq!(styled_caption(Some(&caption), &styles, &mut st, ctx), "\n\n**“혁신”**을");
+            assert!(st.warnings.is_empty());
         }
     }
 }

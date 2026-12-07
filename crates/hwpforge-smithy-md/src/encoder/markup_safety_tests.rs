@@ -441,6 +441,11 @@ mod cases {
     /// HTML-cell memo comments leave these rows unchanged: no case puts a
     /// memo in an HTML cell; memo-container rows still use Markdown comments.
     ///
+    /// Paragraph emphasis checks leave these rows unchanged: the only
+    /// failing candidates contain line breaks inside the formatted range,
+    /// which must keep their existing bytes rather than span inline tags
+    /// across line or paragraph boundaries.
+    ///
     /// ```sh
     /// git worktree add /tmp/g-base 496371cf
     /// mkdir -p /tmp/g-gen/src

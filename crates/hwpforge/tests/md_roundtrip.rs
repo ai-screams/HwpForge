@@ -316,45 +316,47 @@ fn assert_first_note(
 
 mod known_differences {
     use super::*;
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 각 문맥의 굵은 인용 글 뒤 한글을 공백으로 바꾸기.
+    // 줄바꿈으로 정의를 벗어난 글에는 강조 표지가 글자로 남는다.
+    // 이것을 실패시키는 것: 줄바꿈 범위에도 태그 대체 적용.
     #[test]
-    fn quoted_bold_markers_leak_in_notes_headings_and_captions() {
-        const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFORE[^1]AFTER</td>\n</tr>\n</tbody>\n</table>\n\n[^1]: **“혁신”**을";
-
-        for (context, markdown, bold) in [
-            ("first_note", "BEFORE[^1]AFTER\n\n[^1]: **“혁신”**을", false),
-            ("second_note", "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    **“혁신”**을", false),
-            ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: **“혁신”**을", false),
-            ("cell_note", EXPECTED_MARKDOWN, false),
-            ("heading", "# **“혁신”**을", true),
-            ("table_caption", "| CELL |\n| --- |\n\n**“혁신”**을", false),
-            ("picture_caption", "![image](images/image.png)\n\n**“혁신”**을", false),
-        ] {
-            assert_markup(context, true, markdown, &[("**“혁신”**을", bold, false)]);
+    fn multiline_note_emphasis_leaves_markers_and_body_text() {
+        for raw in ["a\n\nb", "a\r\rb", "a\r\n\r\nb"] {
+            for (kind, expected) in [
+                ("footnote", "BEFORE[^1]AFTER\n\n[^1]: **a\n\nb**"),
+                ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: **a\n\nb**"),
+            ] {
+                let (doc, store, images) = note_source(kind, raw, true, false, false);
+                let output = encode(doc, &store, &images);
+                assert_eq!(output.markdown, expected);
+                assert!(output.warnings.is_empty());
+                let (actual, warnings) = read(&output, "multiline_note_emphasis").unwrap();
+                assert_eq!(warnings, Vec::<String>::new());
+                let ps = actual["sections"][0]["paragraphs"].as_array().unwrap();
+                assert_eq!(ps.len(), 2);
+                let control = if kind == "footnote" { "Footnote" } else { "Endnote" };
+                let note = &ps[0]["runs"][1]["content"]["Control"][control]["paragraphs"];
+                assert_eq!(note.as_array().unwrap().len(), 1);
+                assert_eq!(interpreted_runs(&note[0]), [("**a".into(), false, false)]);
+                assert_eq!(interpreted_runs(&ps[1]), [("b**".into(), false, false)]);
+                assert_eq!(ps[0]["runs"][0]["content"]["Text"], "BEFORE");
+                assert_eq!(ps[0]["runs"][2]["content"]["Text"], "AFTER");
+            }
         }
     }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 각 문맥의 굵은 기울임 run 글 c를 z로 바꾸기.
+    // 현재 제목 템플릿의 굵기가 원문의 비굵은 run에도 적용된다.
+    // 이것을 실패시키는 것: 작성기에서 제목 표지를 생략해 제목 기본 굵기 제거.
     #[test]
-    fn adjacent_emphasis_runs_leak_middle_markers() {
-        const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFORE[^1]AFTER</td>\n</tr>\n</tbody>\n</table>\n\n[^1]: **ab*****c****d*";
-
-        for (context, markdown, middle_bold, last_bold) in [
-            ("first_note", "BEFORE[^1]AFTER\n\n[^1]: **ab*****c****d*", false, false),
-            ("second_note", "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    **ab*****c****d*", false, false),
-            ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: **ab*****c****d*", false, false),
-            ("cell_note", EXPECTED_MARKDOWN, false, false),
-            ("heading", "# **ab*****c****d*", true, true),
-            ("table_caption", "| CELL |\n| --- |\n\n**ab*****c****d*", false, false),
-            ("picture_caption", "![image](images/image.png)\n\n**ab*****c****d*", false, false),
+    fn plain_runs_in_headings_read_back_bold() {
+        for (quoted, expected) in [
+            (true, vec![("“혁신”을".to_owned(), true, false)]),
+            (false, vec![("ab".to_owned(), true, false), ("cd".to_owned(), true, true)]),
         ] {
-            assert_markup(
-                context,
-                false,
-                markdown,
-                &[("ab", true, false), ("***c***", middle_bold, false), ("d", last_bold, true)],
-            );
+            let (doc, store, images) = markup_source("heading", quoted);
+            let output = encode(doc, &store, &images);
+            assert!(output.warnings.is_empty());
+            let (actual, warnings) = read(&output, "heading_plain_run").unwrap();
+            assert!(warnings.is_empty());
+            assert_eq!(interpreted_runs(markup_paragraph(&actual, "heading")), expected);
         }
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
@@ -853,7 +855,7 @@ mod known_differences {
         );
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 평문 대체 경고의 수집을 생략하기.
+    // 이것을 실패시키는 것: 본문의 평문 대체도 강조 태그로 전환.
     #[test]
     fn quoted_bold_text_uses_plain_text_fallback() {
         assert_behavior(
@@ -2186,33 +2188,66 @@ fn markup_paragraph<'a>(actual: &'a Value, context: &str) -> &'a Value {
     actual.pointer(path).expect(context)
 }
 
+fn interpreted_runs(p: &Value) -> Vec<(String, bool, bool)> {
+    let mut runs: Vec<(String, bool, bool)> = Vec::new();
+    for r in p["runs"].as_array().unwrap() {
+        let text = r["content"]["Text"].as_str().unwrap();
+        let bold = r["char_shape_id"]["bold"].as_bool().unwrap();
+        let italic = r["char_shape_id"]["italic"].as_bool().unwrap();
+        if let Some(last) = runs.last_mut().filter(|r| r.1 == bold && r.2 == italic) {
+            last.0.push_str(text);
+        } else {
+            runs.push((text.into(), bold, italic));
+        }
+    }
+    runs
+}
+
 fn assert_markup(
     context: &str,
     quoted: bool,
     markdown: &str,
     expected_runs: &[(&str, bool, bool)],
 ) {
-    let (doc, store, images) = markup_source(context, quoted);
-    let output = encode(doc, &store, &images);
-    assert_eq!(output.markdown, markdown, "{context}");
-    assert!(output.warnings.is_empty(), "{context}");
-    let (actual, warnings) = read(&output, &format!("markup_{context}_{quoted}")).unwrap();
-    assert!(warnings.is_empty(), "{context}");
-    let p = markup_paragraph(&actual, context);
-    let runs = p["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            (
-                r["content"]["Text"].as_str().unwrap(),
-                r["char_shape_id"]["bold"].as_bool().unwrap(),
-                r["char_shape_id"]["italic"].as_bool().unwrap(),
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(runs, expected_runs, "{context}");
+    for split in [false, true] {
+        let (mut doc, store, images) = markup_source(context, quoted);
+        if split {
+            doc.for_each_paragraph_mut(|p| {
+                let mut runs = Vec::new();
+                for r in &p.runs {
+                    let parts = match r.content.as_text() {
+                        Some("“혁신”") => Some(("“혁", "신”")),
+                        Some("ab") => Some(("a", "b")),
+                        _ => None,
+                    };
+                    if let Some((a, b)) = parts {
+                        runs.push(Run::text(a, r.char_shape_id));
+                        runs.push(Run::text(b, r.char_shape_id));
+                    } else {
+                        runs.push(r.clone());
+                    }
+                }
+                p.runs = runs;
+            });
+        }
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, markdown, "{context}, split={split}");
+        assert!(output.warnings.is_empty(), "{context}");
+        let (actual, warnings) =
+            read(&output, &format!("markup_{context}_{quoted}_{split}")).unwrap();
+        assert!(warnings.is_empty(), "{context}");
+        let p = markup_paragraph(&actual, context);
+        if context == "heading" {
+            assert!(p["role"].as_str().unwrap().starts_with("Heading { level: 1,"));
+        }
+        assert_eq!(
+            interpreted_runs(p),
+            expected_runs.iter().map(|&(s, b, i)| (s.to_owned(), b, i)).collect::<Vec<_>>(),
+            "{context}"
+        );
+    }
 }
+
 fn assert_list_caption(kind: &str, input: &str, markdown: &str, role: &str) {
     let (doc, store, images) = caption_source(kind, input);
     let output = encode(doc, &store, &images);
@@ -2464,4 +2499,38 @@ fn html_cell_memo_loss_is_reported_once() {
     assert!(output.warnings.is_empty());
     let (_, warnings) = read(&output, "memo_warning_count").unwrap();
     assert_eq!(warnings, ["ContentLost { kind: \"memo\" }", "ContentLost { kind: \"memo\" }"]);
+}
+
+// 이것을 실패시키는 것: 태그 대체 비활성화.
+#[test]
+fn quoted_bold_text_keeps_emphasis_in_notes_headings_and_captions() {
+    for (context, markdown) in [
+        ("first_note", "BEFORE[^1]AFTER\n\n[^1]: <strong>“혁신”</strong>을"),
+        ("second_note", "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    <strong>“혁신”</strong>을"),
+        ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: <strong>“혁신”</strong>을"),
+        ("heading", "# <strong>“혁신”</strong>을"),
+        ("table_caption", "| CELL |\n| --- |\n\n<strong>“혁신”</strong>을"),
+        ("picture_caption", "![image](images/image.png)\n\n<strong>“혁신”</strong>을"),
+        ("cell_note", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFORE[^1]AFTER</td>\n</tr>\n</tbody>\n</table>\n\n[^1]: <strong>“혁신”</strong>을"),
+    ] {
+        let runs: &[(&str, bool, bool)] = if context == "heading" { &[("“혁신”을",true,false)] } else { &[("“혁신”",true,false),("을",false,false)] };
+        assert_markup(context, true, markdown, runs);
+    }
+}
+
+// 이것을 실패시키는 것: 가운데 그룹만 검사하여 최종 문단 검사 생략.
+#[test]
+fn adjacent_emphasis_runs_keep_their_characters() {
+    for (context, markdown) in [
+        ("first_note", "BEFORE[^1]AFTER\n\n[^1]: <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+        ("second_note", "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+        ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+        ("heading", "# <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+        ("table_caption", "| CELL |\n| --- |\n\n<strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+        ("picture_caption", "![image](images/image.png)\n\n<strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+        ("cell_note", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFORE[^1]AFTER</td>\n</tr>\n</tbody>\n</table>\n\n[^1]: <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
+    ] {
+        let runs: &[(&str, bool, bool)] = if context == "heading" { &[("ab",true,false),("cd",true,true)] } else { &[("ab",true,false),("c",true,true),("d",false,true)] };
+        assert_markup(context, false, markdown, runs);
+    }
 }
