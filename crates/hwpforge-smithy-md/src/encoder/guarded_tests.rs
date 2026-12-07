@@ -825,7 +825,8 @@ fn guarded_text_reaches_every_carrier() {
 /// split as one heading, as before.
 /// 이것을 실패시키는 것: Body 단계 삭제 · 금지 목록 항목(List·CodeBlock) 삭제 ·
 /// 주석 꼬리 검사 삭제 · `ending_block` 삭제 · 공백 push 에서 표시 끄기 ·
-/// `layout` 에서 표시 버리기.
+/// `layout` 에서 표시 버리기 · 대상 원문 공백 다시 붙임 · 생략 중 표 끝 표시 끔.
+/// CR·LF 없는 원문 공백은 버리고 표 끝을 유지한다. 생성 구분자와 줄바꿈은 유지한다.
 #[test]
 fn body_check_and_table_end_close_the_rest() {
     let html_table = || table(merged(body(vec![t("c")])));
@@ -844,7 +845,7 @@ fn body_check_and_table_end_close_the_rest() {
         (vec![html_table(), t("\n- x")], 0, format!("{html}\n\n\\- x")),
         (vec![html_table(), t("     ※ x")], 0, format!("{html}\n\n※ x")),
         (vec![html_table(), t("\n\n    b")], 0, format!("{html}\n\nb")),
-        (vec![html_table(), t(" "), compose("- x")], 0, format!("{html} \n\n\\- x")),
+        (vec![html_table(), t(" "), compose("- x")], 0, format!("{html}\n\n\\- x")),
         (
             vec![text_box(vec![body(vec![html_table(), t(" ")])]), t("\n- x")],
             0,
@@ -2864,4 +2865,119 @@ fn ordered_note_prefixes_escape_at_line_end() {
         styled(&doc(vec![body(vec![t("a"), footnote(vec![body(vec![t("1.")])])])]));
     assert_eq!((md.as_str(), warnings), ("a[^1]\n\n[^1]: 1\\.", 0));
     assert_eq!(decoded_text(&md), "a|1.");
+}
+
+// 이것을 실패시키는 것: 표 뒤 대상 원문 공백을 다시 join에 전달.
+#[test]
+fn a_table_followed_by_whitespace_stays_a_table() {
+    for spaces in [
+        vec![t("\t")],
+        vec![t(" ")],
+        vec![t(" \t")],
+        vec![t("\u{a0}")],
+        vec![t("\u{3000}")],
+        vec![t(" "), t("\t")],
+    ] {
+        let mut runs = vec![table(one_cell(body(vec![t("CELL")])))];
+        runs.extend(spaces);
+        let output = encode_styled(&doc(vec![body(runs)]), &Styles);
+        assert_eq!(output.markdown, "| CELL |\n| --- |");
+        assert!(output.warnings.is_empty());
+        let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+        assert!(decoded.warnings.is_empty());
+        let paragraphs = &decoded.document.sections()[0].paragraphs;
+        assert_eq!(paragraphs.len(), 1);
+        let table = paragraphs[0].runs[0].content.as_table().unwrap();
+        assert_eq!(table.rows[0].cells[0].paragraphs[0].text_content(), "CELL");
+    }
+}
+
+// 이것을 실패시키는 것: 비보장 표 경로에도 ending_block 적용.
+#[test]
+fn note_table_trailing_tabs_keep_their_bytes() {
+    use hwpforge_core::Control;
+    for endnote in [false, true] {
+        for second in [false, true] {
+            let mut ps = Vec::new();
+            if second {
+                ps.push(body(vec![t("FIRST")]));
+            }
+            ps.push(body(vec![table(one_cell(body(vec![t("CELL")]))), t("\t"), t("TAIL")]));
+            let note = if endnote { Control::endnote(ps) } else { Control::footnote(ps) };
+            let output =
+                encode_styled(&doc(vec![body(vec![t("BEFORE"), ctrl(note), t("AFTER")])]), &Styles);
+            let expected = match (endnote, second) {
+                (false, false) => "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n| --- |\tTAIL",
+                (false, true) => {
+                    "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    | CELL |\n    | --- |\tTAIL"
+                }
+                (true, false) => "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n| --- |\tTAIL",
+                (true, true) => {
+                    "BEFORE[^e1]AFTER\n\n[^e1]: FIRST\n\n    | CELL |\n    | --- |\tTAIL"
+                }
+            };
+            assert_eq!(output.markdown, expected);
+            assert!(output.warnings.is_empty());
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 생략한 공백 길이를 다음 글 범위 offset에 더함.
+#[test]
+fn table_whitespace_keeps_following_text_offsets() {
+    let output = encode_styled(
+        &doc(vec![body(vec![
+            table(one_cell(body(vec![t("CELL")]))),
+            t(" "),
+            styled_t("BOLD", BOLD),
+        ])]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "| CELL |\n| --- |\n\n**BOLD**");
+    assert!(output.warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 생성 구분자를 원문으로 취급하고 LF 제외 조건 제거.
+#[test]
+fn table_separators_keep_their_bytes() {
+    assert_eq!(
+        styled(&doc(vec![body(vec![
+            table(one_cell(body(vec![t("A")]))),
+            table(one_cell(body(vec![t("B")])))
+        ])])),
+        ("| A |\n| --- |\n\n\n| B |\n| --- |".into(), 0)
+    );
+}
+
+// 이것을 실패시키는 것: 생성 공백 구분자에 원문 공백 표시 설정.
+#[test]
+fn picture_separators_after_tables_keep_their_bytes() {
+    assert_eq!(
+        styled(&doc(vec![body(vec![
+            table(one_cell(body(vec![t("CELL")]))),
+            image("images/image.png", None)
+        ])])),
+        ("| CELL |\n| --- | \n\n![image](images/image.png)".into(), 0)
+    );
+}
+
+// 이것을 실패시키는 것: 원문 공백 표시에서 LF·CR 제외 조건 제거.
+#[test]
+fn table_line_break_pieces_keep_their_bytes() {
+    for (raw, expected) in [
+        ("\n", "| CELL |\n| --- |\n\n\nTAIL"),
+        ("\r", "| CELL |\n| --- |\n\n\nTAIL"),
+        ("\r\n", "| CELL |\n| --- |\n\n\nTAIL"),
+        (" \n ", "| CELL |\n| --- | \n \n\nTAIL"),
+        ("\t\r\n ", "| CELL |\n| --- |\t\n \n\nTAIL"),
+    ] {
+        assert_eq!(
+            styled(&doc(vec![body(vec![
+                table(one_cell(body(vec![t("CELL")]))),
+                t(raw),
+                compose("TAIL")
+            ])])),
+            (expected.into(), 0)
+        );
+    }
 }

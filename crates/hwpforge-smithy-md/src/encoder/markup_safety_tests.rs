@@ -435,6 +435,9 @@ mod cases {
     /// MergedCell, Caption, TextBox. Only ordered-prefix cases change: the
     /// backslash precedes punctuation so re-reading preserves the digits.
     ///
+    /// Table-tail source whitespace leaves every row unchanged: these cases
+    /// contain no table followed by a separate source-space piece.
+    ///
     /// ```sh
     /// git worktree add /tmp/g-base 496371cf
     /// mkdir -p /tmp/g-gen/src

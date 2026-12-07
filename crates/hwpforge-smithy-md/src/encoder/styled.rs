@@ -1386,6 +1386,9 @@ impl Writer {
     fn place_joined(&mut self, child: Writer) {
         let len = child.out.as_str().len();
         let at = self.place(child.out);
+        if at.is_empty() {
+            return;
+        }
         let trimmed = len - at.len();
         let shift = |r: std::ops::Range<usize>| {
             at.start + r.start.saturating_sub(trimmed)..at.start + r.end.saturating_sub(trimmed)

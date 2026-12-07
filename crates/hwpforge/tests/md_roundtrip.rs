@@ -875,12 +875,6 @@ mod known_differences {
         const FOOTNOTE_INDENT_PATH: &str = "/sections/0/paragraphs/0/runs/1/content/Control/Footnote/paragraphs/0/para_shape_id/indent_first/value";
 
         assert_behavior(
-            "table_tab_body",
-            "| CELL |\n| --- |\t",
-            &["/sections/0/paragraphs/0/runs"],
-            &[],
-        );
-        assert_behavior(
             "table_tab_list",
             "- | CELL |\n  | --- |",
             &["/sections/0/paragraphs"],
@@ -1109,27 +1103,6 @@ mod known_differences {
         ] {
             assert_other_line_break(context, markdown, &paths);
         }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: continuation의 표 뒤 탭을 제거하기.
-    #[test]
-    fn a_table_followed_by_a_tab_in_a_continuation_becomes_text() {
-        let (doc, store, images) = continuation_source(true);
-        let source = observed(&doc, &store, &images);
-        let output = encode(doc, &store, &images);
-        assert_eq!(output.markdown, "- ITEM\n\n  | CELL |\n  | --- |\t");
-        assert!(output.warnings.is_empty());
-        let (actual, warnings) = read(&output, "continuation_table").unwrap();
-        assert!(warnings.is_empty());
-        let mut expected = source.clone();
-        expected["sections"][0]["paragraphs"][1] =
-            plain_value(&source["sections"][0]["paragraphs"][1], "| CELL | | --- |", 1000);
-        let differences = semantics::differences(&source, &actual);
-        assert_eq!(
-            differences.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
-            ["/sections/0/paragraphs/1/runs"]
-        );
-        assert_eq!(actual, expected);
     }
 }
 
@@ -2348,4 +2321,47 @@ fn note_number_prefixes_preserve_text() {
             assert_eq!(actual, expected);
         }
     }
+}
+
+// 이것을 실패시키는 것: 표 뒤 원문 공백 생략을 제거.
+#[test]
+fn a_table_followed_by_a_tab_in_a_continuation_stays_a_table() {
+    let (doc, store, images) = continuation_source(true);
+    let source = observed(&doc, &store, &images);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "- ITEM\n\n  | CELL |\n  | --- |");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "continuation_table").unwrap();
+    assert!(warnings.is_empty());
+    let paragraphs = &source["sections"][0]["paragraphs"];
+    let template =
+        &paragraphs[1]["runs"][0]["content"]["Table"]["rows"][0]["cells"][0]["paragraphs"][0];
+    let mut expected = source.clone();
+    let mut p = decoded_table(template, "CELL");
+    let table = &mut p["runs"][0]["content"]["Table"];
+    table["rows"][0]["cells"][0]["width"] = json!(44190);
+    table["placement"] = json!({
+        "text_wrap":"TopAndBottom", "text_flow":"BothSides", "treat_as_char":false,
+        "flow_with_text":true, "allow_overlap":false, "vert_rel_to":"Para", "horz_rel_to":"Para",
+        "vert_offset":0, "horz_offset":0, "vert_align":"TOP", "horz_align":"LEFT",
+        "affect_line_spacing":false, "hold_anchor_and_so":false
+    });
+    expected["sections"][0]["paragraphs"][1]["runs"] = p["runs"].clone();
+    assert_eq!(actual, expected);
+}
+
+// 이것을 실패시키는 것: 표 뒤 원문 공백을 다시 join에 전달.
+#[test]
+fn a_table_followed_by_whitespace_stays_a_table() {
+    let BehaviorCase { doc, store, images, .. } = behavior_case("table_tab_body");
+    let source = observed(&doc, &store, &images);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "| CELL |\n| --- |");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "table_spaces").unwrap();
+    assert!(warnings.is_empty());
+    let mut expected = source.clone();
+    expected["sections"][0]["paragraphs"][0] =
+        decoded_table(&source["sections"][0]["paragraphs"][0], "CELL");
+    assert_eq!(actual, expected);
 }
