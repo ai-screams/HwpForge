@@ -259,3 +259,26 @@ fn convert_output_is_valid_hwpx() {
     assert_eq!(code, 0);
     assert_valid_hwpx(&out);
 }
+
+// 이것을 실패시키는 것: memo 주석 하나를 입력에서 제거하기.
+#[test]
+fn warning_channel_keeps_chart_and_memo_loss() {
+    let tmp = test_tmp();
+    let input = tmp.join("input.md");
+    let output = tmp.join("output.hwpx");
+    for (markdown, count) in [("본문\n", 0), ("본문\n\n<!-- chart -->\n\n<!-- memo: X -->\n", 2)]
+    {
+        std::fs::write(&input, markdown).unwrap();
+        let (stdout, stderr, exit) =
+            run(&["--json", "convert", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        let items = warnings::collect("convert", &stdout, &stderr, exit).unwrap();
+        assert_eq!(items.len(), count, "{stdout}\n{stderr}");
+        if count == 2 {
+            for (item, kind) in items.iter().zip(["chart", "memo"]) {
+                let message = item.as_str().unwrap();
+                assert!(message.starts_with("CONTENT_LOST "), "{message}");
+                assert!(message.contains(kind), "{message}");
+            }
+        }
+    }
+}
