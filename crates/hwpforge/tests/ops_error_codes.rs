@@ -27,6 +27,7 @@ fn patch_and_fill_rust_cases() -> Vec<(&'static str, OpsError)> {
     let corrupt = include_bytes!("data/corrupt-input.hwpx");
     let fixture = include_bytes!("../../hwpforge-smithy-hwpx/tests/fixtures/SimpleTable.hwpx");
     let decoded = HwpxDecoder::decode(fixture).unwrap();
+    let semantic_loss = || PatchError::SemanticLoss { warnings: vec![], others: vec![] };
     let rejected = || PatchError::Rejected(HwpxError::InvalidStructure { detail: "x".into() });
     vec![
         // Entry checks pass (package, section, metadata); the base XML is broken.
@@ -62,6 +63,9 @@ fn patch_and_fill_rust_cases() -> Vec<(&'static str, OpsError)> {
             "patch.protected_field",
             patch_err(PatchError::ProtectedFieldRange { detail: "range".into() }),
         ),
+        // 이것을 실패시키는 것: PatchError::SemanticLoss 코드 분류를 PatchFailed로 바꾸기.
+        ("patch.semantic_loss", patch_err(semantic_loss())),
+        ("fill.patch.semantic_loss", OpsError::Fill(FillError::Patch(semantic_loss()))),
         ("patch.invariant", patch_err(PatchError::Invariant { detail: "source map".into() })),
         (
             "fill.input_decode",

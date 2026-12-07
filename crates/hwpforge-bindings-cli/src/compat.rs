@@ -498,7 +498,7 @@ fn semantic_loss_error(cmd: Command, warnings: &[WarningInfo]) -> Option<CliErro
             };
             Some(CliError::new(CliCode::Ops(OpsCode::EncodeSemanticLoss), message))
         }
-        Command::Stamp => {
+        Command::Stamp | Command::Patch | Command::Fill => {
             let message = match warnings.first() {
                 Some(w) => {
                     format!("encode produced a semantic-loss warning (fail-closed): {}", w.message)
@@ -611,6 +611,32 @@ mod tests {
         let got = cli_error(cmd, err);
         assert_eq!(got.code.as_str(), expected_code, "{cmd:?}: {got:?}");
         assert_eq!(exit_code(cmd, got.code), expected_exit, "{cmd:?}: {got:?}");
+    }
+
+    // 이것을 실패시키는 것: patch 또는 fill 메시지 갈래 삭제, 첫 경고 생략.
+    #[test]
+    fn patch_and_fill_semantic_loss_messages_include_the_first_warning() {
+        for command in [Command::Patch, Command::Fill] {
+            for warnings in [
+                vec![],
+                vec![
+                    WarningInfo::new("CONTENT_LOST", "ole lost"),
+                    WarningInfo::new("CONTENT_LOST", "second lost"),
+                ],
+            ] {
+                let expected =
+                    warnings.first().map(|w| format!(": {}", w.message)).unwrap_or_default();
+                let got =
+                    cli_error(command, OpsError::EncodeSemanticLoss { warnings, others: vec![] });
+                assert_eq!(got.code.as_str(), "ENCODE_SEMANTIC_LOSS");
+                assert_eq!(
+                    got.message,
+                    format!("encode produced a semantic-loss warning (fail-closed){expected}")
+                );
+                assert_eq!(exit_code(command, got.code), 2);
+                assert!(got.hint.is_none());
+            }
+        }
     }
 
     #[test]

@@ -22,7 +22,8 @@
 //! **preserves**: it rewrites one section's text inside the existing package
 //! and removes derived Preview parts and their connections on effective text
 //! changes. Encode warnings report that removal and XML text cleanup.
-//! Unchanged text keeps the original; rewriting styles or older whole-document JSON has no such warning guarantee.
+//! When whole-document re-encoding is unnecessary, unchanged text keeps the original.
+//! Rewriting styles or older whole-document JSON has no such warning guarantee.
 
 use hwpforge_core::caption::Caption;
 use hwpforge_core::control::{Control, GroupChild};
@@ -913,9 +914,10 @@ impl PatchOutput {
 
 /// Replaces one section of a package with an edited export.
 ///
-/// Reproduces `hwpforge patch` minus the file I/O. This is a **preserving**
-/// edit: the rest of the package keeps its original bytes, including the line
-/// layout cache that a full re-encode would drop, so page breaks do not move.
+/// Reproduces `hwpforge patch` minus the file I/O. When whole-document
+/// re-encoding is unnecessary, this is a **preserving** edit: the rest of the
+/// package keeps its original bytes, including the line layout cache that a
+/// full re-encode would drop, so page breaks do not move.
 ///
 /// The patch JSON must come from [`export_section`] of the same document.
 /// Its grid addresses are verified before anything is written, and its
@@ -939,6 +941,9 @@ impl PatchOutput {
 ///   changed protected field (`PROTECTED_FIELD_RANGE`), a patched document
 ///   that fails validation (`VALIDATION_FAILED`) or cannot be written
 ///   (`ENCODE_FAILED`), or a broken internal invariant (`INTERNAL_INVARIANT`).
+///
+/// - [`OpsError::EncodeSemanticLoss`] (`ENCODE_SEMANTIC_LOSS`) when header
+///   re-encoding would lose content; no output bytes are returned.
 ///
 /// # Examples
 ///
