@@ -280,13 +280,15 @@ pub enum OpsError {
     #[error("document has no fonts to restyle")]
     NoFonts,
 
-    /// A regenerating edit refused to emit bytes because encoding reported
-    /// semantic-loss warnings (fail-closed — see [`take_bytes_fail_closed`]).
+    /// A regenerating edit refused to emit bytes because the rewrite would lose
+    /// content: either encoding reported semantic-loss warnings, or the input
+    /// it must rewrite holds content the reader could not carry (fail-closed —
+    /// see [`take_bytes_fail_closed`]).
     #[error("encode produced semantic-loss warnings (fail-closed)")]
     EncodeSemanticLoss {
         /// The semantic-loss warnings that caused the refusal.
         warnings: Vec<WarningInfo>,
-        /// The remaining, non-semantic warnings of the same encode.
+        /// The other, non-semantic output warnings the edit had already produced.
         others: Vec<WarningInfo>,
     },
 

@@ -138,6 +138,8 @@ this subset or its text cannot be spliced, the whole batch uses re-encoding with
 existing round-trip and package-preservation admission checks. Address errors and
 verification failures return errors.
 
+Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a header that differs only by older Hancom direct paragraph-measure or tab definitions byte-for-byte instead of rewriting the whole document; decoding may still report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. When definition renumbering or another header difference forces a whole-document rewrite that would lose unread content, patch and fill refuse with ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is refused in this case too.
+
 `insert_para`, `stamp` and `set_cell` batches requiring re-encoding can refuse
 Hancom-saved documents with `INPUT_ENTRIES_NOT_CARRIED` or `INPUT_NOT_ROUNDTRIP_SAFE`
 rather than drop their package entries. `fill` and `patch` work on such a document. `delete_para` also supports verified plain or empty top-level body

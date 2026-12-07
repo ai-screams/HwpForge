@@ -5,7 +5,7 @@
 //! ([`crate::HwpxPatcher`])를 사용한다. 기존 한컴 미리보기가 있던 문서에서 내용을
 //! 실제로 바꾸면 미리보기와 연결 정보를 지우고 PREVIEW_REMOVED를 보고한다.
 //! 한컴에서 다시 저장하면 미리보기가 다시 만들어진다. 같은 내용은 원본을 유지한다.
-//! 머리글 정규화 등 문서 재인코드나 이전 형식의 문서 전체 JSON은 이 보장 밖이다.
+//! 정의 번호 다시 매김 등 문서 재인코드나 이전 형식의 문서 전체 JSON은 이 보장 밖이다.
 //! 재인코드가 의미 손상 경고를 내면 바이트 없이
 //! [`FillError::Patch`] 안의 [`PatchError::SemanticLoss`]로 거부한다.
 //!
@@ -241,6 +241,13 @@ impl HwpxFiller {
     /// 디코드 한 번의 경고다.
     ///
     /// raw 경로는 XML을 splice하며, fallback은 패키지를 재인코드할 수 있다.
+    ///
+    /// 원문 보존 patch·fill과 원문 보존 경로로 처리되는 set-cell은, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지
+    /// 않고 header를 바이트 그대로 둔다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만
+    /// 출력에서 그 내용이 빠진다는 뜻은 아니다. 정의 번호를 다시 매겨야 하거나 그 밖의 header 차이가 있어 문서 전체를 다시 써야 하는 patch·fill은, 다시
+    /// 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 [`PatchError::SemanticLoss`]로 거부한다. 텍스트를 바꾸지 않은 patch도 이 경우
+    /// 거부된다.
+    ///
     /// `encode_warnings` 는 내용 변경의 Preview 제거와 값 정리를 보고한다: XML 1.0 이 담을 수 없는
     /// 문자(TAB·LF·CR 을 뺀 C0 제어 문자 — 단 `<hp:fwSpace/>` 로 쓰는
     /// U+001F 는 남긴다 — 와 U+FFFE·U+FFFF)는 값에서 지우고, 지운 값마다
