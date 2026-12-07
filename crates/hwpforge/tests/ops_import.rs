@@ -609,3 +609,44 @@ fn hyperlink_loss_metadata_retains_first_failure_and_aggregation() {
         json!({"format":"docx","stage":"decode","part":"body.xml","location":"hyperlink#7","loss":"hyperlink_target","action":"keep_text","count":2})
     );
 }
+
+// 이것을 실패시키는 것: 저장 결과를 명령으로 대체, SDT 속성/Choice 누출, facade의 기능 손실/선택 경고 제거.
+#[test]
+fn saved_content_contracts_reach_hwpx_and_import_metadata() {
+    let source=docx::package_with_defaults("<w:p><w:fldSimple w:instr='HYPERLINK external'><w:r><w:t>saved field</w:t></w:r></w:fldSimple><w:sdt><w:sdtPr><w:r><w:t>hidden</w:t></w:r></w:sdtPr><w:sdtContent><w:r><w:t>saved control</w:t></w:r></w:sdtContent></w:sdt><mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Choice><w:r><w:t>hidden</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>saved fallback</w:t></w:r></mc:Fallback></mc:AlternateContent></w:p>","");
+    let out = convert_docx(&source).unwrap();
+    let decoded = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    assert_eq!(
+        decoded.document.sections()[0].paragraphs[0].text_content(),
+        "saved fieldsaved controlsaved fallback"
+    );
+    assert!(decoded.document.sections()[0].paragraphs[0]
+        .runs
+        .iter()
+        .all(|r| r.content.as_text().is_some()));
+    let meta = serde_json::to_value(out.meta()).unwrap();
+    let warnings: Vec<_> = meta["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| {
+            ["field_function", "content_control_function", "alternate_content_selection"]
+                .contains(&w["context"]["loss"].as_str().unwrap_or(""))
+        })
+        .map(|w| {
+            (
+                w["code"].as_str().unwrap(),
+                w["context"]["loss"].as_str().unwrap(),
+                w["context"]["action"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [
+            ("DOCX_FIELD_INSTRUCTION_OMITTED", "field_function", "use_saved_result"),
+            ("DOCX_CONTENT_CONTROL_FLATTENED", "content_control_function", "keep_content"),
+            ("DOCX_ALTERNATE_CONTENT_SELECTED", "alternate_content_selection", "use_fallback")
+        ]
+    );
+}

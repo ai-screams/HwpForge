@@ -950,3 +950,145 @@ fn misplaced_text_and_document_decoration_are_structural_losses() {
     assert_eq!(d.warnings[0].code(), "DOCX_CONTENT_LOST");
     assert_eq!(d.warnings[0].loss(), "outside_body");
 }
+
+fn saved_content_warnings(d: &DocxDecoded) -> Vec<(&str, &str, &str, u64)> {
+    d.warnings
+        .iter()
+        .filter(|w| {
+            matches!(
+                w.loss(),
+                "field_function"
+                    | "field_result"
+                    | "nested_field_function"
+                    | "content_control_function"
+                    | "alternate_content_selection"
+                    | "alternate_content"
+                    | "unknown_element"
+            )
+        })
+        .map(|w| (w.code(), w.loss(), w.action(), w.count()))
+        .collect()
+}
+// 이것을 실패시키는 것: HYPERLINK/DATE/총쪽수 명령 계산, 본문 PAGE 승격, 명령 출력 또는 기능 손실 경고 제거.
+#[test]
+fn saved_field_commands_remain_literal_results_in_body() {
+    for command in
+        ["PAGE", "NUMPAGES", "DATE", "REF bookmark", "TOC", "HYPERLINK \"https://example.org\""]
+    {
+        let result = "<w:r><w:t>literal &amp; 한글</w:t></w:r>";
+        for content in [format!("<w:fldSimple w:instr='{command}'>{result}</w:fldSimple>"),format!("<w:r><w:fldChar w:fldCharType='begin'/><w:instrText>{command}</w:instrText><w:fldChar w:fldCharType='separate'/></w:r>{result}<w:r><w:fldChar w:fldCharType='end'/></w:r>")] {
+            let d=decoded(&format!("<w:p>{content}</w:p>"));
+            assert_eq!(texts(&d),["literal & 한글"]);
+            assert_eq!(counts(&d),[1]);
+            assert!(d.document.sections()[0].paragraphs[0].runs.iter().all(|r| r.content.as_text().is_some()));
+            assert_eq!(saved_content_warnings(&d),[("DOCX_FIELD_INSTRUCTION_OMITTED","field_function","use_saved_result",1)]);
+        }
+    }
+}
+// 이것을 실패시키는 것: 결과 없는 필드에 숫자/명령 합성, 빈 결과 경고 누락 또는 separate만으로 결과 존재 판정.
+#[test]
+fn fields_without_saved_results_keep_one_empty_run_and_both_losses() {
+    for content in ["<w:fldSimple w:instr='NUMPAGES'/>","<w:fldSimple w:instr='DATE'><w:r><w:t/></w:r></w:fldSimple>","<w:r><w:fldChar w:fldCharType='begin'/><w:instrText>REF x</w:instrText><w:fldChar w:fldCharType='end'/></w:r>","<w:r><w:fldChar w:fldCharType='begin'/><w:instrText>TOC</w:instrText><w:fldChar w:fldCharType='separate'/><w:fldChar w:fldCharType='end'/></w:r>"] {
+        let d=decoded(&format!("<w:p>{content}</w:p>"));
+        assert_eq!(texts(&d),[""]);assert_eq!(counts(&d),[1]);
+        assert_eq!(saved_content_warnings(&d),[("DOCX_FIELD_INSTRUCTION_OMITTED","field_function","use_saved_result",1),("DOCX_FIELD_RESULT_MISSING","field_result","use_empty_result",1)]);
+    }
+}
+// 이것을 실패시키는 것: 안쪽 결과를 바깥 명령 구간에 출력, 중첩 결과 순서 변경, 첫 위치/count 손실.
+#[test]
+fn nested_saved_results_respect_every_outer_command_boundary() {
+    for in_result in [false, true] {
+        let before =
+            if in_result { "<w:fldChar w:fldCharType='separate'/><w:t>A</w:t>" } else { "" };
+        let after = if in_result {
+            "<w:t>B</w:t>"
+        } else {
+            "<w:fldChar w:fldCharType='separate'/><w:t>saved</w:t>"
+        };
+        let body=format!("<w:p><w:r><w:fldChar w:fldCharType='begin'/><w:instrText>OUTER</w:instrText>{before}</w:r><w:fldSimple w:instr='INNER'><w:r><w:t>7</w:t></w:r></w:fldSimple><w:r>{after}<w:fldChar w:fldCharType='end'/></w:r></w:p>");
+        let d = decoded(&body);
+        assert_eq!(texts(&d), [if in_result { "A7B" } else { "saved" }]);
+        assert_eq!(
+            saved_content_warnings(&d),
+            [
+                ("DOCX_FIELD_INSTRUCTION_OMITTED", "field_function", "use_saved_result", 2),
+                ("DOCX_NESTED_FIELD_FLATTENED", "nested_field_function", "use_saved_result", 1)
+            ]
+        );
+        let first = d.warnings.iter().find(|w| w.loss() == "field_function").unwrap();
+        assert_eq!((first.part(), first.location()), (Some("text/body.xml"), Some("fldChar#5")));
+    }
+}
+// 이것을 실패시키는 것: 숨긴 Choice/SDT 속성/객체에서 필드 경계 검사를 생략하거나 잘못된 separate/end를 허용.
+#[test]
+fn excluded_content_still_validates_all_field_boundaries() {
+    for bad in ["<w:fldChar w:fldCharType='end'/>","<w:fldChar w:fldCharType='separate'/>","<w:fldChar w:fldCharType='begin'/>","<w:fldChar w:fldCharType='begin'/><w:fldChar w:fldCharType='separate'/><w:fldChar w:fldCharType='separate'/><w:fldChar w:fldCharType='end'/>"] {
+        for body in [format!("<mc:AlternateContent><mc:Choice><w:p><w:r>{bad}</w:r></w:p></mc:Choice><mc:Fallback><w:p/></mc:Fallback></mc:AlternateContent>"),format!("<w:sdt><w:sdtPr><w:r>{bad}</w:r></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"),format!("<w:p><w:r><w:object>{bad}</w:object></w:r></w:p>")] {
+            assert!(matches!(decode_structure(&package(&body,&[])),Err(DocxError::Invalid {detail,..}) if detail.contains("field")),"{body}");
+        }
+    }
+}
+// 이것을 실패시키는 것: SDT 속성의 가짜 텍스트 누출, 직접 sdtContent 이외 선택, 중첩/표의 저장 내용 또는 기능 경고 누락.
+#[test]
+fn content_controls_keep_only_direct_saved_content_in_all_containers() {
+    let properties="<w:sdtPr><w:lock w:val='sdtContentLocked'/><w:dataBinding w:xpath='/bound'/><w:checkBox><w:checked w:val='1'/></w:checkBox><w:r><w:t>hidden-properties</w:t></w:r></w:sdtPr>";
+    let run = format!(
+        "<w:sdt>{properties}<w:sdtContent><w:r><w:t>run</w:t></w:r></w:sdtContent></w:sdt>"
+    );
+    let nested = format!("<w:sdt>{properties}<w:sdtContent>{run}</w:sdtContent></w:sdt>");
+    let d = decoded(&format!("<w:p>{nested}</w:p>"));
+    assert_eq!(texts(&d), ["run"]);
+    assert_eq!(
+        saved_content_warnings(&d),
+        [("DOCX_CONTENT_CONTROL_FLATTENED", "content_control_function", "keep_content", 2)]
+    );
+    let block=format!("<w:sdt>{properties}<w:sdtContent><w:p><w:r><w:t>block</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl></w:sdtContent></w:sdt>");
+    let d = decoded(&block);
+    let mut visible = Vec::new();
+    for p in &d.document.sections()[0].paragraphs {
+        p.for_each_paragraph(|p| {
+            let t = p.text_content();
+            if !t.is_empty() {
+                visible.push(t);
+            }
+        });
+    }
+    assert_eq!(visible, ["block", "run"]);
+    assert_eq!(
+        saved_content_warnings(&d),
+        [("DOCX_CONTENT_CONTROL_FLATTENED", "content_control_function", "keep_content", 2)]
+    );
+}
+// 이것을 실패시키는 것: 두 번째 Fallback 병합, Choice 선택, Fallback 없음의 code/loss/action 변경 또는 독립 Fallback 허용.
+#[test]
+fn alternate_content_saved_selection_and_loss_codes_are_stable() {
+    for fallbacks in ["<mc:Fallback><w:r><w:t>first</w:t></w:r></mc:Fallback>","<mc:Fallback><w:r><w:t>first</w:t></w:r></mc:Fallback><mc:Fallback><w:r><w:t>second</w:t></w:r></mc:Fallback>"] {
+        let d=decoded(&format!("<w:p><mc:AlternateContent><mc:Choice Requires='supported'><w:r><w:t>choice</w:t></w:r></mc:Choice>{fallbacks}</mc:AlternateContent></w:p>"));
+        assert_eq!(texts(&d),["first"]);
+        assert_eq!(saved_content_warnings(&d),[("DOCX_ALTERNATE_CONTENT_SELECTED","alternate_content_selection","use_fallback",1)]);
+    }
+    let d=decoded("<w:p><mc:AlternateContent><mc:Choice><w:r><w:t>choice</w:t></w:r></mc:Choice></mc:AlternateContent></w:p>");
+    assert_eq!(texts(&d), [""]);
+    assert_eq!(
+        saved_content_warnings(&d),
+        [("DOCX_CONTENT_OMITTED", "alternate_content", "omit", 1)]
+    );
+    let d = decoded("<w:p><mc:Fallback><w:r><w:t>standalone</w:t></w:r></mc:Fallback></w:p>");
+    assert_eq!(texts(&d), [""]);
+    assert_eq!(
+        saved_content_warnings(&d),
+        [("DOCX_CONTENT_OMITTED", "unknown_element", "omit", 1)]
+    );
+}
+// 이것을 실패시키는 것: Choice/SDT에서 revision 검사를 끄거나 DTD를 출력 선택에 종속.
+#[test]
+fn saved_content_selection_cannot_hide_revisions_or_dtd() {
+    for revision in ["<w:ins/>", "<w:del/>", "<w:moveFrom/>"] {
+        for body in [format!("<mc:AlternateContent><mc:Choice>{revision}</mc:Choice><mc:Fallback><w:p/></mc:Fallback></mc:AlternateContent>"),format!("<w:sdt><w:sdtPr>{revision}</w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>")] {
+            assert!(matches!(decode_structure(&package(&body,&[])),Err(DocxError::TrackedChange {..})));
+        }
+    }
+    for body in ["<mc:AlternateContent><mc:Choice><!DOCTYPE bad [<!ENTITY x 'hidden'>]></mc:Choice><mc:Fallback><w:p/></mc:Fallback></mc:AlternateContent>","<w:sdt><w:sdtPr><!DOCTYPE bad></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"] {
+        assert!(decode_structure(&package(body,&[])).is_err());
+    }
+}
