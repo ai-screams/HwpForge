@@ -61,3 +61,47 @@ fn facade_error_variants_allow_forward_compatible_matching() {
     let error = hwpforge::docx::decode_docx(&zip.finish().unwrap().into_inner()).unwrap_err();
     assert_eq!(classify(&error), "[Content_Types].xml");
 }
+
+#[path = "support/docx.rs"]
+mod docx;
+#[cfg(feature = "ops-docx")]
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml;
+
+// 이것을 실패시키는 것: facade의 그림/store 전달 누락, BinData 접두 중복, 크기·인라인 배치 변경.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn embedded_inline_picture_reaches_hwpx_with_matching_binary_reference() {
+    use std::io::Read;
+    let png = b"\x89PNG\r\n\x1a\n";
+    let drawing = docx::inline_picture("picture", "914400", "457200");
+    let bytes = docx::package_with_images(&format!("<w:p><w:r><w:t>A</w:t>{drawing}<w:t>B</w:t></w:r></w:p>"), "<Relationship Id='picture' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image' Target='photo.png'/>", &[("photo.png", Some("image/png"), png)]);
+    let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+    assert_eq!((output.sections, output.paragraphs), (1, 1));
+    let mut zip = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+    let mut binary = Vec::new();
+    zip.by_name("BinData/image1.png").unwrap().read_to_end(&mut binary).unwrap();
+    assert_eq!(binary, png);
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let section = xml::Element::parse(&section);
+    let pictures = section.descendants("hp:pic");
+    assert_eq!(pictures.len(), 1);
+    let pic = pictures[0];
+    assert_eq!(pic.child("hp:sz").attr("width"), Some("7200"));
+    assert_eq!(pic.child("hp:sz").attr("height"), Some("3600"));
+    assert_eq!(pic.child("hp:pos").attr("treatAsChar"), Some("1"));
+    let reference = pic.child("hc:img").attr("binaryItemIDRef").unwrap();
+    let mut content = String::new();
+    zip.by_name("Contents/content.hpf").unwrap().read_to_string(&mut content).unwrap();
+    let content = xml::Element::parse(&content);
+    let items = content.descendants("opf:item");
+    assert!(items.iter().any(|item| item.attr("id") == Some(reference)
+        && item.attr("href") == Some("BinData/image1.png")));
+    let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+    let before_document = serde_json::to_value(&decoded.document).unwrap();
+    let before_images = decoded.image_store.clone();
+    let _again = hwpforge::ops::convert_docx(&bytes).unwrap();
+    assert_eq!(serde_json::to_value(&decoded.document).unwrap(), before_document);
+    assert_eq!(decoded.image_store, before_images);
+}

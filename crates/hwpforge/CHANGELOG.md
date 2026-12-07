@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DOCX 본문과 표 칸의 내부 PNG·JPEG 인라인 그림을 원본 바이트와 명시 크기로 보존한다. 그림의 서명·선언 형식·참조·크기 손실과 효과 근사를 사용 위치에서 진단하며, 본문이 참조하지 않는 그림 관계에는 제외 경고를 내지 않는다. 편집 잠금·확장 ID·비표시 속성 아래 확장과 그림 경로의 알려진 useLocalDpi 확장은 표시 손실로 진단하지 않으며, 그림 경로의 그 밖의 확장은 원본 그림을 보존하고 효과 근사로 알린다. 표시 크기 요소가 없으면 해당 그림만 크기 손실로 제외한다.
+
 - DOCX import exposes ParagraphEndMarkReplaced through OpsWarning::Encode with hwpx/encode context, the first affected paragraph and the affected paragraph count. CLI JSON and shared Python metadata preserve the diagnostic. Core retains the source paragraph-end formatting even when HWPX output replaces it. Numbered, bulleted and outline paragraphs retain their source end marks in output. Equal-size end marks do not block eligible Latin percentage-spacing correction when they use the body's Latin font family. Smaller end marks are also retained and do not block it when their fonts and conservative layout attributes match the final nonempty text run.
 
 - TableBorderSpaceApproximated is exposed through OpsWarning::Encode with hwpx/encode context, loss/action derived from the warning kind and reason, first table location and table count. CLI JSON and shared Python metadata preserve this context without reaggregation.

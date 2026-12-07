@@ -430,6 +430,7 @@ fn rewrite(bytes: &[u8], target: &str, change: impl FnOnce(String) -> String) ->
 
 // 이것을 실패시키는 것: opaque/형식 누락/불일치/외부 part를 복구하기, 누락 part를 치명 처리.
 // 순회하지 않는 theme/image/Other의 외부 관계까지 변경 추적 검사 대상으로 거부.
+// 이것을 실패시키는 것: 사용하지 않은 image 관계의 포괄 제외 경고를 복원.
 #[test]
 fn only_missing_optional_parts_are_recoverable() {
     let bytes = package(
@@ -467,11 +468,15 @@ fn only_missing_optional_parts_are_recoverable() {
                 });
                 let d = decode_structure(&unselected).unwrap();
                 assert_eq!(texts(&d), [""]);
-                assert_eq!(d.warnings.len(), 1);
-                assert_eq!(
-                    (d.warnings[0].code(), d.warnings[0].loss(), d.warnings[0].count()),
-                    ("DOCX_OPTIONAL_PART_OMITTED", "uninterpreted_part", 1)
-                );
+                if kind == "image" {
+                    assert_eq!(d.warnings, []);
+                } else {
+                    assert_eq!(d.warnings.len(), 1);
+                    assert_eq!(
+                        (d.warnings[0].code(), d.warnings[0].loss(), d.warnings[0].count()),
+                        ("DOCX_OPTIONAL_PART_OMITTED", "uninterpreted_part", 1)
+                    );
+                }
             }
         } else {
             let d = decode_structure(&changed).unwrap();
@@ -558,6 +563,7 @@ fn body_structure_and_unknown_semantics_are_explicit() {
 }
 
 // 이것을 실패시키는 것: prefix 종속, mc:Ignorable 무음 수용, 미해석 관계를 무경고 제외.
+// 이것을 실패시키는 것: 사용하지 않은 image 관계의 포괄 제외 경고를 복원.
 #[test]
 fn namespaces_and_uninterpreted_relationships_are_diagnosed() {
     let bytes = package("<w:p><w:r><w:t>A</w:t></w:r></w:p>", &[]);
@@ -577,7 +583,11 @@ fn namespaces_and_uninterpreted_relationships_are_diagnosed() {
     for kind in ["image", "custom"] {
         let bytes = package("<w:p/>", &[(kind, "data.xml", "not XML")]);
         let d = decode_structure(&bytes).unwrap();
-        assert_eq!(d.warnings[0].loss(), "uninterpreted_part");
+        if kind == "image" {
+            assert_eq!(d.warnings, []);
+        } else {
+            assert_eq!(d.warnings[0].loss(), "uninterpreted_part");
+        }
     }
 }
 

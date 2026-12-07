@@ -452,3 +452,49 @@ fn oversized_paragraph_marks_report_semantic_loss_in_json() {
     );
     assert!(output.exists());
 }
+
+// 이것을 실패시키는 것: CLI의 그림/store 누락, decode 경고의 first/count/stage 손실.
+#[test]
+fn embedded_inline_picture_and_failed_picture_diagnostics_reach_cli_output() {
+    let tmp = test_tmp();
+    let input = tmp.join("picture.docx");
+    let output = tmp.join("picture.hwpx");
+    let drawing = docx::inline_picture("picture", "914400", "457200");
+    let relation = "<Relationship Id='picture' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image' Target='photo.png'/>";
+    for (bytes, expected_images) in
+        [(b"\x89PNG\r\n\x1a\n".as_slice(), 1), (b"\xff\xd8\xff".as_slice(), 0)]
+    {
+        std::fs::write(
+            &input,
+            docx::package_with_images(
+                &format!("<w:p><w:r>{drawing}{drawing}</w:r></w:p>"),
+                relation,
+                &[("photo.png", Some("image/png"), bytes)],
+            ),
+        )
+        .unwrap();
+        let (value, stderr, code) =
+            run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        assert_eq!(code, 0, "{value} {stderr}");
+        let decoded =
+            hwpforge_smithy_hwpx::HwpxDecoder::decode(&std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!(decoded.image_store.len(), expected_images);
+        assert_eq!(value["sections"], 1);
+        assert_eq!(value["paragraphs"], 1);
+        let warnings = value["warnings"].as_array().unwrap();
+        let images: Vec<_> = warnings
+            .iter()
+            .filter(|w| w["context"]["loss"] == "image_signature_mismatch")
+            .collect();
+        if expected_images == 0 {
+            assert_eq!(images.len(), 1);
+            assert_eq!(images[0]["context"]["count"], 2);
+            assert_eq!(images[0]["context"]["part"], "body.xml");
+            assert_eq!(images[0]["context"]["location"], "drawing#5");
+            assert_eq!(images[0]["context"]["format"], "docx");
+            assert_eq!(images[0]["context"]["stage"], "decode");
+        } else {
+            assert!(images.is_empty());
+        }
+    }
+}

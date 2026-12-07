@@ -103,3 +103,52 @@ pub fn border_space_table(size: u32, exact: bool) -> String {
     let row = if exact { "<w:trPr><w:trHeight w:val='600' w:hRule='exact'/></w:trPr>" } else { "" };
     format!("<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders><w:tblCellMar><w:left w:w='108'/><w:right w:w='108'/><w:top w:w='0'/><w:bottom w:w='0'/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr>{row}<w:tc><w:p><w:r><w:t>ASCII</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")
 }
+
+/// A complete inline picture; dimensions belong to the Wordprocessing drawing.
+#[allow(dead_code)]
+pub fn inline_picture(id: &str, width: &str, height: &str) -> String {
+    format!("<w:drawing xmlns:wp='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:pic='http://schemas.openxmlformats.org/drawingml/2006/picture' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'><wp:inline distT='0' distB='0' distL='0' distR='0'><wp:extent cx='{width}' cy='{height}'/><wp:docPr id='1' name='picture'/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri='http://schemas.openxmlformats.org/drawingml/2006/picture'><pic:pic><pic:nvPicPr><pic:cNvPr id='0' name='image'/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed='{id}'/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x='0' y='0'/><a:ext cx='{width}' cy='{height}'/></a:xfrm><a:prstGeom prst='rect'><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>")
+}
+
+/// Rebuilds a generated text package with arbitrary binary image parts.
+#[allow(dead_code)]
+pub fn package_with_images(
+    body: &str,
+    relationships: &str,
+    images: &[(&str, Option<&str>, &[u8])],
+) -> Vec<u8> {
+    use std::io::Read;
+    let base = package_with_defaults(body, relationships);
+    let mut input = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        if file.name().unwrap() == "[Content_Types].xml" {
+            let extra: String = images
+                .iter()
+                .filter_map(|(name, mime, _)| {
+                    mime.map(|mime| format!("<Override PartName='/{name}' ContentType='{mime}'/>"))
+                })
+                .collect();
+            bytes = String::from_utf8(bytes)
+                .unwrap()
+                .replace("</Types>", &format!("{extra}</Types>"))
+                .into_bytes();
+        }
+        output.start_file(file.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    for (name, _, bytes) in images {
+        output
+            .start_file(
+                *name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+        output.write_all(bytes).unwrap();
+    }
+    output.finish().unwrap().into_inner()
+}

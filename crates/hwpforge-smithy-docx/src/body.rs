@@ -9,12 +9,12 @@ use crate::{
 };
 use hwpforge_core::{
     document::Document,
-    image::ImageStore,
     paragraph::Paragraph,
     run::{Run, RunContent},
     section::Section,
 };
 use hwpforge_foundation::ParaShapeIndex;
+mod images;
 mod layout;
 mod table;
 use layout::{Break, DecodedSection, Layout, Origin, Relations};
@@ -90,6 +90,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
     let mut compatibility = Compatibility::default();
     // Moving the relationships avoids cloning all input strings or borrowing the
     // package through a read. Shared ZIP targets are scanned only once.
+    let mut image_relations = HashMap::new();
     let mut relationships = std::mem::take(&mut package.relationships);
     relationships.sort_by_key(|r| match r.kind {
         RelationshipKind::Theme => 0,
@@ -98,6 +99,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
         _ => 3,
     });
     for relation in relationships {
+        if relation.kind == RelationshipKind::Image {
+            image_relations.insert(relation.id.clone(), relation);
+            continue;
+        }
         let part = match &relation.target {
             Target::Internal(part) => part.name.as_ref(),
             Target::External(_) => main.as_ref(),
@@ -208,15 +213,30 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
     let mut resolver = Resolver::new(definitions, balance_space_width, &mut warnings)?;
     resolver.default_tab_stop = default_tab_stop.unwrap_or(3600);
     let bytes = package.read_main()?;
-    let mut sections = scan_formatted(
+    let mut images = images::Images::default();
+    let mut budget = std::mem::take(&mut package.text_budget);
+    let mut image_loader =
+        |drawing: &images::Drawing, source: &str, warnings: &mut Vec<DocxWarning>| {
+            images.load(drawing, source, &image_relations, &mut package, warnings)
+        };
+    let mut sections = scan_inner(
         &bytes,
         &main,
-        &mut package.text_budget,
+        "document",
+        true,
+        &mut budget,
         &mut warnings,
-        &mut resolver,
-        &relations,
-        compatibility.mode,
-    )?;
+        Some((
+            &mut resolver,
+            Resources {
+                relations: &relations,
+                image_loader: Some(&mut image_loader),
+                drawing: None,
+            },
+            compatibility.mode,
+        )),
+    )?
+    .0;
     resolver.finalize_numbering(
         &mut sections.iter_mut().map(|s| &mut s.core).collect::<Vec<_>>(),
         &main,
@@ -238,7 +258,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
         debug_assert!(section.content_width.as_i32() > 0 && section.content_height.as_i32() > 0);
         document.add_section(section.core);
     }
-    Ok(DocxDecoded { document, registry, image_store: ImageStore::new(), warnings })
+    Ok(DocxDecoded { document, registry, image_store: images.store, warnings })
 }
 
 pub(crate) fn tracked(name: &str) -> bool {
@@ -343,6 +363,7 @@ enum Node {
     #[default]
     Other,
     OmittedObject,
+    Drawing,
     Compatibility {
         omitted: bool,
     },
@@ -416,6 +437,12 @@ enum RunEvidence {
     Omitted((usize, usize)),
 }
 
+struct Resources<'a> {
+    relations: &'a Relations,
+    image_loader: Option<&'a mut images::Loader<'a>>,
+    drawing: Option<images::Drawing>,
+}
+
 struct Body<'a> {
     tables: table::Tables,
     part: &'a str,
@@ -446,7 +473,7 @@ struct Body<'a> {
     output_paragraphs: usize,
     layout: Option<(Layout, Location)>,
     paragraph_layout: Option<(Layout, Location)>,
-    relations: Option<&'a Relations>,
+    relations: Option<Resources<'a>>,
     paragraph: Option<Paragraph>,
     run: Option<(String, bool)>,
     run_diagnosed: bool,
@@ -477,6 +504,7 @@ fn scan(
 ) -> Result<ScanResult> {
     scan_inner(bytes, part, root, main, budget, warnings, None)
 }
+#[cfg(test)]
 fn scan_formatted(
     bytes: &[u8],
     part: &str,
@@ -493,18 +521,18 @@ fn scan_formatted(
         true,
         budget,
         warnings,
-        Some((resolver, relations, mode)),
+        Some((resolver, Resources { relations, image_loader: None, drawing: None }, mode)),
     )?
     .0)
 }
-fn scan_inner(
+fn scan_inner<'a>(
     bytes: &[u8],
-    part: &str,
-    root: &str,
+    part: &'a str,
+    root: &'a str,
     main: bool,
     budget: &mut TextBudget,
-    warnings: &mut Vec<DocxWarning>,
-    resources: Option<(&mut Resolver, &Relations, Option<i32>)>,
+    warnings: &'a mut Vec<DocxWarning>,
+    resources: Option<(&'a mut Resolver, Resources<'a>, Option<i32>)>,
 ) -> Result<ScanResult> {
     let (resolver, relations, mode) =
         resources.map_or((None, None, None), |(r, i, m)| (Some(r), Some(i), m));
@@ -653,6 +681,12 @@ impl Body<'_> {
             properties: self.stack.last().is_some_and(|f| f.properties),
             location: location.clone(),
         };
+        if let Some(drawing) = self.relations.as_mut().and_then(|r| r.drawing.as_mut()) {
+            drawing.start(&element, self.part)?;
+            frame.blocked = true;
+            self.stack.push(frame);
+            return Ok(());
+        }
         if self.main
             && frame.blocked
             && self.tables.discard()
@@ -997,6 +1031,14 @@ impl Body<'_> {
                     frame.blocked = true;
                     frame.properties = true;
                 }
+                "drawing" if self.run.is_some() => {
+                    frame.blocked = true;
+                    if self.visible() {
+                        self.relations.as_mut().unwrap().drawing =
+                            Some(images::Drawing::new(location.clone()));
+                        frame.node = Node::Drawing;
+                    }
+                }
                 "fldSimple" => {
                     self.begin_field(true, location)?;
                     frame.node = Node::SimpleField;
@@ -1296,6 +1338,13 @@ impl Body<'_> {
         }
     }
     fn push_run(&mut self, text: String, location: &(impl fmt::Display + ?Sized)) -> Result<()> {
+        self.push_content(RunContent::Text(text), location)
+    }
+    fn push_content(
+        &mut self,
+        content: RunContent,
+        location: &(impl fmt::Display + ?Sized),
+    ) -> Result<()> {
         self.runs = admit_count(self.part, location, "runs", self.runs, MAX_RUNS)?;
         let id = self
             .resolver
@@ -1305,7 +1354,7 @@ impl Body<'_> {
         self.paragraph
             .as_mut()
             .ok_or_else(|| DocxError::invalid(self.part, "p", "missing paragraph"))?
-            .add_run(Run::text(text, id));
+            .add_run(Run { content, char_shape_id: id });
         self.run_evidence.push(RunEvidence::Format(!self.run_diagnosed));
         self.run_diagnosed = true;
         Ok(())
@@ -1693,7 +1742,7 @@ impl Body<'_> {
                         e,
                         self.part,
                         &frame.location,
-                        self.relations,
+                        self.relations.as_ref().map(|r| r.relations),
                         self.warnings,
                     )?;
                     if w && e.name == "cols" {
@@ -1800,7 +1849,32 @@ impl Body<'_> {
             .stack
             .pop()
             .ok_or_else(|| DocxError::invalid(self.part, "body", "missing closing frame"))?;
+        if let Some(drawing) = self.relations.as_mut().and_then(|r| r.drawing.as_mut()) {
+            if !matches!(frame.node, Node::Drawing) {
+                drawing.end();
+                return Ok(());
+            }
+        }
         match frame.node {
+            Node::Drawing => {
+                let drawing = self.relations.as_mut().unwrap().drawing.take().unwrap();
+                let image = self.relations.as_mut().unwrap().image_loader.as_mut().unwrap()(
+                    &drawing,
+                    self.part,
+                    self.warnings,
+                )?;
+                if let Some(image) = image {
+                    let text = std::mem::take(&mut self.run.as_mut().unwrap().0);
+                    if !text.is_empty() {
+                        self.push_run(text, &frame.location)?;
+                    }
+                    self.mark_field_result();
+                    self.push_content(RunContent::Image(image), &frame.location)?;
+                    self.run_split = true;
+                } else {
+                    self.omit_line_content();
+                }
+            }
             Node::Table => self.finish_table(&frame.location)?,
             Node::TableCell => self.finish_cell(&frame.location)?,
             Node::CellProperties(crate::format::table::TableProperty::CellRoot) => {
@@ -1885,3 +1959,6 @@ mod nested_table_width_tests;
 
 #[cfg(test)]
 mod paragraph_mark_tests;
+
+#[cfg(test)]
+mod image_tests;

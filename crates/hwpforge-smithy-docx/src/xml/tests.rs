@@ -391,6 +391,7 @@ fn namespace_admission_before_registration() {
 }
 
 // 이것을 실패시키는 것: ID 중복 검사를 URI 내용 비교로 되돌리거나 조회마다 URI를 다시 해시.
+// 이것을 실패시키는 것: 고정 namespace 등록에서 DrawingML URI 둘을 제거.
 #[test]
 fn long_namespace_is_shared_with_linear_comparisons() {
     let uri = "u".repeat(1_048_576);
@@ -404,7 +405,7 @@ fn long_namespace_is_shared_with_linear_comparisons() {
         if let XmlEvent::Start(element) = event {
             for (namespace, _, _) in element.attributes {
                 if namespace != NamespaceId::NONE {
-                    assert_eq!(namespace, NamespaceId(11));
+                    assert_eq!(namespace, NamespaceId(13));
                     count += 1;
                 }
             }
@@ -462,17 +463,18 @@ fn long_common_prefix_namespaces_use_ids() {
 
 // 이것을 실패시키는 것: 해시만으로 동등성을 확정, 일치 URI에 새 ID 배정, 길이가 다르면 같다고 판정.
 // 운영과 공통인 URI 판정을 != 또는 true로 바꾸는 변이도 검출.
+// 이것을 실패시키는 것: 고정 namespace 등록에서 DrawingML URI 둘을 제거.
 #[test]
 fn namespace_hash_collisions_verify_content() {
     let mut namespaces = Namespaces::default();
     let mut budget = TextBudget::default();
     let hash = namespaces.hasher.hash_one("urn:shared-a");
     for (uri, expected) in [
-        ("urn:shared-a", NamespaceId(11)),
-        ("urn:shared-b", NamespaceId(12)),
-        ("urn:shared-a", NamespaceId(11)),
-        ("short", NamespaceId(13)),
-        ("urn:shared-b", NamespaceId(12)),
+        ("urn:shared-a", NamespaceId(13)),
+        ("urn:shared-b", NamespaceId(14)),
+        ("urn:shared-a", NamespaceId(13)),
+        ("short", NamespaceId(15)),
+        ("urn:shared-b", NamespaceId(14)),
     ] {
         assert_eq!(
             namespaces.register_hashed("test.xml", "a", uri.into(), hash, &mut budget).unwrap(),
@@ -480,12 +482,13 @@ fn namespace_hash_collisions_verify_content() {
         );
     }
     assert_eq!(budget.namespace_comparison_bytes, 48);
-    assert_eq!(namespaces.uris.len(), 14);
+    assert_eq!(namespaces.uris.len(), 16);
 }
 
 // 이것을 실패시키는 것: prefix 조회를 활성 binding 선형 검색으로 되돌림, End에서 전체 binding 제거,
 // prefix 스택의 맨 앞 선택, 빈 스택 미삭제, 수준별 되돌림 목록 누락.
 // miss까지 호출 수로 세는 변이도 검출하며, 선형 탐색 변이는 방문한 항목마다 계수한다.
+// 이것을 실패시키는 것: 고정 namespace 등록에서 DrawingML URI 둘을 제거.
 #[test]
 fn prefix_lookup_is_independent_of_active_bindings() {
     let mut namespaces = Namespaces::default();
@@ -497,7 +500,7 @@ fn prefix_lookup_is_independent_of_active_bindings() {
         for _ in 0..1_000 {
             assert_eq!(
                 namespaces.resolve("test.xml", "a", QName("outer:a"), false, &mut budget).unwrap(),
-                NamespaceId(11)
+                NamespaceId(13)
             );
         }
         assert_eq!(budget.prefix_lookups, 1_000);
@@ -524,7 +527,7 @@ fn prefix_lookup_is_independent_of_active_bindings() {
         namespaces.pop();
     }
     assert_eq!(namespaces.bindings.len(), 1);
-    assert_eq!(namespaces.lookup("outer", &mut budget), Some(NamespaceId(11)));
+    assert_eq!(namespaces.lookup("outer", &mut budget), Some(NamespaceId(13)));
     namespaces.pop();
     assert_eq!(namespaces.bindings.len(), 0);
     assert_eq!(namespaces.levels.len(), 0);
@@ -555,6 +558,7 @@ fn prefix_lookup_is_independent_of_active_bindings() {
 }
 
 // 이것을 실패시키는 것: 빈 named 선언 허용, 사용 시점까지 거부 지연, 기본 namespace 해제 거부.
+// 이것을 실패시키는 것: 고정 namespace 등록에서 DrawingML URI 둘을 제거.
 #[test]
 fn empty_named_namespace_is_rejected_at_declaration() {
     for (input, expected_element) in
@@ -582,7 +586,7 @@ fn empty_named_namespace_is_rejected_at_declaration() {
         },
     )
     .unwrap();
-    assert_eq!(ids, [NamespaceId(11), NamespaceId(0), NamespaceId(11)]);
+    assert_eq!(ids, [NamespaceId(13), NamespaceId(0), NamespaceId(13)]);
 }
 
 // 이것을 실패시키는 것: namespace 스코프 pop/기본 namespace/빈 재선언/예약 prefix 규칙 변경.

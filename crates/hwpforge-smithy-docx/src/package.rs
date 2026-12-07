@@ -383,6 +383,10 @@ impl<'a> DocxPackage<'a> {
 
     /// The relationship owns its type. Core read errors are always fatal.
     pub(crate) fn read_relationship(&mut self, relationship: &Relationship) -> Result<Vec<u8>> {
+        #[cfg(test)]
+        if relationship.kind == RelationshipKind::Image {
+            IMAGE_READS.with(|reads| reads.set(reads.get() + 1));
+        }
         match &relationship.target {
             Target::Internal(part) => self.read_internal(part, &relationship.kind),
             Target::External(target) => Err(DocxError::invalid(
@@ -444,6 +448,10 @@ impl MimeRule {
 
 /// MIME type/subtype are ASCII-insensitive; parameter spelling stays exact.
 /// Main content types with parameters are unsupported: no parameter semantics are implemented.
+pub(crate) fn image_mime_matches(actual: &str, expected: &'static str) -> bool {
+    mime_matches(actual, MimeRule::Exact(expected))
+}
+
 fn mime_matches(actual: &str, rule: MimeRule) -> bool {
     #[cfg(test)]
     selection_work(|c| c.mime_calls += 1);
@@ -895,4 +903,11 @@ fn selection_work(update: impl FnOnce(&mut SelectionWork)) {
 #[cfg(test)]
 pub(crate) fn take_selection_work() -> SelectionWork {
     SELECTION_WORK.with(|cell| cell.replace(SelectionWork::default()))
+}
+
+#[cfg(test)]
+thread_local! { static IMAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(crate) fn take_image_reads() -> usize {
+    IMAGE_READS.with(|reads| reads.replace(0))
 }

@@ -124,6 +124,11 @@ pub(crate) const A_NS: (NamespaceId, &str) =
 pub(crate) const W14_NS: (NamespaceId, &str) =
     (NamespaceId(10), "http://schemas.microsoft.com/office/word/2010/wordml");
 
+pub(crate) const WP_NS: (NamespaceId, &str) =
+    (NamespaceId(11), "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing");
+pub(crate) const PIC_NS: (NamespaceId, &str) =
+    (NamespaceId(12), "http://schemas.openxmlformats.org/drawingml/2006/picture");
+
 // Hash only on registration, then verify exact content within that hash bucket.
 // Keeping the hash as the map key also avoids rehashing long URIs as the map grows.
 struct Namespaces {
@@ -138,7 +143,7 @@ impl Default for Namespaces {
         let hasher = RandomState::new();
         let uris: Vec<Rc<str>> = [
             "", XML_NS, XMLNS_NS, REL_NS.1, TYPE_NS.1, W_NS.1, R_NS.1, MC_NS.1, M_NS.1, A_NS.1,
-            W14_NS.1,
+            W14_NS.1, WP_NS.1, PIC_NS.1,
         ]
         .into_iter()
         .map(Rc::from)
