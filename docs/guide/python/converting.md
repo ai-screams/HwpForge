@@ -90,6 +90,22 @@ converted.document.save("old.hwpx")
 - 보고서의 `warnings`에 HWP5가 가졌지만 HWPX로 옮기지 못한 것이 전부 나옵니다.
 - 기본값(`carry_layout_cache=True`)은 한컴이 계산해 둔 줄 조판 캐시를 함께 옮깁니다. 결과가 원본의 줄 나눔 자리를 담고, PDF 렌더는 이 캐시를 재생합니다(아래). 줄 시작 자리를 정확히 옮길 수 없는 문단은 캐시를 버리고 `LAYOUT_CACHE_DROPPED`로 알립니다. 캐시 없이 쓰려면 `carry_layout_cache=False`를 줍니다.
 
+## `convert_docx` — Word DOCX 가져오기
+
+```python
+from pathlib import Path
+import hwpforge
+
+result = hwpforge.convert_docx(Path("report.docx").read_bytes())
+for warning in result.report["warnings"]:
+    print(warning["code"], warning["message"], warning.get("context"))
+result.document.save("report.hwpx")
+```
+
+`convert_docx(data: bytes) -> DocumentResult[ImportReport]`는 HWPX 문서와 `sections`, `paragraphs`, `warnings` 보고서를 돌려줍니다. 문단 수는 모든 구역의 최상위 본문 문단 합입니다. 빈 경고도 `[]`로 존재합니다. 디코드·투영·출력 순서와 경고 발생 수를 유지합니다. 입력 오류는 `DOCX_DECODE_FAILED`이며 `hint`를 확인합니다.
+
+바이트 입력에는 원본 파일 정체성이 없으므로 다른 경로에 저장합니다. `accept_conversion_loss`는 이 함수의 인자가 아닙니다. [보존 범위와 손실](../docx-import.md)을 확인합니다. DOCX 변환 결과의 PDF 출력을 보장하지 않습니다.
+
 ## `to_pdf` — PDF 렌더
 
 렌더는 문서에 저장된 조판을 **재생**합니다(다시 계산하지 않습니다). 그래서 조판 캐시가 있는 문서만 렌더 대상입니다: 한컴이 저장한 HWPX, 그리고 `convert_hwp5`로 캐시를 옮긴 HWPX(기본값). Markdown이나 `base` 없는 JSON에서 생성한 문서는 캐시가 없어 `PDF_RENDER_FAILED`입니다.

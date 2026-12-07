@@ -48,6 +48,8 @@ pub struct ImportMeta {
 ///
 /// Input is identified by package contents; filenames and extensions play no role.
 /// No Markdown preset substitution or filesystem access is performed.
+/// Available with `ops-docx`; `full` alone does not enable DOCX import.
+/// Inspect [`ImportOutput::warnings`] before saving or editing the output.
 ///
 /// # Errors
 ///

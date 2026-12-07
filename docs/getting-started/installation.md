@@ -39,9 +39,11 @@ HwpForge는 필요한 기능만 선택적으로 활성화할 수 있습니다.
 | `md`       | 아니오    | Markdown(GFM) ↔ HWPX 변환                                                                               |
 | `ops-hwpx` | 아니오    | HWPX 전용 표면(검사·교환·읽기·편집·diff·stamp·스타일)이 공유하는 연산 계층. `hwpx`를 함께 켭니다        |
 | `ops-md`   | 아니오    | 연산 계층에 Markdown 연산(`convert_md`, `to_md`)을 더합니다. `ops-hwpx`와 `md`를 함께 켭니다            |
-| `ops`      | 아니오    | 연산 계층 전체의 별칭(`ops-md`)                                                                         |
+| `docx`     | 아니오    | DOCX를 Core/Blueprint로 읽습니다                                                                        |
+| `ops-docx` | 아니오    | DOCX → HWPX 가져오기. `ops-hwpx`와 `docx`를 함께 켭니다                                                 |
+| `ops`      | 아니오    | Markdown 포함 연산 계층의 별칭(`ops-md`)                                                                |
 | `schemars` | 아니오    | `ops`가 소유한 wire DTO와 교환 DTO에 `JsonSchema` derive를 더합니다. HWPX 코덱을 따라 켜지지는 않습니다 |
-| `full`     | 아니오    | `hwpx` + `md` + `ops`를 켭니다(`schemars`는 포함하지 않음)                                              |
+| `full`     | 아니오    | `hwpx` + `md` + `ops`를 켭니다(`schemars`·`docx`·`ops-docx`는 포함하지 않음)                            |
 
 ### HWPX만 사용 (기본)
 
@@ -66,7 +68,16 @@ CLI·MCP·Python이 공유하는 연산(`hwpforge::ops`)을 라이브러리에�
 hwpforge = { version = "0.20", features = ["ops"] }
 ```
 
-### 모든 기능 활성화
+### Word DOCX 가져오기
+
+```toml
+[dependencies]
+hwpforge = { version = "0.20", features = ["ops-docx"] }
+```
+
+`ops::convert_docx`의 결과와 경고는 [Word 가져오기 안내](../guide/docx-import.md)에서 확인합니다.
+
+### HWPX·Markdown과 연산 계층 활성화
 
 ```toml
 [dependencies]

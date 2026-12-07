@@ -1,5 +1,7 @@
 # JSON Round-Trip Editing
 
+For DOCX input, explicitly import with `convert-docx` / `convert_docx` / `hwpforge_convert_docx`, review conversion warnings, then apply this workflow to the output HWPX. Each edit still enforces its admission checks.
+
 Edit an existing HWPX by exporting it to JSON, changing the JSON, and writing it back. Use this (not Markdown conversion) when images, styles, tables and layout must survive. For 누름틀 use `fill`, and for grid edits, paragraph insertion or verified plain/empty paragraph deletion see [structural-edit.md](structural-edit.md). Every edit ends with the verify loop in SKILL.md ("Verify every edit").
 
 ## Which surface a 한컴-saved document accepts

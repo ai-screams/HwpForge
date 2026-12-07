@@ -194,3 +194,11 @@ GFM(GitHub Flavored Markdown) ↔ Core 변환을 담당합니다.
 
 - [빠른 시작](./quickstart.md) — 코드 예제로 API 체험
 - [설치](./installation.md) — Feature flag 선택 방법
+
+## Word 입력 경로
+
+```text
+DOCX → smithy-docx → Core + Blueprint registry → ops-docx → HWPX
+```
+
+DOCX는 [명시적 가져오기](../guide/docx-import.md)로 연결합니다. DOCX 쓰기와 자동 형식 감지 입력은 지원하지 않습니다.

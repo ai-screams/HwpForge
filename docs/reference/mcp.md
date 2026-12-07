@@ -1,6 +1,6 @@
 # MCP 서버 레퍼런스
 
-`hwpforge-mcp`는 HwpForge의 [MCP](https://modelcontextprotocol.io/) 서버입니다. Claude Code 같은 MCP 지원 AI 도구가 한글 문서를 직접 만들고 읽고 편집할 수 있도록 도구 19개, 리소스 4개, 프롬프트 3개를 노출합니다. 이 장의 이름과 매개변수는 `crates/hwpforge-bindings-mcp/src`의 정의에서 옮겼습니다.
+`hwpforge-mcp`는 HwpForge의 [MCP](https://modelcontextprotocol.io/) 서버입니다. MCP 지원 AI 도구가 한글 문서를 직접 만들고 읽고 편집할 수 있도록 도구 20개, 리소스 4개, 프롬프트 3개를 노출합니다.
 
 모든 도구는 `{ data, summary, next }` 3층 출력 형식을 씁니다. 파일은 대부분 경로로 주고받으며(예외: `hwpforge_convert`는 `is_file: false`로 Markdown을 인라인으로 받고, `hwpforge_to_json`은 `output_path` 없이 JSON을 인라인으로 돌려주고, `hwpforge_diff`는 `output_path` 없이 보고서를 인라인으로 돌려주며, `hwpforge_from_json`은 JSON을 `structure` 문자열로 받습니다), 실패는 오류 응답(`CallToolResult::error`)으로 돌아옵니다.
 
@@ -58,7 +58,7 @@ crates.io 패키지 이름은 `hwpforge-bindings-mcp`이고 설치되는 바이�
 
 ## 도구
 
-표의 `(.hwpx)`는 그 `output_path`가 `.hwpx`로 끝나야 한다는 표시입니다. 이 확장자 검사는 `hwpforge_convert`·`hwpforge_from_json`·`hwpforge_restyle`·`hwpforge_fill`·`hwpforge_set_cell`·`hwpforge_patch`·`hwpforge_stamp`에 있고, `hwpforge_insert_para`·`hwpforge_delete_para`에는 없습니다. `hwpforge_to_json`의 `output_path`는 `.json`으로 끝나야 합니다.
+표의 `(.hwpx)`는 그 `output_path`가 `.hwpx`로 끝나야 한다는 표시입니다. 이 확장자 검사는 `hwpforge_convert_docx`·`hwpforge_convert`·`hwpforge_from_json`·`hwpforge_restyle`·`hwpforge_fill`·`hwpforge_set_cell`·`hwpforge_patch`·`hwpforge_stamp`에 있고, `hwpforge_insert_para`·`hwpforge_delete_para`에는 없습니다. `hwpforge_to_json`의 `output_path`는 `.json`으로 끝나야 합니다.
 
 ### 만들기 · 변환
 
@@ -74,6 +74,34 @@ crates.io 패키지 이름은 `hwpforge-bindings-mcp`이고 설치되는 바이�
 `hwpforge_to_json`의 인라인 응답은 직렬화된 응답이 1 MB 미만일 때만 가능하며, 더 큰 내보내기는 `OUTPUT_TOO_LARGE`로 거부되므로 `output_path`를 주세요. 전체 문서 내보내기는 `hwpforge_from_json`이, `section`을 준 내보내기는 `hwpforge_patch`가 읽습니다.
 
 MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 패키지의 서명·암호화 상태는 승계되지 않습니다.
+
+### Word DOCX 가져오기
+
+`hwpforge_convert_docx`는 필수 `file_path`(DOCX 경로), `output_path`(다른 `.hwpx` 경로)만 받습니다. Markdown 변환은 기존 `hwpforge_convert`를 사용합니다.
+
+```json
+{ "file_path": "report.docx", "output_path": "report.hwpx" }
+```
+
+`data`는 `output_path`, `size_bytes`, `sections`, `paragraphs`와 경고가 있을 때 `warnings`를 담습니다. `paragraphs`는 모든 구역의 최상위 본문 문단 합입니다. 경고 예시는 다음과 같으며 실제 `message`와 위치는 입력에 따라 달라집니다.
+
+```json
+{
+  "code": "DOCX_LINK_TARGET_OMITTED",
+  "message": "Hyperlink target discarded; run text retained (total 2 occurrences; first example only; subsequent locations omitted)",
+  "context": {
+    "format": "docx",
+    "stage": "decode",
+    "part": "body.xml",
+    "location": "hyperlink#4",
+    "loss": "hyperlink_target",
+    "action": "keep_text",
+    "count": 2
+  }
+}
+```
+
+`summary`에도 대표 경고를 알리고 `next`에 후속 검사 도구를 안내합니다. `count`는 발생 수이며 첫 위치만 남깁니다. DOCX 거부는 `DOCX_DECODE_FAILED`로 전달합니다. [보존 범위와 손실](../guide/docx-import.md)을 확인합니다.
 
 ### 읽기 · 검사
 
@@ -134,5 +162,5 @@ MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 �
 
 ## 참고
 
-- MCP 서버는 베타이며 HWP5 경로는 MCP가 아니라 CLI(`convert-hwp5`, `audit-hwp5`, `to-pdf`)를 우선합니다. 이 서버의 19개 도구에는 HWP5와 PDF 관련 도구가 없습니다.
+- MCP 서버는 베타이며 HWP5 경로는 MCP가 아니라 CLI(`convert-hwp5`, `audit-hwp5`, `to-pdf`)를 우선합니다. 이 서버의 20개 도구에는 HWP5와 PDF 관련 도구가 없습니다.
 - CLI 명령은 [CLI 레퍼런스](./cli.md), Python 사용법은 [Python 가이드](../guide/python.md)를 보세요.

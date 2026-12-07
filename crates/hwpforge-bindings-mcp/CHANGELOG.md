@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Documented DOCX tool arguments, import reports and conversion-loss guidance.
+
 ### Added
 
 - `hwpforge_convert_docx` imports an explicit DOCX file to a different `.hwpx` output path and returns section/paragraph counts and ordered conversion warnings with source context.

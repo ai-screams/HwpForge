@@ -1,0 +1,95 @@
+# Word DOCX 가져오기
+
+Word의 `.docx` 문서를 본문 재편집용 `.hwpx`로 가져옵니다. DOCX는 전용 변환으로 HWPX를 만든 뒤 읽기·편집 연산에 전달합니다. DOCX 저장과 ODT 가져오기는 지원하지 않습니다.
+
+DOCX 가져오기(`convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`)는 이 기능이 포함된 릴리스에서 쓸 수 있습니다. 명령·함수·도구가 없으면 `hwpforge --version`으로 버전을 확인하고 업그레이드합니다.
+
+## CLI
+
+```console
+hwpforge --json convert-docx report.docx -o report.hwpx
+hwpforge inspect report.hwpx
+```
+
+문서 내용으로 입력 형식을 확인합니다. 결과는 HWPX이며 원본과 다른 경로에 저장합니다. `--json` 성공 결과는 `sections`, `paragraphs`, `warnings`를 담습니다. `paragraphs`는 모든 구역의 최상위 본문 문단 합이며 표 셀과 머리말·꼬리말 문단을 포함하지 않습니다. 변환 뒤의 편집에는 각 연산의 입력 검사와 손실 정책이 그대로 적용됩니다.
+
+## Python
+
+```python
+from pathlib import Path
+import hwpforge
+
+result = hwpforge.convert_docx(Path("report.docx").read_bytes())
+for warning in result.report["warnings"]:
+    print(warning["code"], warning["message"], warning.get("context"))
+result.document.save("report.hwpx")
+```
+
+`convert_docx(data: bytes)`는 `DocumentResult[ImportReport]`를 돌려줍니다. 보고서는 `sections`, `paragraphs`, `warnings`를 담으며 경고가 없으면 `warnings`는 빈 배열입니다. 바이트 입력에는 원본 파일 정체성이 없으므로 호출자가 출력 경로를 구분합니다. `accept_conversion_loss`는 HWP5 편집의 옵션이며 DOCX 가져오기 옵션이 아닙니다.
+
+## MCP
+
+도구 `hwpforge_convert_docx`에 필수 입력 `file_path`와 `output_path`를 전달합니다. 출력 경로는 `.hwpx`로 끝나야 합니다.
+
+```json
+{
+  "file_path": "report.docx",
+  "output_path": "report.hwpx"
+}
+```
+
+응답의 `data`에는 `output_path`, `size_bytes`, `sections`, `paragraphs`와 경고가 있을 때 `warnings`가 들어갑니다. `summary`는 변환과 경고를 요약하고 `next`는 후속 읽기·검사 도구를 안내합니다. 경고의 순서와 문맥은 CLI·Python과 같습니다.
+
+## 보존·근사·제외·거부
+
+| 구분 | 범위                                                                                                          |
+| ---- | ------------------------------------------------------------------------------------------------------------- |
+| 보존 | 문단·글자 모양·지원 목록·표·쪽 설정, 문서 내부 PNG/JPEG 인라인 그림, 기본(default) 머리말·꼬리말 텍스트       |
+| 보존 | 본문·표 셀의 한 문단 조각에서 표시 글자의 유효 모양이 하나이고 대상이 절대 http·https·mailto 주소인 단순 링크 |
+| 근사 | 지원 밖 표 테두리, 첫 쪽·짝홀 머리말 구분, 지원 밖 그림 효과 등 경고에 명시된 항목                            |
+| 제외 | 표·셀 배경, 머리말·꼬리말의 표·그림·번호 표지, 떠 있는 그림·외부 그림·지원하지 않는 그림 형식                 |
+| 거부 | 변경 추적이 남은 문서, 암호화·Strict DOCX, 잘못된 패키지·XML, 자원 한도 초과                                  |
+
+원본과 조판·쪽 수가 같다고 보장하지 않습니다. PDF 출력도 보장하지 않습니다. 변환 결과의 경고에서 바뀌거나 제외된 내용을 확인합니다.
+
+### 제목·표·목록
+
+개요 수준과 번호가 함께 지정된 제목은 개요 수준을 유지하고 번호를 빼며 `DOCX_HEADING_NUMBER_LOST`를 알립니다.
+
+표의 테두리 없음은 유지합니다. 지원 범위를 벗어난 테두리는 기본 선으로 근사하고 `DOCX_TABLE_BORDER_APPROXIMATED`를 알립니다. 표·셀 배경은 제외하고 `DOCX_CONTENT_LOST`를 알립니다. 표와 목록을 편집한 뒤에는 번호 진행과 배치를 확인합니다.
+
+### 링크
+
+보존되는 단순 외부 링크에는 주소의 `#위치`도 포함합니다. Word가 http·https 외부 주소와 위치를 나눠 저장한 경우에도 합쳐 보존합니다. 별도 위치를 합칠 때 주소에 이미 위치가 있거나 합친 주소에 공백·제어 문자·역슬래시가 있거나 별도 위치에 `#`가 있으면 대상을 제외합니다.
+
+유효 모양이 다른 혼합 서식 링크·문서 안 책갈피 이동·상대 주소는 글자를 유지하고 `DOCX_LINK_TARGET_OMITTED`를 알립니다. 그림 링크는 그림 처리 결과와 별개로 링크 대상 손실을 알립니다. 머리말·꼬리말 링크도 표시 글자만 유지합니다. 링크 주소를 방문하거나 외부 그림을 내려받지 않습니다.
+
+### 머리말·꼬리말과 쪽 번호
+
+기본(default) 머리말·꼬리말을 가져옵니다. 참조가 생략된 구역은 앞 구역의 기본 내용을 상속하며, 명시한 빈 내용은 비웁니다. 활성 첫 쪽·짝홀 구분은 기본 내용을 모든 쪽에 적용하는 방식으로 근사하며 `DOCX_PAGE_LAYOUT_APPROXIMATED`를 알립니다. 기본 내용이 없으면 첫 쪽·짝수 쪽 내용을 대신 만들지 않습니다.
+
+머리말·꼬리말의 표·그림·번호 표지는 제외합니다. 기본 머리말·꼬리말의 단순 PAGE는 다음 조건을 만족하면 자동 쪽 번호로 옮깁니다.
+
+| 조건                                                                                                                         | 처리                                                                                    |
+| ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `PAGE` 또는 `PAGE \* MERGEFORMAT` 하나, 잠금·중첩 없음, 지원되는 구역 쪽 번호 설정, 저장 결과가 숫자·공백이며 유효 모양 하나 | 자동 현재 쪽 번호                                                                       |
+| 전체 쪽 수(`NUMPAGES`), 지정 시작 번호·다른 번호 형식, 잠금·중첩·복잡한 필드, 혼합 모양                                      | 저장 결과와 필드 경고                                                                   |
+| 저장 결과 없음                                                                                                               | 허용되는 단순 PAGE는 자동 쪽 번호, 그 밖의 필드는 빈 글자와 `DOCX_FIELD_RESULT_MISSING` |
+
+### 그림·필드·내용 컨트롤
+
+문서 내부 PNG/JPEG 인라인 그림을 가져옵니다. 떠 있는 그림·외부 그림·지원하지 않는 형식은 제외하며, 지원하지 않는 효과는 원래 그림 상자에 근사하고 경고합니다.
+
+필드의 저장 결과와 내용 컨트롤의 표시 내용은 남기며, 계산·잠금·바인딩·체크 동작은 복원하지 않습니다. 단순 PAGE는 위 조건의 예외입니다. 대체 본문(`AlternateContent`)은 첫 Fallback을 선택하고 `DOCX_ALTERNATE_CONTENT_SELECTED`를 알립니다.
+
+기호·문장부호와 일부 언어의 글꼴 선택이 달라 표시 위치나 줄바꿈에 차이가 날 수 있습니다. 해당 글자가 포함된 문서를 확인합니다.
+
+### 거부된 입력
+
+변경 추적이 남은 문서는 `DOCX_DECODE_FAILED`로 거부합니다. Word에서 변경 내용을 수락한 뒤 다시 시도합니다. 오류의 `hint`에서 복구 방법을 확인합니다.
+
+## 경고 읽는 법
+
+경고에는 `code`, `message`와 선택적인 `hint`, `context`가 있습니다. DOCX 디코드 경고의 `context`에는 `format: "docx"`, `stage: "decode"`, 첫 `part`·`location`, `loss`·`action`이 들어갑니다. 같은 경고가 여러 번 나오면 총 발생 수 `count`가 들어가며, 한 번이면 `count` 키가 생략됩니다(키가 없으면 1회). 위치를 모르면 해당 키는 생략됩니다. 같은 코드·손실·처리의 반복은 첫 위치와 총수로 묶으므로 경고 배열 길이가 발생 수는 아닙니다. 투영·HWPX 출력 경고도 이어서 확인합니다.
+
+Rust에서는 `ops-docx` feature의 `hwpforge::ops::convert_docx(&bytes)`를 사용합니다. 반환된 `ImportOutput.bytes`를 저장하고 `meta()`로 바이트 없는 `ImportMeta`를 얻습니다. `full`에는 `ops-docx`가 포함되지 않습니다.

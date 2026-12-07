@@ -14,6 +14,8 @@
 
 HwpForge는 [한컴 한글](https://www.hancom.com/)의 HWP/HWPX 문서를 Rust로 읽고, 쓰고, 변환할 수 있는 라이브러리입니다. CLI·Python의 지원 읽기·편집 연산은 HWP5 입력을 자동 변환하며 편집 결과는 HWPX입니다. `.hwp` 저장은 지원하지 않습니다. 변환 손실의 거부·허용과 대상 명령은 [CLI 입력 정책](reference/cli.md#hwp-입력과-hwpx-출력)을 참고합니다. Rust의 `hwpforge::ops`와 MCP에는 명시적으로 변환한 HWPX를 전달합니다.
 
+DOCX 입력은 [전용 변환 명령](guide/docx-import.md)으로 HWPX를 만든 뒤 읽기·편집 연산에 전달합니다.
+
 ### 주요 기능
 
 - **HWPX 풀 코덱** — HWPX 파일 디코딩/인코딩 + 무손실 라운드트립

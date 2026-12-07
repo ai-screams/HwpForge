@@ -1,6 +1,6 @@
 # CLI 레퍼런스
 
-`hwpforge`(Hammer)는 HwpForge의 명령줄 도구입니다. 이 장은 `hwpforge --help`와 `hwpforge <명령> --help`가 보여 주는 23개 명령을 정리합니다. 플래그 이름과 기본값은 clap 정의(`crates/hwpforge-bindings-cli/src/main.rs`)를 그대로 옮겼으므로, 버전이 올라 의심스러우면 `--help`가 우선입니다.
+`hwpforge`(Hammer)는 HwpForge의 명령줄 도구입니다. 이 장은 `hwpforge --help`와 `hwpforge <명령> --help`가 보여 주는 24개 명령을 정리합니다. 플래그 이름과 기본값은 clap 정의(`crates/hwpforge-bindings-cli/src/main.rs`)를 그대로 옮겼으므로, 버전이 올라 의심스러우면 `--help`가 우선입니다.
 
 ## 설치
 
@@ -28,10 +28,11 @@ cargo install --path crates/hwpforge-bindings-cli
 
 ## 명령 한눈에 보기
 
-`--help`는 HWP5·PDF 명령을 먼저 나열하고 그 뒤에 HWPX 명령을 나열합니다. 아래 표는 용도별로 다시 묶었습니다.
+`--help`는 HWP5·PDF·DOCX 명령을 먼저 나열하고 그 뒤에 HWPX 명령을 나열합니다. 아래 표는 용도별로 다시 묶었습니다.
 
 | 용도          | 명령                                                                             |
 | ------------- | -------------------------------------------------------------------------------- |
+| DOCX          | `convert-docx`                                                                   |
 | HWP5 · PDF    | `audit-hwp5`, `census-hwp5`, `convert-hwp5`, `to-pdf`                            |
 | 만들기 · 변환 | `convert`, `to-json`, `from-json`, `to-md`                                       |
 | 읽기 · 검사   | `inspect`, `outline`, `fields`, `read`, `diff`, `validate`                       |
@@ -81,6 +82,18 @@ HWP5 입력을 자동 변환한 경우, 이미 있는 출력 파일이 입력과
 CLI `from-json --base`·`patch`, Python `from_json(base=...)`·`patch`·`restyle`과 MCP의 문서 입력(`restyle` 포함)은 HWP5를 자동 변환하지 않으며 `HWP5_INPUT`으로 거부합니다. 이 경로에는 `convert-hwp5` 또는 Python `convert_hwp5`로 명시적으로 변환한 HWPX를 전달합니다. Python의 지원 연산과 저장 보호는 [Python 입력 정책](../guide/python/editing.md#hwp5-입력과-변환-손실)을 참고합니다.
 
 자동 변환 도입은 오류 코드 계약의 **breaking change**입니다. 대상 명령의 HWP5 입력은 기존 `HWP5_INPUT` 대신 변환 결과 또는 `HWP5_DECODE_FAILED`, `HWP5_CONVERT_FAILED`, `VALIDATION_FAILED`, `ENCODE_FAILED`를 반환합니다. 변환 실패는 기존 연산의 인자 검사보다 먼저이며, 변환 손실 거부는 기존 편집 검사 다음이면서 쓰기 전입니다. 기존 코드의 명령별 종료 값은 유지합니다(`set-cell`의 validation/encode 오류는 1, 나머지 변환 오류는 2). `.hwp` 출력 거부도 기존 동작의 변경입니다.
+
+## Word DOCX
+
+### convert-docx
+
+```console
+hwpforge --json convert-docx report.docx -o report.hwpx
+```
+
+문서 내용으로 입력 형식을 확인합니다. 결과는 HWPX이며 원본과 다른 경로에 저장합니다. 필수 인자는 `INPUT`과 `-o/--output OUTPUT`입니다. JSON 성공 결과는 `sections`, `paragraphs`, `warnings`이며 문단 수는 구역별 최상위 본문 문단 합입니다. 경고의 `context`에서 첫 위치·손실·처리·총 발생 수를 확인합니다.
+
+변경 추적이 남아 있으면 `DOCX_DECODE_FAILED`(종료 2)로 거부합니다. Word에서 변경 내용을 수락한 뒤 다시 시도합니다. [Word 가져오기 제한과 손실](../guide/docx-import.md)을 확인합니다.
 
 ## HWP5 · PDF
 
@@ -521,7 +534,7 @@ CLI 전용 `INVALID_SET`·`DUPLICATE_SET`과 진단용 네 코드는 유지합�
 
 과거 로그의 포괄 코드는 당시 실패 단계를 모르면 새 코드 하나로 자동 변환할 수 없습니다.
 
-MCP의 도구 필드 역직렬화 실패는 필드 경로를 메시지에 포함한 `INVALID_PARAMS`입니다. 경고가 있는 18개 도구는 `{code, message, hint?}` 객체 배열을 반환하며, 빈 경고는 생략합니다. `templates`에는 경고 필드가 없습니다. 전송·JSON-RPC·알 수 없는 도구·worker 실패는 기존 프로토콜 경계를 유지합니다.
+MCP의 도구 필드 역직렬화 실패는 필드 경로를 메시지에 포함한 `INVALID_PARAMS`입니다. 경고가 있는 19개 도구는 `{code, message, hint?, context?}` 객체 배열을 반환하며, 빈 경고는 생략합니다. `templates`에는 경고 필드가 없습니다. 전송·JSON-RPC·알 수 없는 도구·worker 실패는 기존 프로토콜 경계를 유지합니다.
 
 Python 파일 I/O는 `HwpForgeError`와 `OSError`로 포착할 수 있고, 입력 부재는 `FileNotFoundError`로도 포착할 수 있습니다. 정확한 타입 비교나 `PermissionError` 같은 세부 포착은 달라집니다. Python 호출 규약·인자 변환의 `TypeError`·`ValueError`는 유지합니다.
 

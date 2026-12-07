@@ -44,15 +44,20 @@ HwpForge는 HWPX 문서(ZIP + XML, KS X 6101)를 다루기 위한 **오픈소스
 
 ### 지원 버전
 
-| 한글 버전         | 포맷         | 읽기 | 쓰기 | 스타일 세트                    |
-| ----------------- | ------------ | ---- | ---- | ------------------------------ |
-| 한글 2014 \~ 2020 | HWPX (.hwpx) | ✅   | ✅   | Classic (18 styles)            |
-| 한글 2022 \~ 2024 | HWPX (.hwpx) | ✅   | ✅   | Modern (22 styles, **기본값**) |
-| 한글 2025+        | HWPX (.hwpx) | ✅   | ✅   | Latest (23 styles)             |
-| 한글 97 \~ 2010   | HWP5 (.hwp)  | ✅   | —    | —                              |
+| 한글 버전         | 포맷         | 읽기     | 쓰기 | 스타일 세트                    |
+| ----------------- | ------------ | -------- | ---- | ------------------------------ |
+| 한글 2014 \~ 2020 | HWPX (.hwpx) | ✅       | ✅   | Classic (18 styles)            |
+| 한글 2022 \~ 2024 | HWPX (.hwpx) | ✅       | ✅   | Modern (22 styles, **기본값**) |
+| 한글 2025+        | HWPX (.hwpx) | ✅       | ✅   | Latest (23 styles)             |
+| 한글 97 \~ 2010   | HWP5 (.hwp)  | ✅       | —    | —                              |
+| Microsoft Word    | DOCX (.docx) | 가져오기 | —    | 본문 재편집용 HWPX 출력        |
 
 - **HWPX**: OWPML 국가표준 (KS X 6101) 기반, ZIP + XML 컨테이너
 - **HWP5**: 구형 바이너리 포맷입니다. CLI·Python의 지원 읽기·편집 연산은 `.hwp` 입력을 자동 변환하며, 편집 결과는 `.hwpx`입니다. `.hwp` 저장은 지원하지 않습니다. 의미 손실이 있으면 편집을 거부하며, 경고 검토 후 CLI `--accept-conversion-loss` 또는 Python `accept_conversion_loss=True`로 변환 손실만 허용합니다. 대상 명령과 원본 보호는 [CLI 입력 정책](docs/reference/cli.md#hwp-입력과-hwpx-출력)을 참고합니다.
+- **Word DOCX**: `.docx`를 본문 재편집용 `.hwpx`로 가져옵니다. CLI `convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`를 사용하고 변환 경고를 확인합니다. 보존 범위와 손실은 [Word 가져오기](docs/guide/docx-import.md)를 참고합니다.
+
+DOCX 가져오기(`convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`)는 이 기능이 포함된 릴리스에서 쓸 수 있으며, 명령·함수·도구가 없으면 `hwpforge --version`으로 버전을 확인하고 업그레이드합니다.
+
 - 스타일 세트는 `HancomStyleSet` enum으로 선택 가능 (기본: Modern)
 
 **LLM-first 설계** 🔥 — AI 친화적인 Markdown과 공식 한글 문서 포맷(HWPX), 두 세계를 자연스럽게 잇습니다. LLM이 Markdown으로 작성한 내용은 공문서 규격의 HWPX로 컴파일되고 📜, 반대로 기존 HWPX 문서는 AI가 쉽게 읽을 수 있는 구조로 꺼낼 수 있습니다 ⚒️.
@@ -272,29 +277,30 @@ Settings → Tools → Add MCP Server에서:
 
 </details>
 
-#### 등록하면 19개 도구를 사용할 수 있습니다
+#### 등록하면 20개 도구를 사용할 수 있습니다
 
-| 도구                   | 하는 일                                      | 한마디                               |
-| ---------------------- | -------------------------------------------- | ------------------------------------ |
-| `hwpforge_convert`     | Markdown → HWPX 변환                         | "이 마크다운을 한글 파일로!"         |
-| `hwpforge_inspect`     | HWPX 구조 확인                               | "이 문서 뭐가 들어있어?"             |
-| `hwpforge_to_json`     | HWPX → JSON 추출                             | "이 섹션 내용 좀 꺼내봐"             |
-| `hwpforge_patch`       | JSON으로 섹션 교체                           | "이 부분만 바꿔서 다시 저장해"       |
-| `hwpforge_templates`   | 스타일 프리셋 조회                           | "어떤 템플릿 쓸 수 있어?"            |
-| `hwpforge_validate`    | HWPX 구조/무결성 검증                        | "이 파일 문제 없는지 확인해"         |
-| `hwpforge_restyle`     | 스타일 프리셋 일괄 적용                      | "이 문서 폰트 바꿔줘"                |
-| `hwpforge_from_json`   | JSON → HWPX 직접 생성                        | "이 JSON으로 한글 파일 만들어"       |
-| `hwpforge_to_md`       | HWPX → Markdown 변환                         | "이 한글 문서를 Markdown으로 꺼내줘" |
-| `hwpforge_outline`     | 문서 내비게이션 맵(제목·표·필드·책갈피) 조회 | "이 문서 구조가 어떻게 생겼어?"      |
-| `hwpforge_diff`        | 두 HWPX 파일을 semantic/package 채널로 비교  | "이 편집이 뭘 바꿨는지 확인해줘"     |
-| `hwpforge_delete_para` | 최상위 문단 삭제 (구조 편집)                 | "이 문단 지워줘"                     |
-| `hwpforge_insert_para` | 앵커 문단 기준 새 문단 삽입                  | "이 문단 다음에 내용 추가해줘"       |
-| `hwpforge_read`        | 문단/표/필드 중 하나를 타겟 읽기             | "이 부분만 딱 읽어줘"                |
-| `hwpforge_fields`      | 누름틀 필드 목록 조회                        | "채울 수 있는 칸이 뭐가 있어?"       |
-| `hwpforge_fill`        | 누름틀 필드에 값 채우기                      | "이 필드들 채워줘"                   |
-| `hwpforge_stamp_plan`  | 문장 속 빈칸 스탬핑 후보 탐색                | "채울 수 있는 빈칸 후보 찾아줘"      |
-| `hwpforge_stamp`       | 후보를 누름틀 필드로 승격                    | "이 빈칸들을 필드로 만들어줘"        |
-| `hwpforge_set_cell`    | 표 셀을 그리드 주소로 편집                   | "이 표 칸 값 바꿔줘"                 |
+| 도구                    | 하는 일                                      | 한마디                               |
+| ----------------------- | -------------------------------------------- | ------------------------------------ |
+| `hwpforge_convert_docx` | Word DOCX → HWPX 가져오기                    | "변환 경고를 확인합니다"             |
+| `hwpforge_convert`      | Markdown → HWPX 변환                         | "이 마크다운을 한글 파일로!"         |
+| `hwpforge_inspect`      | HWPX 구조 확인                               | "이 문서 뭐가 들어있어?"             |
+| `hwpforge_to_json`      | HWPX → JSON 추출                             | "이 섹션 내용 좀 꺼내봐"             |
+| `hwpforge_patch`        | JSON으로 섹션 교체                           | "이 부분만 바꿔서 다시 저장해"       |
+| `hwpforge_templates`    | 스타일 프리셋 조회                           | "어떤 템플릿 쓸 수 있어?"            |
+| `hwpforge_validate`     | HWPX 구조/무결성 검증                        | "이 파일 문제 없는지 확인해"         |
+| `hwpforge_restyle`      | 스타일 프리셋 일괄 적용                      | "이 문서 폰트 바꿔줘"                |
+| `hwpforge_from_json`    | JSON → HWPX 직접 생성                        | "이 JSON으로 한글 파일 만들어"       |
+| `hwpforge_to_md`        | HWPX → Markdown 변환                         | "이 한글 문서를 Markdown으로 꺼내줘" |
+| `hwpforge_outline`      | 문서 내비게이션 맵(제목·표·필드·책갈피) 조회 | "이 문서 구조가 어떻게 생겼어?"      |
+| `hwpforge_diff`         | 두 HWPX 파일을 semantic/package 채널로 비교  | "이 편집이 뭘 바꿨는지 확인해줘"     |
+| `hwpforge_delete_para`  | 최상위 문단 삭제 (구조 편집)                 | "이 문단 지워줘"                     |
+| `hwpforge_insert_para`  | 앵커 문단 기준 새 문단 삽입                  | "이 문단 다음에 내용 추가해줘"       |
+| `hwpforge_read`         | 문단/표/필드 중 하나를 타겟 읽기             | "이 부분만 딱 읽어줘"                |
+| `hwpforge_fields`       | 누름틀 필드 목록 조회                        | "채울 수 있는 칸이 뭐가 있어?"       |
+| `hwpforge_fill`         | 누름틀 필드에 값 채우기                      | "이 필드들 채워줘"                   |
+| `hwpforge_stamp_plan`   | 문장 속 빈칸 스탬핑 후보 탐색                | "채울 수 있는 빈칸 후보 찾아줘"      |
+| `hwpforge_stamp`        | 후보를 누름틀 필드로 승격                    | "이 빈칸들을 필드로 만들어줘"        |
+| `hwpforge_set_cell`     | 표 셀을 그리드 주소로 편집                   | "이 표 칸 값 바꿔줘"                 |
 
 #### 업데이트 / 삭제
 
@@ -327,7 +333,7 @@ doc = doc.fill({"applicant": "홍길동", "date": "2026-09-17"}).document
 doc.save("proposal-filled.hwpx")
 ```
 
-`Document`는 불변 값입니다 — 모든 편집 메서드는 원본을 그대로 둔 채 새 문서와 보고서를 담은 `DocumentResult`를 반환합니다. 공유 연산 계층을 쓰는 18개 document 메서드 + 5개 모듈 함수를 제공하며, 호출 이름·옵션 표기·호환 에러 코드는 바인딩마다 다를 수 있습니다. 자세한 내용은 [`hwpforge` 패키지 README](crates/hwpforge-bindings-py/README.md)를 참고하세요.
+`Document`는 불변 값입니다 — 모든 편집 메서드는 원본을 그대로 둔 채 새 문서와 보고서를 담은 `DocumentResult`를 반환합니다. 공유 연산 계층을 쓰는 18개 document 메서드 + 6개 모듈 함수를 제공하며, 호출 이름·옵션 표기·호환 에러 코드는 바인딩마다 다를 수 있습니다. 자세한 내용은 [`hwpforge` 패키지 README](crates/hwpforge-bindings-py/README.md)를 참고하세요.
 
 ### 🔨 문서 생성
 
@@ -416,9 +422,11 @@ let bytes = HwpxEncoder::encode(&validated, bridge.style_store(), &image_store).
 | `md`       | —      | Markdown ↔ Core 변환                                                         |
 | `ops-hwpx` | —      | HWPX 전용 표면(inspect·exchange·read·edit·diff·stamp·style)의 공유 연산 계층 |
 | `ops-md`   | —      | `ops`에 Markdown 연산(`convert_md`, `to_md`) 추가 (`ops-hwpx` + `md` 포함)   |
-| `ops`      | —      | 전체 연산 계층의 별칭 (`ops-md`와 같음)                                      |
+| `docx`     | —      | DOCX → Core/Blueprint 디코더                                                 |
+| `ops-docx` | —      | DOCX → HWPX 가져오기 (`ops-hwpx` + `docx`)                                   |
+| `ops`      | —      | Markdown 포함 연산 계층의 별칭 (`ops-md`와 같음)                             |
 | `schemars` | —      | `ops`가 소유한 wire DTO와 exchange DTO에 `JsonSchema` derive 추가            |
-| `full`     | —      | `hwpx` + `md` + `ops` (`schemars`는 포함하지 않음)                           |
+| `full`     | —      | `hwpx` + `md` + `ops` (`schemars`·`docx`·`ops-docx`는 포함하지 않음)         |
 
 ```toml
 # Markdown 지원과 공유 연산 계층 포함 (schemars 제외)
@@ -639,8 +647,8 @@ HwpForge/
 
 - [x] HWP5 입력의 CLI·Python 자동 변환과 편집 (`.hwpx` 출력), 명시적 변환·점검 (`convert-hwp5`, `audit-hwp5`, `census-hwp5`)
 - [ ] HWP5 public API 확대 — umbrella crate surface와 broader parity 정리
-- [x] MCP 서버 — Claude, Cursor 등 AI 도구가 tool로 직접 HWPX 생성·검증·편집 (19개 도구 + 4 리소스 + 3 프롬프트)
-- [x] CLI 도구 — `hwpforge convert doc.md -o doc.hwpx` 한 줄 변환 (23개 명령어: 20 core + 3 HWP5)
+- [x] MCP 서버 — AI 도구가 직접 HWPX 생성·검증·편집 (20개 도구 + 4 리소스 + 3 프롬프트)
+- [x] CLI 도구 — `hwpforge convert doc.md -o doc.hwpx` 한 줄 변환 (24개 명령어)
 - [ ] HWPX 완전 지원 — 양식 컨트롤, 변경 추적, OLE 객체
 - [x] Python 바인딩 — `pip install hwpforge`로 설치 (PyPI, 0.16.5부터 wheel 배포)
 

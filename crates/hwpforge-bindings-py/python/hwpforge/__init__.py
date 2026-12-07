@@ -141,7 +141,9 @@ def convert_docx(data: bytes) -> DocumentResult[ImportReport]:
 
     Returns:
         The generated document and a report containing section and paragraph
-        counts and an ordered `warnings` list. Check it for omitted or
+        counts (top-level body paragraphs across sections) and an ordered
+        `warnings` list, empty when none. Context retains first locations and
+        occurrence counts. Check it for omitted or
         approximated content before saving the document to a different path.
 
     Raises:

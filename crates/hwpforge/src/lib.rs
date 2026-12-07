@@ -91,6 +91,7 @@ pub use hwpforge_smithy_md as md;
 #[cfg(feature = "ops-hwpx")]
 pub mod ops;
 
-/// DOCX text decoding with explicit loss diagnostics.
+/// DOCX structure, effective styles and inline PNG/JPEG decoding with loss diagnostics.
+/// Enabled by `docx`; use `ops-docx` for HWPX conversion.
 #[cfg(feature = "docx")]
 pub use hwpforge_smithy_docx as docx;

@@ -4,11 +4,11 @@
 
 값을 만들어 내는 연산은 값과 보고서를 한 객체로 돌려줍니다. 셋 다 `frozen` dataclass입니다.
 
-| 타입                | 필드                              | 돌려주는 연산                                                                                                    |
-| ------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DocumentResult[R]` | `document: Document`, `report: R` | `fill`·`set_cell`·`patch`·`insert_para`·`delete_para`·`stamp`·`restyle`, `convert_md`·`from_json`·`convert_hwp5` |
-| `TextResult[R]`     | `text: str`, `report: R`          | `to_json`·`export_section`·`to_md`                                                                               |
-| `BytesResult[R]`    | `data: bytes`, `report: R`        | `to_pdf`                                                                                                         |
+| 타입                | 필드                              | 돌려주는 연산                                                                                                                   |
+| ------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `DocumentResult[R]` | `document: Document`, `report: R` | `fill`·`set_cell`·`patch`·`insert_para`·`delete_para`·`stamp`·`restyle`, `convert_md`·`from_json`·`convert_hwp5`·`convert_docx` |
+| `TextResult[R]`     | `text: str`, `report: R`          | `to_json`·`export_section`·`to_md`                                                                                              |
+| `BytesResult[R]`    | `data: bytes`, `report: R`        | `to_pdf`                                                                                                                        |
 
 검사 연산(`inspect`·`outline`·`fields`·`validate`·`read`·`diff`·`stamp_plan`)과 `templates`·`schema`는 보고서 `dict`만 돌려줍니다.
 
@@ -169,3 +169,9 @@ except hwpforge.HwpForgeError as exc:
 `Document.save`의 부모 디렉터리가 없을 때도 이제 `FileNotFoundError` 대신 `HwpForgeIOError` (`FILE_WRITE_FAILED`)가 발생합니다. `save` 주변의 `except FileNotFoundError`는 `except HwpForgeIOError` 또는 `except OSError`로 바꾸세요. 입력 부재인 `Document.open`의 `FileNotFoundError` 포착은 유지됩니다.
 
 `set_cell`의 보존 가능한 한 문단·한 Text run 칸에서는 입력 경고를 한 번 유지하고 정리 경고 뒤에 Preview 제거 경고를 한 번 냅니다. 원문 header를 유지한 경우 `BEGIN_NUM_REPAIRED`는 입력 진단이며 수선 완료를 뜻하지 않습니다. 계획적으로 지운 조판 캐시에 가짜 `LAYOUT_CACHE_DROPPED`를 추가하지 않습니다. 범위 밖 batch의 기존 인코드·carry 경고 계약은 유지됩니다.
+
+## DOCX 가져오기 진단
+
+`convert_docx`의 `ImportReport`는 `sections`, `paragraphs`, `warnings`를 담습니다. `paragraphs`는 구역별 최상위 본문 문단 합입니다. 경고의 `context`에는 `format`, `stage`, 첫 `part`·`location`, `loss`, `action`, `count`가 들어갈 수 있습니다. 반복된 경고는 첫 위치와 총수를 보유하며 다시 집계하지 않습니다.
+
+입력 디코드 오류는 `DOCX_DECODE_FAILED`입니다. 변경 추적이 남았다면 Word에서 변경 내용을 수락한 뒤 다시 시도합니다. 투영·검증·출력 실패는 공유 오류를 사용합니다. [DOCX 손실 안내](../docx-import.md)를 확인합니다.

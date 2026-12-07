@@ -37,7 +37,7 @@ result.document.save("filled.hwpx")
 
 `save`는 `.hwp` 확장자(대소문자 무시)를 `INVALID_EXTENSION`으로 거부합니다. 원본 HWP5를 그대로 저장하려면 HWPX로 변환하며, 의미 손실은 기본 거부합니다 (`save(..., accept_conversion_loss=True)`로 명시적 허용). `open`이 읽은 파일의 정체성은 편집 결과에도 이어집니다. 원본 경로가 삭제되거나 교체되어도 당시 읽은 HWP5 파일의 심볼릭 링크·하드 링크·상대 경로 별칭에 저장하면 `INVALID_OUTPUT_PATH`로 거부합니다. 보호 대상은 `open` 때 읽은 파일이며 현재 그 경로가 가리키는 파일이 아닙니다. 파일은 장치와 inode로 식별하므로, 삭제된 원본의 inode를 파일 시스템이 다시 배정한 새 파일도 거부합니다. 이때는 다른 경로에 저장합니다. 저장 시 출력의 정체성만 조회하며, 출력 부재는 허용하고 그 밖의 조회 실패는 `FILE_WRITE_FAILED`입니다. HWPX의 제자리 저장은 허용합니다. 저장 호출 중 다른 프로세스가 출력 경로를 바꾸는 상황은 보호하지 않습니다.
 
-`Document(data)`·`from_bytes`, `convert_hwp5`·`convert_md`·`from_json`의 생성 결과에는 원본 파일 정체성이 없습니다. 이 경우 원본 별칭인지 판별할 수 없으므로 호출자가 출력 경로를 구분해야 합니다. bytes·텍스트를 반환하는 연산은 파일을 쓰지 않습니다. `from_json(base=...)`, `patch`, `restyle`의 HWP5 자동 변환은 이번 범위 밖이며 계속 `HWP5_INPUT`을 반환합니다. 명시적으로 변환한 HWPX를 넘기세요.
+`Document(data)`·`from_bytes`, `convert_hwp5`·`convert_docx`·`convert_md`·`from_json`의 생성 결과에는 원본 파일 정체성이 없습니다. 이 경우 원본 별칭인지 판별할 수 없으므로 호출자가 출력 경로를 구분해야 합니다. bytes·텍스트를 반환하는 연산은 파일을 쓰지 않습니다. `from_json(base=...)`, `patch`, `restyle`의 HWP5 자동 변환은 이번 범위 밖이며 계속 `HWP5_INPUT`을 반환합니다. 명시적으로 변환한 HWPX를 넘기세요.
 
 ## 한컴 저장 문서에서 되는 것과 안 되는 것
 
@@ -244,3 +244,5 @@ print([w["code"] for w in restyled.report["warnings"]])
 2. `result.document.validate()["ok"]`로 모델이 유효한지 봅니다.
 3. `original.diff(result.document)`로 바뀐 범위가 의도와 같은지 봅니다 — 대상 구역과 영향을 받는 캐시, 미리보기 연결 정보만 바뀌었는지 확인합니다. 기존 Preview가 있는 보존 우선 편집에서 `package.removed`의 `Preview/PrvText.txt`·`Preview/PrvImage.png`·빈 `Preview/` 디렉터리(있는 경우), `package.changed`의 `META-INF/container.xml` rootfile 줄 제거와 `Contents/content.hpf`의 Preview manifest/spine 연결 제거는 정상입니다. 그 밖의 삭제나 관련 없는 descriptor 변경은 중단하고 확인합니다.
 4. `save` 합니다. 파일명은 `.hwpx`로.
+
+DOCX는 `convert_docx(data)`의 경고를 확인한 뒤 `result.document`를 편집합니다. 변환 성공은 개별 편집 연산의 입력 검사 통과를 보장하지 않습니다. [DOCX 가져오기](../docx-import.md)를 참고합니다.

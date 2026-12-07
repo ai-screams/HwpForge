@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Documented explicit Word import across CLI, MCP and Python, its feature flags, warning reports and current preservation limits.
+
 ### Changed
 
 - DOCX 본문·표 칸의 단순 외부 텍스트 링크를 HWPX로 보존하고 대상 손실 경고를 줄인다. 링크가 있는 영문 문단도 기존 Word 가져오기 줄 간격 보정을 유지한다.

@@ -2,11 +2,14 @@
 
 Run `hwpforge <command> --help` for every flag. Add `--json` for machine-readable output (on success to stdout, on failure to stderr). Edits always write to a new `-o` file.
 
+DOCX import (`convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`) is available in releases that include this feature. If a command, function or tool is missing, check `hwpforge --version` and upgrade to a release that includes it.
+
 ```bash
 # create / convert — presets: default, modern, classic, latest
 hwpforge convert in.md -o out.hwpx --preset default
 echo "# 제목" | hwpforge convert - -o out.hwpx       # stdin has no base dir: images only as data: URIs (50 MB cap)
 hwpforge convert-hwp5 old.hwp -o new.hwpx
+hwpforge --json convert-docx report.docx -o report.hwpx   # explicit Word import; inspect warnings
 hwpforge convert-hwp5 old.hwp -o new.hwpx --no-layout-cache       # leave the line layout cache out (carried by default)
 
 # read
@@ -45,3 +48,5 @@ hwpforge schema exported-section
 Diagnostic commands for HWP5 parity checks, not for normal authoring: `audit-hwp5`, `census-hwp5`.
 
 JSON round-trip rules (`patch` replaces the whole section; keep `preservation`, `layout_cache` and cell `addr` as exported; reuse existing style IDs): [editing-workflow.md](editing-workflow.md). Filling a Korean template end to end: [template-fill.md](template-fill.md).
+
+DOCX import identifies the package by content and writes HWPX to a different path. Inspect `warnings` before using the output for reads or edits; conversion does not guarantee edit admission. See [DOCX diagnostics](errors.md#docx-import).

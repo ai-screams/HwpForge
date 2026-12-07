@@ -8,7 +8,7 @@
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | [문서 읽기와 검사](python/reading.md)          | `open`·`inspect`·`outline`·`fields`·`read`·`validate`·`diff`·`stamp_plan`                                        |
 | [편집](python/editing.md)                      | `fill`·`patch`·`set_cell`·`insert_para`/`delete_para`·`stamp`·`restyle`, 한컴 저장 문서에서 되는 것과 안 되는 것 |
-| [변환과 내보내기](python/converting.md)        | `convert_md`·`from_json`·`convert_hwp5`·`to_md`·`to_json`·`to_pdf`                                               |
+| [변환과 내보내기](python/converting.md)        | `convert_md`·`from_json`·`convert_hwp5`·`convert_docx`·`to_md`·`to_json`·`to_pdf`                                |
 | [결과·경고·오류](python/results-and-errors.md) | 결과 객체, 보고서의 `warnings`, `HwpForgeError`의 다섯 속성, 코드 표                                             |
 | [레시피](python/recipes.md)                    | 양식 채우기 파이프라인, 표를 CSV로, 배치 처리, HWP → PDF, pip 없는 호스트                                        |
 | [API 요약](python/api.md)                      | 모든 메서드·함수의 시그니처와 반환형 한 표                                                                       |
@@ -114,3 +114,7 @@ except hwpforge.HwpForgeError as exc:
 
 - 패키지 README: [crates/hwpforge-bindings-py/README.md](https://github.com/ai-screams/HwpForge/blob/main/crates/hwpforge-bindings-py/README.md) — 플랫폼별 wheel 표
 - [아키텍처 개요](../getting-started/architecture.md) — Python이 CLI·MCP와 공유하는 연산 계층
+
+## Word DOCX 입력
+
+`convert_docx(data)`는 `DocumentResult[ImportReport]`를 돌려줍니다. 저장 전에 `result.report["warnings"]`를 확인합니다. DOCX를 자동으로 여는 대신 바이트를 명시적으로 변환한 `result.document`에 읽기·편집 연산을 적용합니다. [예제와 손실 안내](docx-import.md)를 확인합니다.

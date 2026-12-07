@@ -123,6 +123,9 @@ enum Commands {
     },
 
     /// Convert a DOCX package to HWPX (identified by content).
+    #[command(
+        long_about = "Import a Word DOCX package into HWPX for body editing. Input is identified by content. Save to a different path and inspect warnings in --json output. If tracked changes remain, accept them in Word and retry. Support and losses: https://ai-scream.ai/HwpForge/guide/docx-import.html"
+    )]
     ConvertDocx {
         /// Input DOCX file.
         input: PathBuf,

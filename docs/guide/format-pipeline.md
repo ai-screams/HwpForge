@@ -166,7 +166,7 @@ hwpforge census-hwp5 legacy.hwp --json
 
 ## CLI에서 포맷 처리
 
-CLI(`hwpforge`)는 변환·검사·편집·검증용 23개 명령을 제공합니다. 전체 목록은 `hwpforge --help`로 확인하세요. 이 장에서 다루는 포맷 변환 명령은 다음과 같습니다.
+CLI(`hwpforge`)는 변환·검사·편집·검증용 24개 명령을 제공합니다. 전체 목록은 `hwpforge --help`로 확인하세요. 이 장에서 다루는 포맷 변환 명령은 다음과 같습니다.
 
 ```bash
 # Markdown → HWPX 변환
@@ -235,13 +235,28 @@ HWP5 파일 (OLE2 CFB)
 
 ## 현재 지원 상태
 
-| 기능                | HWPX                 | HWP5                                           | Markdown            |
-| ------------------- | -------------------- | ---------------------------------------------- | ------------------- |
-| **읽기 (Decode)**   | ✅ 완전 지원         | 🟡 CLI·Python 자동 변환 / 전용 crate           | ✅ 완전 지원        |
-| **쓰기 (Encode)**   | ✅ 완전 지원         | —                                              | ✅ 완전 지원        |
-| **메타데이터 추출** | ✅ Core DOM          | 🟡 inspect/census summary                      | ✅ YAML Frontmatter |
-| **이미지 추출**     | ✅ ImageStore        | 🟡 decode/projection path                      | —                   |
-| **스타일 보존**     | ✅ HwpxStyleStore    | 🟡 warning-first projection + HWPX re-emission | ✅ StyleRegistry    |
-| **JSON 라운드트립** | ✅ to-json/from-json | —                                              | —                   |
+| 기능                | HWPX                 | HWP5                                           | Markdown            | DOCX                      |
+| ------------------- | -------------------- | ---------------------------------------------- | ------------------- | ------------------------- |
+| **읽기 (Decode)**   | ✅ 완전 지원         | 🟡 CLI·Python 자동 변환 / 전용 crate           | ✅ 완전 지원        | 전용 가져오기             |
+| **쓰기 (Encode)**   | ✅ 완전 지원         | —                                              | ✅ 완전 지원        | —                         |
+| **메타데이터 추출** | ✅ Core DOM          | 🟡 inspect/census summary                      | ✅ YAML Frontmatter | —                         |
+| **이미지 추출**     | ✅ ImageStore        | 🟡 decode/projection path                      | —                   | 인라인 PNG/JPEG           |
+| **스타일 보존**     | ✅ HwpxStyleStore    | 🟡 warning-first projection + HWPX re-emission | ✅ StyleRegistry    | 유효 StyleRegistry + 경고 |
+| **JSON 라운드트립** | ✅ to-json/from-json | —                                              | —                   | —                         |
 
 CLI·Python의 지원 읽기·편집 연산은 HWP5를 HWPX로 자동 변환합니다. 편집 결과는 `.hwpx`이며 `.hwp` 저장은 지원하지 않습니다. 의미 손실은 기본 거부하며 CLI `--accept-conversion-loss` 또는 Python `accept_conversion_loss=True`로 변환 손실만 허용합니다. MCP와 Rust의 `hwpforge::ops`는 자동 변환하지 않습니다. 대상 연산과 보류 경로는 [CLI 입력 정책](../reference/cli.md#hwp-입력과-hwpx-출력)을 참고합니다.
+
+## Word DOCX 입력
+
+```text
+DOCX → smithy-docx → Core + Blueprint registry → HWPX
+```
+
+| 기능           | DOCX                                                                   |
+| -------------- | ---------------------------------------------------------------------- |
+| 읽기           | 전용 `decode_docx`, 유효 스타일과 손실 경고                            |
+| HWPX 변환      | CLI `convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx` |
+| 쓰기           | 지원하지 않습니다                                                      |
+| 읽기·편집 연산 | 변환한 HWPX에 적용하며 각 연산의 입력 검사를 따릅니다                  |
+
+`hwpforge-smithy-docx`는 입력 디코더이며 `hwpforge::ops::convert_docx`는 `ops-docx` feature에서 HWPX 출력을 만듭니다. `hwpforge-convert`의 HWP5 변환 경로와 별개입니다. [보존 범위와 손실](docx-import.md)을 확인합니다. ODT 가져오기는 지원하지 않습니다.

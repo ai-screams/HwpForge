@@ -35,6 +35,7 @@ class WarningInfo(TypedDict):
     hint: NotRequired[str]
     context: NotRequired[WarningContext]
 
+# Section and top-level body paragraph counts with ordered import warnings.
 class ImportReport(TypedDict):
     sections: int
     paragraphs: int
@@ -550,7 +551,7 @@ SchemaReport: TypeAlias = Json
 
 # The shared frontend input size limit (100 MB) that `Document.open` checks
 # a read against — the same cap the CLI and the MCP server enforce on their
-# own file reads. Not one of the 23 operations below: a plain module
+# own file reads. Not a shared operation below: a plain module
 # attribute, not a callable.
 FILE_NOT_FOUND: str
 FILE_READ_FAILED: str
@@ -558,7 +559,7 @@ FILE_WRITE_FAILED: str
 INPUT_TOO_LARGE: str
 MAX_FILE_SIZE: int
 
-# ── the 23 operations ───────────────────────────────────────────
+# ── shared operations ───────────────────────────────────────────
 
 def convert_md(
     text: str, /, *, preset: str = ..., base_dir: str | os.PathLike[str] | None = ...
