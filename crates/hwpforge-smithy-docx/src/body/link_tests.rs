@@ -28,6 +28,80 @@ fn hyperlink(run: &hwpforge_core::Run) -> (&str, &str) {
 fn target_losses(d: &DocxDecoded) -> u64 {
     d.warnings.iter().filter(|w| w.loss() == "hyperlink_target").map(|w| w.count()).sum()
 }
+fn anchored_link(target: Option<&str>, anchor: &str) -> DocxDecoded {
+    let id = if target.is_some() { "r:id='a'" } else { "" };
+    decode(
+        &format!(
+            "<w:p><w:hyperlink xmlns:r='{R}' {id} w:anchor='{anchor}'>{}</w:hyperlink></w:p><w:sectPr><w:pgSz w:w='11906' w:h='16838'/><w:pgMar w:top='1440' w:bottom='1440' w:left='1440' w:right='1440' w:header='720' w:footer='720' w:gutter='0'/></w:sectPr>",
+            run("saved")
+        ),
+        &target.map_or_else(String::new, |url| relationship("a", url)),
+    )
+}
+// 이것을 실패시키는 것: https의 anchor를 거부하거나 합치지 않고, 주소의 대소문자·경로·이스케이프를 정규화한다.
+#[test]
+fn https_hyperlinks_join_external_anchors_literally() {
+    for url in ["https://example.org/page", "HTTPS://Example.org/한글/../page?q=%2G&amp;x=%20"] {
+        let d = anchored_link(Some(url), "part");
+        let expected = format!("{}#part", url.replace("&amp;", "&"));
+        assert_eq!(
+            hyperlink(&d.document.sections()[0].paragraphs[0].runs[0]),
+            (expected.as_str(), "saved")
+        );
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    }
+}
+// 이것을 실패시키는 것: anchor 결합을 https에만 허용하여 http 주소의 위치를 버린다.
+#[test]
+fn http_hyperlinks_join_external_anchors() {
+    let d = anchored_link(Some("http://example.org/page"), "part");
+    assert_eq!(
+        hyperlink(&d.document.sections()[0].paragraphs[0].runs[0]),
+        ("http://example.org/page#part", "saved")
+    );
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+}
+// 이것을 실패시키는 것: 대상에 fragment가 있어도 anchor를 덧붙이거나 기존 fragment를 덮어쓴다.
+#[test]
+fn external_anchors_with_existing_fragments_keep_text_and_warn() {
+    let d = anchored_link(Some("https://example.org/page#x"), "part");
+    assert_eq!(d.document.sections()[0].paragraphs[0].runs[0].content.as_text(), Some("saved"));
+    assert_eq!(target_losses(&d), 1);
+}
+// 이것을 실패시키는 것: anchor의 공백·제어 문자·역슬래시를 검사하지 않거나 #을 그대로 합친다.
+#[test]
+fn invalid_external_anchors_keep_text_and_warn() {
+    for anchor in ["my part", r"a\b", "x#y", "a&#9;b", "a&#127;b", "a&#160;b"] {
+        let d = anchored_link(Some("https://example.org/page"), anchor);
+        let p = &d.document.sections()[0].paragraphs[0];
+        assert_eq!(p.runs.len(), 1, "{anchor}");
+        assert_eq!(p.runs[0].content.as_text(), Some("saved"), "{anchor}");
+        assert_eq!(target_losses(&d), 1, "{anchor}");
+    }
+}
+// 이것을 실패시키는 것: http/https 이외의 mailto 대상에도 anchor를 합치거나 원래 링크를 보존한다.
+#[test]
+fn mailto_hyperlinks_with_anchors_keep_text_and_warn() {
+    let d = anchored_link(Some("mailto:a@example.org"), "part");
+    assert_eq!(d.document.sections()[0].paragraphs[0].runs[0].content.as_text(), Some("saved"));
+    assert_eq!(target_losses(&d), 1);
+}
+// 이것을 실패시키는 것: 관계 없는 anchor에서 문서 안 책갈피 링크를 합성한다.
+#[test]
+fn anchor_only_hyperlinks_keep_text_and_warn() {
+    let d = anchored_link(None, "part");
+    assert_eq!(d.document.sections()[0].paragraphs[0].runs[0].content.as_text(), Some("saved"));
+    assert_eq!(target_losses(&d), 1);
+}
+// 이것을 실패시키는 것: 빈 anchor의 존재만으로 대상을 버리거나 주소 끝에 빈 fragment를 붙인다.
+#[test]
+fn empty_anchors_preserve_external_targets_unchanged() {
+    for url in ["https://example.org/page", "https://example.org/page#x"] {
+        let d = anchored_link(Some(url), "");
+        assert_eq!(hyperlink(&d.document.sections()[0].paragraphs[0].runs[0]), (url, "saved"));
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    }
+}
 // 이것을 실패시키는 것: 링크 판정이나 본문 처리가 공용 중립 판정을 쓰지 않아 표식을 복잡성/손실로 취급.
 #[test]
 fn neutral_markers_preserve_simple_hyperlinks() {

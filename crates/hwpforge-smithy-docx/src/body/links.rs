@@ -111,7 +111,22 @@ impl Body<'_> {
         let nested = self.stack.iter().any(|f| matches!(f.node, Node::Hyperlink(_)));
         let target = attribute(e, R_NS.0, "id")
             .and_then(|id| self.link_state().unwrap().targets.get(id))
-            .cloned();
+            .cloned()
+            .and_then(|target| {
+                let Some(anchor) = attr(e, "anchor").filter(|v| !v.is_empty()) else {
+                    return Some(target);
+                };
+                let (scheme, _) = target.split_once(':')?;
+                // Word can split an external URL's fragment into w:anchor.
+                if scheme.eq_ignore_ascii_case("mailto")
+                    || target.contains('#')
+                    || anchor.contains('#')
+                {
+                    return None;
+                }
+                let combined = format!("{target}#{anchor}");
+                absolute_target(&combined).then(|| Rc::from(combined))
+            });
         let attributes = ["tooltip", "tgtFrame", "history"]
             .into_iter()
             .filter(|name| !is_neutral_word_markup(e, Some(name)))
@@ -120,10 +135,7 @@ impl Body<'_> {
         let position = self.resolver.as_mut().unwrap().warning_position(self.warnings);
         frame.node = Node::Hyperlink(self.link_state().unwrap().links.len());
         let start = self.paragraph.as_ref().unwrap().runs.len();
-        let complex = nested
-            || self.run.is_some()
-            || attr(e, "anchor").is_some()
-            || attr(e, "docLocation").is_some();
+        let complex = nested || self.run.is_some() || attr(e, "docLocation").is_some();
         self.link_state_mut().unwrap().links.push(Link {
             start,
             end: None,

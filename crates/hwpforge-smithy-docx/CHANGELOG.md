@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- DOCX 본문·표 칸의 단일 유효 글자 모양을 가진 외부 http/https/mailto 텍스트 링크를 보존한다. 보존된 링크와 사용하지 않는 정상 링크 관계에는 대상·미해석 part 손실 경고를 내지 않는다.
+- DOCX 본문·표 칸의 단일 유효 글자 모양을 가진 외부 http/https/mailto 텍스트 링크를 보존한다. Word가 나눠 저장한 외부 http/https 주소의 위치(#…)도 대상에 기존 fragment가 없고 anchor에 #이 없으며 합친 주소가 기존 대상 검사를 통과하면 그대로 합쳐 보존한다. 빈 anchor는 없는 것과 같이 다룬다. 보존된 링크와 사용하지 않는 정상 링크 관계에는 대상·미해석 part 손실 경고를 내지 않는다.
 - 보존된 링크의 비어 있지 않은 `tooltip`·`tgtFrame`에는 `DOCX_ATTRIBUTE_OMITTED`를 내며 `history`는 중립으로 처리하고, 혼합 서식·복잡한 내용·내부 책갈피 대상·상대 주소·부적격 관계·머리말·꼬리말 등 보존하지 못한 링크에는 `DOCX_LINK_TARGET_OMITTED`를 유지한다.
 
 - 가져온 문서의 조판 프로필을 `WordCompatible`로 정한다. 백분율 줄 간격은 글꼴 줄 높이의 배수 그대로 전달하고, 세로 정렬을 정하지 않은 셀은 Word 기본값인 위쪽 정렬로 쓴다. 표는 원본 순서에서 뒤따르는 문단에 붙인다.
