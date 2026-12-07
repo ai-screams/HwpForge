@@ -65,7 +65,13 @@ def _report_of(name: str, returned: object) -> dict:
 
 def _call(name: str, ffi_calls: dict) -> dict:
     """Call `name` with its smallest valid arguments and return its report."""
-    args, kwargs = ffi_calls[name]
+    # 이것을 실패시키는 것: DOCX 변환에 다른 report를 연결하면 실제 반환 키와 스텁이 달라진다.
+    if name == "convert_docx":
+        from test_convert_docx import package
+
+        args, kwargs = (package("<w:p/>"),), {}
+    else:
+        args, kwargs = ffi_calls[name]
     return _report_of(name, getattr(_hwpforge, name)(*args, **kwargs))
 
 
@@ -92,10 +98,27 @@ def test_warnings_are_data_not_python_warnings(name: str, ffi_calls: dict) -> No
 
     assert isinstance(report["warnings"], list)
     for warning in report["warnings"]:
-        assert set(warning) <= {"code", "message", "hint"}
+        # 이것을 실패시키는 것: 모든 함수에 context를 허용하면 기존 FFI 경고 키 확장을 놓친다.
+        allowed = {"code", "message", "hint"}
+        if name == "convert_docx":
+            allowed.add("context")
+        assert set(warning) <= allowed
         assert isinstance(warning["code"], str)
         assert warning["code"]
         assert isinstance(warning["message"], str)
+
+
+# 이것을 실패시키는 것: context를 무조건 허용하면 기존 함수의 예기치 않은 키를 놓친다.
+@pytest.mark.parametrize(
+    "name", tuple(name for name in WARNING_FUNCTIONS if name != "convert_docx")
+)
+def test_other_ffi_warning_keys_reject_import_context(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = {"warnings": [{"code": "TEST", "message": "warning", "context": {}}]}
+    monkeypatch.setitem(globals(), "_call", lambda *_: report)
+    with pytest.raises(AssertionError):
+        test_warnings_are_data_not_python_warnings(name, {})
 
 
 def test_to_md_carries_the_images_as_bytes(picture_bytes: bytes) -> None:
@@ -792,7 +815,17 @@ def test_import_report_matches_rust_serialization() -> None:
     payload = json.loads(
         (Path(__file__).parent / "data" / "import-report.json").read_text(encoding="utf-8")
     )
-    _keys_match_stub(payload, "ImportReport")
+    # 이것을 실패시키는 것: 실제 변환의 문단 수를 늘리면 공유 ImportReport JSON과 달라진다.
+    from test_convert_docx import package
+
+    _, actual = _hwpforge.convert_docx(
+        package(
+            "<w:p><w:r><w:t>가</w:t></w:r></w:p>",
+            "<Relationship Id='opaque0' Type='urn:test:opaque' Target='opaque.xml'/>",
+        )
+    )
+    assert actual == payload
+    _keys_match_stub(actual, "ImportReport")
     assert payload["sections"] == 1
     assert payload["paragraphs"] == 1
     expected = [

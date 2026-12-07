@@ -34,7 +34,7 @@ extension-module = ["pyo3/extension-module"]
 # requirement failing against an already-bumped publish = false sibling.
 #
 # `schemars` is the umbrella's forwarding feature; `ops::schema` is gated on it.
-hwpforge = { path = "../hwpforge", features = ["ops", "schemars"] }
+hwpforge = { path = "../hwpforge", features = ["ops", "ops-docx", "schemars"] }
 hwpforge-convert = { path = "../hwpforge-convert" }
 hwpforge-foundation = { path = "../hwpforge-foundation" }
 # `ToPdfOptions::discovery` is a public field typed `FontDiscovery`, which

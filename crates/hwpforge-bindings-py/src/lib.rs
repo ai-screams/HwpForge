@@ -3,7 +3,7 @@
 //!
 //! # What this crate is
 //!
-//! A translation layer and nothing else: 23 functions, one per operation of
+//! A translation layer and nothing else: one function per operation of
 //! `hwpforge::ops` and `hwpforge_convert::ops`, each of which converts Python
 //! arguments to Rust values, calls the operation, and converts the result
 //! back. No document logic lives here — if something about an operation looks
@@ -13,7 +13,7 @@
 //! the shared frontend input size limit `Document.open` checks
 //! against, re-exported verbatim from `hwpforge::ops::fs::MAX_FILE_SIZE` so
 //! it cannot drift from what the CLI and the MCP server enforce. It is not
-//! one of the 23 operations above: no document logic runs, and nothing is
+//! an operation: no document logic runs, and nothing is
 //! converted — Python just reads the integer.
 //!
 //! # The three shapes
@@ -53,6 +53,7 @@ mod convert;
 mod edit;
 mod errors;
 mod exchange;
+mod import;
 mod input;
 mod markdown;
 mod queries;
@@ -88,6 +89,8 @@ mod _hwpforge {
     use crate::edit::{delete_para, fill, insert_para, restyle, set_cell, stamp};
     #[pymodule_export]
     use crate::exchange::{export_section, from_json, patch, to_json};
+    #[pymodule_export]
+    use crate::import::convert_docx;
     #[pymodule_export]
     use crate::input::_prepare_save;
     #[pymodule_export]

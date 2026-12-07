@@ -35,8 +35,9 @@ def test_pyi_matches_ffi() -> None:
     assert ast.unparse(prepare.returns) == "tuple[bytes | None, ConversionMeta | None]"
 
 
+# 이것을 실패시키는 것: 함수 목록에서 DOCX 변환을 빼면 확장 모듈과 목록이 달라진다.
 def test_the_name_list_has_no_duplicates() -> None:
-    assert len(set(FFI_FUNCTIONS)) == len(FFI_FUNCTIONS) == 23
+    assert len(set(FFI_FUNCTIONS)) == len(FFI_FUNCTIONS) == 24
 
 
 @pytest.mark.parametrize("name", FFI_FUNCTIONS)
@@ -53,6 +54,7 @@ def test_every_report_type_is_declared(name: str) -> None:
 
 
 def test_the_public_surface_is_what_init_advertises() -> None:
+    # 이것을 실패시키는 것: __all__에서 DOCX 변환을 빼면 공개 함수 목록이 달라진다.
     # 이것을 실패시키는 것: __all__에서 HwpForgeIOError 제거 (exports).
     import hwpforge
 
@@ -65,6 +67,7 @@ def test_the_public_surface_is_what_init_advertises() -> None:
         "HwpForgeFileNotFoundError",
         "TextResult",
         "__version__",
+        "convert_docx",
         "convert_hwp5",
         "convert_md",
         "from_json",
@@ -137,3 +140,19 @@ def test_import_report_declares_the_import_wire_shape() -> None:
         if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
     }
     assert fields == {"sections": "int", "paragraphs": "int", "warnings": "list[WarningInfo]"}
+
+
+# 이것을 실패시키는 것: DOCX 스텁 반환형을 다른 report로 바꾸면 ImportReport 계약이 깨진다.
+def test_docx_stub_uses_positional_bytes_and_import_report() -> None:
+    node = next(
+        node
+        for node in _stub._module().body
+        if isinstance(node, ast.FunctionDef) and node.name == "convert_docx"
+    )
+    assert len(node.args.posonlyargs) == 1
+    argument = node.args.posonlyargs[0]
+    assert argument.arg == "data"
+    assert ast.unparse(argument.annotation) == "bytes"
+    assert not node.args.args
+    assert not node.args.kwonlyargs
+    assert ast.unparse(node.returns) == "tuple[bytes, ImportReport]"

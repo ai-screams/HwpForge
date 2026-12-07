@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         ConvertHwp5Report,
         ConvertMdReport,
         EncodeReport,
+        ImportReport,
         SchemaReport,
         TemplatesReport,
     )
@@ -54,6 +55,7 @@ __all__ = [
     "HwpForgeIOError",
     "TextResult",
     "__version__",
+    "convert_docx",
     "convert_hwp5",
     "convert_md",
     "from_json",
@@ -129,6 +131,25 @@ def from_json(text: str, *, base: Document | None = None) -> DocumentResult[Enco
     """
     data, report = _hwpforge.from_json(text, base=None if base is None else base.to_bytes())
     return DocumentResult(Document(data), report)
+
+
+def convert_docx(data: bytes) -> DocumentResult[ImportReport]:
+    """Import a Word DOCX document as HWPX for body editing.
+
+    Args:
+        data: The bytes of a `.docx` file.
+
+    Returns:
+        The generated document and a report containing section and paragraph
+        counts and an ordered `warnings` list. Check it for omitted or
+        approximated content before saving the document to a different path.
+
+    Raises:
+        HwpForgeError: If the package cannot be decoded, contains tracked
+            changes, or exceeds a document resource limit.
+    """
+    out, report = _hwpforge.convert_docx(data)
+    return DocumentResult(Document(out), report)
 
 
 def convert_hwp5(
