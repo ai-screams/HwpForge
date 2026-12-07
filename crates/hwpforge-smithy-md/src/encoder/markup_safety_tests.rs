@@ -428,6 +428,13 @@ mod cases {
     /// comment became one line with every `-` escaped; only those lines
     /// changed:
     ///
+    /// Ordered note punctuation escapes update these rows from 9c927f18:
+    /// `styled Footnote` with Split, Code, AroundLink, AroundCrossRef,
+    /// FormatSplit, Compose, DutmalMain, CrossRef, Field, FieldBoundary,
+    /// TextBox; and `styled` with carrier Footnote in Body, Cell, NestedCell,
+    /// MergedCell, Caption, TextBox. Only ordered-prefix cases change: the
+    /// backslash precedes punctuation so re-reading preserves the digits.
+    ///
     /// ```sh
     /// git worktree add /tmp/g-base 496371cf
     /// mkdir -p /tmp/g-gen/src

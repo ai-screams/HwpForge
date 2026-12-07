@@ -140,8 +140,8 @@ fn render_definition(label: &str, paragraphs: &[Md]) -> String {
 /// rejects — the emitter must keep such text literal. A tab after a marker
 /// opens a list too: there the `\` goes before the punctuation (`1\.\t`,
 /// a `\` before a digit would be a character) and only 1–9 digits are a
-/// marker. With a space the output is the base's (`\1. `, notes are
-/// outside the guarantee: `markup_safety_base.txt`).
+/// marker. With a space or at line end the `\` also goes before the
+/// punctuation; the existing digit-length acceptance for spaces is unchanged.
 /// 이것을 실패시키는 것: 탭 무시 · 탭 뒤 숫자 앞에 `\` · 10자리 숫자를 목록으로
 /// (`tab_after_a_marker_makes_no_block`).
 fn escape_footnote_paragraph(paragraph: &str) -> String {
@@ -170,15 +170,15 @@ fn escape_footnote_paragraph(paragraph: &str) -> String {
 }
 
 /// Where the `\` goes in a line starting `1. ` / `23) ` (or ending there):
-/// before it, as the base wrote; with a tab after the marker, before the
-/// punctuation of a 1–9 digit marker.
+/// before the punctuation. A tab after the marker only accepts 1–9 digits;
+/// spaces and line ends keep their existing digit-length acceptance.
 fn ordered_marker_escape(s: &str) -> Option<usize> {
     let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 || !matches!(s.as_bytes().get(digits), Some(b'.' | b')')) {
         return None;
     }
     match s.as_bytes().get(digits + 1) {
-        Some(b' ') | None => Some(0),
+        Some(b' ') | None => Some(digits),
         Some(b'\t') if digits <= 9 => Some(digits),
         _ => None,
     }

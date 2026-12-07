@@ -928,12 +928,10 @@ fn continuation_is_its_own_block() {
 fn out_of_scope_is_base_output() {
     for name in [
         "g3_heading_one_image",
-        "g3_note_paragraphs",
         "g3_code",
         "g3_body_table_last",
         "g3_body_inline_media",
         "g3_one_table_caption",
-        "g3_note_lines",
         "g3_memo",
     ] {
         let (out, fallbacks) = styled(&case(name));
@@ -2822,4 +2820,48 @@ fn comment_only_notes_read_back() {
         .collect();
     assert_eq!(notes, [vec![String::new()], vec![String::new()]], "{markdown}");
     assert!(crate::MdDecoder::decode_with_default("x[^1]\n\n[^1]: <u></u>").is_err());
+}
+
+// 이것을 실패시키는 것: 둘째 정의 문단의 숫자 escape를 숫자 앞으로 복구.
+#[test]
+fn ordered_note_prefixes_keep_continuations() {
+    use hwpforge_core::Control;
+    for (name, expected) in [
+        ("g3_note_paragraphs", "z[^1]\n\n[^1]: \\- x\n\n    1\\. y"),
+        ("g3_note_lines", "z[^1]\n\n[^1]: \\- x\n1\\. y"),
+    ] {
+        assert_eq!(styled(&case(name)), (expected.into(), 0));
+    }
+    for endnote in [false, true] {
+        let note = if endnote {
+            ctrl(Control::endnote(vec![body(vec![t("1. FIRST")]), body(vec![t("12) SECOND")])]))
+        } else {
+            footnote(vec![body(vec![t("1. FIRST")]), body(vec![t("12) SECOND")])])
+        };
+        for cell in [0, 1, 2] {
+            let host = body(vec![t("BEFORE"), note.clone(), t("AFTER")]);
+            let p = match cell {
+                0 => host,
+                1 => body(vec![table(one_cell(host))]),
+                _ => body(vec![table(merged(host))]),
+            };
+            let (md, warnings) = styled(&doc(vec![p]));
+            let definition = if endnote {
+                "[^e1]: 1\\. FIRST\n\n    12\\) SECOND"
+            } else {
+                "[^1]: 1\\. FIRST\n\n    12\\) SECOND"
+            };
+            assert!(md.ends_with(definition), "{md:?}");
+            assert_eq!(warnings, 0);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 줄 끝 숫자 접두만 숫자 앞 escape로 복구.
+#[test]
+fn ordered_note_prefixes_escape_at_line_end() {
+    let (md, warnings) =
+        styled(&doc(vec![body(vec![t("a"), footnote(vec![body(vec![t("1.")])])])]));
+    assert_eq!((md.as_str(), warnings), ("a[^1]\n\n[^1]: 1\\.", 0));
+    assert_eq!(decoded_text(&md), "a|1.");
 }

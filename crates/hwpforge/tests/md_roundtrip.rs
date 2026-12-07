@@ -895,52 +895,6 @@ mod known_differences {
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 숫자 뒤 sentinel 한 글자를 바꾸기.
-    #[test]
-    fn note_number_prefixes_gain_a_literal_backslash() {
-        for kind in ["footnote", "endnote"] {
-            for (text, expected_footnote, expected_endnote, read_text) in [
-                (
-                    "1. SENTINEL",
-                    "BEFORE[^1]AFTER\n\n[^1]: \\1. SENTINEL",
-                    "BEFORE[^e1]AFTER\n\n[^e1]: \\1. SENTINEL",
-                    "\\1. SENTINEL",
-                ),
-                (
-                    "1) SENTINEL",
-                    "BEFORE[^1]AFTER\n\n[^1]: \\1) SENTINEL",
-                    "BEFORE[^e1]AFTER\n\n[^e1]: \\1) SENTINEL",
-                    "\\1) SENTINEL",
-                ),
-                (
-                    "12) SENTINEL",
-                    "BEFORE[^1]AFTER\n\n[^1]: \\12) SENTINEL",
-                    "BEFORE[^e1]AFTER\n\n[^e1]: \\12) SENTINEL",
-                    "\\12) SENTINEL",
-                ),
-                (
-                    "0. SENTINEL",
-                    "BEFORE[^1]AFTER\n\n[^1]: \\0. SENTINEL",
-                    "BEFORE[^e1]AFTER\n\n[^e1]: \\0. SENTINEL",
-                    "\\0. SENTINEL",
-                ),
-            ] {
-                let (doc, store, images) = note_source(kind, text, false, false, false);
-                let source = observed(&doc, &store, &images);
-                let output = encode(doc, &store, &images);
-                assert_eq!(
-                    output.markdown,
-                    if kind == "footnote" { expected_footnote } else { expected_endnote }
-                );
-                assert!(output.warnings.is_empty());
-                let (actual, warnings) = read(&output, "number_prefix").unwrap();
-                assert!(warnings.is_empty());
-                let expected = expected_note(&source, kind, &[(read_text, false)]);
-                assert_eq!(actual, expected);
-            }
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 빈 주석에 비공백 X를 넣기.
     #[test]
     fn empty_notes_leave_literal_references() {
@@ -2347,4 +2301,51 @@ fn a_date_field_keeps_its_display_text() {
     let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
     assert!(decoded.warnings.is_empty());
     assert_eq!(decoded.document.sections()[0].paragraphs[0].text_content(), "DATE_DISPLAY");
+}
+
+// 이것을 실패시키는 것: 숫자 접두의 escape 위치를 숫자 앞으로 복구.
+#[test]
+fn note_number_prefixes_preserve_text() {
+    for kind in ["footnote", "endnote"] {
+        for (text, expected_footnote, expected_endnote, read_text) in [
+            (
+                "1. SENTINEL",
+                "BEFORE[^1]AFTER\n\n[^1]: 1\\. SENTINEL",
+                "BEFORE[^e1]AFTER\n\n[^e1]: 1\\. SENTINEL",
+                "1. SENTINEL",
+            ),
+            (
+                "1) SENTINEL",
+                "BEFORE[^1]AFTER\n\n[^1]: 1\\) SENTINEL",
+                "BEFORE[^e1]AFTER\n\n[^e1]: 1\\) SENTINEL",
+                "1) SENTINEL",
+            ),
+            (
+                "12) SENTINEL",
+                "BEFORE[^1]AFTER\n\n[^1]: 12\\) SENTINEL",
+                "BEFORE[^e1]AFTER\n\n[^e1]: 12\\) SENTINEL",
+                "12) SENTINEL",
+            ),
+            (
+                "0. SENTINEL",
+                "BEFORE[^1]AFTER\n\n[^1]: 0\\. SENTINEL",
+                "BEFORE[^e1]AFTER\n\n[^e1]: 0\\. SENTINEL",
+                "0. SENTINEL",
+            ),
+            ("1.", "BEFORE[^1]AFTER\n\n[^1]: 1\\.", "BEFORE[^e1]AFTER\n\n[^e1]: 1\\.", "1."),
+        ] {
+            let (doc, store, images) = note_source(kind, text, false, false, false);
+            let source = observed(&doc, &store, &images);
+            let output = encode(doc, &store, &images);
+            assert_eq!(
+                output.markdown,
+                if kind == "footnote" { expected_footnote } else { expected_endnote }
+            );
+            assert!(output.warnings.is_empty());
+            let (actual, warnings) = read(&output, "number_prefix").unwrap();
+            assert!(warnings.is_empty());
+            let expected = expected_note(&source, kind, &[(read_text, false)]);
+            assert_eq!(actual, expected);
+        }
+    }
 }
