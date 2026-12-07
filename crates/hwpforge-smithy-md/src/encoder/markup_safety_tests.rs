@@ -428,7 +428,17 @@ mod cases {
     /// comment became one line with every `-` escaped; only those lines
     /// changed:
     ///
-    /// Ordered note punctuation escapes update these rows from 9c927f18:
+    /// ```sh
+    /// git worktree add /tmp/g-base 496371cf
+    /// mkdir -p /tmp/g-gen/src
+    /// printf '[package]\nname = "g-gen"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[dependencies]\nhwpforge-core = { path = "/tmp/g-base/crates/hwpforge-core" }\nhwpforge-foundation = { path = "/tmp/g-base/crates/hwpforge-foundation" }\nhwpforge-smithy-md = { path = "/tmp/g-base/crates/hwpforge-smithy-md" }\n' > /tmp/g-gen/Cargo.toml
+    /// sed -n '/^mod cases {/,/^}/p' crates/hwpforge-smithy-md/src/encoder/markup_safety_tests.rs > /tmp/g-gen/src/cases.rs
+    /// printf '#![allow(dead_code, unused_imports)]\nuse hwpforge_smithy_md::MdEncoder;\ninclude!("cases.rs");\nfn main() { print!("{}", cases::base_digests(|d| MdEncoder::encode_styled(d, &cases::Styles).markdown, |d| MdEncoder::encode_lossy_with_report(d).expect("lossy").0)); }\n' > /tmp/g-gen/src/main.rs
+    /// cargo run --release -q --manifest-path /tmp/g-gen/Cargo.toml > crates/hwpforge-smithy-md/tests/fixtures/markup_safety_base.txt
+    /// git worktree remove /tmp/g-base
+    /// ```
+    ///
+    /// Escaping ordered note prefixes before punctuation updates these rows:
     /// `styled Footnote` with Split, Code, AroundLink, AroundCrossRef,
     /// FormatSplit, Compose, DutmalMain, CrossRef, Field, FieldBoundary,
     /// TextBox; and `styled` with carrier Footnote in Body, Cell, NestedCell,
@@ -446,15 +456,6 @@ mod cases {
     /// which must keep their existing bytes rather than span inline tags
     /// across line or paragraph boundaries.
     ///
-    /// ```sh
-    /// git worktree add /tmp/g-base 496371cf
-    /// mkdir -p /tmp/g-gen/src
-    /// printf '[package]\nname = "g-gen"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[dependencies]\nhwpforge-core = { path = "/tmp/g-base/crates/hwpforge-core" }\nhwpforge-foundation = { path = "/tmp/g-base/crates/hwpforge-foundation" }\nhwpforge-smithy-md = { path = "/tmp/g-base/crates/hwpforge-smithy-md" }\n' > /tmp/g-gen/Cargo.toml
-    /// sed -n '/^mod cases {/,/^}/p' crates/hwpforge-smithy-md/src/encoder/markup_safety_tests.rs > /tmp/g-gen/src/cases.rs
-    /// printf '#![allow(dead_code, unused_imports)]\nuse hwpforge_smithy_md::MdEncoder;\ninclude!("cases.rs");\nfn main() { print!("{}", cases::base_digests(|d| MdEncoder::encode_styled(d, &cases::Styles).markdown, |d| MdEncoder::encode_lossy_with_report(d).expect("lossy").0)); }\n' > /tmp/g-gen/src/main.rs
-    /// cargo run --release -q --manifest-path /tmp/g-gen/Cargo.toml > crates/hwpforge-smithy-md/tests/fixtures/markup_safety_base.txt
-    /// git worktree remove /tmp/g-base
-    /// ```
     pub fn base_digests(
         styled: impl Fn(&Document<Validated>) -> String,
         lossy: impl Fn(&Document<Validated>) -> String,

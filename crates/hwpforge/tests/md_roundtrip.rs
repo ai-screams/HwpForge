@@ -316,10 +316,34 @@ fn assert_first_note(
 
 mod known_differences {
     use super::*;
-    // 줄바꿈으로 정의를 벗어난 글에는 강조 표지가 글자로 남는다.
-    // 이것을 실패시키는 것: 줄바꿈 범위에도 태그 대체 적용.
+    // 줄바꿈이 든 강조에는 표지가 글자로 남고, 빈 줄 뒤 글은 정의를 벗어난다.
+    // 이것을 실패시키는 것: 줄바꿈 한 번 든 범위에도 태그 대체 적용.
     #[test]
     fn multiline_note_emphasis_leaves_markers_and_body_text() {
+        for (context, expected) in [
+            ("first_note", "BEFORE[^1]AFTER\n\n[^1]: **“혁신\n다음”**을"),
+            ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: **“혁신\n다음”**을"),
+        ] {
+            let (mut doc, store, images) = markup_source(context, true);
+            doc.for_each_paragraph_mut(|p| {
+                for run in &mut p.runs {
+                    if run.content.as_text() == Some("“혁신”") {
+                        run.content = hwpforge::core::RunContent::Text("“혁신\n다음”".into());
+                    }
+                }
+            });
+            let output = encode(doc, &store, &images);
+            assert_eq!(output.markdown, expected);
+            assert!(output.warnings.is_empty());
+            let (actual, warnings) = read(&output, "single_line_break_emphasis").unwrap();
+            assert_eq!(warnings, Vec::<String>::new());
+            assert_eq!(actual["sections"][0]["paragraphs"].as_array().unwrap().len(), 1);
+            let note = markup_paragraph(&actual, context);
+            assert_eq!(interpreted_runs(note), [("**“혁신 다음”**을".into(), false, false)]);
+            let host = &actual["sections"][0]["paragraphs"][0];
+            assert_eq!(host["runs"][0]["content"]["Text"], "BEFORE");
+            assert_eq!(host["runs"][2]["content"]["Text"], "AFTER");
+        }
         for raw in ["a\n\nb", "a\r\rb", "a\r\n\r\nb"] {
             for (kind, expected) in [
                 ("footnote", "BEFORE[^1]AFTER\n\n[^1]: **a\n\nb**"),
@@ -2426,10 +2450,12 @@ fn nested_anchor_memo_source() -> (Document<Draft>, HwpxStyleStore, hwpforge::co
 // 이것을 실패시키는 것: 앵커 안에 남은 Memo 분기만 Html::text로 복구.
 #[test]
 fn html_cell_nested_anchor_memos_remain_comments() {
+    const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: OUTER -->AANCHOR<!-- memo: INNER -->Z<br>NORMAL</td>\n</tr>\n</tbody>\n</table>";
+
     let (doc, store, images) = nested_anchor_memo_source();
     let source = observed(&doc, &store, &images);
     let output = encode(doc, &store, &images);
-    assert_eq!(output.markdown, "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: OUTER -->AANCHOR<!-- memo: INNER -->Z<br>NORMAL</td>\n</tr>\n</tbody>\n</table>");
+    assert_eq!(output.markdown, EXPECTED_MARKDOWN);
     assert!(output.warnings.is_empty());
     let (actual, warnings) = read(&output, "nested_anchor_memo").unwrap();
     assert_eq!(warnings, ["ContentLost { kind: \"memo\" }", "ContentLost { kind: \"memo\" }"]);
@@ -2446,9 +2472,11 @@ fn html_cell_nested_anchor_memos_remain_comments() {
 // 이것을 실패시키는 것: Memo 분기의 주석과 앵커 순서를 교환.
 #[test]
 fn html_cell_memo_comments_keep_anchors() {
+    const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: OUTER -->AANCHOR<!-- memo: INNER -->Z<br>NORMAL</td>\n</tr>\n</tbody>\n</table>";
+
     let (doc, store, images) = nested_anchor_memo_source();
     let output = encode(doc, &store, &images);
-    assert_eq!(output.markdown, "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: OUTER -->AANCHOR<!-- memo: INNER -->Z<br>NORMAL</td>\n</tr>\n</tbody>\n</table>");
+    assert_eq!(output.markdown, EXPECTED_MARKDOWN);
     assert!(output.warnings.is_empty());
     let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
     let table = decoded.document.sections()[0].paragraphs[0].runs[0].content.as_table().unwrap();
@@ -2461,6 +2489,8 @@ fn html_cell_memo_comments_keep_anchors() {
 // 이것을 실패시키는 것: memo 생성자의 하이픈 escape를 우회.
 #[test]
 fn html_cell_memo_comments_escape_terminators() {
+    const EXPECTED_MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: \\-\\- \\-\\-&gt; &lt;& -->&lt;&amp;ANCHOR&gt;<br>NORMAL</td>\n</tr>\n</tbody>\n</table>";
+
     let (mut doc, store, images) = memo_source(false);
     let hwpforge::core::RunContent::Table(table) =
         &mut doc.sections_mut()[0].paragraphs[0].runs[0].content
@@ -2477,7 +2507,7 @@ fn html_cell_memo_comments_escape_terminators() {
         id,
     )];
     let output = encode(doc, &store, &images);
-    assert_eq!(output.markdown, "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><!-- memo: \\-\\- \\-\\-&gt; &lt;& -->&lt;&amp;ANCHOR&gt;<br>NORMAL</td>\n</tr>\n</tbody>\n</table>");
+    assert_eq!(output.markdown, EXPECTED_MARKDOWN);
     assert!(output.warnings.is_empty());
     let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
     assert_eq!(
@@ -2491,20 +2521,10 @@ fn html_cell_memo_comments_escape_terminators() {
     );
 }
 
-// 이것을 실패시키는 것: 두 메모 분기 중 Memo만 Html::text로 복구.
-#[test]
-fn html_cell_memo_loss_is_reported_once() {
-    let (doc, store, images) = nested_anchor_memo_source();
-    let output = encode(doc, &store, &images);
-    assert!(output.warnings.is_empty());
-    let (_, warnings) = read(&output, "memo_warning_count").unwrap();
-    assert_eq!(warnings, ["ContentLost { kind: \"memo\" }", "ContentLost { kind: \"memo\" }"]);
-}
-
 // 이것을 실패시키는 것: 태그 대체 비활성화.
 #[test]
 fn quoted_bold_text_keeps_emphasis_in_notes_headings_and_captions() {
-    for (context, markdown) in [
+    const CASES: &[(&str, &str)] = &[
         ("first_note", "BEFORE[^1]AFTER\n\n[^1]: <strong>“혁신”</strong>을"),
         ("second_note", "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    <strong>“혁신”</strong>을"),
         ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: <strong>“혁신”</strong>을"),
@@ -2512,8 +2532,14 @@ fn quoted_bold_text_keeps_emphasis_in_notes_headings_and_captions() {
         ("table_caption", "| CELL |\n| --- |\n\n<strong>“혁신”</strong>을"),
         ("picture_caption", "![image](images/image.png)\n\n<strong>“혁신”</strong>을"),
         ("cell_note", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFORE[^1]AFTER</td>\n</tr>\n</tbody>\n</table>\n\n[^1]: <strong>“혁신”</strong>을"),
-    ] {
-        let runs: &[(&str, bool, bool)] = if context == "heading" { &[("“혁신”을",true,false)] } else { &[("“혁신”",true,false),("을",false,false)] };
+    ];
+
+    for &(context, markdown) in CASES {
+        let runs: &[(&str, bool, bool)] = if context == "heading" {
+            &[("“혁신”을", true, false)]
+        } else {
+            &[("“혁신”", true, false), ("을", false, false)]
+        };
         assert_markup(context, true, markdown, runs);
     }
 }
@@ -2521,7 +2547,7 @@ fn quoted_bold_text_keeps_emphasis_in_notes_headings_and_captions() {
 // 이것을 실패시키는 것: 가운데 그룹만 검사하여 최종 문단 검사 생략.
 #[test]
 fn adjacent_emphasis_runs_keep_their_characters() {
-    for (context, markdown) in [
+    const CASES: &[(&str, &str)] = &[
         ("first_note", "BEFORE[^1]AFTER\n\n[^1]: <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
         ("second_note", "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
         ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
@@ -2529,8 +2555,14 @@ fn adjacent_emphasis_runs_keep_their_characters() {
         ("table_caption", "| CELL |\n| --- |\n\n<strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
         ("picture_caption", "![image](images/image.png)\n\n<strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
         ("cell_note", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFORE[^1]AFTER</td>\n</tr>\n</tbody>\n</table>\n\n[^1]: <strong>ab</strong><em><strong>c</strong></em><em>d</em>"),
-    ] {
-        let runs: &[(&str, bool, bool)] = if context == "heading" { &[("ab",true,false),("cd",true,true)] } else { &[("ab",true,false),("c",true,true),("d",false,true)] };
+    ];
+
+    for &(context, markdown) in CASES {
+        let runs: &[(&str, bool, bool)] = if context == "heading" {
+            &[("ab", true, false), ("cd", true, true)]
+        } else {
+            &[("ab", true, false), ("c", true, true), ("d", false, true)]
+        };
         assert_markup(context, false, markdown, runs);
     }
 }
