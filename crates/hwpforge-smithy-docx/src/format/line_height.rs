@@ -1,6 +1,8 @@
 //! Word natural line height approximation; no font files or line breaking.
+mod regular_font_coverage;
 use super::*;
 use hwpforge_foundation::HwpUnit;
+use regular_font_coverage::{CAMBRIA_COVERAGE, MALGUN_COVERAGE};
 
 #[derive(Clone, Copy)]
 pub(super) struct Metrics {
@@ -194,5 +196,82 @@ impl Height {
         HwpUnit::new(delta.round() as i32)
             .map(|h| h.as_i32())
             .map_err(|e| DocxError::invalid("#format", "spacing", e.to_string()))
+    }
+}
+
+// 새 높이 coverage는 LATIN·SYMBOL·HANGUL 칸만 포함하고 HANJA 칸은 유보한다.
+pub(super) fn covered(family: &str, scalar: char) -> bool {
+    let ranges = match family {
+        "Cambria" => CAMBRIA_COVERAGE,
+        "맑은 고딕" | "Malgun Gothic" => MALGUN_COVERAGE,
+        _ => return false,
+    };
+    let scalar = scalar as u32;
+    let index = ranges.partition_point(|&(_, end)| end < scalar);
+    ranges.get(index).is_some_and(|&(start, _)| start <= scalar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 이것을 실패시키는 것: 구간의 순서·경계·틈을 바꾸거나 끝 경계를 제외.
+    #[test]
+    fn coverage_ranges_are_sorted_and_keep_inclusive_boundaries() {
+        for (family, ranges, count, first, last) in [
+            ("Cambria", CAMBRIA_COVERAGE, 83, (0x0020, 0x007e), (0x3014, 0x3017)),
+            ("맑은 고딕", MALGUN_COVERAGE, 128, (0x0020, 0x007e), (0xffe5, 0xffe6)),
+        ] {
+            assert_eq!(ranges.len(), count);
+            assert_eq!(ranges.first(), Some(&first));
+            assert_eq!(ranges.last(), Some(&last));
+            for &(start, end) in ranges {
+                assert!(start <= end);
+                assert!(covered(family, char::from_u32(start).unwrap()));
+                assert!(covered(family, char::from_u32(end).unwrap()));
+                assert!(!covered(family, char::from_u32(start - 1).unwrap()));
+                assert!(!covered(family, char::from_u32(end + 1).unwrap()));
+            }
+            for pair in ranges.windows(2) {
+                assert!(pair[0].1 + 1 < pair[1].0);
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 한쪽 coverage 표의 구간을 제거하거나 내부 경계를 이동.
+    #[test]
+    fn coverage_ranges_keep_fixed_summaries() {
+        let actual: Vec<_> = [CAMBRIA_COVERAGE, MALGUN_COVERAGE]
+            .into_iter()
+            .map(|ranges| {
+                let hash = ranges
+                    .iter()
+                    .flat_map(|&(start, end)| [start, end])
+                    .fold(0xcbf29ce484222325_u64, |hash, boundary| {
+                        (hash ^ u64::from(boundary)).wrapping_mul(0x100000001b3)
+                    });
+                (ranges.len(), hash)
+            })
+            .collect();
+        assert_eq!(actual, [(83, 0xf0a435bb3108d72d), (128, 0x37773dded189e1fd)]);
+    }
+    // 이것을 실패시키는 것: 관측 글자만 허용하거나 cmap에 없는 글자·다른 가족을 승인.
+    #[test]
+    fn coverage_uses_present_glyphs_and_preserves_family_gaps() {
+        for scalar in ['‒', 'γ'] {
+            assert!(covered("Cambria", scalar));
+        }
+        assert!(covered("맑은 고딕", '가'));
+        assert!(covered("Malgun Gothic", '가'));
+        for (family, scalar) in [
+            ("Cambria", '‣'),
+            ("Cambria", '漢'),
+            ("맑은 고딕", '\u{0378}'),
+            ("Malgun Gothic", '█'),
+            ("Calibri", 'γ'),
+            ("Unknown", 'γ'),
+            ("Cambria", '\u{00a0}'),
+        ] {
+            assert!(!covered(family, scalar), "{family}/{scalar}");
+        }
     }
 }

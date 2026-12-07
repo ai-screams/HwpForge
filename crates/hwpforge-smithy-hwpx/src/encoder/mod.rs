@@ -1605,11 +1605,16 @@ impl HwpxEncoder {
         crate::header_references::HeaderReferences::validate_body_borders(document, border_ids)?;
         let table_projection = crate::word_table_border_space::prepare(document, style_store)?;
         let table_changed = table_projection.changed;
-        let (mut marker_store, paragraph_mark_projection) =
-            crate::word_paragraph_mark::prepare(document, style_store)?;
+        let (mut marker_store, mut paragraph_mark_projection) =
+            crate::word_paragraph_mark::prepare_placed(
+                document,
+                style_store,
+                Some(&font_projection),
+            )?;
         let font_changed = font_projection.changed();
         if font_changed {
             font_projection.intern(marker_store.to_mut())?;
+            paragraph_mark_projection.bind_markers(&font_projection, marker_store.to_mut())?;
         }
         let mark_changed = paragraph_mark_projection.changed();
         let spacing_changed = paragraph_mark_projection.spacing_changed();

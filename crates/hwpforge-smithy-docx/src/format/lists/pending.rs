@@ -105,10 +105,40 @@ pub(super) fn measured_face(name: &str) -> bool {
 }
 /// Qualifies final text and computes its first-line, end, and marker ascents together.
 /// Only the character's own script selects its slot; line measurement state is not an input.
+#[cfg(test)]
 fn number_ascents(
     p: &Paragraph,
     shapes: &[hwpforge_blueprint::style::CharShape],
     marker: &hwpforge_blueprint::style::CharShape,
+) -> Option<(f64, f64, f64)> {
+    number_ascents_placed(p, shapes, marker, None)
+}
+fn selected_font(shape: &hwpforge_blueprint::style::CharShape, scalar: char) -> Option<&str> {
+    let east = line_height::east_asian(scalar);
+    let previous = if east { &shape.font_east_asian } else { &shape.font_latin };
+    let previous = previous.as_deref().unwrap_or(&shape.font);
+    let position = shape.font_ranges.partition_point(|range| range.end() < scalar as u32);
+    let selected = shape
+        .font_ranges
+        .get(position)
+        .filter(|range| range.start() <= scalar as u32)
+        .map_or(previous, |range| range.family());
+    if selected != previous
+        && (shape.bold
+            || shape.italic
+            || shape.vertical_position != VerticalPosition::Normal
+            || shape.size.as_i32() <= 0
+            || !line_height::covered(selected, scalar))
+    {
+        return None;
+    }
+    Some(selected)
+}
+fn number_ascents_placed(
+    p: &Paragraph,
+    shapes: &[hwpforge_blueprint::style::CharShape],
+    marker: &hwpforge_blueprint::style::CharShape,
+    marker_text: Option<&str>,
 ) -> Option<(f64, f64, f64)> {
     let measure = |font: &str, size: HwpUnit| {
         if !measured_face(font) {
@@ -149,9 +179,7 @@ fn number_ascents(
                 first_line = false;
                 continue;
             }
-            let east = line_height::east_asian(c);
-            let font = if east { &shape.font_east_asian } else { &shape.font_latin };
-            let current = (font.as_deref().unwrap_or(&shape.font), shape.size);
+            let current = (selected_font(shape, c)?, shape.size);
             let a = measure(current.0, current.1)?;
             if identity.as_ref().is_some_and(|previous| *previous != current) {
                 return None;
@@ -176,8 +204,22 @@ fn number_ascents(
     } else {
         body
     };
-    let marker = measure(marker.font_latin.as_deref().unwrap_or(&marker.font), marker.size)?;
-    Some((body, end, marker))
+    let marker_height = if let Some(text) = marker_text {
+        let mut family = None;
+        let mut ascent = None;
+        for scalar in text.chars() {
+            let selected = selected_font(marker, scalar)?;
+            if family.is_some_and(|previous| previous != selected) {
+                return None;
+            }
+            family = Some(selected);
+            ascent = Some(measure(selected, marker.size)?);
+        }
+        ascent?
+    } else {
+        measure(marker.font_latin.as_deref().unwrap_or(&marker.font), marker.size)?
+    };
+    Some((body, end, marker_height))
 }
 impl Resolver {
     pub(crate) fn defer_shape(&mut self, delta: Delta, number: Option<usize>) -> ParaShapeIndex {
@@ -370,8 +412,9 @@ impl Resolver {
             {
                 return None;
             }
+            let text = head.text.replace(&token, "0123456789");
             let (body, end, marker) =
-                number_ascents(p, &self.registry.char_shapes, &height.marker)?;
+                number_ascents_placed(p, &self.registry.char_shapes, &height.marker, Some(&text))?;
             // The output format owns the rise up to the actual end mark. Cell minima
             // use the whole ascent delta once, before explicit heights and merge maxima.
             Some(((marker - body.max(end)).max(0.0), (marker - body).max(0.0)))
@@ -927,5 +970,76 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod selected_height_tests {
+    use super::*;
+    use hwpforge_blueprint::style::{FontFamilyRange, PartialCharShape};
+    use hwpforge_core::Run;
+    // 이것을 실패시키는 것: 최종 본문 범위표를 무시하거나 번호를 본문 또는 끝 표시 공급자로 대체.
+    #[test]
+    fn final_number_ascents_read_body_and_marker_ranges_but_not_supplier_ranges() {
+        let mut partial = PartialCharShape::default();
+        partial.font = Some("맑은 고딕".into());
+        partial.size = Some(HwpUnit::new(1000).unwrap());
+        let mut body = partial.resolve("body").unwrap();
+        body.font_ranges = vec![
+            FontFamilyRange::new(0xb6, 0xb6, "Unknown".into()).unwrap(),
+            FontFamilyRange::new(0x2013, 0x2013, "Cambria".into()).unwrap(),
+        ];
+        let mut marker = body.clone();
+        marker.size = HwpUnit::new(1600).unwrap();
+        marker.font_ranges = vec![FontFamilyRange::new(0x20, 0x7e, "Cambria".into()).unwrap()];
+        let p = Paragraph::with_runs(
+            vec![Run::text("–", CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        );
+        for text in ["1.", "9.", "10.", "99.", "(10)."] {
+            assert_eq!(
+                number_ascents_placed(&p, std::slice::from_ref(&body), &marker, Some(text)),
+                Some((950.1953125, 950.1953125, 1520.3125))
+            );
+        }
+        let mut p = p;
+        p.end_char_shape = Some(CharShapeIndex::new(0));
+        assert_eq!(
+            number_ascents_placed(&p, &[body], &marker, Some("10.")),
+            Some((950.1953125, 1287.890625, 1520.3125))
+        );
+    }
+    // 이것을 실패시키는 것: 미측정 가족·coverage·face·크기를 승인하거나 서로 다른 표지 가족을 합침.
+    #[test]
+    fn pending_ranges_reject_unverified_metrics_and_mixed_marker_families() {
+        let mut partial = PartialCharShape::default();
+        partial.font = Some("맑은 고딕".into());
+        partial.size = Some(HwpUnit::new(1000).unwrap());
+        let original = partial.resolve("body").unwrap();
+        for (family, scalar, bold, italic, vertical, size) in [
+            ("Unknown", '–', false, false, VerticalPosition::Normal, 1000),
+            ("Calibri", '–', false, false, VerticalPosition::Normal, 1000),
+            ("Cambria", '漢', false, false, VerticalPosition::Normal, 1000),
+            ("Cambria", '–', true, false, VerticalPosition::Normal, 1000),
+            ("Cambria", '–', false, true, VerticalPosition::Normal, 1000),
+            ("Cambria", '–', false, false, VerticalPosition::Superscript, 1000),
+            ("Cambria", '–', false, false, VerticalPosition::Normal, 0),
+        ] {
+            let mut shape = original.clone();
+            shape.bold = bold;
+            shape.italic = italic;
+            shape.vertical_position = vertical;
+            shape.size = HwpUnit::new(size).unwrap();
+            shape.font_ranges =
+                vec![FontFamilyRange::new(scalar as u32, scalar as u32, family.into()).unwrap()];
+            assert_eq!(selected_font(&shape, scalar), None);
+        }
+        let p = Paragraph::with_runs(
+            vec![Run::text("A", CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        );
+        let mut marker = original.clone();
+        marker.font_ranges = vec![FontFamilyRange::new(0x31, 0x31, "Cambria".into()).unwrap()];
+        assert_eq!(number_ascents_placed(&p, &[original], &marker, Some("1.")), None);
     }
 }

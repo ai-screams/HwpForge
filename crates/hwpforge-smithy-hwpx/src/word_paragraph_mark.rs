@@ -175,7 +175,15 @@ pub(crate) struct TextFacts<'a> {
     all_scripts: bool,
 }
 impl<'a> TextFacts<'a> {
+    #[cfg(test)]
     fn collect(p: &Paragraph, store: &'a HwpxStyleStore) -> Self {
+        Self::collect_placed(p, store, None)
+    }
+    fn collect_placed(
+        p: &Paragraph,
+        store: &'a HwpxStyleStore,
+        placement: Option<(&crate::font_placement::Projection, &[PathSeg])>,
+    ) -> Self {
         let mut text = String::new();
         let mut all_text = true;
         let mut text_started = false;
@@ -215,8 +223,17 @@ impl<'a> TextFacts<'a> {
             uniform: true,
             all_scripts: true,
         };
+        let applied = placement.is_some_and(|(projection, path)| {
+            p.runs.iter().enumerate().any(|(index, _)| {
+                let mut key = path.to_vec();
+                key.push(PathSeg::Run(index));
+                projection.placements(&key).is_some()
+            })
+        });
         let mut uniform = true;
-        for run in &p.runs {
+        let mut face = None;
+        let mut placed_latin = true;
+        for (index, run) in p.runs.iter().enumerate() {
             if display_text(&run.content).is_none_or(str::is_empty) {
                 continue;
             }
@@ -226,6 +243,41 @@ impl<'a> TextFacts<'a> {
             };
             facts.last_body = Some(shape);
             facts.plain &= plain(shape);
+            let current_face = (shape.bold, shape.italic);
+            if applied && face.is_some_and(|previous| previous != current_face) {
+                uniform = false;
+            }
+            face = Some(current_face);
+            let rows = placement.and_then(|(projection, path)| {
+                let mut key = path.to_vec();
+                key.push(PathSeg::Run(index));
+                projection.placements(&key)
+            });
+            if let Some(rows) = rows {
+                let value = display_text(&run.content).unwrap();
+                for row in rows {
+                    let legacy_scalars = value[row.start..row.end].chars().all(latin_scalar);
+                    let current = if row.changed {
+                        crate::font_placement::placed_metrics(store, shape, row)
+                    } else {
+                        crate::word_line_spacing::text_shape(store, shape)
+                    };
+                    let eligible = if row.changed { current.is_some() } else { legacy_scalars };
+                    // Eligibility follows each applied placement; source compatibility stays separate.
+                    placed_latin &= eligible;
+                    facts.all_scripts &= eligible;
+                    if let Some(current) = current {
+                        if facts.identity.is_some_and(|previous| previous != current) {
+                            uniform = false;
+                        }
+                        facts.identity = Some(current);
+                    } else {
+                        uniform = false;
+                    }
+                }
+                continue;
+            }
+            placed_latin &= display_text(&run.content).unwrap().chars().all(latin_scalar);
             let Some(current) = crate::word_line_spacing::text_shape(store, shape) else {
                 uniform = false;
                 continue;
@@ -234,7 +286,9 @@ impl<'a> TextFacts<'a> {
                 uniform = false;
             }
             facts.identity = Some(current);
-            if !latin_text {
+            if !latin_text
+                && (!applied || !display_text(&run.content).unwrap().chars().all(latin_scalar))
+            {
                 let refs = &shape.font_ref;
                 facts.all_scripts &= [
                     ("HANGUL", refs.hangul),
@@ -248,6 +302,9 @@ impl<'a> TextFacts<'a> {
                 .all(|(lang, id)| font(store, lang, id.get()) == Some(current.0));
             }
         }
+        if placement.is_some() {
+            facts.latin_text = placed_latin;
+        }
         facts.uniform = uniform;
         if !uniform {
             facts.identity = None;
@@ -260,7 +317,8 @@ fn numbered_facts<'a>(
     store: &'a HwpxStyleStore,
     facts: &TextFacts<'_>,
     original: f64,
-) -> Option<(&'a HwpxCharShape, crate::word_line_spacing::FontMetrics)> {
+    placed: Option<&'a crate::font_placement::Marker>,
+) -> Option<(&'a HwpxCharShape, &'a str, crate::word_line_spacing::FontMetrics)> {
     if original < 100.
         || !facts.all_text
         || !facts.plain
@@ -288,14 +346,22 @@ fn numbered_facts<'a>(
         return None;
     }
     let position = u32::try_from(p.para_shape_id.get()).ok()?;
-    let marker_id = store.list_marker_layouts.get(&position)?.char_shape?;
-    let marker = store.char_shape(marker_id).ok()?;
+    let marker = if let Some(placed) = placed {
+        &placed.shape
+    } else {
+        let marker_id = store.list_marker_layouts.get(&position)?.char_shape?;
+        store.char_shape(marker_id).ok()?
+    };
     if !plain(marker) {
         return None;
     }
-    let metrics =
-        crate::word_line_spacing::font_metrics(font(store, "LATIN", marker.font_ref.latin.get())?)?;
-    Some((marker, metrics))
+    let family = if let Some(placed) = placed {
+        placed.metrics(store)?.0
+    } else {
+        font(store, "LATIN", marker.font_ref.latin.get())?
+    };
+    let metrics = crate::word_line_spacing::font_metrics(family)?;
+    Some((marker, family, metrics))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MarkerProjection {
@@ -356,7 +422,7 @@ impl Decision {
             || self.align.is_some()
     }
 }
-// Own the complete output choice before any derived style is allocated.
+#[cfg(test)]
 fn decide(
     p: &Paragraph,
     store: &HwpxStyleStore,
@@ -364,12 +430,23 @@ fn decide(
     in_body: bool,
     admission: Admission,
 ) -> HwpxResult<Decision> {
+    decide_placed(p, store, profile, in_body, admission, None)
+}
+// Own the complete output choice before any derived style is allocated.
+fn decide_placed(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    profile: LayoutProfile,
+    in_body: bool,
+    admission: Admission,
+    placement: Option<(&crate::font_placement::Projection, &[PathSeg])>,
+) -> HwpxResult<Decision> {
     let identity = Decision::identity(p);
     if profile != LayoutProfile::WordCompatible {
         return Ok(identity);
     }
     let para = store.para_shape(p.para_shape_id)?;
-    let facts = TextFacts::collect(p, store);
+    let facts = TextFacts::collect_placed(p, store, placement);
     let original = crate::word_line_spacing::source_percentage(p, store);
     let mut marker_requirement = None;
     let mut number_geometry = None;
@@ -390,14 +467,25 @@ fn decide(
         let Some(original) = original else {
             return Ok(identity);
         };
-        let Some((marker, marker_metrics)) = numbered_facts(p, store, &facts, original) else {
+        let placed_marker = placement.and_then(|(fonts, path)| fonts.marker(path));
+        let Some((marker, marker_family, marker_metrics)) =
+            numbered_facts(p, store, &facts, original, placed_marker)
+        else {
             return Ok(identity);
         };
+        let marker_source = placed_marker.map_or_else(
+            || store.list_marker_layouts[&(p.para_shape_id.get() as u32)].char_shape.unwrap(),
+            |marker| marker.source,
+        );
         let output_end = replacement(p, store)?;
         let spacing = crate::word_line_spacing::candidate(p, store, &facts, output_end, original);
         if admission.marker && spacing.is_some() {
-            marker_requirement =
-                crate::list_marker_layout::paragraph_requirement(store, p, p.para_shape_id)?;
+            marker_requirement = crate::list_marker_layout::paragraph_requirement_placed(
+                store,
+                p,
+                p.para_shape_id,
+                placed_marker,
+            )?;
         }
         let (family, size, metrics) =
             facts.identity.expect("numbered facts require a body identity");
@@ -407,8 +495,7 @@ fn decide(
             .transpose()?
             .map_or(size, |shape| shape.height.as_i32());
         let marker_size = marker.height.as_i32();
-        let same_face = crate::word_line_spacing::text_shape(store, marker)
-            .is_some_and(|(name, _, _)| name == family);
+        let same_face = marker_family == family;
         let rise = (metrics.word_ascent(mark_size).min(marker_metrics.word_ascent(marker_size))
             - metrics.word_ascent(size))
         .max(0.0);
@@ -416,7 +503,7 @@ fn decide(
             size: marker_size,
             rise,
             same_face,
-            source: store.list_marker_layouts[&(p.para_shape_id.get() as u32)].char_shape.unwrap(),
+            source: marker_source,
             metrics: marker_metrics,
         });
         let grow = f64::from(spacing.unwrap_or(para.line_spacing)) / 100.0
@@ -481,10 +568,7 @@ fn decide(
                             if addition.is_finite() && addition <= f64::from(HwpUnit::MAX_VALUE) {
                                 before = before.checked_add(addition as i32).unwrap_or(i32::MAX);
                                 projection = Some(MarkerProjection {
-                                    source: store.list_marker_layouts
-                                        [&(p.para_shape_id.get() as u32)]
-                                        .char_shape
-                                        .unwrap(),
+                                    source: marker_source,
                                     base: base as i32,
                                     relative: relative as i32,
                                     offset: 0,
@@ -627,6 +711,8 @@ struct Record {
 #[derive(Default)]
 pub(crate) struct Projection {
     records: HashMap<Vec<PathSeg>, Record>,
+    marker_requirements: HashMap<Vec<PathSeg>, crate::list_marker_layout::MarkerRequirement>,
+    emitted_markers: HashSet<Vec<PathSeg>>,
     emitted: HashSet<Vec<PathSeg>>,
     first: Option<ParagraphPath>,
     count: u64,
@@ -646,6 +732,11 @@ impl Projection {
         p: &Paragraph,
         path: &[PathSeg],
     ) -> HwpxResult<(Option<CharShapeIndex>, ParaShapeIndex)> {
+        if self.marker_requirements.contains_key(path)
+            && !self.emitted_markers.insert(path.to_vec())
+        {
+            return Err(invalid("Marker placement consumed more than once"));
+        }
         let Some(record) = self.records.get(path) else {
             return Ok((p.end_char_shape, p.para_shape_id));
         };
@@ -685,10 +776,53 @@ impl Projection {
         &self,
         path: &[PathSeg],
     ) -> Option<crate::list_marker_layout::MarkerRequirement> {
-        self.records.get(path)?.decision.requirement.clone()
+        self.marker_requirements
+            .get(path)
+            .cloned()
+            .or_else(|| self.records.get(path)?.decision.requirement.clone())
+    }
+    pub(crate) fn bind_markers(
+        &mut self,
+        fonts: &crate::font_placement::Projection,
+        store: &mut HwpxStyleStore,
+    ) -> HwpxResult<()> {
+        let start = store.char_shape_count();
+        for (path, marker) in fonts.markers() {
+            let Some(requirement) = self.marker_requirements.get_mut(path) else { continue };
+            let source = if requirement.metrics.char_pr_id_ref == u32::MAX {
+                marker.source
+            } else {
+                CharShapeIndex::new(requirement.metrics.char_pr_id_ref as usize)
+            };
+            let mut shape = store.char_shape(source)?.clone();
+            shape.font_ref = marker.shape.font_ref;
+            let id = if *store.char_shape(source)? == shape {
+                source
+            } else {
+                let existing =
+                    store.iter_char_shapes().enumerate().skip(start).find_map(|(id, previous)| {
+                        (*previous == shape).then_some(CharShapeIndex::new(id))
+                    });
+                match existing {
+                    Some(id) => id,
+                    None => {
+                        u32::try_from(store.char_shape_count() + 1)
+                            .map_err(|_| invalid("Marker character definitions overflow"))?;
+                        store.push_char_shape(shape)
+                    }
+                }
+            };
+            requirement.metrics.char_pr_id_ref = u32::try_from(id.get())
+                .map_err(|_| invalid("Marker character position overflow"))?;
+        }
+        Ok(())
     }
     pub(crate) fn finish(&self) -> HwpxResult<()> {
         self.spacing.finish()?;
+        if self.marker_requirements.keys().cloned().collect::<HashSet<_>>() != self.emitted_markers
+        {
+            return Err(invalid("Marker placement preparation and emission disagree"));
+        }
         if self.definitions.keys().copied().collect::<BTreeSet<_>>() != self.emitted_keys
             || self.records.keys().cloned().collect::<HashSet<_>>() != self.emitted
             || u64::try_from(
@@ -707,11 +841,37 @@ impl Projection {
             .map(|path| EncodeWarning::ParagraphEndMarkReplaced { path, count: self.count })
     }
 }
+#[cfg(test)]
 pub(crate) fn prepare<'a>(
     document: &Document<Validated>,
     store: &'a HwpxStyleStore,
 ) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection)> {
+    prepare_placed(document, store, None)
+}
+pub(crate) fn prepare_placed<'a>(
+    document: &Document<Validated>,
+    store: &'a HwpxStyleStore,
+    fonts: Option<&crate::font_placement::Projection>,
+) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection)> {
     let mut result = Projection::default();
+    if let Some(fonts) = fonts {
+        if fonts.markers().next().is_some() {
+            for (paragraph, path) in output_paragraphs(document, store)? {
+                if let Some(marker) = fonts.marker(&path) {
+                    if let Some(requirement) =
+                        crate::list_marker_layout::paragraph_requirement_placed(
+                            store,
+                            paragraph,
+                            paragraph.para_shape_id,
+                            Some(marker),
+                        )?
+                    {
+                        result.marker_requirements.insert(path, requirement);
+                    }
+                }
+            }
+        }
+    }
     if document.layout_profile() != LayoutProfile::WordCompatible
         || (!store.imported_paragraph_marks && store.imported_percentages.is_empty())
     {
@@ -744,13 +904,31 @@ pub(crate) fn prepare<'a>(
                         }),
                 }
             });
-        let decision = decide(
+        let placed_marker = fonts.and_then(|fonts| fonts.marker(&path));
+        let mut requirement = if placed_marker.is_some() {
+            crate::list_marker_layout::paragraph_requirement_placed(
+                store,
+                p,
+                p.para_shape_id,
+                placed_marker,
+            )?
+        } else {
+            None
+        };
+        let decision = decide_placed(
             p,
             store,
             document.layout_profile(),
             crate::word_line_spacing::body_scope(&path),
             admission,
+            fonts.map(|fonts| (fonts, path.as_slice())),
         )?;
+        if let Some(prepared) = decision.requirement.clone() {
+            requirement = Some(prepared);
+        }
+        if let Some(requirement) = requirement {
+            result.marker_requirements.insert(path.clone(), requirement);
+        }
         if decision.changed(p)
             && result
                 .records
@@ -827,6 +1005,13 @@ pub(crate) fn prepare<'a>(
                 markers[&(marker.source, marker.base, marker.relative, marker.offset)].get(),
             )
             .map_err(|_| invalid("Marker position overflow"))?;
+        }
+    }
+    for (path, requirement) in &mut result.marker_requirements {
+        if let Some(prepared) =
+            result.records.get(path).and_then(|record| record.decision.requirement.as_ref())
+        {
+            *requirement = prepared.clone();
         }
     }
     for (&(position, before, align, _marker), target) in &mut result.definitions {

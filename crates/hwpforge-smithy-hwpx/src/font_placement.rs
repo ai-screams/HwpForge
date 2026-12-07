@@ -1,10 +1,12 @@
 //! Transient language-slot plans and output fragments keyed by original run paths.
+mod regular_font_coverage;
 use crate::font_slots::{fonts, set, INTERVALS};
 use crate::paragraph_measure::invalid;
 use crate::{EncodeWarning, HwpxCharShape, HwpxResult, HwpxStyleStore, ParagraphPath, PathSeg};
 use hwpforge_blueprint::registry::StyleRegistry;
-use hwpforge_core::{Control, Document, Run, RunContent, Validated};
+use hwpforge_core::{Control, Document, Run, RunContent, StyleLookup, Validated};
 use hwpforge_foundation::{CharShapeIndex, FontIndex};
+use regular_font_coverage::{CAMBRIA_COVERAGE, MALGUN_COVERAGE};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,16 +158,42 @@ pub(crate) struct Fragment {
     pub(crate) id: CharShapeIndex,
     shape: HwpxCharShape,
 }
+pub(crate) struct Marker {
+    pub(crate) shape: HwpxCharShape,
+    pub(crate) source: CharShapeIndex,
+    pub(crate) family: Option<(usize, FontIndex)>,
+    pub(crate) eligible: bool,
+}
+pub(crate) struct Placement {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) slot: usize,
+    pub(crate) family: FontIndex,
+    pub(crate) changed: bool,
+    pub(crate) eligible: bool,
+}
 #[derive(Default)]
 pub(crate) struct Projection {
+    placements: HashMap<Vec<PathSeg>, Vec<Placement>>,
+    markers: HashMap<Vec<PathSeg>, Marker>,
+    marker_order: Vec<Vec<PathSeg>>,
     fragments: HashMap<Vec<PathSeg>, Vec<Fragment>>,
     order: Vec<Vec<PathSeg>>,
     consumed: HashSet<Vec<PathSeg>>,
     pub(crate) warnings: Vec<EncodeWarning>,
 }
 impl Projection {
+    pub(crate) fn markers(&self) -> impl Iterator<Item = (&[PathSeg], &Marker)> {
+        self.marker_order.iter().map(|path| (path.as_slice(), &self.markers[path]))
+    }
+    pub(crate) fn marker(&self, path: &[PathSeg]) -> Option<&Marker> {
+        self.markers.get(path)
+    }
+    pub(crate) fn placements(&self, key: &[PathSeg]) -> Option<&[Placement]> {
+        self.placements.get(key).map(Vec::as_slice)
+    }
     pub(crate) fn changed(&self) -> bool {
-        !self.fragments.is_empty()
+        !self.fragments.is_empty() || !self.markers.is_empty()
     }
     pub(crate) fn intern(&mut self, store: &mut HwpxStyleStore) -> HwpxResult<()> {
         let derived_start = store.char_shape_count();
@@ -360,6 +388,10 @@ pub(crate) fn prepare(
         .map(|body| body.content() as *const RunContent)
         .collect();
     for (paragraph, path) in crate::word_paragraph_mark::output_paragraphs(document, store)? {
+        if let Some(marker) = prepare_marker(paragraph, store, plans)? {
+            result.markers.insert(path.clone(), marker);
+            result.marker_order.push(path.clone());
+        }
         for (index, run) in paragraph.runs.iter().enumerate() {
             let mut key = path.clone();
             key.push(PathSeg::Run(index));
@@ -368,6 +400,108 @@ pub(crate) fn prepare(
     }
     Ok(result)
 }
+fn prepare_marker(
+    paragraph: &hwpforge_core::Paragraph,
+    store: &HwpxStyleStore,
+    plans: &Plans,
+) -> HwpxResult<Option<Marker>> {
+    let para = store.para_shape(paragraph.para_shape_id)?;
+    let position = u32::try_from(paragraph.para_shape_id.get())
+        .map_err(|_| invalid("Marker paragraph position overflow"))?;
+    let Some(layout) = store.list_marker_layouts.get(&position) else { return Ok(None) };
+    let Ok((key, head)) = crate::list_marker_layout::target(store, para) else { return Ok(None) };
+    let old = crate::list_marker_layout::existing(store, key);
+    let source = layout
+        .char_shape
+        .or_else(|| {
+            (old.char_pr_id_ref != u32::MAX)
+                .then(|| CharShapeIndex::new(old.char_pr_id_ref as usize))
+        })
+        .or_else(|| paragraph.runs.first().map(|run| run.char_shape_id))
+        .or(paragraph.end_char_shape)
+        .or_else(|| paragraph.style_ref.and_then(|style| store.style_char_shape(style)));
+    let Some(source) = source else { return Ok(None) };
+    let shape = store.char_shape(source)?;
+    // Decimal digits must share one placement before a template can supply metrics.
+    // This proof does not advance the output counter or synthesize a nonprinting supplier.
+    let token = format!("^{}", head.level);
+    let value = if para.heading_type == hwpforge_foundation::HeadingType::Number
+        && head.num_format == hwpforge_foundation::NumberFormatType::Digit
+        && head.text.matches(&token).count() == 1
+        && head.text.matches('^').count() == 1
+    {
+        head.text.replace(&token, "0123456789")
+    } else {
+        return Ok(None);
+    };
+    if !value
+        .chars()
+        .any(|scalar| matches!(plans.action(source.get(), scalar as u32), Some(Action::Assign(..))))
+    {
+        return Ok(None);
+    }
+    let Some(mut fragments) = fragments(&value, source.get(), plans, shape) else {
+        return Ok(None);
+    };
+    if fragments.len() != 1 {
+        return Ok(None);
+    }
+    let output = fragments.remove(0).shape;
+    let mut identity = None;
+    let mut eligible = true;
+    for scalar in value.chars() {
+        let (slot, family) = match plans.action(source.get(), scalar as u32) {
+            Some(Action::Assign(slot, family)) => (*slot, *family),
+            Some(Action::Retain) => {
+                let Some(slot) = slot(scalar as u32) else {
+                    eligible = false;
+                    continue;
+                };
+                (slot, fonts(&shape.font_ref)[slot])
+            }
+            _ => {
+                eligible = false;
+                continue;
+            }
+        };
+        let name = store
+            .iter_fonts()
+            .filter(|font| font.lang == LANGUAGES[slot])
+            .nth(family.get())
+            .map(|font| font.face_name.as_str());
+        if identity.is_some_and(|(_, previous)| previous != family) {
+            eligible = false;
+        }
+        identity = Some((slot, family));
+        eligible &= name.is_some_and(|name| covered(name, scalar));
+    }
+    eligible &= !output.bold
+        && !output.italic
+        && output.height.as_i32() > 0
+        && output.vertical_position == hwpforge_foundation::VerticalPosition::Normal
+        && output.rel_sz == 100
+        && output.char_offset == 0;
+    Ok(Some(Marker { shape: output, source: plans.final_id(source)?, family: identity, eligible }))
+}
+impl Marker {
+    pub(crate) fn metrics<'a>(
+        &self,
+        store: &'a HwpxStyleStore,
+    ) -> Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)> {
+        let (slot, family) = self.family?;
+        if !self.eligible {
+            return None;
+        }
+        let name = store
+            .iter_fonts()
+            .filter(|font| font.lang == LANGUAGES[slot])
+            .nth(family.get())?
+            .face_name
+            .as_str();
+        Some((name, self.shape.height.as_i32(), crate::word_line_spacing::font_metrics(name)?))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_run(
     result: &mut Projection,
@@ -438,6 +572,47 @@ fn prepare_run(
         return Ok(());
     }
     let fragments = fragments.unwrap();
+    let mut placements: Vec<Placement> = Vec::new();
+    for (start, scalar) in value.char_indices() {
+        let assigned = match plans.action(reference, scalar as u32) {
+            Some(Action::Assign(slot, family)) => Some((*slot, *family)),
+            _ => None,
+        };
+        // 배정이 없으면 LATIN 칸은 읽히지 않는 기본값이다.
+        let (slot, family) = assigned.unwrap_or((1, shape.font_ref.latin));
+        let family_name = store
+            .iter_fonts()
+            .filter(|font| font.lang == LANGUAGES[slot])
+            .nth(family.get())
+            .map(|font| font.face_name.as_str());
+        let placement = Placement {
+            start,
+            end: start + scalar.len_utf8(),
+            slot,
+            family,
+            changed: assigned.is_some(),
+            eligible: !shape.bold
+                && !shape.italic
+                && shape.vertical_position == hwpforge_foundation::VerticalPosition::Normal
+                && shape.rel_sz == 100
+                && shape.char_offset == 0
+                && shape.height.as_i32() > 0
+                && family_name.is_some_and(|family| covered(family, scalar)),
+        };
+        if let Some(last) = placements.last_mut() {
+            if last.slot == placement.slot
+                && last.family == placement.family
+                && last.changed == placement.changed
+                && last.eligible == placement.eligible
+            {
+                last.end = placement.end;
+                continue;
+            }
+        }
+        u32::try_from(placements.len() + 1).map_err(|_| invalid("Font placement rows overflow"))?;
+        placements.push(placement);
+    }
+    result.placements.insert(key.clone(), placements);
     if fragments.iter().any(|fragment| fragment.shape != *shape) {
         if result.fragments.insert(key.clone(), fragments).is_some() {
             return Err(invalid("Font fragments prepared more than once"));
@@ -447,9 +622,99 @@ fn prepare_run(
     Ok(())
 }
 
+const LANGUAGES: [&str; 7] = ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"];
+// 새 높이 coverage는 LATIN·SYMBOL·HANGUL 칸만 포함하고 HANJA 칸은 유보한다.
+pub(crate) fn covered(family: &str, scalar: char) -> bool {
+    let ranges = match family {
+        "Cambria" => CAMBRIA_COVERAGE,
+        "맑은 고딕" | "Malgun Gothic" => MALGUN_COVERAGE,
+        _ => return false,
+    };
+    let scalar = scalar as u32;
+    let index = ranges.partition_point(|&(_, end)| end < scalar);
+    ranges.get(index).is_some_and(|&(start, _)| start <= scalar)
+}
+
+pub(crate) fn placed_metrics<'a>(
+    store: &'a HwpxStyleStore,
+    shape: &HwpxCharShape,
+    placement: &Placement,
+) -> Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)> {
+    if !placement.eligible {
+        return None;
+    }
+    let family = store
+        .iter_fonts()
+        .filter(|font| font.lang == LANGUAGES[placement.slot])
+        .nth(placement.family.get())?
+        .face_name
+        .as_str();
+    Some((family, shape.height.as_i32(), crate::word_line_spacing::font_metrics(family)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 이것을 실패시키는 것: 구간의 순서·경계·틈을 바꾸거나 끝 경계를 제외.
+    #[test]
+    fn coverage_ranges_are_sorted_and_keep_inclusive_boundaries() {
+        for (family, ranges, count, first, last) in [
+            ("Cambria", CAMBRIA_COVERAGE, 83, (0x0020, 0x007e), (0x3014, 0x3017)),
+            ("맑은 고딕", MALGUN_COVERAGE, 128, (0x0020, 0x007e), (0xffe5, 0xffe6)),
+        ] {
+            assert_eq!(ranges.len(), count);
+            assert_eq!(ranges.first(), Some(&first));
+            assert_eq!(ranges.last(), Some(&last));
+            for &(start, end) in ranges {
+                assert!(start <= end);
+                assert!(covered(family, char::from_u32(start).unwrap()));
+                assert!(covered(family, char::from_u32(end).unwrap()));
+                assert!(!covered(family, char::from_u32(start - 1).unwrap()));
+                assert!(!covered(family, char::from_u32(end + 1).unwrap()));
+            }
+            for pair in ranges.windows(2) {
+                assert!(pair[0].1 + 1 < pair[1].0);
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 한쪽 coverage 표의 구간을 제거하거나 내부 경계를 이동.
+    #[test]
+    fn coverage_ranges_keep_fixed_summaries() {
+        let actual: Vec<_> = [CAMBRIA_COVERAGE, MALGUN_COVERAGE]
+            .into_iter()
+            .map(|ranges| {
+                let hash = ranges
+                    .iter()
+                    .flat_map(|&(start, end)| [start, end])
+                    .fold(0xcbf29ce484222325_u64, |hash, boundary| {
+                        (hash ^ u64::from(boundary)).wrapping_mul(0x100000001b3)
+                    });
+                (ranges.len(), hash)
+            })
+            .collect();
+        assert_eq!(actual, [(83, 0xf0a435bb3108d72d), (128, 0x37773dded189e1fd)]);
+    }
+    // 이것을 실패시키는 것: 관측 글자만 허용하거나 cmap에 없는 글자·다른 가족을 승인.
+    #[test]
+    fn coverage_uses_present_glyphs_and_preserves_family_gaps() {
+        for scalar in ['‒', 'γ'] {
+            assert!(covered("Cambria", scalar));
+        }
+        assert!(covered("맑은 고딕", '가'));
+        assert!(covered("Malgun Gothic", '가'));
+        for (family, scalar) in [
+            ("Cambria", '‣'),
+            ("Cambria", '漢'),
+            ("맑은 고딕", '\u{0378}'),
+            ("Malgun Gothic", '█'),
+            ("Calibri", 'γ'),
+            ("Unknown", 'γ'),
+            ("Cambria", '\u{00a0}'),
+        ] {
+            assert!(!covered(family, scalar), "{family}/{scalar}");
+        }
+    }
+
     use crate::test_support::xml::Element;
     use crate::{HwpxEncoder, HwpxRegistryBridge};
     use hwpforge_blueprint::style::{CharShape, FontFamilyRange, PartialCharShape};
@@ -1307,5 +1572,383 @@ mod tests {
                 ("「".into(), "9".into())
             ]
         );
+    }
+    fn measured_document(
+        text: &str,
+        ranges: &[(u32, u32, &str)],
+        bold: bool,
+        italic: bool,
+    ) -> (Document<Validated>, HwpxStyleStore) {
+        measured_document_with(text, ranges, bold, italic, |_, _| {})
+    }
+    fn measured_document_with(
+        text: &str,
+        ranges: &[(u32, u32, &str)],
+        bold: bool,
+        italic: bool,
+        edit: impl FnOnce(&mut CharShape, &mut CharShape),
+    ) -> (Document<Validated>, HwpxStyleStore) {
+        let mut partial = PartialCharShape::default();
+        partial.font = Some("맑은 고딕".into());
+        partial.font_latin = Some("Cambria".into());
+        partial.font_east_asian = Some("맑은 고딕".into());
+        partial.size = Some(HwpUnit::new(1000).unwrap());
+        let mut body = partial.resolve("body").unwrap();
+        body.font_ranges =
+            ranges.iter().map(|&(a, b, f)| FontFamilyRange::new(a, b, f.into()).unwrap()).collect();
+        body.bold = bold;
+        body.italic = italic;
+        let mut mark = body.clone();
+        mark.font_ranges.clear();
+        mark.size = HwpUnit::new(1600).unwrap();
+        edit(&mut body, &mut mark);
+        let mut registry = StyleRegistry::with_fonts(
+            ["맑은 고딕", "Cambria", "Calibri", "Unknown"]
+                .map(|family| FontId::new(family).unwrap())
+                .to_vec(),
+        );
+        registry.char_shapes = vec![body, mark];
+        let mut para = hwpforge_blueprint::style::ParaShape::default();
+        para.line_spacing_value = 100.;
+        registry.para_shapes.push(para);
+        let bridge = HwpxRegistryBridge::from_registry_for_import(&registry, Default::default())
+            .unwrap()
+            .value;
+        let mut paragraph = Paragraph::with_runs(
+            vec![Run::text(text, CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        );
+        paragraph.end_char_shape = Some(CharShapeIndex::new(1));
+        let mut document = Document::new();
+        document.set_layout_profile(hwpforge_core::LayoutProfile::WordCompatible);
+        document.add_section(Section::with_paragraphs(vec![paragraph], Default::default()));
+        (
+            bridge.rebind_validated_document(&document.validate().unwrap()).unwrap(),
+            bridge.style_store().clone(),
+        )
+    }
+    fn paragraph_spacing(header: &Element, paragraph: &Element) -> i32 {
+        let shape = header
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|shape| shape.attr("id") == paragraph.attr("paraPrIDRef"))
+            .unwrap();
+        shape.descendants("hh:lineSpacing")[0].attr("value").unwrap().parse().unwrap()
+    }
+    // 이것을 실패시키는 것: 기호의 출력 배치를 무시하거나 마지막 파생 글자를 끝 표시 공급자로 승격.
+    #[test]
+    fn placed_symbols_share_spacing_while_the_source_shape_supplies_the_end() {
+        let (document, store) =
+            measured_document("A–", &[(0x2013, 0x2013, "Cambria")], false, false);
+        let source = document.sections()[0].paragraphs[0].runs[0].char_shape_id;
+        let outcome = HwpxEncoder::encode_with_diagnostics(
+            &document,
+            &store,
+            &ImageStore::new(),
+            Default::default(),
+        )
+        .unwrap();
+        let header = Element::parse(&part(&outcome.bytes, "Contents/header.xml"));
+        let section = Element::parse(&part(&outcome.bytes, "Contents/section0.xml"));
+        let paragraph = section.descendants("hp:p")[0];
+        assert_eq!(paragraph_spacing(&header, paragraph), 87);
+        let runs: Vec<_> =
+            paragraph.children.iter().filter(|child| child.name == "hp:run").collect();
+        assert_eq!(runs.len(), 2);
+        assert_ne!(runs[0].attr("charPrIDRef"), runs[1].attr("charPrIDRef"));
+        assert_eq!(runs[1].attr("charPrIDRef").unwrap(), source.get().to_string());
+        let shape = header
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|shape| shape.attr("id") == runs[0].attr("charPrIDRef"))
+            .unwrap();
+        let fonts = shape.child("hh:fontRef");
+        assert_eq!(fonts.attr("symbol"), fonts.attr("latin"));
+    }
+    // 이것을 실패시키는 것: cmap에 있는 새 기호를 유보하거나 없는 기호를 높이에 승인.
+    #[test]
+    fn placed_glyph_height_follows_regular_cmap_coverage() {
+        for (text, scalar, expected) in
+            [("A‒", 0x2012, 87), ("Aγ", 0x03b3, 87), ("A‣", 0x2023, 100)]
+        {
+            let (document, store) =
+                measured_document(text, &[(scalar, scalar, "Cambria")], false, false);
+            let bytes = HwpxEncoder::encode(&document, &store, &ImageStore::new()).unwrap();
+            let header = Element::parse(&part(&bytes, "Contents/header.xml"));
+            let section = Element::parse(&part(&bytes, "Contents/section0.xml"));
+            assert_eq!(
+                paragraph_spacing(&header, section.descendants("hp:p")[0]),
+                expected,
+                "{text}"
+            );
+        }
+    }
+    // 이것을 실패시키는 것: coverage 교집합에서 HANJA 칸 제외를 제거.
+    #[test]
+    fn changed_hanja_placement_keeps_height_unqualified() {
+        let (document, store) = measured_document_with(
+            "漢",
+            &[(0x6f22, 0x6f22, "맑은 고딕")],
+            false,
+            false,
+            |body, _| {
+                body.font_east_asian = Some("Cambria".into());
+            },
+        );
+        let projection = prepare(&document, &store).unwrap();
+        let key = vec![PathSeg::Section(0), PathSeg::BodyParagraph(0), PathSeg::Run(0)];
+        let rows = projection.placements(&key).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].changed);
+        assert_eq!(rows[0].slot, 2);
+        assert!(!rows[0].eligible);
+        let source = document.sections()[0].paragraphs[0].runs[0].char_shape_id;
+        assert!(placed_metrics(&store, store.char_shape(source).unwrap(), &rows[0]).is_none());
+        let bytes = HwpxEncoder::encode(&document, &store, &ImageStore::new()).unwrap();
+        let header = Element::parse(&part(&bytes, "Contents/header.xml"));
+        let section = Element::parse(&part(&bytes, "Contents/section0.xml"));
+        let paragraph = section.descendants("hp:p")[0];
+        assert_eq!(paragraph_spacing(&header, paragraph), 100);
+        let run = paragraph.children.iter().find(|child| child.name == "hp:run").unwrap();
+        let shape = header
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|shape| shape.attr("id") == run.attr("charPrIDRef"))
+            .unwrap();
+        let hanja = header
+            .descendants("hh:fontface")
+            .into_iter()
+            .find(|face| face.attr("lang") == Some("HANJA"))
+            .unwrap();
+        let font = hanja
+            .children
+            .iter()
+            .find(|font| font.attr("id") == shape.child("hh:fontRef").attr("hanja"))
+            .unwrap();
+        assert_eq!(font.attr("face"), Some("맑은 고딕"));
+    }
+    // 이것을 실패시키는 것: 이름만으로 coverage를 승인하거나 bold/italic의 기호 지표를 regular로 확대.
+    // 비양수 높이·수직 위치·상대 크기·offset 또는 혼합 face를 승인.
+    #[test]
+    fn placed_metrics_refuse_unmeasured_coverage_faces_and_mixed_families() {
+        for (text, ranges, bold, italic) in [
+            ("–", vec![(0x2013, 0x2013, "Calibri")], false, false),
+            ("–", vec![(0x2013, 0x2013, "Unknown")], false, false),
+            ("–", vec![(0x2013, 0x2013, "Cambria")], true, false),
+            ("–", vec![(0x2013, 0x2013, "Cambria")], false, true),
+            ("漢", vec![(0x6f22, 0x6f22, "Cambria")], false, false),
+            ("A–", vec![(0x41, 0x41, "맑은 고딕"), (0x2013, 0x2013, "Cambria")], false, false),
+        ] {
+            let (document, store) = measured_document(text, &ranges, bold, italic);
+            let outcome = HwpxEncoder::encode(&document, &store, &ImageStore::new()).unwrap();
+            let header = Element::parse(&part(&outcome, "Contents/header.xml"));
+            let section = Element::parse(&part(&outcome, "Contents/section0.xml"));
+            assert_eq!(
+                paragraph_spacing(&header, section.descendants("hp:p")[0]),
+                100,
+                "{text}/{ranges:?}/{bold}/{italic}"
+            );
+        }
+
+        use hwpforge_foundation::VerticalPosition;
+        for (size, vertical, relative, offset) in [
+            (0, VerticalPosition::Normal, 100, 0),
+            (1000, VerticalPosition::Superscript, 100, 0),
+            (1000, VerticalPosition::Normal, 99, 0),
+            (1000, VerticalPosition::Normal, 100, 1),
+        ] {
+            let (document, store) = measured_document_with(
+                "–",
+                &[(0x2013, 0x2013, "Cambria")],
+                false,
+                false,
+                |body, _| {
+                    body.size = HwpUnit::new(size).unwrap();
+                    body.vertical_position = vertical;
+                    body.rel_sz = relative;
+                    body.offset = offset;
+                },
+            );
+            let mut draft: Document<hwpforge_core::Draft> =
+                serde_json::from_value(serde_json::to_value(document).unwrap()).unwrap();
+            draft.sections_mut()[0].paragraphs[0].end_char_shape = None;
+            let outcome =
+                HwpxEncoder::encode(&draft.validate().unwrap(), &store, &ImageStore::new())
+                    .unwrap();
+            let header = Element::parse(&part(&outcome, "Contents/header.xml"));
+            let section = Element::parse(&part(&outcome, "Contents/section0.xml"));
+            assert_eq!(paragraph_spacing(&header, section.descendants("hp:p")[0]), 100);
+        }
+        let (document, store) = measured_document_with(
+            "A–",
+            &[(0x2013, 0x2013, "Cambria")],
+            false,
+            false,
+            |_, mark| {
+                mark.size = HwpUnit::new(1000).unwrap();
+                mark.bold = true;
+            },
+        );
+        let mut draft: Document<hwpforge_core::Draft> =
+            serde_json::from_value(serde_json::to_value(document).unwrap()).unwrap();
+        let p = &mut draft.sections_mut()[0].paragraphs[0];
+        p.runs = vec![
+            Run::text("A", p.end_char_shape.unwrap()),
+            Run::text("–", p.runs[0].char_shape_id),
+        ];
+        p.end_char_shape = None;
+        let outcome =
+            HwpxEncoder::encode(&draft.validate().unwrap(), &store, &ImageStore::new()).unwrap();
+        let header = Element::parse(&part(&outcome, "Contents/header.xml"));
+        let section = Element::parse(&part(&outcome, "Contents/section0.xml"));
+        assert_eq!(paragraph_spacing(&header, section.descendants("hp:p")[0]), 100);
+    }
+    // 이것을 실패시키는 것: 부속의 배치를 생략하거나 부속 문단에 본문 배수를 적용.
+    #[test]
+    fn ancillary_symbols_keep_their_placement_without_body_spacing() {
+        use hwpforge_core::section::HeaderFooter;
+        use hwpforge_foundation::ApplyPageType;
+        let (document, store) =
+            measured_document("A–", &[(0x2013, 0x2013, "Cambria")], false, false);
+        let mut draft: Document<hwpforge_core::Draft> =
+            serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        let paragraph = draft.sections()[0].paragraphs[0].clone();
+        for apply in [ApplyPageType::Both, ApplyPageType::Even, ApplyPageType::Odd] {
+            draft.sections_mut()[0].headers.push(HeaderFooter::new(vec![paragraph.clone()], apply));
+            draft.sections_mut()[0].footers.push(HeaderFooter::new(vec![paragraph.clone()], apply));
+        }
+        let outcome =
+            HwpxEncoder::encode(&draft.validate().unwrap(), &store, &ImageStore::new()).unwrap();
+        let header = Element::parse(&part(&outcome, "Contents/header.xml"));
+        let section = Element::parse(&part(&outcome, "Contents/section0.xml"));
+        assert_eq!(paragraph_spacing(&header, section.descendants("hp:p")[0]), 87);
+        for container in
+            section.descendants("hp:header").into_iter().chain(section.descendants("hp:footer"))
+        {
+            let paragraph = container.descendants("hp:p")[0];
+            assert_eq!(paragraph_spacing(&header, paragraph), 100);
+            let run = paragraph.children.iter().find(|child| child.name == "hp:run").unwrap();
+            let shape = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|shape| shape.attr("id") == run.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(
+                shape.child("hh:fontRef").attr("symbol"),
+                shape.child("hh:fontRef").attr("latin")
+            );
+        }
+    }
+    // 이것을 실패시키는 것: 번호 문맥을 LATIN에 고정하거나 marker 참조를 glyph 준비 전에 변환.
+    // 준비 결과의 누락·중복 소비를 허용하거나 두 자리 폭을 한 자리 폭으로 계산.
+    #[test]
+    fn decimal_marker_placement_uses_its_digits_and_suffix_in_output_order() {
+        use hwpforge_blueprint::{ListMarkerAlign, ListMarkerLayout, ListTextStart};
+        use hwpforge_foundation::{HeadingType, NumberFormatType};
+        for ((start, explicit), template) in [1, 9, 10, 99]
+            .into_iter()
+            .flat_map(|start| [true, false].map(move |explicit| (start, explicit)))
+            .flat_map(|pair| ["^1.", "(^1)."].map(move |template| (pair, template)))
+        {
+            let (document, mut store) = measured_document(
+                "A–",
+                &[
+                    (0x28, 0x29, "맑은 고딕"),
+                    (0x2e, 0x2e, "맑은 고딕"),
+                    (0x30, 0x39, "맑은 고딕"),
+                    (0x2013, 0x2013, "Cambria"),
+                ],
+                false,
+                false,
+            );
+            let p = &document.sections()[0].paragraphs[0];
+            let number = store.numbering_count() as u32 + 1;
+            store.push_numbering(hwpforge_core::NumberingDef {
+                id: number,
+                start: 1,
+                levels: vec![hwpforge_core::ParaHead {
+                    start,
+                    level: 1,
+                    num_format: NumberFormatType::Digit,
+                    text: template.into(),
+                    checkable: false,
+                }],
+            });
+            let para = store.para_shape_mut(p.para_shape_id).unwrap();
+            para.heading_type = HeadingType::Number;
+            para.heading_id_ref = number;
+            para.heading_level = 0;
+            let mut layout = ListMarkerLayout::new(
+                ListMarkerAlign::Right,
+                ListTextStart::FromAnchor(HwpUnit::new(800).unwrap()),
+            )
+            .unwrap();
+            layout.char_shape = explicit.then_some(p.runs[0].char_shape_id);
+            store.list_marker_layouts.insert(p.para_shape_id.get() as u32, layout);
+            let fonts = prepare(&document, &store).unwrap();
+            let path = vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)];
+            let marker = fonts.marker(&path).unwrap();
+            assert_eq!(marker.metrics(&store).unwrap().0, "맑은 고딕");
+            assert_eq!(
+                marker.shape.font_ref.latin,
+                store.char_shape(p.runs[0].char_shape_id).unwrap().font_ref.symbol
+            );
+            let final_document = HwpxRegistryBridge::final_document(
+                &document,
+                &store,
+                store.font_placement.as_ref().unwrap().final_ids.clone(),
+            )
+            .unwrap();
+            let mut final_store = store.clone();
+            final_store.finalize_font_placement().unwrap();
+            for authorized in [true, false] {
+                let mut source = final_store.clone();
+                if !authorized {
+                    source.imported_percentages.clear();
+                    source.imported_paragraph_marks = false;
+                }
+                let (output, mut paragraphs) = crate::word_paragraph_mark::prepare_placed(
+                    &final_document,
+                    &source,
+                    Some(&fonts),
+                )
+                .unwrap();
+                assert!(paragraphs.marker(&path).is_some());
+                assert!(paragraphs.finish().is_err());
+                let final_p = &final_document.sections()[0].paragraphs[0];
+                let (_, position) = paragraphs.output(final_p, &path).unwrap();
+                let shape = output.para_shape(position).unwrap();
+                assert_eq!(shape.line_spacing, if authorized { 87 } else { 100 });
+                assert_eq!(
+                    crate::paragraph_measure::parts(shape.spacing_before).0,
+                    if authorized { 338 } else { 0 }
+                );
+                paragraphs.finish().unwrap();
+                assert!(paragraphs.output(final_p, &path).is_err());
+            }
+            let outcome = HwpxEncoder::encode(&document, &store, &ImageStore::new()).unwrap();
+            let header = Element::parse(&part(&outcome, "Contents/header.xml"));
+            let numbering = header
+                .descendants("hh:numbering")
+                .into_iter()
+                .find(|definition| definition.attr("id") == Some(number.to_string().as_str()))
+                .unwrap();
+            let head = numbering.descendants("hh:paraHead")[0];
+            assert_eq!(head.attr("start"), Some(start.to_string().as_str()));
+            assert_eq!(head.text, template);
+            assert_eq!(
+                head.attr("widthAdjust"),
+                Some(if start < 10 || template != "^1." { "0" } else { "322" })
+            );
+            let shape = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|shape| shape.attr("id") == head.attr("charPrIDRef"))
+                .unwrap();
+            assert_eq!(
+                shape.child("hh:fontRef").attr("latin"),
+                shape.child("hh:fontRef").attr("symbol")
+            );
+        }
     }
 }

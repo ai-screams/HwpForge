@@ -1296,11 +1296,11 @@ fn assert_numbered_boundary(bytes: &[u8], total: i32, replaced: bool, minimum: O
     }
 }
 
-// 이것을 실패시키는 것: 탭을 선택 집합으로 취급하거나 선택 집합 밖 문자의 일곱 글꼴 칸 조건 생략.
+// 이것을 실패시키는 것: 탭을 선택 집합으로 취급하거나 미확인 문자의 일곱 글꼴 칸 조건 생략.
 #[test]
-fn numbered_nonprintable_body_requires_uniform_font_slots() {
+fn numbered_body_uses_placed_symbols_and_preserves_unresolved_slot_guards() {
     for cell in [false, true] {
-        for (content, minimum) in [("<w:tab/><w:br/><w:t>B</w:t>", 3055), ("<w:t>A–B</w:t>", 1765)]
+        for (content, minimum) in [("<w:t>A–B</w:t>", 1765), ("<w:tab/><w:br/><w:t>B</w:t>", 3055)]
         {
             for (east, total, replaced) in [("Cambria", 355, true), ("맑은 고딕", 333, false)] {
                 let mut bytes = final_fact_input(25, content, "", cell);
@@ -1313,14 +1313,75 @@ fn numbered_nonprintable_body_requires_uniform_font_slots() {
                     "w:eastAsia='Cambria'",
                     &format!("w:eastAsia='{east}'"),
                 );
-                assert_numbered_boundary(&bytes, total, replaced, cell.then_some(minimum));
-                if replaced {
-                    assert_numbered_transformations(
-                        &bytes,
-                        &[(333, 355, Some(1250), true)],
-                        cell.then_some(minimum),
-                        None,
-                    );
+                for unresolved in [false, true] {
+                    if unresolved && (content != "<w:t>A–B</w:t>" || east != "맑은 고딕") {
+                        continue;
+                    }
+                    // cs 강제와 서로 다른 sz/szCs는 en dash의 요청 가족을 미확인으로 남긴다.
+                    // 이것을 실패시키는 것: 미확인 효과를 hAnsi 요청으로 확정하거나 일곱 칸 가드를 생략해 333을 보정.
+                    let bytes = if unresolved {
+                        package::splice_part(
+                            &bytes,
+                            "body.xml",
+                            "<w:sz w:val='22'/>",
+                            "<w:sz w:val='22'/><w:cs/><w:szCs w:val='24'/>",
+                        )
+                    } else {
+                        bytes.clone()
+                    };
+                    // 이것을 실패시키는 것: 적용된 Cambria en dash의 자격을 버려 474를 333으로 복원.
+                    let total = if content == "<w:t>A–B</w:t>" && east == "맑은 고딕" && !unresolved
+                    {
+                        474
+                    } else {
+                        total
+                    };
+                    if total == 474 {
+                        // 이것을 실패시키는 것: 간격을 보정한 뒤 원본 끝 표시를 출력해 1100을 1250으로 복원.
+                        assert_final_numbered(&bytes, &[(333, 474, Some(1250), true)]);
+                        if cell {
+                            let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+                            let hwpforge::core::RunContent::Table(table) =
+                                &decoded.document.sections()[0].paragraphs[0].runs[0].content
+                            else {
+                                panic!("table")
+                            };
+                            assert_eq!(table.rows[0].height.unwrap().as_i32(), minimum);
+                            let output = convert_docx(&bytes).unwrap();
+                            let section = xml::Element::parse(&package::section_xml(&output.bytes));
+                            assert_eq!(section.find("hp:cellSz").attr("height"), Some("1765"));
+                        }
+                    } else {
+                        assert_numbered_boundary(&bytes, total, replaced, cell.then_some(minimum));
+                    }
+                    if unresolved {
+                        let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+                        let mut bodies = 0;
+                        for section in decoded.document.sections() {
+                            section.for_each_paragraph(|p| {
+                                for run in &p.runs {
+                                    if run.content.as_text().is_some_and(|text| text.contains('–'))
+                                    {
+                                        bodies += 1;
+                                        let shape =
+                                            &decoded.registry.char_shapes[run.char_shape_id.get()];
+                                        assert!(!shape.font_ranges.iter().any(|range| {
+                                            range.start() <= 0x2013 && 0x2013 <= range.end()
+                                        }));
+                                    }
+                                }
+                            });
+                        }
+                        assert_eq!(bodies, 1);
+                    }
+                    if replaced {
+                        assert_numbered_transformations(
+                            &bytes,
+                            &[(333, 355, Some(1250), true)],
+                            cell.then_some(minimum),
+                            None,
+                        );
+                    }
                 }
             }
         }

@@ -398,7 +398,7 @@ fn context_and_combination_limits_precede_allocation() {
     r.contexts.clear();
     let c = r.char_shape(&Delta::default()).unwrap();
     for i in 0..262_144 {
-        r.combinations.insert((i + 1, 0), c);
+        r.combinations.insert((i + 1, 0), c.clone());
     }
     assert!(matches!(
         r.finish(
@@ -418,7 +418,7 @@ fn context_and_combination_limits_precede_allocation() {
     ));
     r.combinations.clear();
     for i in 0..262_144 {
-        r.marks.insert((i + 1, 0), c);
+        r.marks.insert((i + 1, 0), c.clone());
     }
     assert!(matches!(
         r.finish(
@@ -1248,4 +1248,161 @@ fn absent_complex_size_uses_application_default_after_inheritance() {
             }
         }
     }
+}
+
+// 이것을 실패시키는 것: 확정 행 대신 이전 두 슬롯으로 높이를 선택하거나 EA 확대를 가족 선택에 결합.
+#[test]
+fn natural_height_reads_the_selected_family_without_changing_line_script() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let east = r.definitions.fonts.intern("맑은 고딕", "test", "font").unwrap();
+    let latin = r.definitions.fonts.intern("Cambria", "test", "font").unwrap();
+    let mut delta = Delta::default();
+    delta.char.fonts = [Some(east), Some(latin), Some(east), None];
+    delta.char.size = Some(1000);
+    let result = r.char_shape(&delta).unwrap();
+    let cached = r.char_shape(&delta).unwrap();
+    assert!(Rc::ptr_eq(&result.selection, &cached.selection));
+    let mut line = LogicalLine::default();
+    r.add_scalar_height(&mut line, &cached, 'A', false, "body", &mut vec![]).unwrap();
+    let (ascent, descent, known) = line.height.components(false);
+    assert_eq!(ascent, 1287.890625);
+    assert!((descent - 441.2109375).abs() < 1e-9 && known);
+    assert!(!line.east);
+    let mut line = LogicalLine::default();
+    r.add_scalar_height(&mut line, &cached, '漢', true, "body", &mut vec![]).unwrap();
+    let (ascent, descent, known) = line.height.components(true);
+    assert_eq!(ascent, 1287.890625);
+    assert!((descent - 441.2109375).abs() < 1e-9 && known);
+}
+
+// 이것을 실패시키는 것: 이름만으로 새 기호 지표를 승인하거나 미확인 face를 regular로 측정.
+#[test]
+fn selected_height_requires_measured_coverage_and_regular_face() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let old = r.definitions.fonts.intern("맑은 고딕", "test", "font").unwrap();
+    for (family, scalar, bold, italic, vertical) in [
+        ("Cambria", '漢', false, false, 0),
+        ("Calibri", '–', false, false, 0),
+        ("Unknown", '–', false, false, 0),
+        ("Cambria", '–', true, false, 0),
+        ("Cambria", '–', false, true, 0),
+        ("Cambria", '–', false, false, 1),
+    ] {
+        let chosen = r.definitions.fonts.intern(family, "test", "font").unwrap();
+        let mut delta = Delta::default();
+        delta.char.fonts = [Some(old), Some(chosen), Some(old), None];
+        delta.char.toggles[0] = Some(bold);
+        delta.char.toggles[1] = Some(italic);
+        delta.char.vertical = Some(vertical);
+        let mut result = r.char_shape(&delta).unwrap();
+        result.line_fonts = [Some(old), Some(old)];
+        result.selection = Rc::new(Selection {
+            rows: vec![SelectedRange {
+                start: scalar as u32,
+                end: scalar as u32,
+                family: Family::Known(chosen),
+            }],
+            table: 0,
+        });
+        let mut line = LogicalLine::default();
+        r.add_scalar_height(&mut line, &result, scalar, false, "body", &mut vec![]).unwrap();
+        assert_eq!(
+            line.height.components(false),
+            (0.0, 0.0, false),
+            "{family}/{scalar}/{bold}/{italic}"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 확정 표 번호로 Unknown 이유를 복원하거나 갭을 새 가족으로 채움.
+#[test]
+fn unresolved_selection_keeps_the_existing_height_supplier() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let font = r.definitions.fonts.intern("Cambria", "test", "font").unwrap();
+    let mut delta = Delta::default();
+    delta.char.fonts = [Some(font); 4];
+    let mut result = r.char_shape(&delta).unwrap();
+    for rows in [
+        vec![],
+        vec![SelectedRange {
+            start: 0,
+            end: 0x10ffff,
+            family: Family::Unknown(font_selection::Unknown::Effects),
+        }],
+    ] {
+        result.selection = Rc::new(Selection { rows, table: 0 });
+        let mut line = LogicalLine::default();
+        r.add_scalar_height(&mut line, &result, 'A', false, "body", &mut vec![]).unwrap();
+        assert_eq!(line.height.components(false), (950.1953125, 222.16796875, true));
+    }
+}
+
+// 이것을 실패시키는 것: 선택 행의 끝을 반열린 범위로 읽거나 시작 전 갭에 다음 가족을 적용.
+#[test]
+fn selected_family_lookup_preserves_inclusive_bounds_and_unknown_gaps() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let font = r.definitions.fonts.intern("Cambria", "test", "font").unwrap();
+    let rows = [
+        SelectedRange { start: 65, end: 66, family: Family::Known(font) },
+        SelectedRange {
+            start: 68,
+            end: 69,
+            family: Family::Unknown(font_selection::Unknown::Effects),
+        },
+    ];
+    for scalar in ['A', 'B'] {
+        assert_eq!(font_selection::selected_family(&rows, scalar), Some(font));
+    }
+    for scalar in ['@', 'C', 'D', 'E', 'F'] {
+        assert_eq!(font_selection::selected_family(&rows, scalar), None);
+    }
+}
+
+// 이것을 실패시키는 것: 새 cmap 글자의 선택 지표를 유보하거나 없는 글자의 지표를 승인.
+#[test]
+fn selected_glyph_height_follows_regular_cmap_coverage() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let old = r.definitions.fonts.intern("맑은 고딕", "test", "font").unwrap();
+    let chosen = r.definitions.fonts.intern("Cambria", "test", "font").unwrap();
+    let mut delta = Delta::default();
+    delta.char.fonts = [Some(old), Some(chosen), Some(old), None];
+    delta.char.size = Some(1000);
+    let mut result = r.char_shape(&delta).unwrap();
+    result.line_fonts = [Some(old), Some(old)];
+    for (scalar, expected) in [
+        ('‒', (950.1953125, 222.16796875, true)),
+        ('γ', (950.1953125, 222.16796875, true)),
+        ('‣', (0.0, 0.0, false)),
+    ] {
+        result.selection = Rc::new(Selection {
+            rows: vec![SelectedRange {
+                start: scalar as u32,
+                end: scalar as u32,
+                family: Family::Known(chosen),
+            }],
+            table: 0,
+        });
+        let mut line = LogicalLine::default();
+        r.add_scalar_height(&mut line, &result, scalar, false, "body", &mut vec![]).unwrap();
+        assert_eq!(line.height.components(false), expected, "{scalar}");
+    }
+}
+
+// 이것을 실패시키는 것: coverage 교집합에서 HANJA 칸 제외를 제거.
+#[test]
+fn forced_complex_font_keeps_hanja_height_unqualified() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let old = r.definitions.fonts.intern("Cambria", "test", "font").unwrap();
+    let chosen = r.definitions.fonts.intern("맑은 고딕", "test", "font").unwrap();
+    let mut delta = Delta::default();
+    delta.char.fonts = [Some(old), Some(old), Some(old), Some(chosen)];
+    delta.char.size = Some(1000);
+    delta.char.size_cs = Some(1000);
+    delta.char.cs = Some(true);
+    let result = r.char_shape(&delta).unwrap();
+    assert_eq!(font_selection::selected_family(&result.selection.rows, '漢'), Some(chosen));
+    assert_eq!(result.line_fonts, [Some(old), Some(old)]);
+    let mut line = LogicalLine::default();
+    r.add_scalar_height(&mut line, &result, '漢', true, "body", &mut vec![]).unwrap();
+    assert_eq!(line.height.components(true), (0.0, 0.0, false));
 }

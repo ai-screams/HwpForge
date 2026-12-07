@@ -5,8 +5,8 @@ mod docx;
 #[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
 mod xml;
 use std::io::{Cursor, Read, Write};
-fn input(text: &str, hint: &str, font: &str) -> Vec<u8> {
-    let props=format!("<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='{font}' {hint}/><w:sz w:val='22'/>");
+fn input(text: &str, hint: &str, font: &str, effects: &str) -> Vec<u8> {
+    let props=format!("<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='{font}' {hint}/><w:sz w:val='22'/>{effects}");
     let body=format!("<w:p><w:pPr><w:pStyle w:val='named'/><w:spacing w:line='240'/><w:rPr>{props}</w:rPr></w:pPr><w:r><w:rPr>{props}</w:rPr><w:t xml:space='preserve'>{text}</w:t></w:r></w:p>");
     let bytes = docx::package_with_defaults(&body, "");
     let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -71,10 +71,10 @@ fn styles(h: &xml::Element) -> Vec<(Vec<(String, String)>, Vec<String>)> {
 #[test]
 fn import_word_line_spacing_keeps_fonts_runs_and_named_styles() {
     for font in ["맑은 고딕", "바탕"] {
-        let plain = convert_docx(&input("ASCII", "", font)).unwrap();
+        let plain = convert_docx(&input("ASCII", "", font, "")).unwrap();
         let baseline = tree(&plain.bytes, "Contents/header.xml");
         for (text, expected) in [
-            ("2009–2013", "100"),
+            ("2009–2013", "87"),
             ("don’t", "100"),
             ("‘single’", "100"),
             ("“double”", "100"),
@@ -86,63 +86,86 @@ fn import_word_line_spacing_keeps_fonts_runs_and_named_styles() {
             for hint in
                 ["", "w:hint='default'", "w:hint='eastAsia'", "w:hint='cs'", "w:hint='unknown'"]
             {
-                let out = convert_docx(&input(text, hint, font)).unwrap();
-                let h = tree(&out.bytes, "Contents/header.xml");
-                let s = tree(&out.bytes, "Contents/section0.xml");
-                let p = s.child("hp:p");
-                let shape = h
-                    .descendants("hh:paraPr")
-                    .into_iter()
-                    .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
-                    .unwrap();
-                for line in shape.descendants("hh:lineSpacing") {
-                    assert_eq!(line.attr("type"), Some("PERCENT"));
-                    assert_eq!(line.attr("value"), Some(expected));
-                }
-                assert_eq!(styles(&h), styles(&baseline));
-                assert_eq!(fonts(&h, "0"), vec![font; 7]);
-                assert_eq!(fonts(&h, "3"), vec![font; 7]);
-                let text_runs: Vec<_> = p
-                    .children
-                    .iter()
-                    .filter(|r| {
-                        r.name == "hp:run"
-                            && r.children.iter().any(|c| c.name == "hp:t" && !c.text.is_empty())
-                    })
-                    .collect();
-                let east_hint = hint == "w:hint='eastAsia'";
-                let expected_fragments: Vec<String> = match (east_hint, text) {
-                    (true, "don’t") => vec!["don".into(), "’".into(), "t".into()],
-                    (true, "‘single’") => vec!["‘".into(), "single".into(), "’".into()],
-                    (true, "“double”") => vec!["“".into(), "double".into(), "”".into()],
-                    _ => vec![text.replace("&quot;", "\"")],
-                };
-                assert_eq!(text_runs.len(), expected_fragments.len(), "{text}/{hint}");
-                for (run, fragment) in text_runs.iter().zip(&expected_fragments) {
-                    assert_eq!(&run.child("hp:t").text, fragment);
-                    let latin = if east_hint
-                        && matches!(fragment.as_str(), "‘" | "’" | "“" | "”" | "·")
-                    {
-                        font
-                    } else {
-                        "Cambria"
+                for unresolved in [false, true] {
+                    if unresolved && text != "2009–2013" {
+                        continue;
+                    }
+                    // cs 강제와 서로 다른 sz/szCs는 요청 가족을 미확인으로 남긴다.
+                    // 이것을 실패시키는 것: 미확인 효과를 확정하거나 기존 Latin 선택 집합에 en dash를 넣어 100을 87로 보정.
+                    let effects = if unresolved { "<w:cs/><w:szCs w:val='24'/>" } else { "" };
+                    let out = convert_docx(&input(text, hint, font, effects)).unwrap();
+                    let h = tree(&out.bytes, "Contents/header.xml");
+                    let s = tree(&out.bytes, "Contents/section0.xml");
+                    let p = s.child("hp:p");
+                    let shape = h
+                        .descendants("hh:paraPr")
+                        .into_iter()
+                        .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+                        .unwrap();
+                    // 이것을 실패시키는 것: 적용된 Cambria en dash의 자격을 버려 87을 100으로 복원.
+                    let expected =
+                        if text == "2009–2013" && (unresolved || hint == "w:hint='eastAsia'") {
+                            "100"
+                        } else {
+                            expected
+                        };
+                    for line in shape.descendants("hh:lineSpacing") {
+                        assert_eq!(line.attr("type"), Some("PERCENT"));
+                        assert_eq!(
+                            line.attr("value"),
+                            Some(expected),
+                            "{text}/{hint}/{unresolved}/{font}"
+                        );
+                    }
+                    assert_eq!(styles(&h), styles(&baseline));
+                    assert_eq!(fonts(&h, "0"), vec![font; 7]);
+                    assert_eq!(fonts(&h, "3"), vec![font; 7]);
+                    let text_runs: Vec<_> = p
+                        .children
+                        .iter()
+                        .filter(|r| {
+                            r.name == "hp:run"
+                                && r.children.iter().any(|c| c.name == "hp:t" && !c.text.is_empty())
+                        })
+                        .collect();
+                    let east_hint = hint == "w:hint='eastAsia'";
+                    let expected_fragments: Vec<String> = match (east_hint, text) {
+                        (true, "don’t") => vec!["don".into(), "’".into(), "t".into()],
+                        (true, "‘single’") => vec!["‘".into(), "single".into(), "’".into()],
+                        (true, "“double”") => vec!["“".into(), "double".into(), "”".into()],
+                        _ => vec![text.replace("&quot;", "\"")],
                     };
-                    let symbol = if text == "2009–2013" && !east_hint { "Cambria" } else { font };
-                    let mut expected_fonts = vec![font; 7];
-                    expected_fonts[1] = latin;
-                    expected_fonts[5] = symbol;
-                    assert_eq!(
-                        fonts(&h, run.attr("charPrIDRef").unwrap()),
-                        expected_fonts,
-                        "{text}/{hint}"
-                    );
+                    assert_eq!(text_runs.len(), expected_fragments.len(), "{text}/{hint}");
+                    for (run, fragment) in text_runs.iter().zip(&expected_fragments) {
+                        assert_eq!(&run.child("hp:t").text, fragment);
+                        let latin = if east_hint
+                            && matches!(fragment.as_str(), "‘" | "’" | "“" | "”" | "·")
+                        {
+                            font
+                        } else {
+                            "Cambria"
+                        };
+                        let symbol = if text == "2009–2013" && !east_hint && !unresolved {
+                            "Cambria"
+                        } else {
+                            font
+                        };
+                        let mut expected_fonts = vec![font; 7];
+                        expected_fonts[1] = latin;
+                        expected_fonts[5] = symbol;
+                        assert_eq!(
+                            fonts(&h, run.attr("charPrIDRef").unwrap()),
+                            expected_fonts,
+                            "{text}/{hint}"
+                        );
+                    }
+                    let corrected = (text == "2009–2013" && !east_hint && !unresolved)
+                        || (east_hint && matches!(text, "don’t" | "‘single’" | "“double”" | "·"));
+                    let original_shapes = baseline.descendants("hh:charPr");
+                    let output_shapes = h.descendants("hh:charPr");
+                    assert_eq!(output_shapes.len(), original_shapes.len() + usize::from(corrected));
+                    assert_eq!(&output_shapes[..original_shapes.len()], original_shapes.as_slice());
                 }
-                let corrected = (text == "2009–2013" && !east_hint)
-                    || (east_hint && matches!(text, "don’t" | "‘single’" | "“double”" | "·"));
-                let original_shapes = baseline.descendants("hh:charPr");
-                let output_shapes = h.descendants("hh:charPr");
-                assert_eq!(output_shapes.len(), original_shapes.len() + usize::from(corrected));
-                assert_eq!(&output_shapes[..original_shapes.len()], original_shapes.as_slice());
             }
         }
     }

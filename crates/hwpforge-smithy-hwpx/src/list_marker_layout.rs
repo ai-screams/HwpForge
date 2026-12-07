@@ -54,7 +54,7 @@ pub(crate) fn target<'a>(
         _ => Err(invalid("marker layout requires Number, Bullet or CheckBullet semantics")),
     }
 }
-fn existing(
+pub(crate) fn existing(
     store: &HwpxStyleStore,
     MarkerKey { bullet, position, level }: MarkerKey,
 ) -> HeadMetrics {
@@ -125,6 +125,7 @@ fn font_context(
     p: &Paragraph,
     layout: ListMarkerLayout,
     old: &HeadMetrics,
+    placed: Option<&crate::font_placement::Marker>,
     warnings: &mut Vec<EncodeWarning>,
 ) -> HwpxResult<(i32, u32, bool)> {
     let explicit = match layout.char_shape {
@@ -162,8 +163,12 @@ fn font_context(
         None => old.char_pr_id_ref,
     };
     let latin = store.iter_fonts().filter(|f| f.lang == "LATIN").nth(context.font_ref.latin.get());
-    let measured = latin
-        .is_some_and(|f| crate::word_line_spacing::measured_font(&f.face_name).marker_width)
+    let measured_family = placed.map_or_else(
+        || latin.map(|font| font.face_name.as_str()),
+        |marker| marker.metrics(store).map(|(family, _, _)| family),
+    );
+    let measured = measured_family
+        .is_some_and(|family| crate::word_line_spacing::measured_font(family).marker_width)
         && !context.bold
         && !context.italic
         && context.vertical_position == hwpforge_foundation::VerticalPosition::Normal
@@ -210,6 +215,14 @@ pub(crate) fn paragraph_requirement(
     paragraph: &Paragraph,
     position: ParaShapeIndex,
 ) -> HwpxResult<Option<MarkerRequirement>> {
+    paragraph_requirement_placed(store, paragraph, position, None)
+}
+pub(crate) fn paragraph_requirement_placed(
+    store: &HwpxStyleStore,
+    paragraph: &Paragraph,
+    position: ParaShapeIndex,
+    placed: Option<&crate::font_placement::Marker>,
+) -> HwpxResult<Option<MarkerRequirement>> {
     let shape = store.para_shape(position)?;
     if !matches!(shape.heading_type, HeadingType::Number | HeadingType::Bullet) {
         return Ok(None);
@@ -248,7 +261,7 @@ pub(crate) fn paragraph_requirement(
         use hwpforge_blueprint::{ListMarkerAlign as A, ListTextStart as T};
         requirement.anchor = marker_unit(i64::from(continuation) + i64::from(first))?;
         let (size, reference, measured) =
-            font_context(store, paragraph, layout, &old, &mut requirement.warnings)?;
+            font_context(store, paragraph, layout, &old, placed, &mut requirement.warnings)?;
         let number = if key.bullet {
             None
         } else {
@@ -708,13 +721,13 @@ mod tests {
         p.style_ref = Some(hwpforge_foundation::StyleRef::new(0));
         let m = ListMarkerLayout::new(A::Left, T::FromAnchor(HwpUnit::ZERO)).unwrap();
         let old = HeadMetrics::generated(1);
-        let (size, reference, _) = font_context(&s, &p, m, &old, &mut vec![]).unwrap();
+        let (size, reference, _) = font_context(&s, &p, m, &old, None, &mut vec![]).unwrap();
         assert_eq!((size, reference), (1100, u32::MAX));
         p.end_char_shape = None;
-        let (size, reference, _) = font_context(&s, &p, m, &old, &mut vec![]).unwrap();
+        let (size, reference, _) = font_context(&s, &p, m, &old, None, &mut vec![]).unwrap();
         assert_eq!((size, reference), (1400, u32::MAX));
         p.style_ref = None;
-        assert!(font_context(&s, &p, m, &old, &mut vec![]).is_err());
+        assert!(font_context(&s, &p, m, &old, None, &mut vec![]).is_err());
     }
     // 이것을 실패시키는 것: 양수 내어쓰기의 후속 줄 손실을 의미 손실이 아닌 것으로 분류.
     #[test]

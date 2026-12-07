@@ -58,7 +58,7 @@ struct RunInput {
     delta: Delta,
     style: Option<StyleKey>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CharResult {
     id: CharShapeIndex,
     font: FontIndex,
@@ -67,6 +67,7 @@ struct CharResult {
     reference_missing: bool,
     line_fonts: [Option<FontKey>; 2],
     size: i32,
+    selection: Rc<Selection>,
 }
 
 type ParagraphInput<'a> =
@@ -531,9 +532,9 @@ impl Resolver {
             let key = (context, input_id);
             let result = if let Some(c) = self.combinations.get(&key) {
                 if diagnose {
-                    reference_warning(*c, part, w)?;
+                    reference_warning(c, part, w)?;
                 }
-                *c
+                c.clone()
             } else {
                 limit(part, "rPr", "format combinations", self.combinations.len() + 1, MAX_SHAPES)?;
                 #[cfg(test)]
@@ -542,12 +543,12 @@ impl Resolver {
                 }
                 let input = self.inputs[input_id].clone();
                 let result = self.character(&base, direct, &input, part, w)?;
-                self.combinations.insert(key, result);
+                self.combinations.insert(key, result.clone());
                 result
             };
             run.char_shape_id = result.id;
             if measure_height {
-                line.supplier = Some(result);
+                line.supplier = Some(result.clone());
                 if let RunContent::Image(image) = &run.content {
                     line.image_height = line.image_height.max(image.height.as_i32());
                 }
@@ -563,14 +564,14 @@ impl Resolver {
                     }
                     if c == '\n' {
                         if !exact && !line.has_scalar {
-                            self.add_line_supplier(&mut line, result, part, w)?;
+                            self.add_line_supplier(&mut line, &result, part, w)?;
                         }
                         mixed |= line.finish(
                             &base.para,
                             if record { measured.as_mut() } else { None },
                             part,
                         )?;
-                        line.supplier = Some(result);
+                        line.supplier = Some(result.clone());
                     } else {
                         line.has_scalar = true;
                         if c == '\r' {
@@ -581,7 +582,7 @@ impl Resolver {
                         let east = line_height::east_asian(c);
                         line.east |= east;
                         if !exact {
-                            self.add_line_height(&mut line, (result, east, None), part, w)?;
+                            self.add_scalar_height(&mut line, &result, c, east, part, w)?;
                         }
                     }
                 }
@@ -592,7 +593,7 @@ impl Resolver {
                 if fragments.peek() == Some(&(index + 1)) {
                     fragments.next();
                     if !exact && !line.has_text {
-                        self.add_line_supplier(&mut line, result, part, w)?;
+                        self.add_line_supplier(&mut line, &result, part, w)?;
                     }
                     mixed |= line.finish(
                         &base.para,
@@ -612,9 +613,9 @@ impl Resolver {
         if let Some((mark, style)) = mark {
             let delta = self.run_input(mark.clone(), style)?.get();
             let key = (context, delta);
-            let result = if let Some(&result) = self.marks.get(&key) {
+            let result = if let Some(result) = self.marks.get(&key) {
                 reference_warning(result, part, w)?;
-                result
+                result.clone()
             } else {
                 limit(
                     part,
@@ -625,7 +626,7 @@ impl Resolver {
                 )?;
                 let input = self.inputs[delta].clone();
                 let result = self.character(&base, direct, &input, part, w)?;
-                self.marks.insert(key, result);
+                self.marks.insert(key, result.clone());
                 result
             };
             p.end_char_shape = Some(result.id);
@@ -661,8 +662,8 @@ impl Resolver {
         }
         if measure_height {
             if !exact && !line.has_text {
-                if let Some(supplier) = end_supplier.or(line.supplier) {
-                    self.add_line_supplier(&mut line, supplier, part, w)?;
+                if let Some(supplier) = end_supplier.or_else(|| line.supplier.clone()) {
+                    self.add_line_supplier(&mut line, &supplier, part, w)?;
                 }
             }
             mixed |=
@@ -844,7 +845,7 @@ impl Resolver {
         if candidate {
             // Keep the canonical marker shape privately when its horizontal layout cannot
             // be emitted; registering it would add an unused output character definition.
-            let marker_shape = if let Some(marker) = marker {
+            let marker_shape = if let Some(ref marker) = marker {
                 self.registry.char_shapes[marker.id.get()].clone()
             } else {
                 let mut shape = PartialCharShape::default();
@@ -1047,7 +1048,7 @@ impl Resolver {
     fn add_line_supplier(
         &mut self,
         line: &mut LogicalLine,
-        c: CharResult,
+        c: &CharResult,
         part: &str,
         w: &mut Vec<DocxWarning>,
     ) -> Result<()> {
@@ -1063,10 +1064,36 @@ impl Resolver {
             self.add_line_height(line, (c, east, Some(east)), part, w)
         }
     }
+    fn add_scalar_height(
+        &mut self,
+        line: &mut LogicalLine,
+        result: &CharResult,
+        scalar: char,
+        east: bool,
+        part: &str,
+        warnings: &mut Vec<DocxWarning>,
+    ) -> Result<()> {
+        let fonts = result.line_fonts;
+        let previous = if east { fonts[1].or(fonts[0]) } else { fonts[0].or(fonts[1]) };
+        let selected = font_selection::selected_family(&result.selection.rows, scalar);
+        if let Some(key) = selected.filter(|key| Some(*key) != previous) {
+            let shape = &self.registry.char_shapes[result.id.get()];
+            let family = self.definitions.fonts.name(key);
+            let metrics = (!shape.bold
+                && !shape.italic
+                && shape.vertical_position == VerticalPosition::Normal
+                && line_height::covered(family, scalar))
+            .then(|| self.definitions.fonts.metrics(key))
+            .flatten();
+            line.height.add_body(result.size, metrics, None);
+            return Ok(());
+        }
+        self.add_line_height(line, (result, east, None), part, warnings)
+    }
     fn add_line_height(
         &mut self,
         line: &mut LogicalLine,
-        contribution: (CharResult, bool, Option<bool>),
+        contribution: (&CharResult, bool, Option<bool>),
         part: &str,
         w: &mut Vec<DocxWarning>,
     ) -> Result<()> {
@@ -1282,6 +1309,7 @@ impl Resolver {
                 reference_missing: false,
                 line_fonts: [latin, east],
                 size,
+                selection,
             });
         }
         self.admit_shape()?;
@@ -1357,6 +1385,7 @@ impl Resolver {
             reference_missing: false,
             line_fonts: [latin, east],
             size,
+            selection,
         })
     }
     pub(crate) fn para_shape(&mut self, d: &Delta) -> Result<ParaShapeIndex> {
@@ -1573,7 +1602,7 @@ fn color(rgb: u32) -> Color {
 #[path = "resolve_tests.rs"]
 mod tests;
 
-fn reference_warning(result: CharResult, part: &str, w: &mut Vec<DocxWarning>) -> Result<()> {
+fn reference_warning(result: &CharResult, part: &str, w: &mut Vec<DocxWarning>) -> Result<()> {
     if result.reference_missing {
         warn(
             w,

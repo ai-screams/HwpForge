@@ -252,3 +252,13 @@ pub(super) fn translate(
     }
     Ok(())
 }
+
+// Read the translated rows; gaps and unresolved declarations retain the prior supplier.
+pub(super) fn selected_family(rows: &[SelectedRange], scalar: char) -> Option<FontKey> {
+    let scalar = scalar as u32;
+    let index = rows.partition_point(|row| row.end < scalar);
+    match rows.get(index).filter(|row| row.start <= scalar)?.family {
+        Family::Known(key) => Some(key),
+        Family::Unknown(_) => None,
+    }
+}
