@@ -2986,10 +2986,8 @@ fn table_line_break_pieces_keep_their_bytes() {
 #[test]
 fn note_definitions_ignore_the_reference_cell_context() {
     for cell in [0, 1, 2] {
-        let host = body(vec![
-            t("a"),
-            footnote(vec![body(vec![styled_t("BOLD", BOLD), t("\n|a|\n|---|")])]),
-        ]);
+        let host =
+            body(vec![t("a"), footnote(vec![body(vec![styled_t("a|b", BOLD), t("\n---|---")])])]);
         let host = match cell {
             0 => host,
             1 => body(vec![table(one_cell(host))]),
@@ -2997,7 +2995,7 @@ fn note_definitions_ignore_the_reference_cell_context() {
         };
         let output = encode_styled(&doc(vec![host]), &Styles);
         assert!(
-            output.markdown.ends_with("[^1]: <strong>BOLD</strong>\n|a|\n|---|"),
+            output.markdown.ends_with("[^1]: <strong>a|b</strong>\n---|---"),
             "{:?}",
             output.markdown
         );
@@ -3121,6 +3119,99 @@ fn multiline_captions_keep_each_paragraphs_existing_bytes() {
             assert_eq!(decoded.document.sections()[0].paragraphs[1].text_content(), "**a");
             assert_eq!(decoded.document.sections()[0].paragraphs[2].text_content(), "b**");
             assert_eq!(decoded.document.sections()[0].paragraphs[3].text_content(), "“혁신”을");
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 범위 이동은 둔 채 검사 글에서 제목 표지만 생략.
+#[test]
+fn heading_list_prefixes_keep_emphasis_markers() {
+    for (prefix, expected) in [
+        ("- ", "# - **BOLD**"),
+        ("+ ", "# + **BOLD**"),
+        ("1. ", "# 1. **BOLD**"),
+        ("1) ", "# 1) **BOLD**"),
+    ] {
+        let output = encode_styled(
+            &doc(vec![cases::p(HEADING, vec![t(prefix), styled_t("BOLD", BOLD)])]),
+            &Styles,
+        );
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+        assert!(crate::MdDecoder::decode_with_default(&output.markdown)
+            .unwrap()
+            .warnings
+            .is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 표지 없는 평문 범위도 반드시 Text로 읽히도록 요구.
+#[test]
+fn caption_list_prefixes_keep_emphasis_markers() {
+    for (prefix, expected) in [
+        ("- ", "| CELL |\n| --- |\n\n- **BOLD**"),
+        ("+ ", "| CELL |\n| --- |\n\n+ **BOLD**"),
+        ("1. ", "| CELL |\n| --- |\n\n1. **BOLD**"),
+        ("1) ", "| CELL |\n| --- |\n\n1) **BOLD**"),
+    ] {
+        let output = encode_styled(
+            &doc(vec![body(vec![captioned(
+                one_cell(body(vec![t("CELL")])),
+                vec![body(vec![t(prefix), styled_t("BOLD", BOLD)])],
+            )])]),
+            &Styles,
+        );
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+        assert!(crate::MdDecoder::decode_with_default(&output.markdown)
+            .unwrap()
+            .warnings
+            .is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 검사 글에서 제목 표지와 그 길이만큼의 범위 이동 제거.
+#[test]
+fn heading_initial_memo_keeps_emphasis_markers() {
+    let output = encode_styled(
+        &doc(vec![cases::p(
+            HEADING,
+            vec![memo(vec![body(vec![t("NOTE")])]), styled_t("BOLD", BOLD)],
+        )]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "# <!-- memo: NOTE -->**BOLD**");
+    assert!(output.warnings.is_empty());
+    let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert_eq!(decoded.warnings, [crate::MdWarning::ContentLost { kind: "memo" }]);
+}
+
+// 이것을 실패시키는 것: 표지 없는 평문 범위도 반드시 Text로 읽히도록 요구.
+#[test]
+fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
+    for (plain, note_expected, caption_expected) in [
+        ("\n \nTAIL", "a[^1]\n\n[^1]: **BOLD**\n \nTAIL", "| CELL |\n| --- |\n\n**BOLD**\n \nTAIL"),
+        (
+            "\n|a|\n|---|",
+            "a[^1]\n\n[^1]: **BOLD**\n|a|\n|---|",
+            "| CELL |\n| --- |\n\n**BOLD**\n|a|\n|---|",
+        ),
+    ] {
+        let paragraph = body(vec![styled_t("BOLD", BOLD), t(plain)]);
+        for (host, expected) in [
+            (body(vec![t("a"), footnote(vec![paragraph.clone()])]), note_expected),
+            (
+                body(vec![captioned(one_cell(body(vec![t("CELL")])), vec![paragraph])]),
+                caption_expected,
+            ),
+        ] {
+            let output = encode_styled(&doc(vec![host]), &Styles);
+            assert_eq!(output.markdown, expected);
+            assert!(output.warnings.is_empty());
+            assert!(crate::MdDecoder::decode_with_default(&output.markdown)
+                .unwrap()
+                .warnings
+                .is_empty());
         }
     }
 }

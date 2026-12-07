@@ -738,7 +738,10 @@ fn encode_paragraph_styled(
 
     let body = !continuation && matches!(kind, ParaKind::Body);
     let guarded = !matches!(kind, ParaKind::Heading { .. });
-    let view = matches!(kind, ParaKind::Heading { .. }).then_some(EmphasisView::Heading);
+    let view = match kind {
+        ParaKind::Heading { level, .. } => Some(EmphasisView::Heading(level)),
+        _ => None,
+    };
     let text = paragraph_text_styled_in_view(paragraph, styles, st, Ctx { guarded, ..ctx }, view)
         .into_string();
     let markdown = match kind {
@@ -898,7 +901,7 @@ fn heading_text(text: &str) -> String {
 /// Only these unguarded paragraphs check their completed emphasis candidate.
 #[derive(Clone, Copy)]
 enum EmphasisView {
-    Heading,
+    Heading(u8),
     Note,
     Caption,
 }
@@ -1024,7 +1027,7 @@ fn paragraph_text_styled_in_view(
     // the original bytes until note blocks and explicit line breaks can be
     // represented without moving text out of its paragraph. Headings fold
     // normalized line breaks to spaces before the reader sees their tags.
-    if !matches!(view, EmphasisView::Heading)
+    if !matches!(view, EmphasisView::Heading(_))
         && items.iter().any(|item| {
             matches!(item, Item::Text(raw, fmt)
             if *fmt != InlineFormat::default() && raw.trim().contains(['\n', '\r']))
@@ -1033,8 +1036,13 @@ fn paragraph_text_styled_in_view(
         return output.out;
     }
     let checked = output.clone().in_view(view);
-    if emphasis_kept_in_view(checked.out.as_str(), &checked.markers, &checked.texts, &checked.math)
-    {
+    if emphasis_kept_in_view(
+        checked.out.as_str(),
+        &checked.markers,
+        &checked.texts,
+        &checked.math,
+        false,
+    ) {
         output.out
     } else {
         tagged_items(&items, ctx)
@@ -1047,8 +1055,8 @@ fn tagged_items(items: &[Item], ctx: Ctx) -> Md {
     for item in items {
         match item {
             Item::Text(raw, fmt) => out.push(fmt.wrap_recorded(raw, ctx, true).out),
-            Item::Raw(md) => out.push(md.clone()),
-            _ => unreachable!("unguarded paragraphs store only text and rendered objects"),
+            Item::Raw(md) | Item::Plain(md) | Item::Math(md) => out.push(md.clone()),
+            Item::Joined(line) => out.push(tagged_items(&line.items, ctx)),
         }
     }
     out
@@ -1505,7 +1513,7 @@ impl Writer {
 
     /// Uses precisely the layout that the selected paragraph's reader sees.
     fn in_view(mut self, view: EmphasisView) -> Self {
-        if matches!(view, EmphasisView::Heading | EmphasisView::Note) {
+        if matches!(view, EmphasisView::Heading(_) | EmphasisView::Note) {
             let start = self.out.len() - self.out.trim_start().len();
             let end = self.out.trim_end().len().max(start);
             let trim = |r: std::ops::Range<usize>| {
@@ -1522,8 +1530,13 @@ impl Writer {
                 self.out = self.out.layout(|s| s.trim().to_string());
             }
         }
-        if matches!(view, EmphasisView::Heading) {
-            self.out = self.out.layout(|s| heading_text(&s));
+        if let EmphasisView::Heading(level) = view {
+            let prefix = format!("{} ", "#".repeat(level as usize));
+            let shift = |r: std::ops::Range<usize>| r.start + prefix.len()..r.end + prefix.len();
+            self.markers = self.markers.into_iter().map(shift).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (shift(r), m)).collect();
+            self.math = self.math.into_iter().map(shift).collect();
+            self.out = self.out.layout(|s| format!("{prefix}{}", heading_text(&s)));
             return self;
         }
         let (text, copied) = comments_after_text_placed(self.out.as_str());
@@ -1562,7 +1575,7 @@ impl Writer {
     /// Keep the old Md composition (including table-end trim and escapes),
     /// moving every child's marker/text range to its actual parent offset.
     /// 이것을 실패시키는 것: 자식 범위 버리기 · trim 보정 빼기
-    /// (`emphasis_checks_follow_paragraph_layout`).
+    /// (`captions_are_checked_in_the_final_body`).
     fn place_joined(&mut self, child: Writer) {
         let len = child.out.as_str().len();
         let at = self.place(child.out);
@@ -1682,15 +1695,19 @@ fn emphasis_kept(
     let ranges: Vec<_> = texts.iter().map(|(r, _)| r).map(adjust()).collect();
     let math: Vec<_> = math.iter().map(adjust()).collect();
     let texts: Vec<_> = ranges.into_iter().zip(texts.iter().map(|(_, m)| m.clone())).collect();
-    emphasis_kept_in_view(&view, &markers, &texts, &math)
+    emphasis_kept_in_view(&view, &markers, &texts, &math, true)
 }
 
 /// Parses already prepared text, without applying Body or cell layout again.
+/// Body and cell checks require every range to be read. Unguarded paragraphs
+/// allow plain ranges to become block syntax, but still check their emphasis
+/// whenever they are read as text; marked ranges must always be read.
 fn emphasis_kept_in_view(
     view: &str,
     markers: &[std::ops::Range<usize>],
     texts: &[(std::ops::Range<usize>, Vec<Mark>)],
     math: &[std::ops::Range<usize>],
+    require_plain: bool,
 ) -> bool {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let ranges: Vec<_> = texts.iter().map(|(r, _)| r).collect();
@@ -1762,7 +1779,7 @@ fn emphasis_kept_in_view(
             _ => {}
         }
     }
-    seen.iter().all(|&s| s)
+    seen.iter().zip(texts).all(|(&seen, (_, marks))| seen || (!require_plain && marks.is_empty()))
 }
 
 /// `original`, or its memo-expanded copy (`expand_memos`) kept for the
@@ -2557,7 +2574,7 @@ fn extract_paragraph_text_html(
 /// does not finish (or parse) a child line. All its ranges reach the final
 /// Body/cell check, including nested captions and shape/memo-anchor text.
 /// 이것을 실패시키는 것: 캡션을 독립 검사한 Raw로 붙이기
-/// (`emphasis_checks_follow_paragraph_layout`).
+/// (`captions_are_checked_in_the_final_body`).
 fn guarded_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
