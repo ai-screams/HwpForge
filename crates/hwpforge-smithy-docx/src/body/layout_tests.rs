@@ -344,10 +344,13 @@ fn fragment_and_empty_section_growth_use_document_limits() {
         default_tab_stop: None,
         balance_space_width: false,
         compatibility: Compatibility::default(),
+        even_headers: false,
+        ancillary_content: false,
         body_seen: true,
         final_section_seen: false,
         stack: vec![],
         fields: vec![],
+        field_boundaries: vec![],
         paragraphs: vec![],
         sections: vec![],
         origins: vec![],
@@ -375,6 +378,7 @@ fn fragment_and_empty_section_growth_use_document_limits() {
         mark: None,
         mark_style: None,
         paragraph_style: None,
+        number_location: None,
         run_style: None,
         runs: 0,
         ordinal: 0,
@@ -412,6 +416,7 @@ fn fragment_and_empty_section_growth_use_document_limits() {
     assert_eq!(body.paragraphs.len(), 2);
     assert!(body.trailing_break.is_some());
     body.stack.push(Frame {
+        safety_simple: false,
         passes_content: false,
         node: Node::Body,
         blocked: false,

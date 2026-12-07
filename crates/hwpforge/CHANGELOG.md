@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DOCX 구역의 default 머리말·꼬리말 텍스트와 서식을 가져오고, 참조 생략의 상속과 명시 빈 part·미해결 참조의 빈 해제를 보존한다. 활성 첫 쪽·짝홀 구분, 부속 표·그림·목록 표지는 제외 경고로 알리며 부속 목록은 본문 번호 진행을 바꾸지 않는다. 부속 나누기는 `header_footer_break/split`으로, 별도 쪽 구분은 `header_footer_first_page`·`header_footer_even_odd`로, 표와 목록 표지 제외는 `header_footer_table`·`header_footer_numbering`으로 진단한다.
+- 선택한 머리말·꼬리말의 잠기지 않은 단순 PAGE 필드를 현재 쪽 번호로 변환한다. 선택적인 MERGEFORMAT 하나를 허용하며, 중첩·복잡하거나 혼합 모양인 결과와 지원 밖 구역 쪽 번호 설정은 저장 결과와 기존 필드 경고를 유지한다. 변환된 PAGE에는 필드 손실 경고를 내지 않는다.
+
 - DOCX 본문과 표 칸의 내부 PNG·JPEG 인라인 그림을 원본 바이트와 명시 크기로 보존한다. 그림의 서명·선언 형식·참조·크기 손실과 효과 근사를 사용 위치에서 진단하며, 본문이 참조하지 않는 그림 관계에는 제외 경고를 내지 않는다. 편집 잠금·확장 ID·비표시 속성 아래 확장과 그림 경로의 알려진 useLocalDpi 확장은 표시 손실로 진단하지 않으며, 그림 경로의 그 밖의 확장은 원본 그림을 보존하고 효과 근사로 알린다. 표시 크기 요소가 없으면 해당 그림만 크기 손실로 제외한다.
 
 - DOCX import exposes ParagraphEndMarkReplaced through OpsWarning::Encode with hwpx/encode context, the first affected paragraph and the affected paragraph count. CLI JSON and shared Python metadata preserve the diagnostic. Core retains the source paragraph-end formatting even when HWPX output replaces it. Numbered, bulleted and outline paragraphs retain their source end marks in output. Equal-size end marks do not block eligible Latin percentage-spacing correction when they use the body's Latin font family. Smaller end marks are also retained and do not block it when their fonts and conservative layout attributes match the final nonempty text run.

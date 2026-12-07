@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- DOCX 구역의 default 머리말·꼬리말 텍스트와 서식을 가져오고, 참조 생략의 상속과 명시 빈 part·미해결 참조의 빈 해제를 보존한다. 활성 첫 쪽·짝홀 구분, 부속 표·그림·목록 표지는 제외 경고로 알리며 부속 목록은 본문 번호 진행을 바꾸지 않는다. 부속 나누기는 `header_footer_break/split`으로, 별도 쪽 구분은 `header_footer_first_page`·`header_footer_even_odd`로, 표와 목록 표지 제외는 `header_footer_table`·`header_footer_numbering`으로 진단한다.
+- 선택한 머리말·꼬리말의 잠기지 않은 단순 PAGE 필드를 현재 쪽 번호로 변환한다. 선택적인 MERGEFORMAT 하나를 허용하며, 중첩·복잡하거나 혼합 모양인 결과와 지원 밖 구역 쪽 번호 설정은 저장 결과와 기존 필드 경고를 유지한다. 변환된 PAGE에는 필드 손실 경고를 내지 않는다.
+
 - DOCX 본문과 표 칸의 내부 PNG·JPEG 인라인 그림을 원본 바이트와 명시 크기로 보존한다. 그림의 서명·선언 형식·참조·크기 손실과 효과 근사를 사용 위치에서 진단하며, 본문이 참조하지 않는 그림 관계에는 제외 경고를 내지 않는다. 편집 잠금·확장 ID·비표시 속성 아래 확장과 그림 경로의 알려진 useLocalDpi 확장은 표시 손실로 진단하지 않으며, 그림 경로의 그 밖의 확장은 원본 그림을 보존하고 효과 근사로 알린다. 표시 크기 요소가 없으면 해당 그림만 크기 손실로 제외한다.
 
 - DocxDecoded.registry includes original positive solid border widths with explicit source sizes in the supported range for source-admitted tables. Tables with positive exact rows, unsupported source formatting or boundaries that cannot be represented by four sides omit widths and report the existing DOCX table-border warning. Source uncertainty follows the selected style inheritance chain, including unhandled row formatting, and table/row/cell properties. Omitted internal cell borders retain unsupported source attributes in the admission decision. Unsupported direction, placement values, unknown measurement/layout values and unresolved style links defer admission even when later properties override them. Pagination-only options and ignored header-cell associations do not affect admission. Known preferred-width approximations, vertical content alignment and background paint retain admission. Core cell margins remain source values; row minima use the Word content-height calculation and the existing border budget. Width-bearing and widthless definitions with the same appearance are distinct.
@@ -25,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 문단에 직접 번호가 지정되면 번호 수준과 재정의의 들여쓰기를 문단 스타일보다 우선한다. 직접 문단 들여쓰기는 최우선이며, 스타일에서 상속된 번호와 들여쓰기 밖의 속성 순서는 유지한다.
 
 ### Fixed
+
+- 첫 쪽·짝홀 머리말·꼬리말 구분 경고는 활성 참조나 유효한 default가 있는 구역에서만 낸다. 참조 없이 플래그만 켜진 구역은 표시 손실로 진단하지 않는다.
 
 - DOCX 표 칸의 인라인 그림 높이를 줄별 최소 높이와 세로 병합 높이에 반영한다. 쪽 나누기 앞뒤 조각을 포함한 원본 문단에서 exact 줄 간격 또는 exact 행 높이가 그림보다 작을 때만 `image_line_height` 근사 경고를 내고 고정 간격은 유지한다.
 

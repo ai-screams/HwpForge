@@ -14,6 +14,8 @@ use hwpforge_core::{
     section::Section,
 };
 use hwpforge_foundation::ParaShapeIndex;
+mod fields;
+mod header_footer;
 mod images;
 mod layout;
 mod table;
@@ -78,13 +80,17 @@ fn root_for(kind: &RelationshipKind) -> Option<&'static str> {
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
-    let mut package = DocxPackage::open(bytes)?;
+    decode_package(DocxPackage::open(bytes)?)
+}
+fn decode_package(mut package: DocxPackage<'_>) -> Result<DocxDecoded> {
     let mut warnings = Vec::new();
     let mut seen = HashSet::from([package.main.id]);
     let main = package.main.name.clone();
     let mut definitions = Definitions::default();
     let mut relations = Relations::default();
     let mut valid_roots = HashMap::new();
+    let mut ancillary = HashMap::new();
+    let mut even_headers = false;
     let mut default_tab_stop = None;
     let mut balance_space_width = false;
     let mut compatibility = Compatibility::default();
@@ -174,6 +180,16 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
                 default_tab_stop = scanned.2;
                 balance_space_width = scanned.3;
                 compatibility = scanned.4;
+                even_headers = scanned.5;
+            }
+            if matches!(relation.kind, RelationshipKind::Header | RelationshipKind::Footer)
+                && scanned.1
+            {
+                let Target::Internal(internal) = &relation.target else { unreachable!() };
+                ancillary.insert(
+                    internal.id,
+                    header_footer::PartContent { bytes: bytes.clone(), content: scanned.6 },
+                );
             }
             scanned.1
         };
@@ -191,8 +207,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
             }
             relations.admit(&relation, &main)?;
             let loss = match relation.kind {
-                RelationshipKind::Header => Some((Kind::ContentOmitted, "header", "omit")),
-                RelationshipKind::Footer => Some((Kind::ContentOmitted, "footer", "omit")),
                 RelationshipKind::Footnotes | RelationshipKind::Endnotes => {
                     Some((Kind::ContentOmitted, "notes", "omit"))
                 }
@@ -232,16 +246,29 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<DocxDecoded> {
                 relations: &relations,
                 image_loader: Some(&mut image_loader),
                 drawing: None,
+                page_fields: false,
             },
             compatibility.mode,
         )),
     )?
     .0;
-    resolver.finalize_numbering(
-        &mut sections.iter_mut().map(|s| &mut s.core).collect::<Vec<_>>(),
+    package.text_budget = budget;
+    let mut selected = header_footer::select(
+        &sections,
+        &relations,
+        &ancillary,
+        even_headers,
         &main,
         &mut warnings,
     )?;
+    header_footer::parse(&mut selected, &ancillary, &relations, &mut resolver, &mut warnings)?;
+    let mut all_sections: Vec<_> = sections
+        .iter_mut()
+        .map(|s| &mut s.core)
+        .chain(selected.iter_mut().map(|s| &mut s.section))
+        .collect();
+    resolver.finalize_numbering(&mut all_sections, &main, &mut warnings)?;
+    header_footer::attach(&mut sections, &selected, &relations, &main)?;
     crate::format::finish_table_width_warnings(&mut warnings);
     let has_table = sections.iter().any(|s| {
         s.core
@@ -390,6 +417,7 @@ enum Node {
         preserve: bool,
     },
     SimpleField,
+    Instruction,
     Sdt,
     Alternate {
         fallback: bool,
@@ -408,6 +436,7 @@ impl fmt::Display for Location {
     }
 }
 struct Frame {
+    safety_simple: bool,
     node: Node,
     blocked: bool,
     // Selected content wrappers are transparent only to structural parent lookup.
@@ -415,12 +444,6 @@ struct Frame {
     in_body: bool,
     // Properties suppress text but still classify nested list/section/mark formatting.
     properties: bool,
-    location: Location,
-}
-struct Field {
-    simple: bool,
-    result: bool,
-    has_result: bool,
     location: Location,
 }
 struct TrailingBreak {
@@ -441,6 +464,7 @@ struct Resources<'a> {
     relations: &'a Relations,
     image_loader: Option<&'a mut images::Loader<'a>>,
     drawing: Option<images::Drawing>,
+    page_fields: bool,
 }
 
 struct Body<'a> {
@@ -452,10 +476,13 @@ struct Body<'a> {
     default_tab_stop: Option<i32>,
     balance_space_width: bool,
     compatibility: Compatibility,
+    even_headers: bool,
+    ancillary_content: bool,
     body_seen: bool,
     final_section_seen: bool,
     stack: Vec<Frame>,
-    fields: Vec<Field>,
+    fields: Vec<fields::Field>,
+    field_boundaries: Vec<(bool, bool, Location)>,
     paragraphs: Vec<Paragraph>,
     sections: Vec<DecodedSection>,
     origins: Vec<Origin>,
@@ -486,13 +513,14 @@ struct Body<'a> {
     mark: Option<Delta>,
     mark_style: Option<StyleKey>,
     paragraph_style: Option<StyleKey>,
+    number_location: Option<Location>,
     run_style: Option<StyleKey>,
     runs: usize,
     ordinal: usize,
     warnings: &'a mut Vec<DocxWarning>,
 }
 
-type ScanResult = (Vec<DecodedSection>, bool, Option<i32>, bool, Compatibility);
+type ScanResult = (Vec<DecodedSection>, bool, Option<i32>, bool, Compatibility, bool, bool);
 
 fn scan(
     bytes: &[u8],
@@ -521,7 +549,11 @@ fn scan_formatted(
         true,
         budget,
         warnings,
-        Some((resolver, Resources { relations, image_loader: None, drawing: None }, mode)),
+        Some((
+            resolver,
+            Resources { relations, image_loader: None, drawing: None, page_fields: false },
+            mode,
+        )),
     )?
     .0)
 }
@@ -545,10 +577,13 @@ fn scan_inner<'a>(
         default_tab_stop: None,
         balance_space_width: false,
         compatibility: Compatibility { mode, ..Compatibility::default() },
+        even_headers: false,
+        ancillary_content: false,
         body_seen: false,
         final_section_seen: false,
         stack: Vec::new(),
         fields: Vec::new(),
+        field_boundaries: Vec::new(),
         paragraphs: Vec::new(),
         sections: Vec::new(),
         origins: Vec::new(),
@@ -576,6 +611,7 @@ fn scan_inner<'a>(
         mark: None,
         mark_style: None,
         paragraph_style: None,
+        number_location: None,
         run_style: None,
         runs: 0,
         ordinal: 0,
@@ -586,13 +622,16 @@ fn scan_inner<'a>(
         XmlEvent::Text(text) => body.text(text),
         XmlEvent::End => body.end(),
     })?;
+    if let Some((_, _, location)) = body.field_boundaries.first() {
+        return Err(DocxError::invalid(part, location, "unclosed field begin"));
+    }
     if let Some(field) = body.fields.first() {
         return Err(DocxError::invalid(part, &field.location, "unclosed field begin"));
     }
     if main && !body.body_seen {
         return Err(DocxError::invalid(part, "document", "missing body"));
     }
-    if main && (!body.paragraphs.is_empty() || !body.final_section_seen) {
+    if body.resolver.is_some() && (!body.paragraphs.is_empty() || !body.final_section_seen) {
         body.close_section(Layout::default(), Location { name: Rc::from("body"), ordinal: 0 })?;
     }
     if let Some(resolver) = &body.resolver {
@@ -608,6 +647,8 @@ fn scan_inner<'a>(
         body.default_tab_stop,
         body.balance_space_width,
         body.compatibility,
+        body.even_headers,
+        body.ancillary_content,
     ))
 }
 
@@ -628,6 +669,7 @@ impl Body<'_> {
         self.fields.iter().all(|f| f.result)
     }
     fn omit_line_content(&mut self) {
+        self.complex_field_result();
         if !self.visible()
             || self.tables.discard()
             || self.stack.last().is_some_and(|frame| frame.properties)
@@ -655,6 +697,9 @@ impl Body<'_> {
         self.ordinal += 1;
         let location = Location { name: Rc::from(element.name.as_str()), ordinal: self.ordinal };
         let w = element.namespace_id == W_NS.0;
+        self.ancillary_content |= object_loss(&element).is_some()
+            || (w && matches!(element.name.as_str(), "tbl" | "fldSimple" | "fldChar"));
+        self.check_field_start(&element, &location)?;
         // This check precedes every output-selection decision, even in ancillary parts.
         if w && tracked(&element.name) {
             return Err(DocxError::TrackedChange {
@@ -665,7 +710,7 @@ impl Body<'_> {
         }
         if self.stack.is_empty() {
             self.root_matches = w && element.name == self.root;
-            if self.main && !self.root_matches {
+            if (self.main || self.resolver.is_some()) && !self.root_matches {
                 return Err(DocxError::invalid(
                     self.part,
                     &location,
@@ -680,6 +725,7 @@ impl Body<'_> {
             in_body: self.stack.last().is_some_and(|f| f.in_body),
             properties: self.stack.last().is_some_and(|f| f.properties),
             location: location.clone(),
+            safety_simple: w && element.name == "fldSimple",
         };
         if let Some(drawing) = self.relations.as_mut().and_then(|r| r.drawing.as_mut()) {
             drawing.start(&element, self.part)?;
@@ -702,10 +748,20 @@ impl Body<'_> {
             )?;
             frame.node = Node::OmittedObject;
         }
-        if !self.main {
+        if !self.main && self.resolver.is_none() {
             if self.root == "settings" && self.root_matches {
                 if self.stack.len() == 1 {
-                    if w && element.name == "defaultTabStop" {
+                    if w && element.name == "evenAndOddHeaders" {
+                        self.even_headers = crate::format::boolean(
+                            &element,
+                            "val",
+                            Some(true),
+                            self.part,
+                            &location.to_string(),
+                            self.warnings,
+                        )?
+                        .unwrap_or(false);
+                    } else if w && element.name == "defaultTabStop" {
                         if self.default_tab_stop.is_some() {
                             self.warn(
                                 Kind::UnsupportedValue,
@@ -803,7 +859,11 @@ impl Body<'_> {
             self.stack.push(frame);
             return Ok(());
         }
-        if w && element.name == "body" && self.stack.len() == 1 {
+        if !self.main && self.stack.is_empty() {
+            frame.node = Node::Body;
+            frame.in_body = true;
+            self.body_seen = true;
+        } else if w && element.name == "body" && self.stack.len() == 1 {
             if self.body_seen {
                 return Err(DocxError::invalid(self.part, &location, "multiple body elements"));
             }
@@ -907,6 +967,19 @@ impl Body<'_> {
             frame.blocked = true;
         } else if w {
             match element.name.as_str() {
+                "tbl" if !self.main => {
+                    self.complex_field_result();
+                    self.warn(
+                        Kind::ContentOmitted,
+                        location,
+                        || "Header/footer table content excluded",
+                        "header_footer_table",
+                        "omit",
+                    )?;
+                    frame.node = Node::OmittedObject;
+                    frame.blocked = true;
+                    return Ok(());
+                }
                 "tbl" => {
                     if self.tables.inside() {
                         self.prepare_cell_content()?;
@@ -932,6 +1005,7 @@ impl Body<'_> {
                     return Ok(());
                 }
                 "p" => {
+                    self.complex_field_result();
                     if self.tables.inside() {
                         self.prepare_cell_content()?;
                         if self.tables.discard() {
@@ -955,6 +1029,7 @@ impl Body<'_> {
                         MAX_PARAGRAPHS,
                     )?;
                     self.source_paragraphs += 1;
+                    self.number_location = Some(location.clone());
                     self.paragraph_top_level =
                         self.stack.last().is_some_and(|f| matches!(f.node, Node::Body));
                     self.breaks.clear();
@@ -996,23 +1071,32 @@ impl Body<'_> {
                         preserve: attribute(element, NamespaceId::XML, "space") == Some("preserve"),
                     };
                 }
-                "tab" => self.append("\t", location)?,
-                "cr" | "br" => match attribute(element, W_NS.0, "type") {
-                    Some("page" | "column") if element.name == "br" => {
-                        self.split(attribute(element, W_NS.0, "type") == Some("column"), location)?;
+                "tab" => {
+                    self.complex_field_result();
+                    self.append("\t", location)?;
+                }
+                "cr" | "br" => {
+                    self.complex_field_result();
+                    match attribute(element, W_NS.0, "type") {
+                        Some("page" | "column") if element.name == "br" => {
+                            self.split(
+                                attribute(element, W_NS.0, "type") == Some("column"),
+                                location,
+                            )?;
+                        }
+                        None | Some("textWrapping") => self.append("\n", location)?,
+                        Some(_) => {
+                            self.omit_line_content();
+                            self.warn(
+                                Kind::ValueApproximated,
+                                location,
+                                || "Unknown break type discarded",
+                                "unsupported_value",
+                                "omit",
+                            )?;
+                        }
                     }
-                    None | Some("textWrapping") => self.append("\n", location)?,
-                    Some(_) => {
-                        self.omit_line_content();
-                        self.warn(
-                            Kind::ValueApproximated,
-                            location,
-                            || "Unknown break type discarded",
-                            "unsupported_value",
-                            "omit",
-                        )?;
-                    }
-                },
+                }
                 "noBreakHyphen" => self.append("\u{2011}", location)?,
                 "softHyphen" => self.append("\u{00ad}", location)?,
                 "sectPr" => self.begin_layout(element, frame)?,
@@ -1031,7 +1115,7 @@ impl Body<'_> {
                     frame.blocked = true;
                     frame.properties = true;
                 }
-                "drawing" if self.run.is_some() => {
+                "drawing" if self.main && self.run.is_some() => {
                     frame.blocked = true;
                     if self.visible() {
                         self.relations.as_mut().unwrap().drawing =
@@ -1040,13 +1124,11 @@ impl Body<'_> {
                     }
                 }
                 "fldSimple" => {
-                    self.begin_field(true, location)?;
+                    self.begin_field(true, element, location)?;
                     frame.node = Node::SimpleField;
                     frame.passes_content = true;
                 }
-                "fldChar" => {
-                    self.field_char(attribute(element, W_NS.0, "fldCharType"), location)?
-                }
+                "fldChar" => self.field_char(element, location)?,
                 "instrText" => {
                     if self.fields.is_empty() {
                         self.warn(
@@ -1057,6 +1139,7 @@ impl Body<'_> {
                             "use_saved_result",
                         )?;
                     }
+                    frame.node = Node::Instruction;
                     frame.blocked = true;
                 }
                 "hyperlink" => {
@@ -1209,11 +1292,20 @@ impl Body<'_> {
         Ok(())
     }
     fn text(&mut self, text: String) -> Result<()> {
+        if self.stack.last().is_some_and(|f| f.location.name.as_ref() == "t") && !text.is_empty() {
+            self.ancillary_content = true;
+        }
         let frame = self
             .stack
             .last()
             .ok_or_else(|| DocxError::invalid(self.part, "body", "missing parent frame"))?;
-        if !self.main || frame.blocked {
+        if matches!(frame.node, Node::Instruction) {
+            if let Some(field) = self.fields.last_mut().filter(|f| !f.result) {
+                field.command.push_str(&text);
+            }
+            return Ok(());
+        }
+        if self.resolver.is_none() || frame.blocked {
             if self.main
                 && self.tables.discard()
                 && !self.stack.iter().any(|f| matches!(f.node, Node::OmittedObject))
@@ -1258,84 +1350,6 @@ impl Body<'_> {
             )?;
         }
         Ok(())
-    }
-    fn begin_field(&mut self, simple: bool, location: &Location) -> Result<()> {
-        self.warn(
-            Kind::FieldInstructionOmitted,
-            location,
-            || "Field instruction discarded; saved result retained",
-            "field_function",
-            "use_saved_result",
-        )?;
-        if !self.fields.is_empty() {
-            self.warn(
-                Kind::NestedFieldFlattened,
-                location,
-                || "Nested field functionality discarded",
-                "nested_field_function",
-                "use_saved_result",
-            )?;
-        }
-        // Complex fields are not XML-nested; use the XML depth cap for this stack too.
-        admit_count(self.part, location, "field nesting", self.fields.len(), xml::MAX_DEPTH)?;
-        self.fields.push(Field {
-            simple,
-            result: simple,
-            has_result: false,
-            location: location.clone(),
-        });
-        Ok(())
-    }
-    fn finish_field(&mut self, simple: bool, location: &Location) -> Result<()> {
-        let field = self
-            .fields
-            .last()
-            .filter(|f| f.simple == simple)
-            .ok_or_else(|| DocxError::invalid(self.part, location, "unmatched field end"))?;
-        let missing = !field.has_result;
-        if missing {
-            let first = field.location.clone();
-            self.warn(
-                Kind::FieldResultMissing,
-                &first,
-                || "Field has no saved result; empty text used",
-                "field_result",
-                "use_empty_result",
-            )?;
-        }
-        self.fields.pop();
-        if missing {
-            self.omit_line_content();
-        }
-        Ok(())
-    }
-    fn field_char(&mut self, kind: Option<&str>, location: &Location) -> Result<()> {
-        if let Some((text, keep)) = &mut self.run {
-            if text.is_empty() {
-                *keep = false;
-            }
-        }
-        match kind {
-            Some("begin") => self.begin_field(false, location),
-            Some("separate") => {
-                let field =
-                    self.fields.last_mut().filter(|f| !f.simple && !f.result).ok_or_else(|| {
-                        DocxError::invalid(
-                            self.part,
-                            location,
-                            "unmatched or repeated field separate",
-                        )
-                    })?;
-                field.result = true;
-                Ok(())
-            }
-            Some("end") => self.finish_field(false, location),
-            _ => Err(DocxError::invalid(
-                self.part,
-                location,
-                "missing or unknown field character type",
-            )),
-        }
     }
     fn push_run(&mut self, text: String, location: &(impl fmt::Display + ?Sized)) -> Result<()> {
         self.push_content(RunContent::Text(text), location)
@@ -1409,6 +1423,8 @@ impl Body<'_> {
         let moved_break = paragraph.page_break;
         if let Some(resolver) = self.resolver.as_mut() {
             resolver.table_style = self.tables.style();
+            resolver.ancillary_number_location =
+                self.number_location.as_ref().map(ToString::to_string);
         }
         let fragment_end = (measure_first && self.tables.measures_paragraph())
             .then(|| self.breaks.first().map_or(paragraph.runs.len(), |b| b.0));
@@ -1558,8 +1574,11 @@ impl Body<'_> {
         frame.blocked = true;
         frame.properties = true;
         frame.node = Node::SectionProperty(PropertyState::Excluded);
-        let valid_parent =
-            self.stack.last().is_some_and(|f| matches!(f.node, Node::ParaProperties | Node::Body));
+        let valid_parent = self.main
+            && self
+                .stack
+                .last()
+                .is_some_and(|f| matches!(f.node, Node::ParaProperties | Node::Body));
         if !valid_parent || (self.paragraph.is_some() && !self.paragraph_top_level) {
             layout::warn(
                 self.warnings,
@@ -1634,6 +1653,16 @@ impl Body<'_> {
                 self.resolver.as_ref().unwrap().warning_serial(),
             ));
         }
+        if !self.main {
+            layout::warn(
+                self.warnings,
+                self.part,
+                at,
+                "header_footer_break",
+                "split",
+                "Break inside header/footer is approximated",
+            )?;
+        }
         if self.tables.inside() {
             layout::warn(
                 self.warnings,
@@ -1676,8 +1705,16 @@ impl Body<'_> {
     }
     fn close_section(&mut self, layout: Layout, at: Location) -> Result<()> {
         let starts_page = !layout.continuous;
-        let (page, mut references, content_width, content_height) =
-            layout.finish(self.part, &at, self.warnings)?;
+        let (page, mut references, content_width, content_height) = if self.main {
+            layout.finish(self.part, &at, self.warnings)?
+        } else {
+            (
+                hwpforge_core::PageSettings::default(),
+                layout::References::default(),
+                hwpforge_foundation::HwpUnit::ZERO,
+                hwpforge_foundation::HwpUnit::ZERO,
+            )
+        };
         if let Some(previous) = self.sections.last() {
             references.inherit_defaults(previous.references);
         }
@@ -1738,6 +1775,7 @@ impl Body<'_> {
         });
         self.sections.push(DecodedSection {
             core: Section::with_paragraphs(std::mem::take(&mut self.paragraphs), page),
+            location: at,
             origins: std::mem::take(&mut self.origins),
             references,
             content_width,
@@ -1816,6 +1854,7 @@ impl Body<'_> {
             return Ok(());
         }
         if w && e.name == "numPr" && matches!(parent, Node::ParaProperties) {
+            self.number_location = Some(frame.location.clone());
             frame.node = Node::NumberProperties;
         }
         if w && e.name == "pStyle" && matches!(parent, Node::ParaProperties) {
@@ -1867,6 +1906,9 @@ impl Body<'_> {
             .stack
             .pop()
             .ok_or_else(|| DocxError::invalid(self.part, "body", "missing closing frame"))?;
+        if frame.safety_simple {
+            self.check_field_end(true, &frame.location)?;
+        }
         if let Some(drawing) = self.relations.as_mut().and_then(|r| r.drawing.as_mut()) {
             if !matches!(frame.node, Node::Drawing) {
                 drawing.end();
@@ -1984,3 +2026,9 @@ mod paragraph_mark_tests;
 
 #[cfg(test)]
 mod image_tests;
+
+#[cfg(test)]
+mod header_footer_tests;
+
+#[cfg(test)]
+mod page_number_tests;

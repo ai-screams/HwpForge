@@ -367,6 +367,7 @@ fn repeated_run_loss_is_one_group_with_first_location() {
 }
 
 // 이것을 실패시키는 것: 부속 part 미순회, 번호 정의의 미지원 자식 무경고, 잘못된 root 무경고, 공유 ZIP part 재읽기.
+// 이것을 실패시키는 것: 참조하지 않는 머리말·꼬리말의 포괄 root 제외 경고를 복원.
 #[test]
 fn ancillary_parts_are_scanned_once_without_collecting_text() {
     for (kind, root, loss) in [
@@ -389,11 +390,15 @@ fn ancillary_parts_are_scanned_once_without_collecting_text() {
                     .collect::<Vec<_>>(),
                 [("DOCX_UNSUPPORTED_ATTRIBUTE", "numbering_definition", "ignore", 1),]
             );
+        } else if matches!(kind, "header" | "footer") {
+            assert!(d.warnings.is_empty());
         } else {
             assert_eq!(d.warnings.len(), 1);
         }
-        assert_eq!(d.warnings.last().unwrap().loss(), loss);
-        assert_eq!(d.warnings[0].part(), Some("text/extra.xml"));
+        if !matches!(kind, "header" | "footer") {
+            assert_eq!(d.warnings.last().unwrap().loss(), loss);
+            assert_eq!(d.warnings[0].part(), Some("text/extra.xml"));
+        }
         let xml = format!("<w:wrong xmlns:w='{W}'/>");
         let d = decode_structure(&package("<w:p/>", &[(kind, "extra.xml", &xml)])).unwrap();
         assert_eq!(d.warnings[0].code(), "DOCX_OPTIONAL_PART_OMITTED");
@@ -410,8 +415,7 @@ fn ancillary_parts_are_scanned_once_without_collecting_text() {
         s.replace("</Relationships>", "<Relationship Id='alias' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/header' Target='./EXTRA.xml'/></Relationships>")
     });
     let d = decode_structure(&bytes).unwrap();
-    assert_eq!(d.warnings.len(), 1);
-    assert_eq!(d.warnings[0].count(), 1);
+    assert!(d.warnings.is_empty());
 }
 fn rewrite(bytes: &[u8], target: &str, change: impl FnOnce(String) -> String) -> Vec<u8> {
     use std::io::Read;
@@ -666,6 +670,7 @@ fn empty_body_and_excluded_only_body_have_valid_minimal_structure() {
 
 // 이것을 실패시키는 것: 설정 경고 누락, trackRevisions를 손실로 집계, 중첩 설정 중복 집계, 기본 탭 진단을 document_settings와 합침.
 // settings/root/namespace 범위를 넓혀 다른 part·잘못된 root·동명이종 요소를 혼동.
+// 이것을 실패시키는 것: 참조하지 않는 머리말·꼬리말의 포괄 root 제외 경고를 복원.
 #[test]
 fn document_settings_have_explicit_losses() {
     for (children, loss, expected) in [
@@ -690,8 +695,7 @@ fn document_settings_have_explicit_losses() {
     }
     let header = format!("<w:hdr xmlns:w='{W}'><w:defaultTabStop/></w:hdr>");
     let d = decode_structure(&package("<w:p/>", &[("header", "header.xml", &header)])).unwrap();
-    assert_eq!(d.warnings.len(), 1);
-    assert_eq!((d.warnings[0].code(), d.warnings[0].loss()), ("DOCX_CONTENT_OMITTED", "header"));
+    assert!(d.warnings.is_empty());
     let wrong = format!("<w:wrong xmlns:w='{W}'><w:defaultTabStop/></w:wrong>");
     let d = decode_structure(&package("<w:p/>", &[("settings", "settings.xml", &wrong)])).unwrap();
     assert_eq!(d.warnings.len(), 1);
@@ -772,6 +776,8 @@ fn repeated_selection_package(
 // 실패한 누락 조회 재검색, 읽기 경로에서 긴 MIME/ZIP 검색 재실행, 서로 다른 part의 ID 재사용.
 // 관계 경고의 context를 키 조회 전에 생성. 이름 색인을 매 선택마다 재구축하거나
 // find_index를 전체 ZIP 선형 비교로 바꾸면 바뀐 계수 단언도 실패한다.
+// 이것을 실패시키는 것: 참조하지 않는 머리말·꼬리말의 포괄 root 제외 경고를 복원.
+// 이것을 실패시키는 것: missing 관계의 첫 진단에서 식별자 quote를 두 번 수행.
 #[test]
 fn decode_selection_work_is_independent_of_repeated_relationships() {
     use crate::package::take_selection_work;
@@ -790,19 +796,25 @@ fn decode_selection_work_is_independent_of_repeated_relationships() {
                 diagnostic_bytes.push(crate::warning::take_diagnostic_bytes());
                 let work = take_selection_work();
                 assert_eq!(texts(&d), ["A"]);
-                assert_eq!(d.warnings.len(), 1);
+                assert_eq!(d.warnings.len(), usize::from(missing));
                 if missing {
                     assert_eq!(d.warnings[0].count(), expected_count);
                     assert_eq!(d.warnings[0].loss(), "optional_part");
-                } else {
-                    assert_eq!(d.warnings[0].count(), 1);
-                    assert_eq!(d.warnings[0].loss(), "header");
                 }
                 measured.push(work);
             }
             eprintln!(
                 "selection missing={missing} entries={entries} length={length}: {measured:?}"
             );
+            // Six formatting defaults and two page defaults quote the main part;
+            // a missing target adds its part/error and first relationship context.
+            let expected_bytes = match (missing, length) {
+                (false, 32) => 866,
+                (false, _) => 1122,
+                (true, 32) => 1055,
+                (true, _) => 1407,
+            };
+            assert_eq!(diagnostic_bytes[0], expected_bytes);
             assert_eq!(diagnostic_bytes[0], diagnostic_bytes[1]);
             assert_eq!(diagnostic_bytes[1], diagnostic_bytes[2]);
             assert_eq!(measured[0], measured[1]);
@@ -887,6 +899,7 @@ fn unique_selection_package(
 // 이것을 실패시키는 것: 고유 대상마다 ZIP 전체 선형 비교로 회귀,
 // 이름 색인 재구축/누락 조회 재검색, 메타데이터의 이름 재조회,
 // 이름 소문자화 누락, 성공/누락 혼동.
+// 이것을 실패시키는 것: 참조하지 않는 머리말·꼬리말의 포괄 root 제외 경고를 복원.
 #[test]
 fn unique_targets_only_hash_their_names_and_index_entries_once() {
     for missing in [false, true] {
@@ -911,9 +924,11 @@ fn unique_targets_only_hash_their_names_and_index_entries_once() {
             );
             assert_eq!(work.path_bytes, if missing { expected.4 } else { expected.3 });
             assert_eq!(texts(&d), ["A"]);
-            assert_eq!(d.warnings.len(), 1);
-            assert_eq!(d.warnings[0].count(), if targets == 2 { 2 } else { 4 });
-            assert_eq!(d.warnings[0].loss(), if missing { "optional_part" } else { "header" });
+            assert_eq!(d.warnings.len(), usize::from(missing));
+            if missing {
+                assert_eq!(d.warnings[0].count(), if targets == 2 { 2 } else { 4 });
+                assert_eq!(d.warnings[0].loss(), "optional_part");
+            }
         }
     }
 }

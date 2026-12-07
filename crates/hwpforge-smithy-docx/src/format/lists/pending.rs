@@ -181,12 +181,43 @@ impl Resolver {
     pub(crate) fn warning_serial(&self) -> usize {
         self.warning_serial
     }
-    pub(super) fn warning_position(&mut self, warnings: &[DocxWarning]) -> (usize, usize) {
+    pub(crate) fn warning_position(&mut self, warnings: &[DocxWarning]) -> (usize, usize) {
         let position = (warnings.len(), self.warning_serial);
         self.warning_serial += 1;
         position
     }
+    pub(crate) fn defer_field_warning(
+        &mut self,
+        position: (usize, usize),
+        warning: DocxWarning,
+    ) -> Result<()> {
+        let key = (warning.code(), warning.loss(), warning.action());
+        if let Some((first_position, first)) =
+            self.field_warnings.iter_mut().find(|(_, w)| (w.code(), w.loss(), w.action()) == key)
+        {
+            let count = first.count().checked_add(warning.count()).ok_or_else(|| {
+                DocxError::invalid(
+                    first.part().unwrap_or("#unknown"),
+                    first.location().unwrap_or("#unknown"),
+                    crate::warning::COUNT_OVERFLOW,
+                )
+            })?;
+            if position < *first_position {
+                *first_position = position;
+                *first = warning;
+            }
+            *first.count_mut() = count;
+        } else {
+            self.field_warnings.push((position, warning));
+        }
+        Ok(())
+    }
     pub(crate) fn insert_warning_at(&mut self, index: usize, serial: usize) {
+        for (position, _) in &mut self.field_warnings {
+            if *position >= (index, serial) {
+                position.0 += 1;
+            }
+        }
         for pending in &mut self.pending_numbers {
             for position in std::iter::once(&mut pending.position)
                 .chain(pending.diagnostics.iter_mut().map(|d| &mut d.position))
@@ -377,7 +408,10 @@ impl Resolver {
                 paragraph.for_each_paragraph(|p| order.push(p.para_shape_id.get()));
             }
         }
-        let mut delayed = vec![];
+        let mut delayed: Vec<_> = std::mem::take(&mut self.field_warnings)
+            .into_iter()
+            .map(|(position, warning)| PositionedWarning { position, warning })
+            .collect();
         let mut assigned = HashSet::new();
         for &shape in &order {
             let &(_, number) = self.pending_shapes.get(shape).ok_or_else(invalid)?;
@@ -515,6 +549,39 @@ fn merge_warning(warnings: &mut Vec<DocxWarning>, warning: DocxWarning) -> Resul
 mod tests {
     use super::*;
     use hwpforge_core::{PageSettings, Section};
+
+    // 이것을 실패시키는 것: 지연 필드 경고의 첫 위치/집계 제거, 위치 이동 경계 반전, count overflow 포화.
+    #[test]
+    fn deferred_field_groups_are_bounded_ordered_and_checked() {
+        let mut r = resolver();
+        let make = |count| {
+            let mut w = Vec::new();
+            record(
+                &mut w,
+                Kind::FieldInstructionOmitted,
+                "field_function",
+                "use_saved_result",
+                || (Some("footer.xml"), Some("fldSimple#3"), "saved"),
+            )
+            .unwrap();
+            let mut warning = w.remove(0);
+            *warning.count_mut() = count;
+            warning
+        };
+        r.defer_field_warning((3, 1), make(2)).unwrap();
+        r.defer_field_warning((1, 0), make(3)).unwrap();
+        assert_eq!(r.field_warnings.len(), 1);
+        assert_eq!(r.field_warnings[0].0, (1, 0));
+        assert_eq!(r.field_warnings[0].1.count(), 5);
+        r.defer_field_warning((4, 2), make(7)).unwrap();
+        assert_eq!(r.field_warnings[0].0, (1, 0));
+        assert_eq!(r.field_warnings[0].1.count(), 12);
+        r.insert_warning_at(1, 0);
+        assert_eq!(r.field_warnings[0].0, (2, 0));
+        r.insert_warning_at(3, 1);
+        assert_eq!(r.field_warnings[0].0, (2, 0));
+        assert!(r.defer_field_warning((4, 3), make(u64::MAX)).is_err());
+    }
 
     fn resolver() -> Resolver {
         let levels: String = (0..2).map(|level| format!("<w:lvl w:ilvl='{level}'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%{}.'/></w:lvl>", level+1)).collect();

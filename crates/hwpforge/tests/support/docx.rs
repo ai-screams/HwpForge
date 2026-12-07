@@ -152,3 +152,21 @@ pub fn package_with_images(
     }
     output.finish().unwrap().into_inner()
 }
+
+/// Complete ancillary parts with main-document relationship identities.
+#[allow(dead_code)]
+pub fn package_with_ancillary(body: &str, parts: &[(&str, &str, &str, &str)]) -> Vec<u8> {
+    let relations: String = parts.iter().map(|(id, kind, name, _)| format!("<Relationship Id='{id}' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}' Target='{name}'/>")).collect();
+    let types: Vec<_> = parts
+        .iter()
+        .map(|(_, kind, _, _)| {
+            format!("application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml")
+        })
+        .collect();
+    let entries: Vec<_> = parts
+        .iter()
+        .zip(&types)
+        .map(|((_, _, name, content), mime)| (*name, Some(mime.as_str()), content.as_bytes()))
+        .collect();
+    package_with_images(body, &relations, &entries)
+}

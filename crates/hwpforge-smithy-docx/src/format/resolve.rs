@@ -125,6 +125,8 @@ pub(crate) struct Resolver {
     default_paragraph: Option<StyleKey>,
     default_table: Option<StyleKey>,
     pub(crate) table_style: Option<StyleKey>,
+    pub(crate) ancillary: bool,
+    pub(crate) ancillary_number_location: Option<String>,
     deltas: HashMap<RunInput, usize>,
     inputs: Vec<RunInput>,
     contexts: HashMap<(Delta, CharDelta), usize>,
@@ -144,6 +146,7 @@ pub(crate) struct Resolver {
     pending_shapes: Vec<(Delta, Option<usize>)>,
     pending_table_heights: HashMap<usize, crate::body::PendingHeight>,
     warning_serial: usize,
+    field_warnings: Vec<((usize, usize), DocxWarning)>,
     pub(crate) default_tab_stop: i32,
     // Each marker loss below has a fixed kind, action and reason.
     marker_warnings: HashSet<(lists::ListRef, &'static str)>,
@@ -184,6 +187,8 @@ impl Resolver {
             default_paragraph: None,
             default_table: None,
             table_style: None,
+            ancillary: false,
+            ancillary_number_location: None,
             deltas: HashMap::new(),
             inputs: vec![],
             contexts: HashMap::new(),
@@ -203,6 +208,7 @@ impl Resolver {
             pending_shapes: vec![],
             pending_table_heights: HashMap::new(),
             warning_serial: 0,
+            field_warnings: Vec::new(),
             default_tab_stop: 3600,
             marker_warnings: HashSet::new(),
             first_marker_layouts: HashMap::new(),
@@ -656,20 +662,36 @@ impl Resolver {
             warn(w, part, "pPr", Kind::ValueApproximated, "mixed_font_line_height",
                 "approximate", "Logical-line ascent/descent maxima approximate mixed fonts or sizes without width-dependent line breaking")?;
         }
-        let observed =
-            self.lists.observe(&self.definitions, &mut self.registry, &base.para, part, w)?;
         let mut number = None;
-        match observed {
-            Some(lists::ObservedList::Ready(list)) => base.para.projected_list = Some(list),
-            Some(lists::ObservedList::Number(request)) => {
-                number = Some(self.pending_numbers.len());
-                let position = self.warning_position(w);
-                self.pending_numbers.push(PendingNumber::new(request, position));
+        if self.ancillary {
+            if let Some(location) = self.ancillary_number_location.as_deref() {
+                if base.para.num_id.is_some_and(|id| id != 0) {
+                    warn(
+                        w,
+                        part,
+                        location,
+                        Kind::ListNumberingLost,
+                        "header_footer_numbering",
+                        "omit",
+                        "Header/footer list marker omitted; paragraph formatting retained",
+                    )?;
+                }
             }
-            None => {}
+        } else {
+            let observed =
+                self.lists.observe(&self.definitions, &mut self.registry, &base.para, part, w)?;
+            match observed {
+                Some(lists::ObservedList::Ready(list)) => base.para.projected_list = Some(list),
+                Some(lists::ObservedList::Number(request)) => {
+                    number = Some(self.pending_numbers.len());
+                    let position = self.warning_position(w);
+                    self.pending_numbers.push(PendingNumber::new(request, position));
+                }
+                None => {}
+            }
+            base.para.projected_marker =
+                self.marker_layout(&mut base, direct, mark, number, part, w)?;
         }
-        base.para.projected_marker =
-            self.marker_layout(&mut base, direct, mark, number, part, w)?;
         let minimum_height = if let Some(lines) = measured {
             lines
                 .height

@@ -14,6 +14,14 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RelationKey(usize);
+impl RelationKey {
+    pub(super) fn footer(self, relations: &Relations) -> bool {
+        relations.targets[self.0].0
+    }
+    pub(super) fn part(self, relations: &Relations) -> &Part {
+        &relations.targets[self.0].1
+    }
+}
 #[derive(Default)]
 pub(super) struct Relations {
     names: HashMap<String, RelationKey>,
@@ -42,6 +50,9 @@ impl Relations {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct References {
+    pub(super) title_page: bool,
+    pub(super) page_number_saved: bool,
+    pub(super) locations: [[usize; 3]; 2],
     // Slots: default, first, even. Outer None is omitted; Some(None) is an
     // explicit unresolved reference and must not inherit an earlier default.
     pub(super) headers: [Option<Option<RelationKey>>; 3],
@@ -70,6 +81,7 @@ pub(super) struct Origin {
     pub(super) cause: Option<Break>,
 }
 pub(super) struct DecodedSection {
+    pub(super) location: Location,
     pub(super) core: Section,
     pub(super) origins: Vec<Origin>,
     pub(super) references: References,
@@ -196,6 +208,19 @@ impl Layout {
                 }
                 &["num", "space", "equalWidth", "sep"]
             }
+            "titlePg" => {
+                self.references.title_page =
+                    crate::format::boolean(e, "val", Some(true), part, &at.to_string(), warnings)?
+                        .unwrap_or(false);
+                &["val"]
+            }
+            "pgNumType" => {
+                self.references.page_number_saved |= e
+                    .attributes
+                    .iter()
+                    .any(|(ns, key, value)| !(*ns == W_NS.0 && key == "fmt" && value == "decimal"));
+                return exclude(part, at, warnings);
+            }
             "headerReference" | "footerReference" => {
                 let footer = e.name == "footerReference";
                 let slot = match attr(e, "type") {
@@ -224,15 +249,6 @@ impl Layout {
                 } else {
                     None
                 };
-                if key.is_none() {
-                    record(
-                        warnings,
-                        Kind::ContentOmitted,
-                        "header_footer_reference",
-                        "omit",
-                        || (Some(part), Some(at), "Unresolved header/footer reference excluded"),
-                    )?;
-                }
                 let refs = if footer {
                     &mut self.references.footers
                 } else {
@@ -246,6 +262,7 @@ impl Layout {
                     ));
                 }
                 refs[slot] = Some(key);
+                self.references.locations[usize::from(footer)][slot] = at.ordinal;
                 &["type"]
             }
             _ => return exclude(part, at, warnings),

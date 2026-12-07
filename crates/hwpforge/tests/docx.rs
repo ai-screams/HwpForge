@@ -177,3 +177,286 @@ fn inline_picture_retains_source_spacing_and_end_mark_in_body_and_cells() {
     }
     assert_eq!(section.descendants("hp:pic").len(), 4);
 }
+
+// 이것을 실패시키는 것: 부속 bridge/encoder 연결 누락, PAGE 캐시 숫자 출력, 빈 해제 누락,
+// 부속 문단에 본문 영문 줄 간격/세로 정렬 보정 적용, 원본 registry의 파생 누적.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn default_ancillary_text_page_fields_and_clearing_reach_hwpx_without_body_corrections() {
+    use hwpforge::core::{
+        control::{Control, InlinePageKind},
+        RunContent,
+    };
+    use std::io::Read;
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let p = "<w:p><w:pPr><w:spacing w:line='276' w:lineRule='auto'/><w:autoSpaceDE w:val='0'/><w:autoSpaceDN w:val='1'/></w:pPr><w:r><w:rPr><w:rFonts w:ascii='Calibri' w:hAnsi='Calibri'/></w:rPr><w:t xml:space='preserve'> A </w:t></w:r><w:fldSimple w:instr='PAGE'><w:r><w:rPr><w:b/><w:sz w:val='28'/></w:rPr><w:t>7</w:t></w:r></w:fldSimple><w:r><w:t xml:space='preserve'> B </w:t></w:r></w:p>";
+    let body = format!("<w:p><w:pPr><w:sectPr xmlns:r='{r}'><w:headerReference w:type='default' r:id='h'/><w:footerReference w:type='default' r:id='f'/></w:sectPr></w:pPr><w:r><w:t>본문</w:t></w:r></w:p><w:sectPr xmlns:r='{r}'><w:footerReference w:type='default' r:id='empty'/></w:sectPr>");
+    let bytes = docx::package_with_ancillary(
+        &body,
+        &[
+            ("h", "header", "head.xml", &format!("<w:hdr xmlns:w='{w}'>{p}</w:hdr>")),
+            ("f", "footer", "foot.xml", &format!("<w:ftr xmlns:w='{w}'>{p}</w:ftr>")),
+            ("empty", "footer", "empty.xml", &format!("<w:ftr xmlns:w='{w}'/>")),
+        ],
+    );
+    let d = hwpforge::docx::decode_docx(&bytes).unwrap();
+    let bridge = hwpforge::hwpx::HwpxRegistryBridge::from_registry_for_import(
+        &d.registry,
+        hwpforge::hwpx::HancomStyleSet::default(),
+    )
+    .unwrap();
+    let validated =
+        bridge.value.rebind_draft_document(d.document.clone()).unwrap().validate().unwrap();
+    let original = validated.clone();
+    let original_store = bridge.value.style_store().clone();
+    let encoded = hwpforge::hwpx::HwpxEncoder::encode_with_diagnostics(
+        &validated,
+        bridge.value.style_store(),
+        &d.image_store,
+        hwpforge::hwpx::EncodeOptions::default(),
+    )
+    .unwrap();
+    let repeated = hwpforge::hwpx::HwpxEncoder::encode_with_diagnostics(
+        &validated,
+        bridge.value.style_store(),
+        &d.image_store,
+        hwpforge::hwpx::EncodeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(encoded.warnings, repeated.warnings);
+    assert_eq!(validated, original);
+    assert_eq!(bridge.value.style_store(), &original_store);
+    let mut first_zip = zip::ZipArchive::new(Cursor::new(&encoded.bytes)).unwrap();
+    let mut repeat_zip = zip::ZipArchive::new(Cursor::new(&repeated.bytes)).unwrap();
+    for name in ["Contents/header.xml", "Contents/section0.xml", "Contents/section1.xml"] {
+        let mut first = String::new();
+        let mut second = String::new();
+        first_zip.by_name(name).unwrap().read_to_string(&mut first).unwrap();
+        repeat_zip.by_name(name).unwrap().read_to_string(&mut second).unwrap();
+        let first = xml::Element::parse(&first);
+        let second = xml::Element::parse(&second);
+        if name == "Contents/header.xml" {
+            assert_eq!(first, second);
+        } else {
+            assert_eq!(first.descendants("hp:header"), second.descendants("hp:header"));
+            assert_eq!(first.descendants("hp:footer"), second.descendants("hp:footer"));
+        }
+    }
+    let registry = d.registry.clone();
+    let a = hwpforge::ops::convert_docx(&bytes).unwrap();
+    let b = hwpforge::ops::convert_docx(&bytes).unwrap();
+    assert_eq!((a.sections, a.paragraphs), (2, 2));
+    assert_eq!(a.warnings, b.warnings);
+    assert_eq!(d.registry, registry);
+    let mut za = zip::ZipArchive::new(Cursor::new(&a.bytes)).unwrap();
+    let mut zb = zip::ZipArchive::new(Cursor::new(&b.bytes)).unwrap();
+    let mut header = String::new();
+    za.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let header = xml::Element::parse(&header);
+    for index in 0..2 {
+        let name = format!("Contents/section{index}.xml");
+        let mut text = String::new();
+        let mut other = String::new();
+        za.by_name(&name).unwrap().read_to_string(&mut text).unwrap();
+        zb.by_name(&name).unwrap().read_to_string(&mut other).unwrap();
+        let section = xml::Element::parse(&text);
+        let other = xml::Element::parse(&other);
+        assert_eq!(section.descendants("hp:header"), other.descendants("hp:header"));
+        assert_eq!(section.descendants("hp:footer"), other.descendants("hp:footer"));
+        assert_eq!(section.descendants("hp:startNum")[0].attr("page"), Some("0"));
+        for tag in ["hp:header", "hp:footer"] {
+            let h = section.descendants(tag);
+            assert_eq!(h.len(), 1);
+            assert_eq!(h[0].attr("applyPageType"), Some("BOTH"));
+            let list = h[0].child("hp:subList");
+            assert_eq!(
+                list.attr("vertAlign"),
+                Some(if tag == "hp:header" { "TOP" } else { "BOTTOM" })
+            );
+            assert_eq!(list.attr("textHeight"), Some("0"));
+            let nums = list.descendants("hp:autoNum");
+            if index == 1 && tag == "hp:footer" {
+                assert!(nums.is_empty());
+                assert_eq!(list.descendants("hp:p").len(), 1);
+                continue;
+            }
+            assert_eq!(nums.len(), 1);
+            assert_eq!(nums[0].attr("num"), Some("1"));
+            assert_eq!(nums[0].attr("numType"), Some("PAGE"));
+            let format = nums[0].child("hp:autoNumFormat");
+            for (key, value) in
+                [("type", "DIGIT"), ("prefixChar", ""), ("suffixChar", ""), ("userChar", "")]
+            {
+                assert_eq!(format.attr(key), Some(value));
+            }
+            let para = list.child("hp:p");
+            let ref_id = para.attr("paraPrIDRef").unwrap();
+            let shape = header
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|p| p.attr("id") == Some(ref_id))
+                .unwrap();
+            assert_eq!(shape.descendants("hh:lineSpacing")[0].attr("value"), Some("115"));
+            assert_eq!(shape.child("hh:autoSpacing").attr("eAsianEng"), Some("0"));
+            assert_eq!(shape.child("hh:autoSpacing").attr("eAsianNum"), Some("1"));
+            assert_eq!(shape.child("hh:align").attr("vertical"), Some("BASELINE"));
+            let control_run =
+                para.children.iter().find(|n| !n.descendants("hp:autoNum").is_empty()).unwrap();
+            let id = control_run.attr("charPrIDRef").unwrap();
+            let cs = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|c| c.attr("id") == Some(id))
+                .unwrap();
+            assert_eq!(cs.attr("height"), Some("1400"));
+            assert_eq!(cs.descendants("hh:bold").len(), 1);
+            assert_eq!(
+                list.descendants("hp:t").iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+                [" A ", " B "]
+            );
+        }
+    }
+    let decoded = hwpforge::hwpx::HwpxDecoder::decode(&a.bytes).unwrap();
+    for hf in
+        decoded.document.sections()[0].headers.iter().chain(&decoded.document.sections()[0].footers)
+    {
+        assert_eq!(hf.paragraphs[0].text_content(), " A  B ");
+        assert_eq!(hf.paragraphs[0].runs.iter().filter(|r| matches!(&r.content, RunContent::Control(c) if matches!(c.as_ref(), Control::InlinePageNumber { kind: InlinePageKind::CurrentPage }))).count(), 1);
+    }
+}
+
+// 이것을 실패시키는 것: 부속에서 본문 영문 줄 간격 보정 적용, 일반 끝 표시 치환 누락,
+// 부속 문단의 끝 모양/autoSpace 참조를 확정 경로에서 제외.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn latin_spacing_and_end_marks_follow_each_paragraph_container_scope() {
+    use hwpforge::core::RunContent;
+    use std::io::Read;
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let font = "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/>";
+    for mark in ["", "<w:sz w:val='40'/>"] {
+        let end =
+            if mark.is_empty() { String::new() } else { format!("<w:rPr>{font}{mark}</w:rPr>") };
+        let p = format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='auto'/><w:autoSpaceDE w:val='0'/><w:autoSpaceDN w:val='1'/>{end}</w:pPr><w:r><w:rPr>{font}<w:sz w:val='20'/></w:rPr><w:t>Latin</w:t></w:r></w:p>");
+        let body = format!("{p}<w:tbl><w:tr><w:tc>{p}</w:tc></w:tr></w:tbl><w:sectPr xmlns:r='{r}'><w:headerReference w:type='default' r:id='h'/><w:footerReference w:type='default' r:id='f'/></w:sectPr>");
+        let bytes = docx::package_with_ancillary(
+            &body,
+            &[
+                ("h", "header", "h.xml", &format!("<w:hdr xmlns:w='{w}'>{p}</w:hdr>")),
+                ("f", "footer", "f.xml", &format!("<w:ftr xmlns:w='{w}'>{p}</w:ftr>")),
+            ],
+        );
+        let source = hwpforge::docx::decode_docx(&bytes).unwrap();
+        let section = &source.document.sections()[0];
+        let table = section
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .find_map(|r| if let RunContent::Table(t) = &r.content { Some(t) } else { None })
+            .unwrap();
+        for p in [
+            &section.paragraphs[0],
+            &table.rows[0].cells[0].paragraphs[0],
+            &section.headers[0].paragraphs[0],
+            &section.footers[0].paragraphs[0],
+        ] {
+            assert_eq!(p.text_content(), "Latin");
+            if mark.is_empty() {
+                assert!(p.end_char_shape.is_none());
+            } else {
+                assert_eq!(
+                    source.registry.char_shapes[p.end_char_shape.unwrap().get()].size.as_i32(),
+                    2000
+                );
+            }
+        }
+        let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+        let mut text = String::new();
+        let mut head = String::new();
+        zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut text).unwrap();
+        zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut head).unwrap();
+        let text = xml::Element::parse(&text);
+        let head = xml::Element::parse(&head);
+        let body_p = text
+            .children
+            .iter()
+            .find(|p| {
+                p.name == "hp:p"
+                    && p.children
+                        .iter()
+                        .filter(|c| c.name == "hp:run")
+                        .flat_map(|r| &r.children)
+                        .any(|t| t.name == "hp:t" && t.text == "Latin")
+            })
+            .unwrap();
+        let cell_p = text.descendants("hp:tc")[0].child("hp:subList").child("hp:p");
+        let header_p = text.descendants("hp:header")[0].child("hp:subList").child("hp:p");
+        let footer_p = text.descendants("hp:footer")[0].child("hp:subList").child("hp:p");
+        for (p, spacing) in
+            [body_p, cell_p, header_p, footer_p].into_iter().zip(["87", "87", "100", "100"])
+        {
+            let id = p.attr("paraPrIDRef").unwrap();
+            let shape = head
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == Some(id))
+                .unwrap();
+            assert_eq!(shape.descendants("hh:lineSpacing")[0].attr("value"), Some(spacing));
+            assert_eq!(shape.child("hh:autoSpacing").attr("eAsianEng"), Some("0"));
+            assert_eq!(shape.child("hh:autoSpacing").attr("eAsianNum"), Some("1"));
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 지원 밖 구역 설정을 Core 시작 번호로 연결, decimal 지정도 PAGE를 보류.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn ancillary_section_number_settings_keep_wire_start_zero_and_cached_fallbacks() {
+    use std::io::Read;
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let footer = format!("<w:ftr xmlns:w='{w}'><w:p><w:fldSimple w:instr='PAGE'><w:r><w:t>7</w:t></w:r></w:fldSimple></w:p></w:ftr>");
+    for (attributes, numbers) in [
+        ("", 1),
+        ("w:fmt='decimal'", 1),
+        ("w:start='7'", 0),
+        ("w:fmt='lowerRoman'", 0),
+        ("w:chapSep='hyphen'", 0),
+    ] {
+        let body = format!("<w:sectPr xmlns:r='{r}'><w:footerReference w:type='default' r:id='f'/><w:pgNumType {attributes}/></w:sectPr>");
+        let bytes = docx::package_with_ancillary(&body, &[("f", "footer", "f.xml", &footer)]);
+        let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+        let mut s = String::new();
+        zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut s).unwrap();
+        let s = xml::Element::parse(&s);
+        assert_eq!(s.descendants("hp:startNum")[0].attr("page"), Some("0"));
+        let footer = s.descendants("hp:footer");
+        assert_eq!(footer[0].descendants("hp:autoNum").len(), numbers);
+        let saved: String = footer[0].descendants("hp:t").iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(saved, if numbers == 0 { "7" } else { "" });
+        let losses: Vec<_> = output
+            .warnings
+            .iter()
+            .filter_map(|w| {
+                if let hwpforge::ops::OpsWarning::Docx(w) = w {
+                    Some((w.loss(), w.count()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(losses.contains(&("page_property", 1)));
+        assert_eq!(
+            losses
+                .iter()
+                .find(|(loss, _)| *loss == "field_function")
+                .map(|(_, count)| *count)
+                .unwrap_or(0),
+            u64::from(numbers == 0)
+        );
+    }
+}

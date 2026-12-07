@@ -498,3 +498,62 @@ fn embedded_inline_picture_and_failed_picture_diagnostics_reach_cli_output() {
         }
     }
 }
+
+// 이것을 실패시키는 것: CLI의 부속 텍스트/동적 PAGE 전달 누락, 상속 시 경고 count 증가,
+// 미해결 default의 ContentLost 문맥을 제외 경고로 변경.
+#[test]
+fn default_headers_and_dynamic_footers_preserve_cli_metadata_and_source_warnings() {
+    let tmp = test_tmp();
+    let input = tmp.join("headers.docx");
+    let output = tmp.join("headers.hwpx");
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let body = format!("<w:p><w:pPr><w:sectPr xmlns:r='{r}'><w:headerReference w:type='default' r:id='h'/><w:footerReference w:type='default' r:id='f'/></w:sectPr></w:pPr><w:r><w:t>본문</w:t></w:r></w:p><w:sectPr xmlns:r='{r}'><w:headerReference w:type='default' r:id='missing'/></w:sectPr>");
+    let header = format!("<w:hdr xmlns:w='{w}'><w:p><w:r><w:t>기관</w:t></w:r></w:p></w:hdr>");
+    let footer = format!("<w:ftr xmlns:w='{w}'><w:p><w:r><w:t xml:space='preserve'>쪽 </w:t></w:r><w:fldSimple w:instr='PAGE'><w:r><w:t>7</w:t></w:r></w:fldSimple><w:fldSimple w:instr='DATE'><w:r><w:t>일자</w:t></w:r></w:fldSimple></w:p></w:ftr>");
+    std::fs::write(
+        &input,
+        docx::package_with_ancillary(
+            &body,
+            &[("h", "header", "head.xml", &header), ("f", "footer", "foot.xml", &footer)],
+        ),
+    )
+    .unwrap();
+    let (value, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value} {stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(value["sections"], 2);
+    assert_eq!(value["paragraphs"], 2);
+    let warnings = value["warnings"].as_array().unwrap();
+    let field = warnings.iter().find(|w| w["context"]["loss"] == "field_function").unwrap();
+    assert!(field["context"].get("count").is_none());
+    assert_eq!(field["context"]["part"], "foot.xml");
+    assert_eq!(field["context"]["location"], "fldSimple#8");
+    assert_eq!(field["context"]["stage"], "decode");
+    let missing =
+        warnings.iter().find(|w| w["context"]["loss"] == "header_footer_reference").unwrap();
+    assert_eq!(missing["code"], "DOCX_CONTENT_LOST");
+    assert!(missing["context"].get("count").is_none());
+    assert_eq!(missing["context"]["part"], "body.xml");
+    let bytes = std::fs::read(&output).unwrap();
+    let d = hwpforge_smithy_hwpx::HwpxDecoder::decode(&bytes).unwrap();
+    assert_eq!(d.document.sections()[0].headers[0].paragraphs[0].text_content(), "기관");
+    assert_eq!(d.document.sections()[1].headers[0].paragraphs[0].text_content(), "");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    use std::io::Read;
+    for i in 0..2 {
+        let mut s = String::new();
+        archive
+            .by_name(&format!("Contents/section{i}.xml"))
+            .unwrap()
+            .read_to_string(&mut s)
+            .unwrap();
+        let s = xml::Element::parse(&s);
+        let footer = s.descendants("hp:footer");
+        assert_eq!(footer.len(), 1);
+        let nums = footer[0].descendants("hp:autoNum");
+        assert_eq!(nums.len(), 1);
+        assert_eq!(nums[0].attr("numType"), Some("PAGE"));
+    }
+}
