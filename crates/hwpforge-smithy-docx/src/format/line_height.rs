@@ -88,6 +88,13 @@ pub(super) fn physical_spacing(hwp_units: f64) -> f64 {
     hwp_units * 2.0
 }
 
+pub(super) fn exact_line_height(para: &ParaDelta) -> Option<i64> {
+    match (para.line, para.line_rule) {
+        (Some(line), Some(1)) => Some(i64::from(line) * 5),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Height {
     // Candidates without/with an East Asian character on the logical line.
@@ -156,7 +163,7 @@ impl Height {
         // Unknown metrics retain the existing raw multiplier / specified minimum fallback.
         let natural = if self.unknown { f64::from(self.size) } else { self.natural(east) };
         match rule {
-            1 => line * 5.0,
+            1 => exact_line_height(p).expect("exact spacing has an explicit line") as f64,
             2 => {
                 if self.unknown {
                     line * 5.0

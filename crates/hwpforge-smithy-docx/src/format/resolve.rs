@@ -4,7 +4,7 @@ use hwpforge_blueprint::{
     style::{ParaShape, PartialCharShape},
     EastAsianAutoSpacing, ListMarkerAlign, ListMarkerLayout, ListTextStart,
 };
-use hwpforge_core::{paragraph::Paragraph, ParagraphListRef};
+use hwpforge_core::{paragraph::Paragraph, ParagraphListRef, RunContent};
 use hwpforge_foundation::{
     Alignment, CharShapeIndex, Color, FontId, FontIndex, HwpUnit, LineSpacingType, ParaShapeIndex,
     StrikeoutShape, StyleRef, UnderlineType, VerticalPosition,
@@ -77,6 +77,7 @@ struct CellLines {
 #[derive(Default)]
 struct LogicalLine {
     height: line_height::Height,
+    image_height: i32,
     east: bool,
     has_scalar: bool,
     has_text: bool,
@@ -95,6 +96,11 @@ impl LogicalLine {
         if let Some(output) = output {
             let (a, d, known) = self.height.components(self.east);
             let height = self.height.word_line(para, self.east)?;
+            let height = if line_height::exact_line_height(para).is_some() {
+                height
+            } else {
+                height.max(self.image_height)
+            };
             let total = output
                 .height
                 .checked_add(height)
@@ -156,6 +162,10 @@ pub(crate) struct Resolver {
 type CharKey = ([FontKey; 3], i32, [bool; 3], u32, bool, Option<u32>, u8);
 
 impl Resolver {
+    pub(crate) fn exact_line_height(base: &Delta) -> Option<i64> {
+        line_height::exact_line_height(&base.para)
+    }
+
     pub(crate) fn new(
         mut definitions: Definitions,
         balance_space_width: bool,
@@ -488,7 +498,7 @@ impl Resolver {
             self.contexts.insert(context_key, next);
             next
         };
-        let exact = base.para.line.is_some() && base.para.line_rule == Some(1);
+        let exact = Self::exact_line_height(&base).is_some();
         let diagnose_minimum = base.para.line.is_some() && base.para.line_rule == Some(2);
         let diagnose_height = diagnose_minimum || measure_lines;
         let measure_height = diagnose_height
@@ -522,6 +532,9 @@ impl Resolver {
             run.char_shape_id = result.id;
             if measure_height {
                 line.supplier = Some(result);
+                if let RunContent::Image(image) = &run.content {
+                    line.image_height = line.image_height.max(image.height.as_i32());
+                }
                 if run.content.as_text().is_none() {
                     line.uncertain = true;
                     line.has_text = false;

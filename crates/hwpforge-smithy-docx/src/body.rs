@@ -1401,7 +1401,7 @@ impl Body<'_> {
         }
         Ok(())
     }
-    fn finish_paragraph(&mut self, measure_first: bool) -> Result<()> {
+    fn finish_paragraph(&mut self, measure_first: bool) -> Result<bool> {
         let mut paragraph = self
             .paragraph
             .take()
@@ -1434,6 +1434,23 @@ impl Body<'_> {
                 self.part,
                 self.warnings,
             )?;
+        let image_height = paragraph
+            .runs
+            .iter()
+            .filter_map(|run| {
+                if let RunContent::Image(image) = &run.content {
+                    Some(image.height.as_i32())
+                } else {
+                    None
+                }
+            })
+            .max();
+        // Inspect all source runs and the source spacing before deriving output fragments.
+        let image_spacing_too_small = image_height.is_some_and(|image_height| {
+            Resolver::exact_line_height(&base)
+                .is_some_and(|height| height < i64::from(image_height))
+                || self.tables.exact_row_height().is_some_and(|height| height < image_height)
+        });
         paragraph.page_break |= moved_break;
         let resolver = self.resolver.as_mut().unwrap();
         let style = resolver.paragraph_style(self.paragraph_style);
@@ -1535,7 +1552,7 @@ impl Body<'_> {
             self.paragraphs.push(p);
             self.finalize_shapes(if trailing { 2 } else { 1 })?;
         }
-        Ok(())
+        Ok(image_spacing_too_small)
     }
     fn begin_layout(&mut self, e: &Element, frame: &mut Frame) -> Result<()> {
         frame.blocked = true;
@@ -1680,6 +1697,7 @@ impl Body<'_> {
             self.boundary_input = None;
             self.paragraph = Some(Paragraph::new(ParaShapeIndex::new(usize::MAX)));
             self.ensure_fragment_run(&at)?;
+            // 합성 빈 문단에는 그림이 없어 그림 줄 높이 경고 반환값을 버려도 된다.
             self.finish_paragraph(true)?;
         }
         if let Some(pending) = self.trailing_break.take() {
@@ -1891,7 +1909,11 @@ impl Body<'_> {
             }
             Node::Paragraph => {
                 self.ensure_fragment_run(&frame.location)?;
-                self.finish_paragraph(true)?;
+                if self.finish_paragraph(true)? {
+                    self.warn(Kind::ValueApproximated, &frame.location,
+                        || "Exact line or row height is smaller than the inline picture; source spacing retained",
+                        "image_line_height", "retain_spacing")?;
+                }
                 if let Some((layout, at)) = self.paragraph_layout.take() {
                     self.close_section(layout, at)?;
                 }

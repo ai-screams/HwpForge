@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- DOCX 표 칸의 인라인 그림 높이를 줄별 최소 높이와 세로 병합 높이에 반영한다. 쪽 나누기 앞뒤 조각을 포함한 원본 문단에서 exact 줄 간격 또는 exact 행 높이가 그림보다 작을 때만 `image_line_height` 근사 경고를 내고 고정 간격은 유지한다.
+
 - Cell content minima use logical lines across run boundaries, combining each font's ascent and descent contributions before taking their maxima. Malgun Gothic contributes its expanded height even on Latin-only lines. Measured empty-line fonts use the supplying run or paragraph mark's output Latin font; unmeasured empty-line fonts retain their existing selection and fallback. Paragraph atLeast spacing preserves the source minimum. Populated lines exclude paragraph-end marks from their height, while empty final lines remain. Core retains source paragraph-end formatting, and numbering-marker layout is unchanged.
 
 - 미지 폭 종류와 pct의 기존 근사를 유지하고, 완전한 grid를 가진 중첩 dxa·auto·nil 및 폭 미지정 표의 원본 열 너비를 유지한다. 실제 grid를 사용하는 경우 컨테이너 근사 진단을 내지 않는다.

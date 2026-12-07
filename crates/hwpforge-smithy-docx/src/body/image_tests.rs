@@ -527,3 +527,243 @@ fn inline_picture_relationship_scope_must_match_source_part() {
     assert!(images.load(&state, "header.xml", &relations, &mut package, &mut Vec::new()).is_err());
     assert_eq!(images.store.len(), 0);
 }
+
+fn table_cell(content: &str, properties: &str) -> String {
+    format!("<w:tc><w:tcPr><w:tcMar><w:top w:w='0'/><w:bottom w:w='0'/><w:left w:w='0'/><w:right w:w='0'/></w:tcMar>{properties}</w:tcPr>{content}</w:tc>")
+}
+fn table(rows: &str) -> String {
+    format!("<w:tbl><w:tblPr><w:tblW w:w='2000' w:type='dxa'/></w:tblPr><w:tblGrid><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/></w:tblGrid>{rows}</w:tbl>")
+}
+fn decode_table(body: &str) -> DocxDecoded {
+    crate::decode_docx(&docx::package_with_images(
+        body,
+        &(relation("picture", "photo.png") + &relation("portrait", "photo.jpg")),
+        &[("photo.png", Some("image/png"), PNG), ("photo.jpg", Some("image/jpeg"), JPEG)],
+    ))
+    .unwrap()
+}
+fn tables(d: &DocxDecoded) -> Vec<hwpforge_core::Table> {
+    let mut tables = Vec::new();
+    d.document.for_each_table(|t| tables.push(t.clone()));
+    tables
+}
+// 이것을 실패시키는 것: 그림 높이 합산, 줄바꿈 때 그림 하한 초기화/합산 누락, atLeast를 fixed로 취급.
+#[test]
+fn inline_picture_cell_minimum_uses_max_per_line_and_sum_between_lines() {
+    let tall = docx::inline_picture("portrait", "822960", "1097280");
+    let short = docx::inline_picture("picture", "914400", "457200");
+    for (spacing, separate, expected) in [
+        ("<w:spacing w:before='0' w:after='0' w:line='240' w:lineRule='auto'/>", "", 8640),
+        ("<w:spacing w:before='0' w:after='0' w:line='240' w:lineRule='atLeast'/>", "", 8640),
+        ("<w:spacing w:before='0' w:after='0' w:line='240' w:lineRule='auto'/>", "<w:br/>", 12240),
+        (
+            "<w:spacing w:before='20' w:after='40' w:line='240' w:lineRule='auto'/>",
+            "<w:br/>",
+            12540,
+        ),
+    ] {
+        let paragraph = format!("<w:p><w:pPr>{spacing}</w:pPr><w:r><w:t>A</w:t>{tall}{separate}{short}<w:t>B</w:t></w:r></w:p>");
+        let d = decode_table(&table(&format!("<w:tr>{}</w:tr>", table_cell(&paragraph, ""))));
+        let t = tables(&d).remove(0);
+        assert_eq!(t.rows[0].height.unwrap().as_i32(), expected);
+        assert_eq!(losses(&d), []);
+        assert!(!t.frame.size_protect);
+    }
+    // A larger source text line remains a lower bound above a small image.
+    let tiny = docx::inline_picture("picture", "64", "64");
+    let paragraph = format!("<w:p><w:r><w:t>A</w:t>{tiny}</w:r></w:p>");
+    let d = decode_table(&table(&format!("<w:tr>{}</w:tr>", table_cell(&paragraph, ""))));
+    assert_eq!(tables(&d)[0].rows[0].height.unwrap().as_i32(), 1300);
+}
+// 이것을 실패시키는 것: 공유 exact 판정을 꺼서 그림 높이에 확장, <를 <=로 변경, 두 부족 조건의 경고 중복.
+#[test]
+fn inline_picture_exact_spacing_and_rows_warn_only_when_smaller() {
+    let drawing = docx::inline_picture("picture", "914400", "457200");
+    for rule in ["auto", "atLeast", "exact"] {
+        for line in ["240", "720", "800"] {
+            for row in [None, Some("600"), Some("720"), Some("800")] {
+                let spacing = format!(
+                    "<w:spacing w:before='0' w:after='0' w:line='{line}' w:lineRule='{rule}'/>"
+                );
+                let paragraph =
+                    format!("<w:p><w:pPr>{spacing}</w:pPr><w:r>{drawing}{drawing}</w:r></w:p>");
+                let row_pr = row
+                    .map(|h| format!("<w:trPr><w:trHeight w:val='{h}' w:hRule='exact'/></w:trPr>"))
+                    .unwrap_or_default();
+                let d = decode_table(&table(&format!(
+                    "<w:tr>{row_pr}{}</w:tr>",
+                    table_cell(&paragraph, "")
+                )));
+                let expected = u64::from((rule == "exact" && line == "240") || row == Some("600"));
+                let warnings: Vec<_> =
+                    d.warnings.iter().filter(|w| w.loss() == "image_line_height").collect();
+                assert_eq!(
+                    warnings.iter().map(|w| w.count()).sum::<u64>(),
+                    expected,
+                    "{rule} {line} {row:?}"
+                );
+                if expected == 1 {
+                    assert_eq!(warnings[0].action(), "retain_spacing");
+                    assert_eq!(warnings[0].code(), "DOCX_VALUE_APPROXIMATED");
+                    assert!(warnings[0].location().unwrap().starts_with("p#"));
+                }
+                let t = tables(&d).remove(0);
+                assert_eq!(t.frame.size_protect, row.is_some());
+                if let Some(row) = row {
+                    assert_eq!(t.rows[0].height.unwrap().as_i32(), row.parse::<i32>().unwrap() * 5);
+                } else if rule == "exact" {
+                    assert_eq!(
+                        t.rows[0].height.unwrap().as_i32(),
+                        line.parse::<i32>().unwrap() * 5
+                    );
+                }
+            }
+        }
+    }
+    for rule in ["auto", "atLeast"] {
+        let paragraph = format!("<w:p><w:r>{drawing}</w:r></w:p>");
+        let body = table(&format!(
+            "<w:tr><w:trPr><w:trHeight w:val='240' w:hRule='{rule}'/></w:trPr>{}</w:tr>",
+            table_cell(&paragraph, "")
+        ));
+        let d = decode_table(&body);
+        assert_eq!(losses(&d), []);
+        let t = tables(&d).remove(0);
+        assert!(!t.frame.size_protect);
+        assert_eq!(t.rows[0].height.unwrap().as_i32(), 3600);
+    }
+    let tall = docx::inline_picture("portrait", "822960", "1097280");
+    let d = decode_table(&format!("<w:p><w:pPr><w:spacing w:line='720' w:lineRule='exact'/></w:pPr><w:r>{drawing}{tall}</w:r></w:p>"));
+    assert_eq!(losses(&d), [("image_line_height", 1)]);
+    let d = decode_table("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='exact'/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>");
+    assert_eq!(losses(&d), []);
+    // The same warning rule applies outside tables.
+    let d = decode_table(&format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='exact'/></w:pPr><w:r>{drawing}</w:r></w:p>"));
+    assert_eq!(losses(&d), [("image_line_height", 1)]);
+}
+// 이것을 실패시키는 것: 마지막 조각 그림만 높이 비교에 포함, 원본 문단의 간격 진단 반환값 무시.
+#[test]
+fn inline_picture_before_page_break_warns_once_for_source_spacing() {
+    let drawing = docx::inline_picture("picture", "914400", "457200");
+    for tail in ["<w:t>B</w:t>".to_owned(), drawing.clone(), String::new()] {
+        let paragraph = format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='exact'/></w:pPr><w:r>{drawing}<w:br w:type='page'/>{tail}</w:r></w:p>");
+        for body in
+            [paragraph.clone(), table(&format!("<w:tr>{}</w:tr>", table_cell(&paragraph, "")))]
+        {
+            let d = decode_table(&format!("{body}<w:p><w:pPr><w:spacing w:line='240' w:lineRule='exact'/></w:pPr><w:r><w:t>C</w:t></w:r></w:p>"));
+            assert_eq!(losses(&d), [("image_line_height", 1)], "{body}");
+            assert_eq!(loss(&d, "image_line_height").code(), "DOCX_VALUE_APPROXIMATED");
+        }
+    }
+}
+// 이것을 실패시키는 것: 세로 병합 anchor의 그림 하한 누락, 같은 시작 행의 다른 셀 높이 누락.
+#[test]
+fn inline_picture_vertical_merge_reaches_anchor_and_retains_neighbor_height() {
+    let drawing = docx::inline_picture("portrait", "822960", "1097280");
+    let anchor =
+        table_cell(&format!("<w:p><w:r>{drawing}</w:r></w:p>"), "<w:vMerge w:val='restart'/>");
+    let neighbor = table_cell("<w:p><w:r><w:t>A</w:t></w:r></w:p>", "");
+    let continuation = table_cell("<w:p/>", "<w:vMerge/>");
+    let body = table(&format!("<w:tr>{anchor}{neighbor}</w:tr><w:tr>{continuation}{neighbor}</w:tr><w:tr>{continuation}{neighbor}</w:tr><w:tr>{continuation}{neighbor}</w:tr>"));
+    let d = decode_table(&body);
+    let t = tables(&d).remove(0);
+    let cell = &t.rows[0].cells[0];
+    assert_eq!(cell.row_span, 4);
+    assert_eq!(cell.height.unwrap().as_i32(), 8640);
+    assert_eq!(t.rows[0].cells[1].height.unwrap().as_i32(), 1300);
+    assert!(
+        matches!(&cell.paragraphs[0].runs[0].content, RunContent::Image(image) if image.format == ImageFormat::Jpeg && image.height.as_i32() == 8640)
+    );
+    assert_eq!(d.image_store.len(), 1);
+}
+// 이것을 실패시키는 것: continuation에서 그림 적재, orphan continuation의 그림 제외, 그림을 셀 폭에 축소.
+#[test]
+fn inline_picture_continuation_orphan_and_narrow_cell_keep_existing_boundaries() {
+    let drawing = docx::inline_picture("picture", "914400", "457200");
+    let paragraph = format!("<w:p><w:r>{drawing}</w:r></w:p>");
+    for orphan in [false, true] {
+        let start = if orphan {
+            String::new()
+        } else {
+            format!("<w:tr>{}</w:tr>", table_cell("<w:p/>", "<w:vMerge w:val='restart'/>"))
+        };
+        let body = table(&format!("{start}<w:tr>{}</w:tr>", table_cell(&paragraph, "<w:vMerge/>")));
+        let d = decode_table(&body);
+        assert_eq!(d.image_store.len(), usize::from(orphan));
+        if orphan {
+            let t = tables(&d).remove(0);
+            let RunContent::Image(image) = &t.rows[0].cells[0].paragraphs[0].runs[0].content else {
+                panic!("image")
+            };
+            assert_eq!(image.width.as_i32(), 7200);
+            assert_eq!(t.rows[0].cells[0].width.as_i32(), 5000);
+        } else {
+            assert!(d.warnings.iter().any(|w| w.loss() == "image_shape" && w.count() == 1));
+        }
+    }
+    let nested = table(&format!("<w:tr>{}</w:tr>", table_cell(&paragraph, "")));
+    let outer = table(&format!("<w:tr>{}</w:tr>", table_cell(&format!("{nested}{paragraph}"), "")));
+    let d = decode_table(&format!("{outer}{paragraph}"));
+    let ts = tables(&d);
+    assert_eq!(ts.len(), 2);
+    let inner = &ts[1].rows[0].cells[0].paragraphs[0];
+    assert!(
+        matches!(&inner.runs[0].content, RunContent::Image(image) if image.width.as_i32() == 7200)
+    );
+    let after = &d.document.sections()[0].paragraphs[0];
+    assert!(matches!(after.runs[0].content, RunContent::Table(_)));
+    assert!(matches!(after.runs.last().unwrap().content, RunContent::Image(_)));
+    assert_eq!(d.image_store.len(), 1);
+}
+
+// 이것을 실패시키는 것: 이미지 때문에 번호 배정을 한 번 더 진행, before/after 중복, 이미지 run의 모양 재연결 누락.
+#[test]
+fn inline_picture_numbered_cell_keeps_list_and_source_spacing_once() {
+    let drawing = docx::inline_picture("portrait", "822960", "1097280");
+    let numbering = b"<w:numbering xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:lvlJc w:val='left'/></w:lvl></w:abstractNum><w:num w:numId='7'><w:abstractNumId w:val='0'/></w:num></w:numbering>";
+    let paragraph = format!("<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='7'/></w:numPr><w:spacing w:before='20' w:after='40' w:line='240' w:lineRule='auto'/></w:pPr><w:r><w:t>A</w:t>{drawing}</w:r></w:p>");
+    let body = table(&format!("<w:tr>{}</w:tr>", table_cell(&paragraph, "")));
+    let relations = relation("portrait", "photo.jpg") + "<Relationship Id='numbering' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering' Target='numbering.xml'/>";
+    let d = crate::decode_docx(&docx::package_with_images(
+        &body,
+        &relations,
+        &[
+            ("photo.jpg", Some("image/jpeg"), JPEG),
+            (
+                "numbering.xml",
+                Some(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+                ),
+                numbering,
+            ),
+        ],
+    ))
+    .unwrap();
+    let t = tables(&d).remove(0);
+    assert_eq!(t.rows[0].height.unwrap().as_i32(), 8940);
+    let p = &t.rows[0].cells[0].paragraphs[0];
+    assert!(d.registry.para_shapes[p.para_shape_id.get()].list.is_some());
+    assert_eq!(p.runs.len(), 2);
+    assert_eq!(p.runs[0].char_shape_id, p.runs[1].char_shape_id);
+    assert!(p.runs[1].char_shape_id.get() < d.registry.char_shapes.len());
+    let numbering = std::str::from_utf8(numbering)
+        .unwrap()
+        .replace("</w:lvl>", "<w:rPr><w:sz w:val='40'/></w:rPr></w:lvl>");
+    let d = crate::decode_docx(&docx::package_with_images(
+        &body,
+        &relations,
+        &[
+            ("photo.jpg", Some("image/jpeg"), JPEG),
+            (
+                "numbering.xml",
+                Some(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+                ),
+                numbering.as_bytes(),
+            ),
+        ],
+    ))
+    .unwrap();
+    // 8640 image + 100 before + 200 after + 1300 original marker growth.
+    assert_eq!(tables(&d)[0].rows[0].height.unwrap().as_i32(), 10240);
+}

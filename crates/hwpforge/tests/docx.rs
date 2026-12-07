@@ -105,3 +105,75 @@ fn embedded_inline_picture_reaches_hwpx_with_matching_binary_reference() {
     assert_eq!(serde_json::to_value(&decoded.document).unwrap(), before_document);
     assert_eq!(decoded.image_store, before_images);
 }
+
+// 이것을 실패시키는 것: 그림을 빈 text로 바꿔 텍스트 전용 줄 간격·끝 표시 보정에 포함.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn inline_picture_retains_source_spacing_and_end_mark_in_body_and_cells() {
+    use std::io::Read;
+    let drawing = docx::inline_picture("picture", "914400", "457200");
+    let font = "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/>";
+    let paragraph = |image: &str| {
+        format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='auto'/><w:rPr>{font}<w:sz w:val='40'/></w:rPr></w:pPr><w:r><w:rPr>{font}<w:sz w:val='22'/></w:rPr><w:t>ASCII</w:t>{image}</w:r></w:p>")
+    };
+    let image = paragraph(&drawing);
+    let text = paragraph("");
+    let numbered = image
+        .replace("<w:pPr>", "<w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='7'/></w:numPr>");
+    let body = format!(
+        "{text}{image}{numbered}<w:tbl><w:tr><w:tc>{text}{image}{numbered}</w:tc></w:tr></w:tbl>"
+    );
+    let numbering = format!("<w:numbering xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:rPr>{font}<w:sz w:val='22'/></w:rPr></w:lvl></w:abstractNum><w:num w:numId='7'><w:abstractNumId w:val='0'/></w:num></w:numbering>");
+    let bytes = docx::package_with_images(&body, "<Relationship Id='picture' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image' Target='photo.png'/><Relationship Id='numbering' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering' Target='numbering.xml'/>", &[("photo.png", Some("image/png"), b"\x89PNG\r\n\x1a\n"), ("numbering.xml", Some("application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"), numbering.as_bytes())]);
+    let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let header = xml::Element::parse(&header);
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let section = xml::Element::parse(&section);
+    let relevant: Vec<_> = section
+        .descendants("hp:p")
+        .into_iter()
+        .filter(|p| {
+            p.children
+                .iter()
+                .any(|run| run.children.iter().any(|t| t.name == "hp:t" && t.text == "ASCII"))
+        })
+        .collect();
+    assert_eq!(relevant.len(), 6);
+    for (p, expected_spacing, expected_end) in [
+        (relevant[0], "87", "1100"),
+        (relevant[1], "100", "2000"),
+        (relevant[2], "100", "2000"),
+        (relevant[3], "87", "1100"),
+        (relevant[4], "100", "2000"),
+        (relevant[5], "100", "2000"),
+    ] {
+        let para = header
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|pr| pr.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(
+            para.child("hp:switch").child("hp:case").child("hh:lineSpacing").attr("value"),
+            Some(expected_spacing)
+        );
+        let end = header
+            .descendants("hh:charPr")
+            .into_iter()
+            .find(|pr| {
+                pr.attr("id")
+                    == p.children
+                        .iter()
+                        .rev()
+                        .find(|run| run.name == "hp:run")
+                        .unwrap()
+                        .attr("charPrIDRef")
+            })
+            .unwrap();
+        assert_eq!(end.attr("height"), Some(expected_end));
+    }
+    assert_eq!(section.descendants("hp:pic").len(), 4);
+}

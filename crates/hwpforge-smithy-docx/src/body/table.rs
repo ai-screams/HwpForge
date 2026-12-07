@@ -100,6 +100,10 @@ impl Tables {
             self.unsupported_space_format();
         }
     }
+    pub(super) fn exact_row_height(&self) -> Option<i32> {
+        let row = self.stack.last()?.rows.last()?;
+        row.exact_at.as_ref().and(row.height)
+    }
     pub(super) fn measures_paragraph(&self) -> bool {
         self.stack.last().and_then(|t| t.cell.as_ref()).is_some()
     }
@@ -602,6 +606,7 @@ impl Body<'_> {
         self.boundary_input = None;
         self.paragraph = Some(Paragraph::new(ParaShapeIndex::new(usize::MAX)));
         self.ensure_fragment_run(at)?;
+        // 합성 빈 문단에는 그림이 없어 그림 줄 높이 경고 반환값을 버려도 된다.
         self.finish_paragraph(measure_first)?;
         let (index, delta, number) = self.pending_shapes.pop().unwrap();
         self.paragraphs[index].para_shape_id =
