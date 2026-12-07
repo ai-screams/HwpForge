@@ -9,6 +9,9 @@ pub(crate) const OUTLINE_NUMBERING_POSITION: u32 = 1;
 // a different position would need an explicit placement rule.
 const _: () = assert!(OUTLINE_NUMBERING_POSITION == 1);
 
+/// Number of character-shape references emitted for composed text.
+pub(crate) const COMPOSE_CHAR_PR_LIMIT: usize = 10;
+
 pub(crate) const DEFAULT_DROP_CAP: DropCapStyle = DropCapStyle::None;
 
 /// Hancom's spelling of the thin-thick-thin triple line in character underline

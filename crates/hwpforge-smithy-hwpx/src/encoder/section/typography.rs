@@ -50,14 +50,14 @@ pub(super) fn encode_compose_to_hx(
     compose_type: &str,
     char_pr_ids: &[u32],
 ) -> HxCompose {
-    let char_prs = (0..10)
+    let char_prs = (0..super::super::wire_rules::COMPOSE_CHAR_PR_LIMIT)
         .map(|i| HxComposeCharPr { pr_id_ref: char_pr_ids.get(i).copied().unwrap_or(u32::MAX) })
         .collect();
     HxCompose {
         circle_type: circle_type.to_string(),
         char_sz,
         compose_type: compose_type.to_string(),
-        char_pr_cnt: 10,
+        char_pr_cnt: super::super::wire_rules::COMPOSE_CHAR_PR_LIMIT as u32,
         compose_text: compose_text.to_string(),
         char_prs,
     }

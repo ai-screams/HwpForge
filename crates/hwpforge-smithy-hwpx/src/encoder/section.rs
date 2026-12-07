@@ -1618,7 +1618,11 @@ fn build_runs(
                     } => {
                         ledger.token(hwpforge_core::layout::WireTokenKind::Other);
                         if let Some(refs) = &sink.references {
-                            for id in char_pr_ids.iter().take(10).filter(|id| **id != u32::MAX) {
+                            for id in char_pr_ids
+                                .iter()
+                                .take(super::wire_rules::COMPOSE_CHAR_PR_LIMIT)
+                                .filter(|id| **id != u32::MAX)
+                            {
                                 refs.char_index(*id)?;
                             }
                         }

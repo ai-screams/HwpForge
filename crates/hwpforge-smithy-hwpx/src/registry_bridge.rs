@@ -316,7 +316,8 @@ impl HwpxRegistryBridge {
     ///
     /// All constructors remap these shared-IR axes:
     /// - `Paragraph.para_shape_id`
-    /// - `Run.char_shape_id`
+    /// - `Run.char_shape_id`, including memo anchor runs
+    /// - Explicit `Control::Compose` character references (inherit sentinels stay unchanged)
     ///
     /// Bridges made with [`Self::from_registry_for_import`] additionally remap
     /// every table/cell border reference from the paired registry. Other
@@ -452,10 +453,34 @@ impl HwpxRegistryBridge {
             paragraph.end_char_shape = Some(self.map_char_shape(end)?);
         }
         for run in &mut paragraph.runs {
-            run.char_shape_id = self.map_char_shape(run.char_shape_id)?;
-            if let RunContent::Image(Image { caption: Some(caption), .. }) = &mut run.content {
-                self.rebind_paragraphs(&mut caption.paragraphs)?;
+            self.rebind_run(run)?;
+        }
+        Ok(())
+    }
+
+    fn rebind_run(&self, run: &mut hwpforge_core::Run) -> HwpxResult<()> {
+        run.char_shape_id = self.map_char_shape(run.char_shape_id)?;
+        if let RunContent::Control(control) = &mut run.content {
+            match control.as_mut() {
+                hwpforge_core::Control::Compose { char_pr_ids, .. } => {
+                    for id in char_pr_ids
+                        .iter_mut()
+                        .take(crate::encoder::wire_rules::COMPOSE_CHAR_PR_LIMIT)
+                        .filter(|id| **id != u32::MAX)
+                    {
+                        *id = self.map_char_shape(CharShapeIndex::new(*id as usize))?.get() as u32;
+                    }
+                }
+                hwpforge_core::Control::Memo { anchor_runs, .. } => {
+                    for anchor in anchor_runs {
+                        self.rebind_run(anchor)?;
+                    }
+                }
+                _ => {}
             }
+        }
+        if let RunContent::Image(Image { caption: Some(caption), .. }) = &mut run.content {
+            self.rebind_paragraphs(&mut caption.paragraphs)?;
         }
         Ok(())
     }
@@ -804,5 +829,98 @@ mod tests {
                 .style_name(registry.get_style("custom_body_copy").unwrap().style_ref()),
             Some("custom_body_copy")
         );
+    }
+    // 이것을 실패시키는 것: 메모 표시 대상 또는 글자겹침의 재매핑을 생략하기,
+    // 상속 표식이나 잘리는 참조까지 매핑하기, 출력 참조 수를 바꾸기.
+    #[test]
+    fn memo_and_compose_references_use_store_indices() {
+        use hwpforge_core::ImageStore;
+        use std::io::Read;
+
+        let (registry, body, para) = body_registry();
+        let bridge = HwpxRegistryBridge::from_registry(&registry).unwrap();
+        let expected = bridge.char_shape_map[body.get()];
+        assert_ne!(body, expected);
+        let compose = |ids| Control::Compose {
+            compose_text: "12".into(),
+            circle_type: "CHAR".into(),
+            char_sz: 0,
+            compose_type: "SPREAD".into(),
+            char_pr_ids: ids,
+        };
+        let mut ids = vec![body.get() as u32; 10];
+        ids[1] = u32::MAX;
+        ids.push(u32::MAX - 1);
+        let mut root = simple_paragraph(body, para);
+        root.add_run(Run::control(compose(ids), body));
+        root.add_run(Run::control(
+            Control::memo_with_anchor(
+                vec![simple_paragraph(body, para)],
+                vec![Run::text("Anchor", body)],
+            ),
+            body,
+        ));
+        let document = |paragraph| {
+            let mut doc = Document::new();
+            doc.add_section(Section::with_paragraphs(vec![paragraph], PageSettings::a4()));
+            doc
+        };
+        let rebound = bridge.rebind_draft_document(document(root)).unwrap();
+        let runs = &rebound.sections()[0].paragraphs[0].runs;
+        let Some(Control::Compose { char_pr_ids, .. }) = runs[1].content.as_control() else {
+            panic!("compose");
+        };
+        assert_eq!(char_pr_ids[0], expected.get() as u32);
+        assert_eq!(char_pr_ids[1], u32::MAX);
+        assert_eq!(char_pr_ids[2..10], [expected.get() as u32; 8]);
+        assert_eq!(char_pr_ids[10], u32::MAX - 1);
+        let Some(Control::Memo { anchor_runs, .. }) = runs[2].content.as_control() else {
+            panic!("memo");
+        };
+        assert_eq!(anchor_runs[0].char_shape_id, expected);
+        let bytes = crate::HwpxEncoder::encode(
+            &rebound.validate().unwrap(),
+            bridge.style_store(),
+            &ImageStore::new(),
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut section = String::new();
+        archive.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+        let section = crate::test_support::xml::Element::parse(&section);
+        let compose_node = section.find("hp:compose");
+        assert_eq!(compose_node.attr("charPrCnt"), Some("10"));
+        assert_eq!(compose_node.child_names(), ["hp:charPr"; 10]);
+        assert_eq!(
+            compose_node.children.iter().map(|child| child.attr("prIDRef")).collect::<Vec<_>>(),
+            [
+                Some("7"),
+                Some("4294967295"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+            ]
+        );
+        let anchors: Vec<_> = section
+            .descendants("hp:run")
+            .into_iter()
+            .filter(|run| {
+                run.children.iter().any(|child| child.name == "hp:t" && child.text == "Anchor")
+            })
+            .collect();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].attr("charPrIDRef"), Some("7"));
+
+        let mut bad = simple_paragraph(body, para);
+        bad.add_run(Run::control(compose(vec![registry.char_shapes.len() as u32]), body));
+        assert!(matches!(
+            bridge.rebind_draft_document(document(bad)),
+            Err(HwpxError::IndexOutOfBounds { kind: "registry char_shape", .. })
+        ));
     }
 }
