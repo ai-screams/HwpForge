@@ -1361,6 +1361,11 @@ impl HwpxEncoder {
         image_store: &ImageStore,
         options: EncodeOptions,
     ) -> HwpxResult<EncodeOutcome> {
+        if style_store.font_placement.is_some() {
+            return Err(crate::paragraph_measure::invalid(
+                "Pending font placement cannot be encoded against a base",
+            ));
+        }
         // A base already represents output spacing. Clear import state before
         // list preparation and the full-store no-op equality check.
         let mut base_store;
@@ -1581,24 +1586,45 @@ impl HwpxEncoder {
         // ids drawn for objects without a Core id come from this encode's
         // own allocator, which skips every Core id. 이것을 실패시키는 것: 스코프를
         // 열지 않기(전 인코드 panic) · 예약 생략(`drawn_ids_skip_core_ids`).
-        let references = crate::header_references::HeaderReferences::build(style_store)?;
-        references.validate(style_store, true)?;
+        let mut font_projection = crate::font_placement::prepare(document, style_store)?;
+        let final_document;
+        let mut final_store;
+        let (document, style_store) = if let Some(plans) = &style_store.font_placement {
+            final_document = crate::registry_bridge::HwpxRegistryBridge::final_document(
+                document,
+                style_store,
+                plans.final_ids.clone(),
+            )?;
+            final_store = style_store.clone();
+            final_store.finalize_font_placement()?;
+            (&final_document, &final_store)
+        } else {
+            (document, style_store)
+        };
         let border_ids = 1..=style_store.border_fill_count() as u32;
         crate::header_references::HeaderReferences::validate_body_borders(document, border_ids)?;
         let table_projection = crate::word_table_border_space::prepare(document, style_store)?;
         let table_changed = table_projection.changed;
-        let (marker_store, paragraph_mark_projection) =
+        let (mut marker_store, paragraph_mark_projection) =
             crate::word_paragraph_mark::prepare(document, style_store)?;
+        let font_changed = font_projection.changed();
+        if font_changed {
+            font_projection.intern(marker_store.to_mut())?;
+        }
         let mark_changed = paragraph_mark_projection.changed();
         let spacing_changed = paragraph_mark_projection.spacing_changed();
-        let suppress_spacing_cache = (table_changed || mark_changed) && requested_layout_cache;
-        let options = if table_changed || mark_changed {
+        let suppress_spacing_cache =
+            (table_changed || mark_changed || font_changed) && requested_layout_cache;
+        let options = if table_changed || mark_changed || font_changed {
             options.with_emit_layout_cache(false)
         } else {
             options
         };
         let style_store = marker_store.as_ref();
+        let references = crate::header_references::HeaderReferences::build(style_store)?;
+        references.validate(style_store, true)?;
         let mut context = section::DocumentEncodeContext::for_document(document, image_store);
+        context.font_projection = Some(font_projection);
         context.table_projection = Some(table_projection);
         context.paragraph_mark_projection = Some(paragraph_mark_projection);
         context.table_spacing_changed = table_changed;
@@ -1633,6 +1659,9 @@ impl HwpxEncoder {
         if let Some(projection) = &mut context.table_projection {
             context.warnings.append(&mut projection.warnings);
         }
+        if let Some(projection) = &mut context.font_projection {
+            context.warnings.append(&mut projection.warnings);
+        }
         let section_warning_start = context.warnings.len();
         // All parts share one document asset/diagnostic context.
         let mut section_results = Vec::with_capacity(sections.len());
@@ -1657,6 +1686,9 @@ impl HwpxEncoder {
                 origins::finish_part(part, xml)?;
             }
             section_results.push(result);
+        }
+        if let Some(projection) = &context.font_projection {
+            projection.finish()?;
         }
         if let Some(projection) = &context.paragraph_mark_projection {
             projection.finish()?;

@@ -717,33 +717,7 @@ pub(crate) fn prepare<'a>(
     {
         return Ok((Cow::Borrowed(store), result));
     }
-    let mut visitor = Visitor::new(store);
-    let mut master = 0;
-    for (si, s) in document.sections().iter().enumerate() {
-        visitor.paragraphs(&s.paragraphs, &mut vec![PathSeg::Section(si)], true)?;
-        for (i, h) in s.headers.iter().enumerate() {
-            visitor.paragraphs(
-                &h.paragraphs,
-                &mut vec![PathSeg::Section(si), PathSeg::Header(i)],
-                false,
-            )?;
-        }
-        for (i, h) in s.footers.iter().enumerate() {
-            visitor.paragraphs(
-                &h.paragraphs,
-                &mut vec![PathSeg::Section(si), PathSeg::Footer(i)],
-                false,
-            )?;
-        }
-        for m in s.master_pages.iter().flatten() {
-            visitor.paragraphs(
-                &m.paragraphs,
-                &mut vec![PathSeg::Section(si), PathSeg::MasterPage(master)],
-                false,
-            )?;
-            master += 1;
-        }
-    }
+    let visitor = visit(document, store)?;
     let definitions = visitor.definitions;
     for (p, path) in visitor.pending {
         let para = store.para_shape(p.para_shape_id)?;
@@ -897,6 +871,45 @@ pub(crate) fn prepare<'a>(
         }
     }
     Ok((output, result))
+}
+pub(crate) fn output_paragraphs<'a>(
+    document: &'a Document<Validated>,
+    store: &HwpxStyleStore,
+) -> HwpxResult<Vec<(&'a Paragraph, Vec<PathSeg>)>> {
+    Ok(visit(document, store)?.pending)
+}
+fn visit<'d, 's>(
+    document: &'d Document<Validated>,
+    store: &'s HwpxStyleStore,
+) -> HwpxResult<Visitor<'d, 's>> {
+    let mut visitor = Visitor::new(store);
+    let mut master = 0;
+    for (si, s) in document.sections().iter().enumerate() {
+        visitor.paragraphs(&s.paragraphs, &mut vec![PathSeg::Section(si)], true)?;
+        for (i, h) in s.headers.iter().enumerate() {
+            visitor.paragraphs(
+                &h.paragraphs,
+                &mut vec![PathSeg::Section(si), PathSeg::Header(i)],
+                false,
+            )?;
+        }
+        for (i, h) in s.footers.iter().enumerate() {
+            visitor.paragraphs(
+                &h.paragraphs,
+                &mut vec![PathSeg::Section(si), PathSeg::Footer(i)],
+                false,
+            )?;
+        }
+        for m in s.master_pages.iter().flatten() {
+            visitor.paragraphs(
+                &m.paragraphs,
+                &mut vec![PathSeg::Section(si), PathSeg::MasterPage(master)],
+                false,
+            )?;
+            master += 1;
+        }
+    }
+    Ok(visitor)
 }
 #[derive(Default)]
 struct DefinitionFacts {
@@ -1863,6 +1876,65 @@ mod tests {
         )
         .unwrap()
     }
+    // 이것을 실패시키는 것: 잠정 꼬리를 둔 채 번호 파생을 할당하거나 marker 참조 변환을 생략하기.
+    #[test]
+    fn transient_references_keep_existing_marker_derivation_order() {
+        use hwpforge_blueprint::{
+            registry::StyleRegistry,
+            style::{FontFamilyRange, PartialCharShape},
+        };
+        let (mut p, mut store) = latin_number("Cambria", 1100, 1100, 259. / 240. * 100., 0);
+        for lang in ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"] {
+            store.push_font(crate::HwpxFont::new(1, "East", lang));
+        }
+        let plain_para = store.push_para_shape(crate::HwpxParaShape::default());
+        let baseline = encode_numbers(&number_document(vec![p.clone()]), &store);
+        let header =
+            crate::test_support::xml::Element::parse(&part(&baseline.bytes, "Contents/header.xml"));
+        assert!(header.descendants("hh:charPr").len() > store.char_shape_count());
+        let mut registry = StyleRegistry::with_fonts(vec![]);
+        registry.fonts = ["Cambria", "East"].map(|name| FontId::new(name).unwrap()).to_vec();
+        let mut partial = PartialCharShape::default();
+        partial.font = Some("Cambria".into());
+        partial.size = Some(HwpUnit::new(1100).unwrap());
+        let plain = partial.resolve("body").unwrap();
+        let mut ranged = plain.clone();
+        ranged.font_ranges = vec![FontFamilyRange::new(66, 66, "East".into()).unwrap()];
+        registry.char_shapes = vec![plain.clone(), ranged.clone(), plain, ranged];
+        let mut references = [0, 0, 2, 2].map(CharShapeIndex::new);
+        crate::font_placement::connect(&registry, &mut store, &mut references).unwrap();
+        assert_eq!(references.map(|id| id.get()), [0, 3, 2, 4]);
+        p.runs[0].char_shape_id = references[1];
+        store.list_marker_layouts.get_mut(&0).unwrap().char_shape = Some(references[3]);
+        let output = encode_numbers(&number_document(vec![p.clone()]), &store);
+        assert_eq!(output.bytes, baseline.bytes);
+        assert_eq!(output.warnings, baseline.warnings);
+        // 이것을 실패시키는 것: 글자 조각을 기존 번호 파생보다 먼저 할당하기.
+        let glyph = Paragraph::with_runs(vec![Run::text("B", references[1])], plain_para);
+        let changed = encode_numbers(&number_document(vec![p, glyph]), &store);
+        let changed_header =
+            crate::test_support::xml::Element::parse(&part(&changed.bytes, "Contents/header.xml"));
+        let old_shapes = header.descendants("hh:charPr");
+        let shapes = changed_header.descendants("hh:charPr");
+        assert_eq!(shapes.len(), old_shapes.len() + 1);
+        assert_eq!(&shapes[..old_shapes.len()], old_shapes.as_slice());
+        let section = crate::test_support::xml::Element::parse(&part(
+            &changed.bytes,
+            "Contents/section0.xml",
+        ));
+        let old_section = crate::test_support::xml::Element::parse(&part(
+            &baseline.bytes,
+            "Contents/section0.xml",
+        ));
+        assert_eq!(section.descendants("hp:p")[0], old_section.descendants("hp:p")[0]);
+        let runs = section.descendants("hp:run");
+        let glyph = runs
+            .iter()
+            .find(|r| r.children.iter().any(|t| t.name == "hp:t" && t.text == "B"))
+            .unwrap();
+        assert_eq!(glyph.attr("charPrIDRef"), Some(old_shapes.len().to_string().as_str()));
+    }
+
     fn part(bytes: &[u8], name: &str) -> String {
         use std::io::{Cursor, Read};
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();

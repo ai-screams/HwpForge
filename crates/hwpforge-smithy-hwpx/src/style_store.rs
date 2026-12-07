@@ -1212,6 +1212,9 @@ pub struct HwpxStyleStore {
     #[serde(skip)]
     #[cfg_attr(feature = "schemars", schemars(skip))]
     pub(crate) imported_border_widths: BTreeMap<u32, [Option<i32>; 4]>,
+    #[serde(skip)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub(crate) font_placement: Option<crate::font_placement::Plans>,
 }
 
 #[derive(Deserialize)]
@@ -1258,6 +1261,7 @@ impl<'de> Deserialize<'de> for HwpxStyleStore {
             imported_percentages: BTreeMap::new(),
             imported_paragraph_marks: false,
             imported_border_widths: BTreeMap::new(),
+            font_placement: None,
             style_positions: std::sync::Arc::new(wire.style_positions),
             style_references: Default::default(),
         };
@@ -1528,6 +1532,18 @@ impl HwpxStyleStore {
                 font.face_name = new_face.to_string();
             }
         }
+    }
+
+    pub(crate) fn finalize_font_placement(&mut self) -> HwpxResult<()> {
+        let Some(plans) = self.font_placement.take() else { return Ok(()) };
+        plans.validate(self)?;
+        for layout in self.list_marker_layouts.values_mut() {
+            if let Some(id) = &mut layout.char_shape {
+                *id = plans.final_id(*id)?;
+            }
+        }
+        self.char_shapes.truncate(plans.base_count);
+        Ok(())
     }
 
     // ── Character Shapes ─────────────────────────────────────────
@@ -1951,7 +1967,8 @@ fn registry_font_index(registry: &StyleRegistry, font: &str) -> FontIndex {
 // cleared and HWPX projection are equal, provided at least one of the two range
 // tables is nonempty. Two empty range tables retain separate appended IDs.
 // The allocator lives only while building the store. Its IDs are ordinary stored
-// positions, so encoding and store JSON require no hidden allocation state.
+// positions. Font placement plans are transient; rebuild them from the document
+// and registry before encoding. Reused shapes remain candidates for later shapes.
 #[derive(Default)]
 struct CharPrAllocator {
     entries: BTreeMap<Vec<u8>, Vec<(HwpxCharShape, CharShapeIndex, bool)>>,
@@ -2174,6 +2191,9 @@ fn build_store_from_registry_with(
         )?);
     }
 
+    let final_char_shape_map = char_shape_map.clone();
+    crate::font_placement::connect(registry, &mut store, &mut char_shape_map)?;
+
     if list_policy == ListHeadPolicy::PreserveEffective {
         let mut outline = NumberingDef::default_outline();
         // Output renumbers labels by position; this keeps the store's own
@@ -2332,7 +2352,7 @@ fn build_store_from_registry_with(
             "registry para_shape",
         )?;
         let char_shape_id = registry_shape_map_entry(
-            &char_shape_map,
+            &final_char_shape_map,
             entry.char_shape_id.get(),
             "registry char_shape",
         )?;
@@ -4771,26 +4791,31 @@ mod range_registry_tests {
         assert_ne!(a, b);
     }
 
-    // 이것을 실패시키는 것: 매번 새 ID를 주거나 store JSON에서 글자 모양 순서를 바꾸기.
+    // 이것을 실패시키는 것: 매번 새 ID를 주거나 무표 모양을 합치거나 store JSON에서 모양 순서를 바꾸기.
     #[test]
     fn allocation_survives_registry_and_store_round_trips() {
-        let r = registry(vec![ranged(65), ranged(66), shape()]);
-        let original = build(&r);
-        assert_eq!(
-            original.char_shape_map.iter().map(|id| id.get()).collect::<Vec<_>>(),
-            [7, 7, 7]
-        );
-        let restored: StyleRegistry =
-            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
-        let rebuilt = build(&restored);
-        assert_eq!(original.char_shape_map, rebuilt.char_shape_map);
-        let wire = serde_json::to_string(&original.store).unwrap();
-        let restored: HwpxStyleStore = serde_json::from_str(&wire).unwrap();
-        assert_eq!(
-            restored.iter_char_shapes().collect::<Vec<_>>(),
-            original.store.iter_char_shapes().collect::<Vec<_>>()
-        );
-        assert_eq!(serde_json::to_string(&rebuilt.store).unwrap(), wire);
+        for (shapes, expected) in [
+            (vec![shape(), shape(), shape()], [7, 8, 9]),
+            (vec![ranged(65), ranged(66), shape()], [7, 7, 7]),
+        ] {
+            let r = registry(shapes);
+            let original = build(&r);
+            assert_eq!(
+                original.char_shape_map.iter().map(|id| id.get()).collect::<Vec<_>>(),
+                expected
+            );
+            let restored: StyleRegistry =
+                serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+            let rebuilt = build(&restored);
+            assert_eq!(original.char_shape_map, rebuilt.char_shape_map);
+            let wire = serde_json::to_string(&original.store).unwrap();
+            let restored: HwpxStyleStore = serde_json::from_str(&wire).unwrap();
+            assert_eq!(
+                restored.iter_char_shapes().collect::<Vec<_>>(),
+                original.store.iter_char_shapes().collect::<Vec<_>>()
+            );
+            assert_eq!(serde_json::to_string(&rebuilt.store).unwrap(), wire);
+        }
     }
 
     // 이것을 실패시키는 것: 공개 목록 변경 뒤 정렬·겹침·인접 가족·등록 가족 검사나 오류 경로 확장을 생략하기.

@@ -206,6 +206,7 @@ pub(crate) struct SectionEncodeResult {
 /// Part/path scopes change; asset collections and allocators never reset.
 pub(crate) struct DocumentEncodeContext<'a> {
     _store_lifetime: std::marker::PhantomData<&'a crate::HwpxStyleStore>,
+    pub(super) font_projection: Option<crate::font_placement::Projection>,
     pub(super) paragraph_mark_projection: Option<crate::word_paragraph_mark::Projection>,
     projection_path: Vec<crate::PathSeg>,
     pub(super) table_projection: Option<crate::word_table_border_space::Projection>,
@@ -265,6 +266,7 @@ impl DocumentEncodeContext<'_> {
             _store_lifetime: std::marker::PhantomData,
             spacing_changed: false,
             paragraph_mark_projection: None,
+            font_projection: None,
             table_projection: None,
             table_spacing_changed: false,
             suppress_spacing_cache: false,
@@ -1336,7 +1338,17 @@ fn build_runs(
             ledger.sec_pr();
         }
 
-        let char_pr_id_ref = sink.output_id("charPr", run.char_shape_id.get())?;
+        let fragment_key =
+            crate::word_table_border_space::table_key(&sink.projection_path, run_index);
+        let fragments = sink
+            .font_projection
+            .as_mut()
+            .map(|projection| projection.take(&fragment_key))
+            .transpose()?
+            .flatten()
+            .map(|fragments| fragments.iter().map(|f| (f.start, f.end, f.id)).collect::<Vec<_>>());
+        let char_pr_id_ref = sink
+            .output_id("charPr", fragments.as_ref().map_or(run.char_shape_id, |f| f[0].2).get())?;
 
         let mut texts = Vec::new();
         let mut tables = Vec::new();
@@ -1358,6 +1370,7 @@ fn build_runs(
         match &run.content {
             RunContent::Text(s) => {
                 ledger.mixed_text(s);
+                let s = fragments.as_ref().map_or(s.as_str(), |f| &s[f[0].0..f[0].1]);
                 if requires_inline_text_markup(s) {
                     let marker = next_marker("HWPTXT", char_pr_id_ref as usize);
                     let marker_xml = format!(r#"<hp:t>{marker}</hp:t>"#);
@@ -1365,7 +1378,7 @@ fn build_runs(
                     hyperlink_entries.push((marker_xml, real_xml));
                     texts.push(HxText::new(marker));
                 } else {
-                    texts.push(HxText::new(s.clone()));
+                    texts.push(HxText::new(s.to_string()));
                 }
             }
             RunContent::InlineText(it) => {
@@ -2077,6 +2090,23 @@ fn build_runs(
             textarts: Vec::new(),
             child_order: Vec::new(),
         });
+        if let (RunContent::Text(text), Some(fragments)) = (&run.content, fragments) {
+            for (start, end, id) in fragments.into_iter().skip(1) {
+                let mut output = result.last().unwrap().clone();
+                output.sec_pr = None;
+                output.char_pr_id_ref = sink.output_id("charPr", id.get())?;
+                let text = &text[start..end];
+                output.texts = if requires_inline_text_markup(text) {
+                    let marker = next_marker("HWPTXT", id.get());
+                    hyperlink_entries
+                        .push((format!(r#"<hp:t>{marker}</hp:t>"#), build_text_element_xml(text)));
+                    vec![HxText::new(marker)]
+                } else {
+                    vec![HxText::new(text.to_string())]
+                };
+                result.push(output);
+            }
+        }
     }
 
     // Every run was left out (a control with no HWPX form, a master page

@@ -151,3 +151,6 @@ mod test_support;
 mod package_name_policy_tests;
 
 mod list_marker_layout;
+
+mod font_placement;
+mod font_slots;

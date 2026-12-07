@@ -67,7 +67,7 @@ fn styles(h: &xml::Element) -> Vec<(Vec<(String, String)>, Vec<String>)> {
         })
         .collect()
 }
-// 이것을 실패시키는 것: hint/기호 분리 활성화, 따옴표 보정, 기본 charPr 또는 named style 글꼴 변경.
+// 이것을 실패시키는 것: 기호 칸 교정이나 안전한 따옴표 분리를 생략하거나 기본 모양·named style을 바꾸기.
 #[test]
 fn import_word_line_spacing_keeps_fonts_runs_and_named_styles() {
     for font in ["맑은 고딕", "바탕"] {
@@ -110,15 +110,39 @@ fn import_word_line_spacing_keeps_fonts_runs_and_named_styles() {
                             && r.children.iter().any(|c| c.name == "hp:t" && !c.text.is_empty())
                     })
                     .collect();
-                assert_eq!(text_runs.len(), 1);
-                let names = fonts(&h, text_runs[0].attr("charPrIDRef").unwrap());
-                assert_eq!(names[0], font);
-                assert_eq!(names[1], "Cambria");
-                assert_eq!(names[5], font);
-                assert_eq!(
-                    h.descendants("hh:charPr").len(),
-                    baseline.descendants("hh:charPr").len()
-                );
+                let east_hint = hint == "w:hint='eastAsia'";
+                let expected_fragments: Vec<String> = match (east_hint, text) {
+                    (true, "don’t") => vec!["don".into(), "’".into(), "t".into()],
+                    (true, "‘single’") => vec!["‘".into(), "single".into(), "’".into()],
+                    (true, "“double”") => vec!["“".into(), "double".into(), "”".into()],
+                    _ => vec![text.replace("&quot;", "\"")],
+                };
+                assert_eq!(text_runs.len(), expected_fragments.len(), "{text}/{hint}");
+                for (run, fragment) in text_runs.iter().zip(&expected_fragments) {
+                    assert_eq!(&run.child("hp:t").text, fragment);
+                    let latin = if east_hint
+                        && matches!(fragment.as_str(), "‘" | "’" | "“" | "”" | "·")
+                    {
+                        font
+                    } else {
+                        "Cambria"
+                    };
+                    let symbol = if text == "2009–2013" && !east_hint { "Cambria" } else { font };
+                    let mut expected_fonts = vec![font; 7];
+                    expected_fonts[1] = latin;
+                    expected_fonts[5] = symbol;
+                    assert_eq!(
+                        fonts(&h, run.attr("charPrIDRef").unwrap()),
+                        expected_fonts,
+                        "{text}/{hint}"
+                    );
+                }
+                let corrected = (text == "2009–2013" && !east_hint)
+                    || (east_hint && matches!(text, "don’t" | "‘single’" | "“double”" | "·"));
+                let original_shapes = baseline.descendants("hh:charPr");
+                let output_shapes = h.descendants("hh:charPr");
+                assert_eq!(output_shapes.len(), original_shapes.len() + usize::from(corrected));
+                assert_eq!(&output_shapes[..original_shapes.len()], original_shapes.as_slice());
             }
         }
     }

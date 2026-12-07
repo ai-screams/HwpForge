@@ -113,10 +113,22 @@ pub(super) fn build_memo_parameters_xml(
 /// As with the existing memo writer, only text-bearing anchor runs are emitted.
 pub(super) fn build_memo_anchor_xml(
     anchor_runs: &[hwpforge_core::run::Run],
-    sink: &DocumentEncodeContext,
+    sink: &mut DocumentEncodeContext,
 ) -> HwpxResult<String> {
     let mut xml = String::new();
-    for run in anchor_runs {
+    for (index, run) in anchor_runs.iter().enumerate() {
+        let key = crate::word_table_border_space::table_key(&sink.projection_path, index);
+        let fragments = sink.font_projection.as_mut().map(|p| p.take(&key)).transpose()?.flatten();
+        if let (RunContent::Text(text), Some(fragments)) = (&run.content, fragments) {
+            for fragment in fragments {
+                xml.push_str(&format!(
+                    r#"<hp:run charPrIDRef="{}">{}</hp:run>"#,
+                    fragment.id.get(),
+                    build_text_element_xml(&text[fragment.start..fragment.end])
+                ));
+            }
+            continue;
+        }
         let text = match &run.content {
             RunContent::Text(s) => build_text_element_xml(s),
             RunContent::InlineText(t) => build_inline_text_element_xml(t),

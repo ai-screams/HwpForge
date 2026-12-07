@@ -302,6 +302,20 @@ impl HwpxRegistryBridge {
         })
     }
 
+    pub(crate) fn final_document(
+        document: &Document<Validated>,
+        store: &HwpxStyleStore,
+        map: Vec<CharShapeIndex>,
+    ) -> HwpxResult<Document<Validated>> {
+        let bridge = Self {
+            style_store: store.clone(),
+            char_shape_map: map,
+            para_shape_map: (0..store.para_shape_count()).map(ParaShapeIndex::new).collect(),
+            border_fill_map: None,
+        };
+        bridge.rebind_validated_document(document)
+    }
+
     /// Returns the built HWPX style store.
     pub fn style_store(&self) -> &HwpxStyleStore {
         &self.style_store
