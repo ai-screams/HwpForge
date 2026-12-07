@@ -155,10 +155,11 @@ fn canonical_effective_values_share_shapes() {
     b.char.toggles = [Some(false); 5];
     b.char.size = Some(1000);
     b.char.color = Some(0);
-    b.char.fonts[1] = Some(r.fallback_font);
     b.para.line = Some(240);
     b.para.before = Some(0);
     assert_eq!(r.char_shape(&a).unwrap().id, r.char_shape(&b).unwrap().id);
+    b.char.fonts[1] = Some(r.fallback_font);
+    assert_ne!(r.char_shape(&a).unwrap().id, r.char_shape(&b).unwrap().id);
     assert_eq!(r.para_shape(&a).unwrap(), r.para_shape(&b).unwrap());
 }
 
@@ -187,6 +188,7 @@ fn theme_reference_table_and_whole_table_properties() {
             [Some(FontKey(0)), Some(FontKey(1)), Some(FontKey(2))],
             [Some(FontKey(3)), Some(FontKey(4)), Some(FontKey(5))],
         ],
+        ..Default::default()
     };
     for (name, expected) in [
         ("majorAscii", FontKey(0)),
@@ -321,7 +323,7 @@ fn shared_identifiers_do_not_scale_with_references() {
         assert_eq!(key_bytes(&font_key), 8);
         assert_eq!(key_bytes(&r.default_paragraph.unwrap()), 8);
         // Marker layout and its first-line spacing projection have fixed-size keys.
-        assert_eq!(key_bytes(&delta), 316);
+        assert_eq!(key_bytes(&delta), 444);
         for i in 0..16 {
             let input = r.run_input(delta.clone(), None).unwrap();
             let mut p = Paragraph::new(ParaShapeIndex::new(0));
@@ -1017,5 +1019,233 @@ fn decimal_profiles_preserve_formatting_admission() {
         raised.char.vertical = Some(1);
         assert!(r.measured_decimal_style(&raised, false).is_none());
         assert!(r.measured_decimal_style(&effective, true).is_none());
+    }
+}
+
+// 이것을 실패시키는 것: 선택 캐시 적중을 무시하거나 표 ID를 글자 모양 키에서 제외하기.
+#[test]
+fn selection_cache_reuses_values_and_distinguishes_range_tables() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let mut d = Delta::default();
+    let a = r.definitions.fonts.intern("Ascii", "test", "font").unwrap();
+    let b = r.definitions.fonts.intern("Ansi", "test", "font").unwrap();
+    let e = r.definitions.fonts.intern("East", "test", "font").unwrap();
+    d.char.fonts = [Some(a), Some(b), Some(e), None];
+    let first = r.char_shape(&d).unwrap().id;
+    let bytes = r.owned_font_bytes;
+    let patterns = r.selections.len();
+    assert_eq!(r.char_shape(&d).unwrap().id, first);
+    assert_eq!(r.owned_font_bytes, bytes);
+    assert_eq!(r.selections.len(), patterns);
+    d.char.hint = Some(font_selection::Hint::EastAsia);
+    let second = r.char_shape(&d).unwrap().id;
+    assert_ne!(first, second);
+    let left = &r.registry.char_shapes[first.get()];
+    let right = &r.registry.char_shapes[second.get()];
+    assert_ne!(left.font_ranges, right.font_ranges);
+    assert_eq!(
+        (&left.font, &left.font_latin, &left.font_east_asian),
+        (&right.font, &right.font_latin, &right.font_east_asian)
+    );
+    // Different patterns with the same confirmed table share a value identity.
+    d.char.languages[0] = Some(Rc::from("unused"));
+    assert_eq!(r.char_shape(&d).unwrap().id, second);
+    let wrong = r.chars.values().flatten().find(|(_, id)| *id == second).copied().unwrap();
+    for bucket in r.chars.values_mut() {
+        bucket.insert(0, wrong);
+    }
+    d.char.hint = None;
+    d.char.languages[0] = None;
+    assert_eq!(r.char_shape(&d).unwrap().id, first);
+}
+
+// 이것을 실패시키는 것: 경계·행·복사할 가족 문자열의 메모리 예산 중 하나를 생략하기.
+#[test]
+fn selection_allocations_admit_boundaries_rows_and_family_copies() {
+    for remaining in [0, font_selection::BOUNDARY_LIMIT * std::mem::size_of::<u32>()] {
+        let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+        let mut d = Delta::default();
+        d.char.languages[0] = Some(Rc::from("fresh"));
+        r.owned_font_bytes = 64 * 1024 * 1024 - remaining;
+        let patterns = r.selections.len();
+        assert!(matches!(
+            r.char_shape(&d),
+            Err(DocxError::Limit { resource: "materialized font bytes", .. })
+        ));
+        assert_eq!(r.selections.len(), patterns);
+    }
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let key = r.definitions.fonts.intern("Selected only", "test", "font").unwrap();
+    let mut d = Delta::default();
+    d.char.fonts[3] = Some(key);
+    d.char.cs = Some(true);
+    r.char_shape(&d).unwrap();
+    d.char.size = Some(1200);
+    let base_bytes =
+        r.char_key(&d).0 .0.iter().map(|&k| r.definitions.fonts.name(k).len()).sum::<usize>();
+    r.owned_font_bytes = 64 * 1024 * 1024 - base_bytes;
+    let count = r.registry.char_shapes.len();
+    assert!(matches!(
+        r.char_shape(&d),
+        Err(DocxError::Limit { resource: "materialized font bytes", .. })
+    ));
+    assert_eq!(r.registry.char_shapes.len(), count);
+}
+
+// 이것을 실패시키는 것: 선택 패턴 수 검사를 빼거나 캐시 적중에도 새 패턴 예산을 요구하기.
+#[test]
+fn selection_pattern_limit_precedes_translation_but_allows_hits() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let d = Delta::default();
+    let id = r.char_shape(&d).unwrap().id;
+    let (pattern, selection) =
+        r.selections.iter().next().map(|(p, s)| (p.clone(), Rc::clone(s))).unwrap();
+    for i in 0..MAX_SHAPES - r.selections.len() {
+        let mut p = pattern.clone();
+        p.languages[0] = Some(Rc::from(format!("language-{i}")));
+        r.selections.insert(p, Rc::clone(&selection));
+    }
+    assert_eq!(r.char_shape(&d).unwrap().id, id);
+    let mut fresh = d;
+    fresh.char.languages[0] = Some(Rc::from("fresh"));
+    assert!(matches!(
+        r.char_shape(&fresh),
+        Err(DocxError::Limit { resource: "font selection patterns", .. })
+    ));
+}
+
+// 이것을 실패시키는 것: hint/cs/rtl의 직접 해제나 바인딩·언어 덮어쓰기를 누락하기.
+#[test]
+fn character_style_font_selection_respects_explicit_resets() {
+    let d = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Ascii' w:hAnsi='Ansi' w:eastAsia='East' w:cs='Complex'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='character' w:styleId='forced'><w:rPr><w:rFonts w:hint='eastAsia'/><w:cs/><w:rtl/><w:lang w:eastAsia='zh-CN'/></w:rPr></w:style>");
+    let reset = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:hint='default'/><w:cs w:val='0'/><w:rtl w:val='0'/><w:lang w:eastAsia='ko-KR'/></w:rPr></w:rPrDefault></w:docDefaults>").defaults;
+    let style = d.style_key("forced", "test", "style").unwrap();
+    let base = d.defaults.clone();
+    let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
+    let input = RunInput { style: Some(style), ..Default::default() };
+    let inherited = r.character(&base, &Delta::default(), &input, "body", &mut vec![]).unwrap().id;
+    let cleared = r.character(&base, &reset, &input, "body", &mut vec![]).unwrap().id;
+    let at = |id: CharShapeIndex, scalar| {
+        r.registry.char_shapes[id.get()]
+            .font_ranges
+            .iter()
+            .find(|range| range.start() <= scalar && scalar <= range.end())
+            .unwrap()
+            .family()
+    };
+    assert_eq!(at(inherited, 65), "Complex");
+    assert_eq!(at(cleared, 65), "Ascii");
+    assert_eq!(at(cleared, 0x2013), "Ansi");
+    assert_eq!(at(cleared, 0x300c), "East");
+    let mut language_reset = reset;
+    language_reset.char.hint = Some(font_selection::Hint::EastAsia);
+    language_reset.char.languages[1] = Some(Rc::from("zh-cn"));
+    let changed = r.character(&base, &language_reset, &input, "body", &mut vec![]).unwrap().id;
+    let selected = r.registry.char_shapes[changed.get()]
+        .font_ranges
+        .iter()
+        .find(|range| range.start() <= 0xe0 && 0xe0 <= range.end())
+        .unwrap()
+        .family();
+    assert_eq!(selected, "East");
+}
+
+// 이것을 실패시키는 것: 범위 가족을 기존 기본·영문·동아시아 가족보다 먼저 등록하거나 font를 선택 가족으로 덮기.
+#[test]
+fn font_registration_preserves_projection_order_before_range_families() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let before = r.registry.fonts.len();
+    let mut d = Delta::default();
+    for (i, name) in ["Ascii", "Ansi", "East", "Complex"].into_iter().enumerate() {
+        d.char.fonts[i] = Some(r.definitions.fonts.intern(name, "test", "font").unwrap());
+    }
+    let id = r.char_shape(&d).unwrap().id;
+    let names: Vec<_> = r.registry.fonts[before..].iter().map(|font| font.as_str()).collect();
+    assert_eq!(names, ["East", "Ansi", "Ascii"]);
+    assert_eq!(r.registry.char_shapes[id.get()].font, "East");
+    assert!(r.registry.char_shapes[id.get()]
+        .font_ranges
+        .iter()
+        .any(|range| range.family() == "Ascii"));
+}
+
+// 이것을 실패시키는 것: hint·언어 축을 바꾸거나 cs/rtl의 명시 false를 true로 해석하기.
+#[test]
+fn script_forcing_properties_keep_explicit_boolean_values() {
+    for (hint, expected) in
+        [("default", "Ansi"), ("eastAsia", "East"), ("cs", "Ansi"), ("invalid", "Ansi")]
+    {
+        let d = definitions(&format!("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Ascii' w:hAnsi='Ansi' w:eastAsia='East' w:hint='{hint}'/><w:lang w:val='EN-US' w:eastAsia='JA-JP' w:bidi='AR-SA'/></w:rPr></w:rPrDefault></w:docDefaults>"));
+        assert_eq!(
+            d.defaults.char.languages.iter().map(|value| value.as_deref()).collect::<Vec<_>>(),
+            [Some("en-us"), Some("ja-jp"), Some("ar-sa")]
+        );
+        let delta = d.defaults.clone();
+        let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
+        let id = r.char_shape(&delta).unwrap().id;
+        let family = r.registry.char_shapes[id.get()]
+            .font_ranges
+            .iter()
+            .find(|range| range.start() <= 0x2013 && 0x2013 <= range.end())
+            .unwrap()
+            .family();
+        assert_eq!(family, expected);
+    }
+
+    for property in ["cs", "rtl"] {
+        for (value, forced) in [
+            ("true", true),
+            ("1", true),
+            ("on", true),
+            ("false", false),
+            ("0", false),
+            ("off", false),
+            ("invalid", false),
+        ] {
+            let d = definitions(&format!("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Ascii' w:hAnsi='Ansi' w:eastAsia='East' w:cs='Complex'/><w:{property} w:val='{value}'/></w:rPr></w:rPrDefault></w:docDefaults>"));
+            let delta = d.defaults.clone();
+            let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
+            let id = r.char_shape(&delta).unwrap().id;
+            let family = r.registry.char_shapes[id.get()]
+                .font_ranges
+                .iter()
+                .find(|range| range.start() <= 65 && 65 <= range.end())
+                .unwrap()
+                .family();
+            assert_eq!(family, if forced { "Complex" } else { "Ascii" });
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 없는 복합 문자 크기를 문서 기본 sz로 채우거나 두 크기의 상속을 합치기.
+#[test]
+fn absent_complex_size_uses_application_default_after_inheritance() {
+    for (default, size, size_cs, known) in [
+        ("<w:sz w:val='24'/>", Some(1200), None, false),
+        ("<w:sz w:val='24'/>", Some(1400), None, false),
+        ("<w:sz w:val='24'/><w:szCs w:val='24'/>", None, None, true),
+        ("", None, None, true),
+        ("", Some(1000), None, true),
+        ("", Some(1200), None, false),
+        ("<w:sz w:val='24'/><w:szCs w:val='28'/>", Some(1400), None, true),
+        ("<w:sz w:val='28'/><w:szCs w:val='24'/>", None, Some(1400), true),
+    ] {
+        for rtl in [false, true] {
+            let d = definitions(&format!("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:cs='Complex'/>{default}</w:rPr></w:rPrDefault></w:docDefaults>"));
+            let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
+            let base = r.context(None, None, &Delta::default(), "body", &mut vec![]).unwrap();
+            let mut direct = Delta::default();
+            direct.char.size = size;
+            direct.char.size_cs = size_cs;
+            direct.char.cs = Some(!rtl);
+            direct.char.rtl = Some(rtl);
+            let id =
+                r.character(&base, &direct, &RunInput::default(), "body", &mut vec![]).unwrap().id;
+            let ranges = &r.registry.char_shapes[id.get()].font_ranges;
+            assert_eq!(!ranges.is_empty(), known, "{default} {size:?} {size_cs:?} {rtl}");
+            if known {
+                assert!(ranges.iter().all(|range| range.family() == "Complex"));
+            }
+        }
     }
 }

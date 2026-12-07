@@ -1092,3 +1092,159 @@ fn saved_content_selection_cannot_hide_revisions_or_dtd() {
         assert!(decode_structure(&package(body,&[])).is_err());
     }
 }
+
+// 이것을 실패시키는 것: 공유 글자 모양 생성에서 범위표 대입을 빼거나 특정 컨테이너의 해석을 우회하기.
+#[test]
+fn font_ranges_follow_styles_runs_marks_lists_and_ancillary_content() {
+    use hwpforge_core::{Control, RunContent};
+    let properties = "<w:rFonts w:ascii='Ascii' w:hAnsi='Ansi' w:eastAsia='East' w:cs='Complex' w:hint='eastAsia'/><w:sz w:val='20'/><w:lang w:val='en-US' w:eastAsia='ko-KR'/>";
+    let styles = format!("<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault><w:rPr>{properties}</w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='paragraph' w:styleId='named'><w:name w:val='Named'/><w:rPr>{properties}</w:rPr></w:style></w:styles>");
+    let paragraph = format!("<w:p><w:pPr><w:pStyle w:val='named'/><w:rPr>{properties}</w:rPr></w:pPr><w:r><w:t>A–「B“</w:t></w:r></w:p>");
+    let nested = format!("<w:tbl><w:tr><w:tc>{paragraph}<w:tbl><w:tr><w:tc>{paragraph}</w:tc><w:tc/></w:tr></w:tbl></w:tc><w:tc/></w:tr></w:tbl>");
+    let numbering = format!("<w:numbering xmlns:w='{W}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:pPr><w:ind w:left='720' w:hanging='360'/></w:pPr><w:rPr>{properties}</w:rPr></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num></w:numbering>");
+    let h = format!("<w:hdr xmlns:w='{W}'>{paragraph}</w:hdr>");
+    let f = format!("<w:ftr xmlns:w='{W}'>{paragraph}</w:ftr>");
+    let mut refs = String::new();
+    for slot in ["default", "first", "even"] {
+        for (kind, id) in [("header", 2), ("footer", 3)] {
+            refs.push_str(&format!("<w:{kind}Reference xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' w:type='{slot}' r:id='r{id}'/>"));
+        }
+    }
+    let fields = "<w:p><w:hyperlink xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' r:id='link'><w:r><w:t>Linked</w:t></w:r></w:hyperlink><w:fldSimple w:instr='PAGE'><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType='begin'/><w:instrText>UNKNOWN</w:instrText><w:fldChar w:fldCharType='separate'/><w:t>Retained</w:t><w:fldChar w:fldCharType='end'/></w:r></w:p>";
+    let body = format!("{paragraph}{nested}{fields}<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p><w:p><w:pPr><w:sectPr>{refs}<w:titlePg/></w:sectPr></w:pPr></w:p>{paragraph}<w:sectPr><w:titlePg/></w:sectPr>");
+    let settings = format!("<w:settings xmlns:w='{W}'><w:evenAndOddHeaders/></w:settings>");
+    let bytes = package(
+        &body,
+        &[
+            ("styles", "styles.xml", &styles),
+            ("numbering", "numbering.xml", &numbering),
+            ("header", "h.xml", &h),
+            ("footer", "f.xml", &f),
+            ("settings", "settings.xml", &settings),
+        ],
+    );
+    let bytes = rewrite(&bytes, "text/_rels/body.xml.rels", |s| {
+        s.replace("</Relationships>","<Relationship Id='link' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink' Target='https://example.invalid' TargetMode='External'/></Relationships>")
+    });
+    let mut d = crate::decode_docx(&bytes).unwrap();
+    for loss in ["header_footer_first_page", "header_footer_even_odd"] {
+        assert!(d.warnings.iter().any(|warning| warning.loss() == loss));
+    }
+    let expected = d.registry.char_shapes
+        [d.document.sections()[0].paragraphs[0].runs[0].char_shape_id.get()]
+    .font_ranges
+    .clone();
+    assert!(!expected.is_empty());
+    for (scalar, family) in [(65, "Ascii"), (0x2013, "East"), (0x300c, "East")] {
+        assert_eq!(
+            expected.iter().find(|r| r.start() <= scalar && scalar <= r.end()).unwrap().family(),
+            family
+        );
+    }
+    for entry in d.registry.style_entries().values() {
+        assert_eq!(d.registry.char_shapes[entry.char_shape_id.get()].font_ranges, expected);
+    }
+    let mut runs = 0;
+    let mut links = 0;
+    let mut marks = 0;
+    let mut markers = 0;
+    d.document.for_each_paragraph_mut(|p| {
+        if let Some(id) = p.end_char_shape {
+            assert_eq!(d.registry.char_shapes[id.get()].font_ranges,expected);
+            marks += 1;
+        }
+        if let Some(id) = d.registry.para_shapes[p.para_shape_id.get()].list_marker.and_then(|m|m.char_shape) {
+            assert_eq!(d.registry.char_shapes[id.get()].font_ranges,expected);
+            markers += 1;
+        }
+        for run in &p.runs {
+            assert_eq!(d.registry.char_shapes[run.char_shape_id.get()].font_ranges,expected,"{:?}",run.content);
+            runs += 1;
+            if matches!(&run.content,RunContent::Control(c) if matches!(c.as_ref(),Control::Hyperlink { .. })) { links += 1; }
+        }
+    });
+    assert!(runs > 10 && marks > 5 && markers > 0, "runs={runs} marks={marks} markers={markers}");
+    assert_eq!(links, 1);
+    assert_eq!(d.document.sections().len(), 2);
+    for section in d.document.sections() {
+        assert_eq!(section.headers.len(), 1);
+        assert_eq!(section.footers.len(), 1);
+    }
+}
+
+// 이것을 실패시키는 것: 테마 script 저장·빈 동아시아 테마 출처 구별·rFonts 테마 바인딩을 누락하기.
+#[test]
+fn theme_ranges_use_script_families_without_changing_legacy_projection() {
+    let theme = "<a:theme xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'><a:themeElements><a:fontScheme name='Test'><a:majorFont><a:latin typeface='Latin'/><a:ea typeface=''/><a:cs typeface='Complex'/><a:font script='Hang' typeface='Korean'/><a:font script='Jpan' typeface='Japanese'/><a:font script='Hans' typeface='Simplified'/><a:font script='Hant' typeface='Traditional'/></a:majorFont></a:fontScheme></a:themeElements></a:theme>";
+    for (language, expected) in [
+        ("ko-KR", Some("Korean")),
+        ("ja-JP", Some("Japanese")),
+        ("zh-CN", Some("Simplified")),
+        ("zh-TW", Some("Traditional")),
+        ("en-US", None),
+    ] {
+        let styles = format!("<w:styles xmlns:w='{W}'><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Direct' w:asciiTheme='majorAscii' w:hAnsiTheme='majorHAnsi' w:eastAsiaTheme='majorEastAsia'/><w:lang w:eastAsia='{language}'/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>");
+        let d = crate::decode_docx(&package(
+            "<w:p><w:r><w:t>A「</w:t></w:r></w:p>",
+            &[("styles", "styles.xml", &styles), ("theme", "theme.xml", theme)],
+        ))
+        .unwrap();
+        let shape = &d.registry.char_shapes
+            [d.document.sections()[0].paragraphs[0].runs[0].char_shape_id.get()];
+        assert_eq!(shape.font, "Korean");
+        let family = |scalar| {
+            shape
+                .font_ranges
+                .iter()
+                .find(|r| r.start() <= scalar && scalar <= r.end())
+                .map(|r| r.family())
+        };
+        assert_eq!(family(65), Some("Latin"));
+        assert_eq!(family(0x300c), expected);
+        let d = crate::decode_docx(&package("<w:p><w:r><w:rPr><w:rFonts w:ascii='RunAscii' w:hAnsi='RunAnsi' w:eastAsia='RunEast'/></w:rPr><w:t>A「</w:t></w:r></w:p>",&[("styles","styles.xml",&styles),("theme","theme.xml",theme)])).unwrap();
+        let shape = &d.registry.char_shapes
+            [d.document.sections()[0].paragraphs[0].runs[0].char_shape_id.get()];
+        let family = |scalar| {
+            shape
+                .font_ranges
+                .iter()
+                .find(|r| r.start() <= scalar && scalar <= r.end())
+                .map(|r| r.family())
+        };
+        assert_eq!(family(65), Some("RunAscii"));
+        assert_eq!(family(0x300c), Some("RunEast"));
+    }
+}
+
+// 이것을 실패시키는 것: Unicode 글머리로 바꾼 뒤 원래 기호 글꼴 바인딩을 남기거나 일반 글머리까지 해제하기.
+#[test]
+fn mapped_bullet_font_bindings_follow_the_paragraph_context() {
+    for (face, glyph, mapped, hanging) in [
+        ("Symbol", 0xf0b7, true, 0),
+        ("Wingdings", 0xf0a7, true, 360),
+        ("Wingdings", 0xf06c, true, 360),
+        ("Wingdings", 0xf06e, true, 360),
+        ("Courier New", 0x6f, true, 360),
+        ("Arial", 0x2022, false, 360),
+    ] {
+        let numbering = format!("<w:numbering xmlns:w='{W}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='bullet'/><w:lvlText w:val='&#x{glyph:X};'/><w:pPr><w:ind w:left='720' w:hanging='{hanging}'/></w:pPr><w:rPr><w:sz w:val='22'/><w:rFonts w:ascii='{face}' w:hAnsi='{face}'/></w:rPr></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num></w:numbering>");
+        let body = "<w:p><w:pPr><w:numPr><w:numId w:val='1'/></w:numPr></w:pPr><w:r><w:rPr><w:sz w:val='22'/></w:rPr><w:t>body</w:t></w:r></w:p>";
+        let d = crate::decode_docx(&package(body, &[("numbering", "numbering.xml", &numbering)]))
+            .unwrap();
+        let p = &d.document.sections()[0].paragraphs[0];
+        let body = p.runs[0].char_shape_id;
+        let marker = d.registry.para_shapes[p.para_shape_id.get()]
+            .list_marker
+            .unwrap_or_else(|| panic!("{face} {glyph:X}: {:?}", d.warnings))
+            .char_shape
+            .unwrap();
+        if mapped {
+            assert_eq!(marker, body, "{face} {glyph:X}");
+            assert!(d.registry.char_shapes[marker.get()].font_ranges.is_empty());
+        } else {
+            assert_ne!(marker, body);
+            assert_eq!(d.registry.char_shapes[marker.get()].font, face);
+            assert!(!d.registry.char_shapes[marker.get()].font_ranges.is_empty());
+        }
+    }
+}

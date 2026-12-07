@@ -1,5 +1,9 @@
 //! DOCX-local property deltas, definition resolution and canonical shape caches.
 mod definitions;
+mod font_rules;
+mod font_selection;
+#[cfg(test)]
+mod font_selection_tests;
 mod keys;
 mod line_height;
 mod lists;
@@ -23,6 +27,8 @@ pub(crate) use properties::PropertyState;
 pub(crate) use properties::{boolean, container_attributes};
 pub(crate) use resolve::Resolver;
 use std::rc::Rc;
+
+const DEFAULT_FONT_SIZE: i32 = 1000;
 /// Structural lengths in HwpUnit after unit conversion, checked before rounding.
 /// Widths/page sizes require 1..=100_000_000; row heights and margins allow zero.
 #[derive(Clone, Copy)]
@@ -92,6 +98,11 @@ pub(super) fn warn(
 pub(crate) struct CharDelta {
     // ascii, hAnsi, eastAsia, cs; retain independently until final projection.
     fonts: [Option<FontKey>; 4],
+    bindings: [Option<font_selection::FontBinding>; 4],
+    hint: Option<font_selection::Hint>,
+    languages: [Option<Rc<str>>; 3],
+    cs: Option<bool>,
+    rtl: Option<bool>,
     size: Option<i32>,
     size_cs: Option<i32>,
     // b, i, strike, bCs, iCs. None is not the same operation as false.
@@ -154,6 +165,17 @@ impl Delta {
                 *a = *b;
             }
         }
+        for (a, b) in self.char.bindings.iter_mut().zip(&other.char.bindings) {
+            if b.is_some() {
+                *a = *b;
+            }
+        }
+        for (a, b) in self.char.languages.iter_mut().zip(&other.char.languages) {
+            if b.is_some() {
+                *a = b.clone();
+            }
+        }
+        overwrite!(self.char, other.char, hint, cs, rtl);
         for (a, b) in self.char.toggles.iter_mut().zip(other.char.toggles) {
             if toggle {
                 if b == Some(true) {
@@ -218,6 +240,8 @@ pub(super) struct Style {
 #[derive(Default)]
 pub(super) struct Theme {
     fonts: [[Option<FontKey>; 3]; 2],
+    script_fonts: [std::collections::BTreeMap<String, FontKey>; 2],
+    fallback_east: [bool; 2],
 }
 impl Theme {
     fn font(&self, name: &str) -> Option<FontKey> {

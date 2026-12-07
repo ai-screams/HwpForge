@@ -1416,6 +1416,11 @@ impl HwpxStyleStore {
     /// (0 and, when available, 1) are preserved. An empty registry uses 함초롬바탕.
     /// Template styles continue with their recorded next style, or themselves.
     ///
+    /// Shapes with nonempty range tables reuse the first position whose other
+    /// source values and projected HWPX contents agree. Empty tables retain
+    /// append order. Registry-local references require [`crate::HwpxRegistryBridge`].
+    /// The resulting positions and store references survive store JSON round trips.
+    ///
     /// Mapping:
     /// - `registry.fonts` → [`HwpxFont`] (copied to all 7 language groups)
     /// - `registry.char_shapes` → [`HwpxCharShape`] (font ref mirrors same index for all lang groups)
@@ -1942,11 +1947,78 @@ fn registry_font_index(registry: &StyleRegistry, font: &str) -> FontIndex {
         .unwrap_or(FontIndex::new(0))
 }
 
+// In registry order, reuse the first preceding ID whose source values with ranges
+// cleared and HWPX projection are equal, provided at least one of the two range
+// tables is nonempty. Two empty range tables retain separate appended IDs.
+// The allocator lives only while building the store. Its IDs are ordinary stored
+// positions, so encoding and store JSON require no hidden allocation state.
+#[derive(Default)]
+struct CharPrAllocator {
+    entries: BTreeMap<Vec<u8>, Vec<(HwpxCharShape, CharShapeIndex, bool)>>,
+}
+
+impl CharPrAllocator {
+    fn allocate(
+        &mut self,
+        store: &mut HwpxStyleStore,
+        source: &hwpforge_blueprint::style::CharShape,
+        output: HwpxCharShape,
+    ) -> HwpxResult<CharShapeIndex> {
+        let has_ranges = !source.font_ranges.is_empty();
+        let mut key = source.clone();
+        key.font_ranges.clear();
+        let key = serde_json::to_vec(&key)
+            .map_err(|e| HwpxError::InvalidStructure { detail: e.to_string() })?;
+        let entries = self.entries.entry(key).or_default();
+        let id = entries
+            .iter()
+            .find(|(shape, _, candidate_has_ranges)| {
+                *shape == output && (has_ranges || *candidate_has_ranges)
+            })
+            .map(|(_, id, _)| *id)
+            .unwrap_or_else(|| store.push_char_shape(output.clone()));
+        entries.push((output, id, has_ranges));
+        Ok(id)
+    }
+}
+
+fn registry_range_error(index: usize, message: String) -> HwpxError {
+    let detail = message
+        .strip_prefix("invalid field 'font_ranges[")
+        .map(|rest| format!("invalid field 'char_shapes[{index}].font_ranges[{rest}"))
+        .unwrap_or(message);
+    HwpxError::InvalidStructure { detail }
+}
+
+fn check_registry_ranges(registry: &StyleRegistry) -> HwpxResult<()> {
+    for (i, shape) in registry.char_shapes.iter().enumerate() {
+        if shape.font_ranges.is_empty() {
+            continue;
+        }
+        // Reuse Blueprint's list validation after edits to the public vector.
+        let invalid = |message| registry_range_error(i, message);
+        let wire = serde_json::to_value(shape).map_err(|e| invalid(e.to_string()))?;
+        serde_json::from_value::<hwpforge_blueprint::style::CharShape>(wire)
+            .map_err(|e| invalid(e.to_string()))?;
+        for (j, range) in shape.font_ranges.iter().enumerate() {
+            if !registry.fonts.iter().any(|font| font.as_str() == range.family()) {
+                return Err(HwpxError::InvalidStructure {
+                    detail: format!(
+                        "char_shapes[{i}].font_ranges[{j}].family: unregistered_family"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_store_from_registry_with(
     registry: &StyleRegistry,
     style_set: HancomStyleSet,
     list_policy: ListHeadPolicy,
 ) -> HwpxResult<RegistryStoreBuild> {
+    check_registry_ranges(registry)?;
     let mut store = HwpxStyleStore { style_set, ..HwpxStyleStore::default() };
     let registry_count = registry.style_count();
     let mut registry_positions = vec![usize::MAX; registry_count];
@@ -2003,8 +2075,12 @@ fn build_store_from_registry_with(
     let slot_fonts: BTreeSet<&str> = registry
         .char_shapes
         .iter()
-        .flat_map(|cs| [cs.font_latin.as_deref(), cs.font_east_asian.as_deref()])
-        .flatten()
+        .flat_map(|cs| {
+            [cs.font_latin.as_deref(), cs.font_east_asian.as_deref()]
+                .into_iter()
+                .flatten()
+                .chain(cs.font_ranges.iter().map(|range| range.family()))
+        })
         .collect();
     let mut families = registry.fonts.iter().enumerate().filter_map(|(index, font)| {
         (base_fonts.contains(font.as_str()) || !slot_fonts.contains(font.as_str()))
@@ -2035,6 +2111,7 @@ fn build_store_from_registry_with(
     }
 
     let mut warnings = Vec::new();
+    let mut allocator = CharPrAllocator::default();
     let mut char_shape_map = Vec::with_capacity(registry.char_shapes.len());
     for (char_shape, cs) in registry.char_shapes.iter().enumerate() {
         let mut font_index = |name: &str, slot| -> HwpxResult<FontIndex> {
@@ -2065,32 +2142,36 @@ fn build_store_from_registry_with(
             symbol: font_idx,
             user: font_idx,
         };
-        char_shape_map.push(store.push_char_shape(HwpxCharShape {
-            font_ref,
-            height: cs.size,
-            text_color: cs.color,
-            shade_color: cs.shade_color,
-            bold: cs.bold,
-            italic: cs.italic,
-            underline_type: cs.underline_type,
-            underline_shape: cs.underline_shape,
-            underline_color: cs.underline_color,
-            strikeout_shape: cs.strikeout_shape,
-            strikeout_color: cs.strikeout_color,
-            vertical_position: cs.vertical_position,
-            outline_type: cs.outline,
-            shadow: cs.shadow,
-            emboss_type: cs.emboss,
-            engrave_type: cs.engrave,
-            emphasis: cs.emphasis,
-            ratio: cs.ratio,
-            spacing: cs.spacing,
-            rel_sz: cs.rel_sz,
-            char_offset: cs.offset,
-            use_kerning: cs.use_kerning,
-            use_font_space: cs.use_font_space,
-            border_fill_id: cs.char_border_fill_id,
-        }));
+        char_shape_map.push(allocator.allocate(
+            &mut store,
+            cs,
+            HwpxCharShape {
+                font_ref,
+                height: cs.size,
+                text_color: cs.color,
+                shade_color: cs.shade_color,
+                bold: cs.bold,
+                italic: cs.italic,
+                underline_type: cs.underline_type,
+                underline_shape: cs.underline_shape,
+                underline_color: cs.underline_color,
+                strikeout_shape: cs.strikeout_shape,
+                strikeout_color: cs.strikeout_color,
+                vertical_position: cs.vertical_position,
+                outline_type: cs.outline,
+                shadow: cs.shadow,
+                emboss_type: cs.emboss,
+                engrave_type: cs.engrave,
+                emphasis: cs.emphasis,
+                ratio: cs.ratio,
+                spacing: cs.spacing,
+                rel_sz: cs.rel_sz,
+                char_offset: cs.offset,
+                use_kerning: cs.use_kerning,
+                use_font_space: cs.use_font_space,
+                border_fill_id: cs.char_border_fill_id,
+            },
+        )?);
     }
 
     if list_policy == ListHeadPolicy::PreserveEffective {
@@ -4588,5 +4669,200 @@ mod reference_tests {
             crate::layout_edit::prepare(&bytes, &base, &doc, &store, &images, Default::default())
                 .unwrap();
         assert_eq!(prepared.sections()[0].paragraphs[0].style_ref, Some(reference));
+    }
+}
+
+#[cfg(test)]
+mod range_registry_tests {
+    use super::*;
+    use hwpforge_blueprint::style::{CharShape, FontFamilyRange, PartialCharShape};
+    use hwpforge_foundation::FontId;
+
+    fn shape() -> CharShape {
+        {
+            let mut partial = PartialCharShape::default();
+            partial.font = Some("Base face".into());
+            partial.size = Some(HwpUnit::new(1000).unwrap());
+            partial.resolve("body").unwrap()
+        }
+    }
+    fn registry(shapes: Vec<CharShape>) -> StyleRegistry {
+        let mut registry = StyleRegistry::with_fonts(Vec::new());
+        registry.fonts.push(FontId::new(&shapes[0].font).unwrap());
+        registry.char_shapes = shapes;
+        registry
+    }
+    fn ranged(start: u32) -> CharShape {
+        let mut s = shape();
+        s.font_ranges.push(FontFamilyRange::new(start, start, s.font.clone()).unwrap());
+        s
+    }
+    fn build(r: &StyleRegistry) -> RegistryStoreBuild {
+        HwpxStyleStore::from_registry_with_mappings(
+            r,
+            HancomStyleSet::default(),
+            ListHeadPolicy::Template,
+        )
+        .unwrap()
+    }
+
+    // 이것을 실패시키는 것: 범위표를 키에 남기거나 새 글자 모양을 항상 덧붙이기.
+    #[test]
+    fn range_variants_reuse_the_first_output_identity() {
+        let r = registry(vec![ranged(65), ranged(66)]);
+        let result = build(&r);
+        assert_eq!(result.char_shape_map, vec![CharShapeIndex::new(7); 2]);
+        assert_eq!(result.store.char_shape_count(), 8);
+    }
+
+    // 이것을 실패시키는 것: 하나 이상 비어 있지 않음 조건을 둘 다 비어 있지 않음으로 바꾸기.
+    #[test]
+    fn empty_range_shape_reuses_preceding_ranged_identity() {
+        let result = build(&registry(vec![ranged(65), shape(), shape()]));
+        assert_eq!(result.char_shape_map, vec![CharShapeIndex::new(7); 3]);
+        assert_eq!(result.store.char_shape_count(), 8);
+    }
+
+    // 이것을 실패시키는 것: 빈 모양을 키 맵에 넣지 않거나 가장 앞선 후보 대신 마지막 후보를 고르기.
+    #[test]
+    fn ranged_shape_reuses_first_preceding_empty_identity() {
+        let result = build(&registry(vec![shape(), shape(), ranged(65), shape()]));
+        assert_eq!(
+            result.char_shape_map.iter().map(|id| id.get()).collect::<Vec<_>>(),
+            [7, 8, 7, 7]
+        );
+        assert_eq!(result.store.char_shape_count(), 9);
+    }
+
+    // 이것을 실패시키는 것: 두 범위표가 모두 비어 있을 때도 중복 제거하기.
+    #[test]
+    fn empty_range_shapes_keep_append_identity() {
+        let result = build(&registry(vec![shape(), shape(), shape()]));
+        assert_eq!(result.char_shape_map.iter().map(|id| id.get()).collect::<Vec<_>>(), [7, 8, 9]);
+    }
+
+    // 이것을 실패시키는 것: 원본 키와 출력에서 크기를 모두 지우거나 서로 다른 칸별 글꼴을 같은 결과로 처리하기.
+    #[test]
+    fn size_and_output_slots_separate_identities() {
+        let first = ranged(65);
+        let mut second = first.clone();
+        second.size = HwpUnit::new(first.size.as_i32() + 100).unwrap();
+        let second_size = second.size;
+        let result = build(&registry(vec![first.clone(), second.clone()]));
+        second.font_ranges.clear();
+        let mixed = build(&registry(vec![first.clone(), second]));
+        assert_ne!(mixed.char_shape_map[0], mixed.char_shape_map[1]);
+        assert_ne!(result.char_shape_map[0], result.char_shape_map[1]);
+        assert_eq!(result.store.char_shape(result.char_shape_map[0]).unwrap().height, first.size);
+        assert_eq!(result.store.char_shape(result.char_shape_map[1]).unwrap().height, second_size);
+        let mut store = HwpxStyleStore::new();
+        let mut allocator = CharPrAllocator::default();
+        let output = HwpxCharShape::default();
+        let a = allocator.allocate(&mut store, &first, output.clone()).unwrap();
+        // 이것을 실패시키는 것: 범위표 외 원본 값이 달라도 출력만 같으면 합치기.
+        let mut different_source = first.clone();
+        different_source.font_ranges.clear();
+        different_source.size = second_size;
+        let different = allocator.allocate(&mut store, &different_source, output.clone()).unwrap();
+        assert_ne!(a, different);
+        let mut other = output;
+        other.font_ref.symbol = FontIndex::new(1);
+        let b = allocator.allocate(&mut store, &first, other).unwrap();
+        assert_ne!(a, b);
+    }
+
+    // 이것을 실패시키는 것: 매번 새 ID를 주거나 store JSON에서 글자 모양 순서를 바꾸기.
+    #[test]
+    fn allocation_survives_registry_and_store_round_trips() {
+        let r = registry(vec![ranged(65), ranged(66), shape()]);
+        let original = build(&r);
+        assert_eq!(
+            original.char_shape_map.iter().map(|id| id.get()).collect::<Vec<_>>(),
+            [7, 7, 7]
+        );
+        let restored: StyleRegistry =
+            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        let rebuilt = build(&restored);
+        assert_eq!(original.char_shape_map, rebuilt.char_shape_map);
+        let wire = serde_json::to_string(&original.store).unwrap();
+        let restored: HwpxStyleStore = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            restored.iter_char_shapes().collect::<Vec<_>>(),
+            original.store.iter_char_shapes().collect::<Vec<_>>()
+        );
+        assert_eq!(serde_json::to_string(&rebuilt.store).unwrap(), wire);
+    }
+
+    // 이것을 실패시키는 것: 공개 목록 변경 뒤 정렬·겹침·인접 가족·등록 가족 검사나 오류 경로 확장을 생략하기.
+    #[test]
+    fn registry_entry_rechecks_mutated_range_lists_and_fonts() {
+        let valid = ranged(65);
+        for (ranges, reason) in [
+            (vec![(66, 68), (65, 65)], "unordered_or_overlapping"),
+            (vec![(65, 68), (68, 70)], "unordered_or_overlapping"),
+            (vec![(65, 65), (66, 66)], "adjacent_same_family"),
+        ] {
+            let mut r = registry(vec![valid.clone()]);
+            r.char_shapes[0].font_ranges = ranges
+                .into_iter()
+                .map(|(a, b)| FontFamilyRange::new(a, b, valid.font.clone()).unwrap())
+                .collect();
+            let error = HwpxStyleStore::from_registry(&r).unwrap_err().to_string();
+            assert!(error.contains("char_shapes[0].font_ranges[1]"), "{error}");
+            assert!(error.contains(reason), "{error}");
+        }
+        let mut r = registry(vec![valid]);
+        r.fonts.clear();
+        let error = HwpxStyleStore::from_registry(&r).unwrap_err().to_string();
+        assert!(error.contains("char_shapes[0].font_ranges[0].family"), "{error}");
+        assert!(error.contains("unregistered_family"), "{error}");
+    }
+
+    // 이것을 실패시키는 것: 오류 메시지 전체에서 범위 경로를 치환하여 가족 이름을 바꾸기.
+    #[test]
+    fn registry_error_paths_preserve_family_text() {
+        let family = "font_ranges[Family";
+        let mut selected = shape();
+        selected.font = family.into();
+        selected.font_ranges = vec![FontFamilyRange::new(0, 2, family.into()).unwrap()];
+        let registry = registry(vec![selected.clone()]);
+        HwpxStyleStore::from_registry(&registry).unwrap();
+        let mut invalid = serde_json::to_value(selected).unwrap();
+        invalid["color"] = serde_json::json!(family);
+        let message = serde_json::from_value::<CharShape>(invalid).unwrap_err().to_string();
+        let error = registry_range_error(0, message).to_string();
+        assert!(error.contains(family), "{error}");
+        assert!(!error.contains("char_shapes[0].font_ranges[Family"), "{error}");
+    }
+
+    // 이것을 실패시키는 것: 범위 전용 가족을 기본 후보로 넣거나 기본·범위 겸용 가족도 제외하기.
+    #[test]
+    fn default_candidates_ignore_only_range_exclusive_families() {
+        for body in [false, true] {
+            let template = hwpforge_blueprint::builtins::builtin_default().unwrap();
+            let with_body = StyleRegistry::from_template(&template).unwrap();
+            let mut r = if body { with_body } else { registry(vec![shape()]) };
+            assert_eq!(r.body_style().is_some(), body);
+            let baseline = build(&r).store;
+            let extra = FontId::new("Range face").unwrap();
+            r.fonts.insert(0, extra.clone());
+            r.char_shapes[0].font_ranges =
+                vec![FontFamilyRange::new(65, 65, extra.as_str().into()).unwrap()];
+            let projected = build(&r).store;
+            let face = |store: &HwpxStyleStore, index: FontIndex| {
+                store.fonts[index.get()].face_name.clone()
+            };
+            for (before, after) in
+                baseline.iter_char_shapes().take(7).zip(projected.iter_char_shapes())
+            {
+                assert_eq!(
+                    face(&baseline, before.font_ref.latin),
+                    face(&projected, after.font_ref.latin)
+                );
+            }
+            r.char_shapes[0].font = extra.as_str().into();
+            let dual = build(&r).store;
+            assert_eq!(face(&dual, dual.char_shapes[1].font_ref.latin), "Range face");
+        }
     }
 }

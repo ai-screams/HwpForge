@@ -168,6 +168,12 @@ pub(super) fn read_property(
                     "cstheme",
                 ],
                 |r| {
+                    d.char.hint = match attr(e, "hint") {
+                        Some("default") => Some(font_selection::Hint::Default),
+                        Some("eastAsia") => Some(font_selection::Hint::EastAsia),
+                        Some("cs") => Some(font_selection::Hint::Cs),
+                        _ => None,
+                    };
                     for (i, (literal, reference)) in [
                         ("ascii", "asciiTheme"),
                         ("hAnsi", "hAnsiTheme"),
@@ -184,6 +190,13 @@ pub(super) fn read_property(
                             .filter(|v| !v.is_empty())
                             .map(|v| fonts.intern(v, part, at))
                             .transpose()?;
+                        d.char.bindings[i] = if let Some(key) = attr(e, reference) {
+                            Some(font_selection::FontBinding::Theme(
+                                font_selection::ThemeRef::parse(key),
+                            ))
+                        } else {
+                            direct.map(font_selection::FontBinding::Direct)
+                        };
                         d.char.fonts[i] = if let Some(key) = attr(e, reference) {
                             match theme.font(key) {
                                 Some(font) => Some(font),
@@ -251,7 +264,30 @@ pub(super) fn read_property(
                 r.unsupported("character_effect")?;
                 Ok(PropertyState::Excluded)
             }
-            // Run language/hint may affect script choice; no silent claim of script selection.
+            "lang" => {
+                for (i, key) in ["val", "eastAsia", "bidi"].iter().enumerate() {
+                    if let Some(value) = attr(e, key) {
+                        crate::identifier::check(value, part, at)?;
+                        d.char.languages[i] = Some(font_selection::normalize_language(value));
+                    }
+                }
+                r.unsupported("unknown_character_property")?;
+                Ok(PropertyState::Excluded)
+            }
+            "cs" | "rtl" => {
+                let value = match attr(e, "val").unwrap_or("true") {
+                    "true" | "1" | "on" => Some(true),
+                    "false" | "0" | "off" => Some(false),
+                    _ => None,
+                };
+                if name == "cs" {
+                    d.char.cs = value;
+                } else {
+                    d.char.rtl = value;
+                }
+                r.unsupported("unknown_character_property")?;
+                Ok(PropertyState::Excluded)
+            }
             "rStyle" => r.leaf(&["val"], |r| {
                 if attr(e, "val").is_none() {
                     r.bad("missing style ID")?;

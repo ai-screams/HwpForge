@@ -304,6 +304,13 @@ impl Definitions {
                                     if let Some(name) =
                                         e.attribute("typeface").filter(|v| !v.is_empty())
                                     {
+                                        if let Some(script) = e.attribute("script") {
+                                            crate::identifier::check(script, part, &e.name)?;
+                                            let key = self.fonts.intern(name, part, &e.name)?;
+                                            self.theme.script_fonts[f]
+                                                .entry(script.to_owned())
+                                                .or_insert(key);
+                                        }
                                         if e.attribute("script") == Some("Hang") && hang.is_none() {
                                             let key = self.fonts.intern(name, part, &e.name)?;
                                             *stack.last_mut().unwrap() =
@@ -917,6 +924,7 @@ impl Definitions {
                         // Resolve at family end: explicit ea wins regardless of child order.
                         if self.theme.fonts[f][1].is_none() {
                             self.theme.fonts[f][1] = Some(hang);
+                            self.theme.fallback_east[f] = true;
                             hang_selected = true;
                         } else {
                             theme_script_warning(warnings, part)?;

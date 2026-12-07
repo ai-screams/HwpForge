@@ -16,7 +16,13 @@ use std::{
 
 #[path = "lists/pending.rs"]
 mod pending;
+use super::font_selection::{Family, SelectedRange, WordFontPattern};
 use pending::{MarkerDiagnostic, MarkerGroup, MarkerHeight, PendingNumber};
+
+struct Selection {
+    rows: Vec<SelectedRange>,
+    table: usize,
+}
 
 mod marker_messages {
     pub(super) const INDENT: &str = "List indent cannot be projected to a nonnegative marker slot";
@@ -132,6 +138,8 @@ pub(crate) struct Resolver {
     contexts: HashMap<(Delta, CharDelta), usize>,
     combinations: HashMap<(usize, usize), CharResult>,
     chars: HashMap<u64, Vec<(CharKey, CharShapeIndex)>>,
+    selections: HashMap<WordFontPattern, Rc<Selection>>,
+    range_tables: HashMap<Vec<SelectedRange>, usize>,
     marks: HashMap<(usize, usize), CharResult>,
     fallback_font: FontKey,
     unknown_metrics: HashSet<FontKey>,
@@ -162,7 +170,7 @@ pub(crate) struct Resolver {
     #[cfg(test)]
     copied_font_bytes: usize,
 }
-type CharKey = ([FontKey; 3], i32, [bool; 3], u32, bool, Option<u32>, u8);
+type CharKey = ([FontKey; 3], i32, [bool; 3], u32, bool, Option<u32>, u8, usize);
 
 impl Resolver {
     pub(crate) fn exact_line_height(base: &Delta) -> Option<i64> {
@@ -194,6 +202,8 @@ impl Resolver {
             contexts: HashMap::new(),
             combinations: HashMap::new(),
             chars: HashMap::new(),
+            selections: HashMap::new(),
+            range_tables: HashMap::from([(vec![], 0)]),
             marks: HashMap::new(),
             fallback_font,
             unknown_metrics: HashSet::new(),
@@ -738,6 +748,7 @@ impl Resolver {
         // Symbol-font input selects the Unicode glyph; the output uses ordinary paragraph fonts.
         if source.mapped_bullet() {
             marker_char.fonts = [None; 4];
+            marker_char.bindings = [None; 4];
         }
         let left = base.para.left.unwrap_or(0);
         let first = base.para.first.unwrap_or(0);
@@ -1196,7 +1207,7 @@ impl Resolver {
             | (u8::from(east.is_none() && latin.is_none()) << 1)
             | (u8::from(c.color.is_none()) << 2)
             | (u8::from(east.is_none() && latin.is_some()) << 3);
-        let size = c.size.unwrap_or(1000);
+        let size = c.size.unwrap_or(DEFAULT_FONT_SIZE);
         let bold = c.toggles[0].unwrap_or(false);
         let italic = c.toggles[1].unwrap_or(false);
         let strike = c.toggles[2].unwrap_or(false);
@@ -1213,6 +1224,7 @@ impl Resolver {
             c.underline.unwrap_or(false),
             c.highlight.flatten(),
             c.vertical.unwrap_or(0),
+            0,
         );
         (key, missing, collapsed)
     }
@@ -1221,7 +1233,36 @@ impl Resolver {
         {
             self.char_shape_calls += 1;
         }
-        let (key, missing, collapsed) = self.char_key(d);
+        let (mut key, missing, collapsed) = self.char_key(d);
+        let pattern =
+            WordFontPattern::bind(&d.char, &self.definitions.theme, &self.definitions.fonts);
+        let selection = if let Some(selection) = self.selections.get(&pattern) {
+            Rc::clone(selection)
+        } else {
+            limit(
+                "#format",
+                "font",
+                "font selection patterns",
+                self.selections.len() + 1,
+                MAX_SHAPES,
+            )?;
+            self.admit_font_bytes(font_selection::BOUNDARY_LIMIT * std::mem::size_of::<u32>())?;
+            let mut rows = Vec::new();
+            font_selection::translate(&pattern, |row| {
+                // Admit each merged row and its canonical key before either vector grows.
+                self.admit_font_bytes(std::mem::size_of::<SelectedRange>() * 2)?;
+                rows.push(row);
+                Ok(())
+            })?;
+            let known: Vec<_> =
+                rows.iter().filter(|r| matches!(r.family, Family::Known(_))).copied().collect();
+            let next = self.range_tables.len();
+            let table = *self.range_tables.entry(known).or_insert(next);
+            let selection = Rc::new(Selection { rows, table });
+            self.selections.insert(pattern, Rc::clone(&selection));
+            selection
+        };
+        key.7 = selection.table;
         let [family, _, _] = key.0;
         let size = key.1;
         let [bold, italic, strike] = key.2;
@@ -1245,8 +1286,23 @@ impl Resolver {
         }
         self.admit_shape()?;
         self.admit_font_bytes(key.0.iter().map(|&k| self.definitions.fonts.name(k).len()).sum())?;
+        self.admit_font_bytes(
+            selection
+                .rows
+                .iter()
+                .map(|r| match r.family {
+                    Family::Known(k) => self.definitions.fonts.name(k).len(),
+                    Family::Unknown(_) => 0,
+                })
+                .sum(),
+        )?;
         for k in key.0 {
             self.font(k)?;
+        }
+        for row in &selection.rows {
+            if let Family::Known(k) = row.family {
+                self.font(k)?;
+            }
         }
         #[cfg(test)]
         {
@@ -1264,6 +1320,21 @@ impl Resolver {
         shape.use_font_space = !self.balance_space_width;
         shape.font_latin = Some(self.definitions.fonts.name(key.0[1]).to_owned());
         shape.font_east_asian = Some(self.definitions.fonts.name(key.0[2]).to_owned());
+        shape.font_ranges = selection
+            .rows
+            .iter()
+            .filter_map(|row| match row.family {
+                Family::Known(k) => Some(
+                    hwpforge_blueprint::style::FontFamilyRange::new(
+                        row.start,
+                        row.end,
+                        self.definitions.fonts.name(k).to_owned(),
+                    )
+                    .map_err(|e| DocxError::invalid("#format", "font range", quote(e))),
+                ),
+                Family::Unknown(_) => None,
+            })
+            .collect::<Result<_>>()?;
         shape.bold = bold;
         shape.italic = italic;
         shape.color = color(key.3);

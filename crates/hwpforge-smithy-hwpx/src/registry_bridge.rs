@@ -923,4 +923,255 @@ mod tests {
             Err(HwpxError::IndexOutOfBounds { kind: "registry char_shape", .. })
         ));
     }
+
+    // 이것을 실패시키는 것: run·끝 표시·스타일·번호/글머리의 참조 매핑을 각각 우회하기.
+    #[test]
+    fn range_identity_reaches_every_reference_container() {
+        use hwpforge_blueprint::{style::FontFamilyRange, ListMarkerLayout};
+        use hwpforge_core::{BulletDef, ImageStore, NumberingDef, ParagraphListRef};
+        use hwpforge_foundation::{BulletIndex, FontIndex, NumberingIndex};
+        // 이것을 실패시키는 것: 빈 표와 비어 있지 않은 표 사이의 양방향 재사용 참조를 매핑하지 않기.
+        for (first_has_ranges, second_has_ranges) in [(true, true), (true, false), (false, true)] {
+            let (mut registry, body, para) = body_registry();
+            let shape = &mut registry.char_shapes[body.get()];
+            shape.font_ranges = vec![FontFamilyRange::new(65, 65, shape.font.clone()).unwrap()];
+            let mut duplicate = shape.clone();
+            duplicate.font_ranges =
+                vec![FontFamilyRange::new(66, 66, duplicate.font.clone()).unwrap()];
+            if !first_has_ranges {
+                shape.font_ranges.clear();
+            }
+            if !second_has_ranges {
+                duplicate.font_ranges.clear();
+            }
+            let duplicate_id = CharShapeIndex::new(registry.char_shapes.len());
+            registry.char_shapes.push(duplicate);
+            let style = registry
+                .register_style("duplicate".into(), duplicate_id, para, FontIndex::new(0))
+                .unwrap();
+            let numbering = NumberingDef::default_outline();
+            let numbering_id = NumberingIndex::new(registry.numberings.len());
+            let bullet_id = BulletIndex::new(registry.bullets.len());
+            registry.bullets.push(BulletDef {
+                id: 1,
+                bullet_char: "•".into(),
+                checked_char: None,
+                use_image: false,
+                para_head: numbering.levels[0].clone(),
+            });
+            registry.numberings.push(numbering);
+            let mut paragraphs = Vec::new();
+            for list in [
+                ParagraphListRef::Number { numbering_id, level: 0 },
+                ParagraphListRef::Bullet { bullet_id, level: 0 },
+            ] {
+                let mut p = registry.para_shapes[para.get()].clone();
+                p.list = Some(list);
+                let mut layout = ListMarkerLayout::new(
+                    hwpforge_blueprint::ListMarkerAlign::Left,
+                    hwpforge_blueprint::ListTextStart::FromAnchor(HwpUnit::new(1000).unwrap()),
+                )
+                .unwrap();
+                layout.char_shape = Some(duplicate_id);
+                p.list_marker = Some(layout);
+                let id = ParaShapeIndex::new(registry.para_shapes.len());
+                registry.para_shapes.push(p);
+                paragraphs.push(simple_paragraph(duplicate_id, id));
+            }
+            let mut leaf = simple_paragraph(duplicate_id, para).with_style(style);
+            leaf.end_char_shape = Some(duplicate_id);
+            leaf.add_run(Run::control(
+                Control::hyperlink("link", "https://example.invalid"),
+                duplicate_id,
+            ));
+            let mut root = leaf.clone();
+            root.add_run(Run::control(
+                Control::Compose {
+                    compose_text: "12".into(),
+                    circle_type: "CHAR".into(),
+                    char_sz: 0,
+                    compose_type: "SPREAD".into(),
+                    char_pr_ids: {
+                        let mut ids = vec![u32::MAX; 10];
+                        ids[0] = duplicate_id.get() as u32;
+                        ids.push(u32::MAX - 1);
+                        ids
+                    },
+                },
+                duplicate_id,
+            ));
+            root.add_run(Run::control(Control::footnote(vec![leaf.clone()]), duplicate_id));
+            root.add_run(Run::control(Control::endnote(vec![leaf.clone()]), duplicate_id));
+            root.add_run(Run::control(
+                Control::text_box(
+                    vec![leaf.clone()],
+                    HwpUnit::new(1000).unwrap(),
+                    HwpUnit::new(1000).unwrap(),
+                ),
+                duplicate_id,
+            ));
+            root.add_run(Run::control(
+                Control::Group {
+                    frame: hwpforge_core::ObjectFrame::new(),
+                    children: vec![hwpforge_core::control::GroupChild::Shape(Control::text_box(
+                        vec![leaf.clone()],
+                        HwpUnit::new(1000).unwrap(),
+                        HwpUnit::new(1000).unwrap(),
+                    ))],
+                    width: HwpUnit::new(1000).unwrap(),
+                    height: HwpUnit::new(1000).unwrap(),
+                    placement: None,
+                    inst_id: None,
+                },
+                duplicate_id,
+            ));
+            root.add_run(Run::table(
+                Table::new(vec![TableRow::new(vec![TableCell::new(
+                    vec![leaf.clone()],
+                    HwpUnit::new(10000).unwrap(),
+                )])])
+                .with_caption(Caption::new(vec![leaf.clone()], CaptionSide::Bottom)),
+                duplicate_id,
+            ));
+            root.add_run(Run::control(
+                Control::memo_with_anchor(
+                    vec![leaf.clone()],
+                    vec![Run::text("Anchor", duplicate_id)],
+                ),
+                duplicate_id,
+            ));
+            root.add_run(Run::image(
+                Image::new(
+                    "image.png",
+                    HwpUnit::new(100).unwrap(),
+                    HwpUnit::new(100).unwrap(),
+                    ImageFormat::Png,
+                )
+                .with_caption(Caption::new(vec![leaf.clone()], CaptionSide::Bottom)),
+                duplicate_id,
+            ));
+            paragraphs.insert(0, root);
+            let mut section = Section::with_paragraphs(paragraphs, PageSettings::a4());
+            section.headers.push(HeaderFooter::all_pages(vec![leaf.clone()]));
+            section.footers.push(HeaderFooter::all_pages(vec![leaf.clone()]));
+            section.master_pages = Some(vec![MasterPage::new(ApplyPageType::Both, vec![leaf])]);
+            let mut doc = Document::new();
+            doc.add_section(section);
+            let bridge = HwpxRegistryBridge::from_registry(&registry).unwrap();
+            let expected = bridge.char_shape_map[body.get()];
+            assert_eq!(bridge.char_shape_map[duplicate_id.get()], expected);
+            assert_eq!(bridge.style_store.style_char_shape(style), Some(expected));
+            for p in &registry.para_shapes[registry.para_shapes.len() - 2..] {
+                let id = registry
+                    .para_shapes
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, p))
+                    .unwrap();
+                let mapped = bridge.para_shape_map[id];
+                assert_eq!(
+                    bridge.style_store.list_marker_layouts[&(mapped.get() as u32)].char_shape,
+                    Some(expected)
+                );
+            }
+            let mut rebound = bridge.rebind_draft_document(doc).unwrap();
+            rebound.for_each_paragraph_mut(|p| {
+                for r in &p.runs {
+                    assert_eq!(r.char_shape_id, expected);
+                    if let Some(Control::Memo { anchor_runs, .. }) = r.content.as_control() {
+                        assert_eq!(anchor_runs[0].char_shape_id, expected);
+                    }
+                }
+                if let Some(end) = p.end_char_shape {
+                    assert_eq!(end, expected);
+                }
+            });
+            let Some(Control::Compose { char_pr_ids, .. }) =
+                rebound.sections()[0].paragraphs[0].runs[2].content.as_control()
+            else {
+                panic!("compose")
+            };
+            assert_eq!(char_pr_ids[0], expected.get() as u32);
+            assert_eq!(char_pr_ids[1..10], [u32::MAX; 9]);
+            assert_eq!(char_pr_ids[10], u32::MAX - 1);
+            let image = rebound.sections()[0].paragraphs[0]
+                .runs
+                .last()
+                .unwrap()
+                .content
+                .as_image()
+                .unwrap();
+            assert_eq!(
+                image.caption.as_ref().unwrap().paragraphs[0].runs[0].char_shape_id,
+                expected
+            );
+            // Omit only the image payload from this encoding probe.
+            rebound.sections_mut()[0].paragraphs[0].runs.pop();
+            let doc = rebound.validate().unwrap();
+            let bytes =
+                crate::HwpxEncoder::encode(&doc, bridge.style_store(), &ImageStore::new()).unwrap();
+            let store: HwpxStyleStore =
+                serde_json::from_str(&serde_json::to_string(bridge.style_store()).unwrap())
+                    .unwrap();
+            assert_eq!(
+                bytes,
+                crate::HwpxEncoder::encode(&doc, &store, &ImageStore::new()).unwrap()
+            );
+            let decoded = crate::HwpxDecoder::decode(&bytes).unwrap();
+            assert_eq!(
+                decoded.style_store.header_fidelity.numbering[&(numbering_id.get() as u32 + 1)][&1]
+                    .char_pr_id_ref,
+                expected.get() as u32
+            );
+            assert_eq!(
+                decoded.style_store.header_fidelity.bullet[&(bullet_id.get() as u32 + 1)][&0]
+                    .char_pr_id_ref,
+                expected.get() as u32
+            );
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            use std::io::Read;
+            let mut header = String::new();
+            archive.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+            let header = crate::test_support::xml::Element::parse(&header);
+            let expected_ref = expected.get().to_string();
+            // 이것을 실패시키는 것: 번호·글머리 paraHead의 참조를 다른 글자 모양으로 출력하기.
+            for (container, index, level) in
+                [("hh:numberings", numbering_id.get(), "1"), ("hh:bullets", bullet_id.get(), "0")]
+            {
+                let heads: Vec<_> = header.find(container).children[index]
+                    .descendants("hh:paraHead")
+                    .into_iter()
+                    .filter(|head| head.attr("level") == Some(level))
+                    .collect();
+                assert_eq!(heads.len(), 1);
+                assert_eq!(heads[0].attr("charPrIDRef"), Some(expected_ref.as_str()));
+            }
+            let mut section = String::new();
+            archive.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+            let section = crate::test_support::xml::Element::parse(&section);
+            let links: Vec<_> = section
+                .descendants("hp:run")
+                .into_iter()
+                .filter(|run| {
+                    run.children.iter().any(|child| child.name == "hp:t" && child.text == "link")
+                })
+                .collect();
+            assert!(!links.is_empty());
+            // 이것을 실패시키는 것: 하이퍼링크 필드 종류나 ctrl·텍스트·ctrl 순서를 바꾸기.
+            for link in links {
+                assert_eq!(link.child_names(), ["hp:ctrl", "hp:t", "hp:ctrl"]);
+                assert_eq!(link.children[0].child("hp:fieldBegin").attr("type"), Some("HYPERLINK"));
+                assert_eq!(link.children[2].child_names(), ["hp:fieldEnd"]);
+            }
+            let mut nodes = vec![&section];
+            let mut char_refs = std::collections::BTreeSet::new();
+            while let Some(node) = nodes.pop() {
+                if let Some(value) = node.attr("charPrIDRef") {
+                    char_refs.insert(value);
+                }
+                nodes.extend(&node.children);
+            }
+            // 이것을 실패시키는 것: 합쳐진 중복 글자 모양의 ID를 section 참조에 남기기.
+            assert_eq!(char_refs, std::collections::BTreeSet::from([expected_ref.as_str()]));
+        }
+    }
 }
