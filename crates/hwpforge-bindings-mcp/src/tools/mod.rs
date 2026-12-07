@@ -12,6 +12,7 @@
 //! - `to_md`: Export (HWPX → Markdown)
 
 pub mod convert;
+pub(crate) mod convert_docx;
 pub mod diff;
 pub mod fields;
 pub mod fill;

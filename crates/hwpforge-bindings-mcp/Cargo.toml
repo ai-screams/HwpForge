@@ -18,7 +18,7 @@ name = "hwpforge-mcp"
 path = "src/main.rs"
 
 [dependencies]
-hwpforge = { path = "../hwpforge", version = "0.20.4", features = ["ops"] }
+hwpforge = { path = "../hwpforge", version = "0.20.4", features = ["ops", "ops-docx"] }
 hwpforge-core = { path = "../hwpforge-core", version = "0.20.4" }
 hwpforge-foundation = { path = "../hwpforge-foundation", version = "0.20.4" }
 hwpforge-smithy-hwpx = { path = "../hwpforge-smithy-hwpx", version = "0.20.4", features = ["schemars"] }

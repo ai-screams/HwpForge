@@ -11,8 +11,8 @@ use serde::Deserialize;
 
 use crate::output::{ToolErrorInfo, ToolOutput};
 use crate::tools::{
-    convert, diff, fields, fill, from_json, inspect, outline, patch, read, restyle, set_cell,
-    stamp, structural, templates, to_json, to_md, validate,
+    convert, convert_docx, diff, fields, fill, from_json, inspect, outline, patch, read, restyle,
+    set_cell, stamp, structural, templates, to_json, to_md, validate,
 };
 use crate::{prompts, resources};
 
@@ -76,6 +76,15 @@ pub struct ConvertRequest {
     /// Style preset name. Default: "default".
     #[serde(default = "default_preset")]
     pub preset: String,
+}
+
+/// Request parameters for explicit DOCX conversion.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ConvertDocxRequest {
+    /// Path to the DOCX file to import.
+    file_path: String,
+    /// Output HWPX file path. Must end with `.hwpx`.
+    output_path: String,
 }
 
 /// Request parameters for `hwpforge_inspect`.
@@ -374,6 +383,49 @@ impl HwpForgeServer {
     /// Create a new HwpForge MCP server with all tools registered.
     pub fn new() -> Self {
         Self { tool_router: Self::tool_router() }
+    }
+
+    /// Imports DOCX into a new HWPX file and reports conversion losses.
+    #[tool(
+        name = "hwpforge_convert_docx",
+        description = "Import a DOCX file as HWPX for body editing. Provide file_path and a different output_path ending in .hwpx. Inspect warnings for omitted or approximated content; accept tracked changes before retrying a rejected document."
+    )]
+    async fn hwpforge_convert_docx(
+        &self,
+        Parameters(CheckedParams(req)): Parameters<CheckedParams<ConvertDocxRequest>>,
+    ) -> Result<CallToolResult, McpError> {
+        let req = match req {
+            Ok(req) => req,
+            Err(error) => return Ok(tool_error_response(error)),
+        };
+        let result = tokio::task::spawn_blocking(move || {
+            convert_docx::run_convert_docx(&req.file_path, &req.output_path)
+        })
+        .await
+        .map_err(|e| McpError::internal_error(format!("Task join error: {e}"), None))?;
+        match result {
+            Ok(data) => {
+                let mut summary = format!(
+                    "Imported {} ({} bytes, {} sections, {} paragraphs)",
+                    data.output_path, data.size_bytes, data.sections, data.paragraphs
+                );
+                if let Some(first) = data.warnings.first() {
+                    summary.push_str(&format!(" — {} warning record(s): {}. Each context.count is the occurrence count (default 1).",
+                        data.warnings.len(), first.message));
+                }
+                let output = ToolOutput::new(
+                    &data,
+                    summary,
+                    vec![
+                        "Review conversion warnings before editing",
+                        "Use hwpforge_inspect to verify the output",
+                        "Use hwpforge_to_json + hwpforge_patch to edit",
+                    ],
+                );
+                Ok(CallToolResult::success(vec![ContentBlock::text(output.to_json_string())]))
+            }
+            Err(error) => Ok(tool_error_response(error)),
+        }
     }
 
     /// Convert Markdown to a Korean HWPX document (KS X 6101 standard).

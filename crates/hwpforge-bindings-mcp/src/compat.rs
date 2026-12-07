@@ -15,6 +15,7 @@ pub(crate) const READ_PARAS_WITHOUT_SECTION_MESSAGE: &str = "paras requires sect
 /// Tool context for response hints.
 pub enum Tool {
     ConvertMd,
+    ConvertDocx,
     Inspect,
     Outline,
     Read,
@@ -70,6 +71,12 @@ const TABLE: &[Row] = &[
     row!(ToMd, Hwp5Input, HWP5_INPUT_HINT),
     row!(Validate, Hwp5Input, HWP5_INPUT_HINT),
     row!(Restyle, Hwp5Input, HWP5_INPUT_HINT),
+
+    row!(ConvertDocx, DocxDecodeFailed),
+    row!(ConvertDocx, StyleStoreFailed, "Check paragraph list references in the resolved style registry."),
+    row!(ConvertDocx, StyleRebindFailed, "Document style indices do not match the generated HWPX style store."),
+    row!(ConvertDocx, ValidationFailed, "Check document structure."),
+    row!(ConvertDocx, EncodeFailed, "This may be a bug. Please report at https://github.com/ai-screams/HwpForge/issues"),
 
     row!(ConvertMd, PresetNotFound, "Use hwpforge_templates to see available presets."),
     row!(ConvertMd, MdDecodeFailed, "Check Markdown syntax. Use GFM (GitHub Flavored Markdown)."),
@@ -977,6 +984,7 @@ mod tests {
     #[test]
     // 이것을 실패시키는 것: 거부 이유·대안·언어 변경 또는 fidelity-gap에 Preview 안내 추가.
     // 이것을 실패시키는 것: Preview 존재 조건·문서 재인코드 예외 누락 또는 안내 언어 변경.
+    // 이것을 실패시키는 것: DOCX 디코드 오류의 안정 코드를 목록에서 바꾼다.
     fn all_policy_rows_match_baseline() {
         // 이것을 실패시키는 것: TABLE 행의 코드·힌트·종료 값 변경, 행 추가 또는 기준선에서 TABLE 행 삭제.
         let mut covered = Vec::new();
@@ -993,6 +1001,7 @@ mod tests {
             let expected = fields[1];
             let command = match operation {
                 "convert" => Tool::ConvertMd,
+                "convert-docx" => Tool::ConvertDocx,
                 "inspect" => Tool::Inspect,
                 "outline" => Tool::Outline,
                 "read" => Tool::Read,
