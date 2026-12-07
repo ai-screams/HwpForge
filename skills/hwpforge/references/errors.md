@@ -69,7 +69,7 @@ The codes an agent meets most often. Not exhaustive — any other code comes wit
 
 ## Shared refusal codes
 
-CLI, MCP and Python use the same canonical codes: `INPUT_ENTRIES_NOT_CARRIED` for uncarried ZIP entries, `INPUT_NOT_ROUNDTRIP_SAFE` for admission failures, `PRESET_NOT_FOUND` for unknown presets, and `ENCODE_SEMANTIC_LOSS` for semantic loss. Section and paragraph range failures remain distinct (`SECTION_OUT_OF_RANGE` / `PARAGRAPH_OUT_OF_RANGE`). Hints and CLI exit values depend on the operation.
+CLI, MCP and Python use the same canonical codes: `INPUT_ENTRIES_NOT_CARRIED` for uncarried ZIP entries, `INPUT_NOT_ROUNDTRIP_SAFE` for admission failures, `PRESET_NOT_FOUND` for unknown presets, and `ENCODE_SEMANTIC_LOSS` for semantic loss. Section and paragraph range failures remain distinct (`SECTION_OUT_OF_RANGE` / `PARAGRAPH_OUT_OF_RANGE`). Hints and CLI exit values depend on the operation. If an older Hancom header (such as direct paragraph-margin or line-spacing definitions) or a missing default style requires the entire document to be re-encoded, `patch` and `fill` refuse with `ENCODE_SEMANTIC_LOSS` and produce no result when re-encoding would lose unread content. A `patch` that leaves the text unchanged is also refused in this case.
 
 ## Warnings
 
