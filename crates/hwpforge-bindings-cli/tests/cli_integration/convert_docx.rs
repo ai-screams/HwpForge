@@ -557,3 +557,32 @@ fn default_headers_and_dynamic_footers_preserve_cli_metadata_and_source_warnings
         assert_eq!(nums[0].attr("numType"), Some("PAGE"));
     }
 }
+// 이것을 실패시키는 것: CLI 본문 링크 미보존, 경고 context/count 초기화 또는 facade와 다른 JSON 반환.
+#[test]
+fn external_links_and_target_losses_match_facade_json() {
+    let tmp = test_tmp();
+    let input = tmp.join("links.docx");
+    let output = tmp.join("links.hwpx");
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let body=format!("<w:p><w:hyperlink xmlns:r='{r}' r:id='a'><w:r><w:t>visible</w:t></w:r></w:hyperlink><w:hyperlink w:anchor='local'><w:r><w:t>saved</w:t></w:r></w:hyperlink></w:p><w:p><w:hyperlink w:anchor='local'><w:r><w:t>again</w:t></w:r></w:hyperlink></w:p>");
+    let source=docx::package_with_defaults(&body,&format!("<Relationship Id='a' Type='{r}/hyperlink' Target='https://example.org/a#part' TargetMode='External'/>"));
+    std::fs::write(&input, &source).unwrap();
+    let facade = hwpforge::ops::convert_docx(&source).unwrap();
+    let (value, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value} {stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(value, serde_json::to_value(facade.meta()).unwrap());
+    let losses: Vec<_> = value["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "DOCX_LINK_TARGET_OMITTED")
+        .collect();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(
+        losses[0]["context"],
+        serde_json::json!({"format":"docx","stage":"decode","part":"body.xml","location":"hyperlink#7","loss":"hyperlink_target","action":"keep_text","count":2})
+    );
+    assert_eq!(std::fs::read(&output).unwrap(), facade.bytes);
+}

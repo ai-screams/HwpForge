@@ -46,9 +46,19 @@ enum Tail {
     EmptyLastLine,
     Ambiguous,
 }
+fn display_text(content: &RunContent) -> Option<&str> {
+    match content {
+        RunContent::Text(text) => Some(text),
+        RunContent::Control(control) => match control.as_ref() {
+            hwpforge_core::Control::Hyperlink { text, .. } => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 fn paragraph_tail(p: &Paragraph) -> Tail {
     for run in p.runs.iter().rev() {
-        let RunContent::Text(text) = &run.content else { return Tail::Ambiguous };
+        let Some(text) = display_text(&run.content) else { return Tail::Ambiguous };
         let Some(c) = text.chars().next_back() else { continue };
         return if matches!(c, '\n' | '\r') {
             Tail::EmptyLastLine
@@ -131,7 +141,7 @@ fn replacement(p: &Paragraph, store: &HwpxStyleStore) -> HwpxResult<Option<CharS
         return Ok(Some(original));
     }
     for run in &p.runs {
-        if let RunContent::Text(text) = &run.content {
+        if let Some(text) = display_text(&run.content) {
             if !text.is_empty() && store.char_shape(run.char_shape_id)?.height >= mark.height {
                 return Ok(Some(original));
             }
@@ -171,12 +181,12 @@ impl<'a> TextFacts<'a> {
         let mut text_started = false;
         let mut prefix_ok = true;
         for run in &p.runs {
-            match &run.content {
-                RunContent::Text(value) => {
+            match (&run.content, display_text(&run.content)) {
+                (_, Some(value)) => {
                     text_started |= !value.is_empty();
                     text.push_str(value);
                 }
-                RunContent::Table(table) => {
+                (RunContent::Table(table), _) => {
                     all_text = false;
                     let placement = table
                         .placement
@@ -207,7 +217,7 @@ impl<'a> TextFacts<'a> {
         };
         let mut uniform = true;
         for run in &p.runs {
-            if !matches!(&run.content, RunContent::Text(text) if !text.is_empty()) {
+            if display_text(&run.content).is_none_or(str::is_empty) {
                 continue;
             }
             let Some(shape) = store.char_shape(run.char_shape_id).ok() else {
@@ -1106,6 +1116,224 @@ mod tests {
     use super::*;
     use hwpforge_core::Run;
     use hwpforge_foundation::*;
+    fn linked(text: &str, id: usize) -> Run {
+        Run {
+            content: RunContent::Control(Box::new(hwpforge_core::Control::Hyperlink {
+                url: "https://example.org/not-display-한글".into(),
+                text: text.into(),
+            })),
+            char_shape_id: CharShapeIndex::new(id),
+        }
+    }
+    fn hyperlink_projection_signature(
+        out: &crate::EncodeOutcome,
+    ) -> (crate::test_support::xml::Element, Vec<(String, String)>) {
+        use crate::test_support::xml::Element;
+        let header = Element::parse(&part(&out.bytes, "Contents/header.xml"));
+        let section = Element::parse(&part(&out.bytes, "Contents/section0.xml"));
+        let references = section
+            .descendants("hp:p")
+            .iter()
+            .map(|p| {
+                let end = p.children.iter().rev().find(|r| r.name == "hp:run").unwrap();
+                (
+                    p.attr("paraPrIDRef").unwrap().to_owned(),
+                    end.attr("charPrIDRef").unwrap().to_owned(),
+                )
+            })
+            .collect();
+        (header, references)
+    }
+    // 이것을 실패시키는 것: 링크의 글자/모양/문단 끝 순회 누락, URL 측정, 빈 값과 개행 끝 변경.
+    #[test]
+    fn hyperlink_display_text_matches_plain_text_projection() {
+        let (mut plain, _) = fixture();
+        plain.runs.push(Run::text("link", CharShapeIndex::new(0)));
+        let mut hyperlink = plain.clone();
+        hyperlink.runs[1] = linked("link", 0);
+        assert_eq!(paragraph_tail(&hyperlink), paragraph_tail(&plain));
+        assert_eq!(paragraph_tail(&hyperlink), Tail::Text(CharShapeIndex::new(0)));
+        for numbered in [false, true] {
+            for texts in [
+                ["", "A", "B"],
+                ["A", "B", ""],
+                ["A", "", "B"],
+                ["", "AB", ""],
+                ["", "", ""],
+                ["A", "\n", ""],
+                ["", "한글", ""],
+                ["A", " ", ""],
+            ] {
+                let (mut p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+                if !numbered {
+                    s.para_shape_mut(p.para_shape_id).unwrap().heading_type = HeadingType::None;
+                    s.list_marker_layouts.clear();
+                }
+                p.runs = texts.iter().map(|t| Run::text(*t, CharShapeIndex::new(0))).collect();
+                let expected =
+                    decide(&p, &s, LayoutProfile::WordCompatible, true, Admission::default())
+                        .unwrap();
+                for (pos, text) in texts.iter().enumerate() {
+                    let mut q = p.clone();
+                    q.runs[pos] = linked(text, 0);
+                    assert_eq!(paragraph_tail(&q), paragraph_tail(&p));
+                    assert_eq!(replacement(&q, &s).unwrap(), replacement(&p, &s).unwrap());
+                    assert_eq!(
+                        decide(&q, &s, LayoutProfile::WordCompatible, true, Admission::default())
+                            .unwrap(),
+                        expected,
+                        "{numbered}/{texts:?}/{pos}"
+                    );
+                    let a = TextFacts::collect(&p, &s);
+                    let b = TextFacts::collect(&q, &s);
+                    assert_eq!(
+                        (
+                            &a.text,
+                            a.all_text,
+                            a.leading_block_tables,
+                            a.latin_text,
+                            a.identity,
+                            a.last_body,
+                            a.plain,
+                            a.uniform,
+                            a.all_scripts
+                        ),
+                        (
+                            &b.text,
+                            b.all_text,
+                            b.leading_block_tables,
+                            b.latin_text,
+                            b.identity,
+                            b.last_body,
+                            b.plain,
+                            b.uniform,
+                            b.all_scripts
+                        )
+                    );
+                    let a = encode_numbers(&number_document(vec![p.clone()]), &s);
+                    let b = encode_numbers(&number_document(vec![q]), &s);
+                    assert_eq!(
+                        hyperlink_projection_signature(&a),
+                        hyperlink_projection_signature(&b)
+                    );
+                }
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 큰 링크 모양의 최대 높이 검사 누락, 비라틴/모양/제어의 자격 확대, 선행 표 뒤 링크 제외.
+    #[test]
+    fn hyperlink_shapes_and_control_exclusions_match_text() {
+        for variant in 0..6 {
+            let (mut p, mut store) = latin_number("Cambria", 1600, 1600, 100., 0);
+            let mut shape = store.char_shape(CharShapeIndex::new(0)).unwrap().clone();
+            match variant {
+                0 => shape.height = HwpUnit::new(2200).unwrap(),
+                1 => shape.bold = true,
+                2 => shape.font_ref.latin = FontIndex::new(99),
+                _ => {}
+            }
+            let id = store.push_char_shape(shape);
+            let value = if variant == 3 {
+                "한글"
+            } else if variant == 4 {
+                "\n"
+            } else {
+                "A"
+            };
+            p.runs = vec![Run::text(value, id), Run::text("B", CharShapeIndex::new(0))];
+            let mut q = p.clone();
+            q.runs[0] = linked(value, id.get());
+            assert_eq!(replacement(&q, &store).unwrap(), replacement(&p, &store).unwrap());
+            assert_eq!(
+                decide(&q, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap(),
+                decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default())
+                    .unwrap()
+            );
+        }
+        let (p, store) = table_paragraph();
+        let mut q = p.clone();
+        q.runs[1] = linked("END", 0);
+        let a = TextFacts::collect(&p, &store);
+        let b = TextFacts::collect(&q, &store);
+        assert!(a.leading_block_tables && b.leading_block_tables);
+        assert_eq!(
+            decide(&q, &store, LayoutProfile::WordCompatible, true, Admission::default()).unwrap(),
+            decide(&p, &store, LayoutProfile::WordCompatible, true, Admission::default()).unwrap()
+        );
+        for cell in [false, true] {
+            let (mut p, store) = latin_number("Cambria", 1600, 1600, 100., 0);
+            let mut q = p.clone();
+            q.runs[0] = linked(p.runs[0].content.as_text().unwrap(), 0);
+            if cell {
+                let mut host = p.clone();
+                host.runs = vec![block_table(&p, CharShapeIndex::new(0))];
+                p = host;
+                let mut host = q.clone();
+                host.runs = vec![block_table(&q, CharShapeIndex::new(0))];
+                q = host;
+            }
+            let a = encode_numbers(&number_document(vec![p]), &store);
+            let b = encode_numbers(&number_document(vec![q]), &store);
+            assert_eq!(hyperlink_projection_signature(&a), hyperlink_projection_signature(&b));
+            let section =
+                crate::test_support::xml::Element::parse(&part(&b.bytes, "Contents/section0.xml"));
+            assert_eq!(section.descendants("hp:fieldBegin").len(), 1);
+        }
+        let (mut p, store) = fixture();
+        p.runs[0].content =
+            RunContent::Control(Box::new(hwpforge_core::Control::InlinePageNumber {
+                kind: hwpforge_core::control::InlinePageKind::CurrentPage,
+            }));
+        assert!(!TextFacts::collect(&p, &store).all_text);
+        assert_eq!(paragraph_tail(&p), Tail::Ambiguous);
+    }
+    // 이것을 실패시키는 것: 가져오기 상태 또는 Word 호환 프로필 문턱 제거, 일반 출력에 보정 재적용.
+    #[test]
+    fn hyperlink_projection_requires_import_authority_and_word_profile() {
+        for numbered in [false, true] {
+            for marks in [false, true] {
+                for percentages in [false, true] {
+                    for profile in [LayoutProfile::WordCompatible, LayoutProfile::Hancom] {
+                        let (mut p, mut s) = latin_number("Cambria", 1600, 1600, 100., 0);
+                        if !numbered {
+                            s.para_shape_mut(p.para_shape_id).unwrap().heading_type =
+                                HeadingType::None;
+                        }
+                        p.runs[0] = linked("A", 0);
+                        s.imported_paragraph_marks = marks;
+                        if !percentages {
+                            s.imported_percentages.clear();
+                        }
+                        let d = decide(&p, &s, profile, true, Admission::default()).unwrap();
+                        let word = profile == LayoutProfile::WordCompatible;
+                        assert_eq!(
+                            d.output_end,
+                            Some(CharShapeIndex::new(
+                                if word && marks && (!numbered || percentages) { 0 } else { 1 }
+                            ))
+                        );
+                        assert_eq!(d.spacing, (word && percentages && marks).then_some(87));
+                        let mut document = Document::new();
+                        document.set_layout_profile(profile);
+                        document.add_section(hwpforge_core::Section::with_paragraphs(
+                            vec![p.clone()],
+                            hwpforge_core::PageSettings::a4(),
+                        ));
+                        let document = document.validate().unwrap();
+                        let (_, plan) = prepare(&document, &s).unwrap();
+                        assert_eq!(plan.records.is_empty(), !d.changed(&p));
+                        if !word || (!marks && !percentages) {
+                            assert_eq!(
+                                output_end_char_shape(&p, &s, profile).unwrap(),
+                                p.end_char_shape
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn fixture() -> (Paragraph, HwpxStyleStore) {
         let mut s = HwpxStyleStore::with_default_fonts("Cambria");
         let mut c = HwpxCharShape { height: HwpUnit::new(1100).unwrap(), ..Default::default() };

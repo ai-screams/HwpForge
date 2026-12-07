@@ -263,7 +263,7 @@ impl Body<'_> {
         }
         Ok(())
     }
-    fn defer_field_loss(
+    pub(super) fn defer_field_loss(
         &mut self,
         kind: Kind,
         at: &Location,

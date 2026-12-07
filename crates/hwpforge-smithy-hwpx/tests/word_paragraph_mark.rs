@@ -578,6 +578,37 @@ fn header_mark_changes_drop_all_requested_caches_exactly_once() {
     }
 }
 
+// 이것을 실패시키는 것: 글자 판정에서 Hyperlink를 제외하여 링크 끝을 불명확한 제어로 취급.
+#[test]
+fn hyperlink_tails_replace_oversized_marks_like_plain_text() {
+    use hwpforge_core::{control::Control, RunContent};
+    let text = "link";
+    let (mut plain, s) = fixture("A", 2000);
+    plain.sections_mut()[0].paragraphs = vec![host(RunContent::Text(text.into()))];
+    let mut linked = plain.clone();
+    linked.sections_mut()[0].paragraphs[0].runs[1].content =
+        RunContent::Control(Box::new(Control::Hyperlink {
+            text: text.into(),
+            url: "https://example.com".into(),
+        }));
+    let plain = encode(&plain, &s);
+    let linked = encode(&linked, &s);
+    let plain_tree = tree(&plain);
+    let linked_tree = tree(&linked);
+    let plain_end = end(plain_tree.descendants("hp:p")[0]);
+    let linked_end = end(linked_tree.descendants("hp:p")[0]);
+    assert_eq!(linked_end, plain_end);
+    assert_eq!(linked_end, "0");
+    assert_eq!(count(&linked), count(&plain));
+    assert_eq!(count(&linked), 1);
+    let plain = HwpxDecoder::decode(&plain.bytes).unwrap();
+    let linked = HwpxDecoder::decode(&linked.bytes).unwrap();
+    let plain_end = plain.document.sections()[0].paragraphs[0].end_char_shape;
+    let linked_end = linked.document.sections()[0].paragraphs[0].end_char_shape;
+    assert_eq!(linked_end, plain_end);
+    assert_eq!(linked_end, Some(CharShapeIndex::new(0)));
+}
+
 // 이것을 실패시키는 것: 필드/그림/탭 InlineText 끝을 일반 문자열로 평탄화하거나 이전 Text까지 건너뜀.
 #[test]
 fn field_picture_and_tab_boundaries_keep_the_source_mark() {
@@ -588,10 +619,6 @@ fn field_picture_and_tab_boundaries_keep_the_source_mark() {
         RunContent,
     };
     for content in [
-        RunContent::Control(Box::new(Control::Hyperlink {
-            text: "link".into(),
-            url: "https://example.com".into(),
-        })),
         RunContent::Control(Box::new(Control::Field {
             field_type: hwpforge_foundation::FieldType::ClickHere,
             hint_text: Some("hint".into()),

@@ -123,7 +123,14 @@ fn number_ascents(
     let mut first_line = true;
     let mut has_text = false;
     for run in &p.runs {
-        let text = run.content.as_text()?;
+        let text = match &run.content {
+            RunContent::Text(text) => text.as_str(),
+            RunContent::Control(control) => match control.as_ref() {
+                hwpforge_core::Control::Hyperlink { text, .. } => text.as_str(),
+                _ => return None,
+            },
+            _ => return None,
+        };
         let shape = shapes.get(run.char_shape_id.get())?;
         for c in text.chars() {
             if c == '\r' {
@@ -622,6 +629,44 @@ mod tests {
         r.defer_shape(delta, Some(id)).get()
     }
 
+    // 이것을 실패시키는 것: 번호 높이에서 링크 표시 글자를 제외하거나 URL을 측정, 빈 값/개행 처리 변경.
+    #[test]
+    fn number_ascents_accept_hyperlink_display_text_only() {
+        use hwpforge_blueprint::style::PartialCharShape;
+        use hwpforge_core::{Control, Run};
+        use hwpforge_foundation::CharShapeIndex;
+        let mut partial = PartialCharShape::default();
+        partial.font = Some("Cambria".into());
+        partial.size = Some(HwpUnit::new(1100).unwrap());
+        let body = partial.resolve("body").unwrap();
+        let mut marker = body.clone();
+        marker.size = HwpUnit::new(1600).unwrap();
+        for (values, has_text) in [
+            (["A", "B"], true),
+            (["", "A"], true),
+            (["A", ""], true),
+            (["A", "\n"], true),
+            (["한글", "B"], true),
+            (["", ""], false),
+            (["\n", ""], false),
+        ] {
+            let mut p = Paragraph::with_runs(
+                values.iter().map(|v| Run::text(*v, CharShapeIndex::new(0))).collect(),
+                ParaShapeIndex::new(0),
+            );
+            p.end_char_shape = Some(CharShapeIndex::new(0));
+            let expected = number_ascents(&p, std::slice::from_ref(&body), &marker);
+            assert_eq!(expected.is_some(), has_text);
+            for (index, value) in values.iter().enumerate() {
+                let mut q = p.clone();
+                q.runs[index].content = RunContent::Control(Box::new(Control::Hyperlink {
+                    text: (*value).into(),
+                    url: "https://한글.example/not-display".into(),
+                }));
+                assert_eq!(number_ascents(&q, std::slice::from_ref(&body), &marker), expected);
+            }
+        }
+    }
     // 이것을 실패시키는 것: exact/atLeast/240 미만/미지 글꼴도 지연하거나 원본 Roman을 미리 제외,
     // 폭 자료 없는 글꼴을 번호 높이 측정에 허용.
     #[test]

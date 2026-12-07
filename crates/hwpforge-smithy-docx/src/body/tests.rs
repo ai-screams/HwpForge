@@ -417,7 +417,11 @@ fn ancillary_parts_are_scanned_once_without_collecting_text() {
     let d = decode_structure(&bytes).unwrap();
     assert!(d.warnings.is_empty());
 }
-fn rewrite(bytes: &[u8], target: &str, change: impl FnOnce(String) -> String) -> Vec<u8> {
+pub(super) fn rewrite(
+    bytes: &[u8],
+    target: &str,
+    change: impl FnOnce(String) -> String,
+) -> Vec<u8> {
     use std::io::Read;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut entries = Vec::new();

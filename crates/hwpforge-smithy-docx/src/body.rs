@@ -18,6 +18,7 @@ mod fields;
 mod header_footer;
 mod images;
 mod layout;
+mod links;
 mod table;
 use layout::{Break, DecodedSection, Layout, Origin, Relations};
 use std::{
@@ -37,6 +38,23 @@ const INVALID_PAGE_START_SPACING: &str =
 
 const MAX_PARAGRAPHS: usize = 1_000_000;
 const MAX_RUNS: usize = 4_000_000;
+
+// Markers and editor bookkeeping that do not affect displayed content.
+fn is_neutral_word_markup(element: &Element, attribute: Option<&str>) -> bool {
+    element.namespace_id == W_NS.0
+        && matches!(
+            (element.name.as_str(), attribute),
+            (
+                "lastRenderedPageBreak"
+                    | "proofErr"
+                    | "bookmarkStart"
+                    | "bookmarkEnd"
+                    | "permStart"
+                    | "permEnd",
+                None
+            ) | ("hyperlink", Some("history"))
+        )
+}
 
 fn empty_text_runs(runs: &[Run]) -> bool {
     runs.iter().all(|run| matches!(&run.content, RunContent::Text(text) if text.is_empty()))
@@ -97,6 +115,7 @@ fn decode_package(mut package: DocxPackage<'_>) -> Result<DocxDecoded> {
     // Moving the relationships avoids cloning all input strings or borrowing the
     // package through a read. Shared ZIP targets are scanned only once.
     let mut image_relations = HashMap::new();
+    let mut hyperlink_relations = HashMap::new();
     let mut relationships = std::mem::take(&mut package.relationships);
     relationships.sort_by_key(|r| match r.kind {
         RelationshipKind::Theme => 0,
@@ -107,6 +126,10 @@ fn decode_package(mut package: DocxPackage<'_>) -> Result<DocxDecoded> {
     for relation in relationships {
         if relation.kind == RelationshipKind::Image {
             image_relations.insert(relation.id.clone(), relation);
+            continue;
+        }
+        if relation.kind.is_hyperlink() {
+            hyperlink_relations.insert(relation.id, relation.target);
             continue;
         }
         let part = match &relation.target {
@@ -233,8 +256,8 @@ fn decode_package(mut package: DocxPackage<'_>) -> Result<DocxDecoded> {
         |drawing: &images::Drawing, source: &str, warnings: &mut Vec<DocxWarning>| {
             images.load(drawing, source, &image_relations, &mut package, warnings)
         };
-    let mut sections = scan_inner(
-        &bytes,
+    let mut sections = scan_with_links(
+        (&bytes, hyperlink_relations),
         &main,
         "document",
         true,
@@ -395,6 +418,7 @@ enum Node {
         omitted: bool,
     },
     Body,
+    Document(Box<links::State>),
     Table,
     TableRow,
     TableCell,
@@ -417,6 +441,7 @@ enum Node {
         preserve: bool,
     },
     SimpleField,
+    Hyperlink(usize),
     Instruction,
     Sdt,
     Alternate {
@@ -566,6 +591,18 @@ fn scan_inner<'a>(
     warnings: &'a mut Vec<DocxWarning>,
     resources: Option<(&'a mut Resolver, Resources<'a>, Option<i32>)>,
 ) -> Result<ScanResult> {
+    scan_with_links((bytes, HashMap::new()), part, root, main, budget, warnings, resources)
+}
+fn scan_with_links<'a>(
+    input: (&[u8], HashMap<String, Target>),
+    part: &'a str,
+    root: &'a str,
+    main: bool,
+    budget: &mut TextBudget,
+    warnings: &'a mut Vec<DocxWarning>,
+    resources: Option<(&'a mut Resolver, Resources<'a>, Option<i32>)>,
+) -> Result<ScanResult> {
+    let (bytes, mut link_targets) = input;
     let (resolver, relations, mode) =
         resources.map_or((None, None, None), |(r, i, m)| (Some(r), Some(i), m));
     let mut body = Body {
@@ -618,7 +655,15 @@ fn scan_inner<'a>(
         warnings,
     };
     xml::walk(bytes, part, budget, |event| match event {
-        XmlEvent::Start(element) => body.start(element),
+        XmlEvent::Start(element) => {
+            let root = body.stack.is_empty();
+            body.start(element)?;
+            if root && main {
+                body.stack[0].node =
+                    Node::Document(Box::new(links::State::new(std::mem::take(&mut link_targets))));
+            }
+            Ok(())
+        }
         XmlEvent::Text(text) => body.text(text),
         XmlEvent::End => body.end(),
     })?;
@@ -700,6 +745,7 @@ impl Body<'_> {
         self.ancillary_content |= object_loss(&element).is_some()
             || (w && matches!(element.name.as_str(), "tbl" | "fldSimple" | "fldChar"));
         self.check_field_start(&element, &location)?;
+        self.observe_link_content(&element);
         // This check precedes every output-selection decision, even in ancillary parts.
         if w && tracked(&element.name) {
             return Err(DocxError::TrackedChange {
@@ -1143,13 +1189,7 @@ impl Body<'_> {
                     frame.blocked = true;
                 }
                 "hyperlink" => {
-                    self.warn(
-                        Kind::LinkTargetOmitted,
-                        location,
-                        || "Hyperlink target discarded; run text retained",
-                        "hyperlink_target",
-                        "keep_text",
-                    )?;
+                    self.begin_link(element, frame)?;
                     frame.passes_content = true;
                 }
                 "smartTag" | "customXml" | "dir" | "bdo" | "customXmlPr" | "smartTagPr" => {
@@ -1179,12 +1219,7 @@ impl Body<'_> {
                 "sdtContent" if self.stack.last().is_some_and(|f| matches!(f.node, Node::Sdt)) => {
                     frame.passes_content = true;
                 }
-                "lastRenderedPageBreak"
-                | "proofErr"
-                | "bookmarkStart"
-                | "bookmarkEnd"
-                | "permStart"
-                | "permEnd" => {
+                _ if is_neutral_word_markup(element, None) => {
                     frame.blocked = true;
                 }
                 "tblPrEx" => {
@@ -1239,16 +1274,14 @@ impl Body<'_> {
                 && (matches!(
                     name.as_str(),
                     "rsidR" | "rsidRPr" | "rsidRDefault" | "rsidP" | "rsidDel" | "rsidSect"
-                ) || matches!(
-                    (element.name.as_str(), name.as_str()),
-                    ("br", "type")
-                        | ("fldSimple", "instr" | "fldLock" | "dirty")
-                        | ("fldChar", "fldCharType" | "fldLock" | "dirty")
-                        | (
-                            "hyperlink",
-                            "anchor" | "history" | "docLocation" | "tgtFrame" | "tooltip"
-                        )
-                )))
+                ) || is_neutral_word_markup(element, Some(name))
+                    || matches!(
+                        (element.name.as_str(), name.as_str()),
+                        ("br", "type")
+                            | ("fldSimple", "instr" | "fldLock" | "dirty")
+                            | ("fldChar", "fldCharType" | "fldLock" | "dirty")
+                            | ("hyperlink", "anchor" | "docLocation" | "tgtFrame" | "tooltip")
+                    )))
                 || (*ns == R_NS.0 && element.name == "hyperlink" && name == "id");
             if *ns == NamespaceId::XML && name == "space" && element.name == "t" {
                 if !matches!(value.as_str(), "preserve" | "default") {
@@ -1521,6 +1554,8 @@ impl Body<'_> {
                 });
             }
         }
+        let mut links = self.take_links();
+        self.resolve_links(&mut links, &paragraph)?;
         let mut start = 0;
         let run_count = paragraph.runs.len();
         let mut runs = std::mem::take(&mut paragraph.runs).into_iter();
@@ -1536,6 +1571,7 @@ impl Body<'_> {
                     p.runs.push(last);
                 }
             }
+            self.replace_links(&links, &mut p, start, end)?;
             start = end;
             let cause = fragment.checked_sub(1).map(|i| self.breaks[i].1);
             let shape = if total > 1 {
@@ -1971,6 +2007,10 @@ impl Body<'_> {
                 }
             }
             Node::SimpleField => self.finish_field(true, &frame.location)?,
+            Node::Hyperlink(index) => {
+                let end = self.paragraph.as_ref().map_or(0, |p| p.runs.len());
+                self.link_state_mut().unwrap().links[index].end = Some(end);
+            }
             Node::Alternate { fallback: false } if !frame.blocked => {
                 self.omit_line_content();
                 self.warn(
@@ -2032,3 +2072,6 @@ mod header_footer_tests;
 
 #[cfg(test)]
 mod page_number_tests;
+
+#[cfg(test)]
+mod link_tests;

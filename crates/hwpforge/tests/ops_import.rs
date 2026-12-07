@@ -518,3 +518,94 @@ fn mapped_bullets_reach_wire() {
         .collect();
     assert_eq!(heads, [(Some("1"), Some("0")), (Some("2"), Some("1"))]);
 }
+// 이것을 실패시키는 것: 링크 URL/Category 정규화, begin/end 참조 혼동, 본문 첫 링크의 secPr/placeholder 위치 손상.
+#[test]
+fn external_hyperlink_fields_keep_wire_parameters_and_order() {
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    for (url, category) in [
+        ("http://example.org", "HWPHYPERLINK_TYPE_URL"),
+        ("https://example.org/a?x=%2G&amp;y=한글#part", "HWPHYPERLINK_TYPE_URL"),
+        ("mailto:a@example.org", "HWPHYPERLINK_TYPE_EMAIL"),
+        ("MAILTO:a@example.org", "HWPHYPERLINK_TYPE_URL"),
+        ("HTTP://example.org/100%", "HWPHYPERLINK_TYPE_URL"),
+    ] {
+        let body=format!("<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:hyperlink xmlns:r='{r}' r:id='a'><w:r><w:rPr><w:b/></w:rPr><w:t>A &amp; 한글</w:t></w:r></w:hyperlink></w:p>");
+        let rel = format!(
+            "<Relationship Id='a' Type='{r}/hyperlink' Target='{url}' TargetMode='External'/>"
+        );
+        let source = docx::package_with_defaults(&body, &rel);
+        let original = hwpforge::docx::decode_docx(&source).unwrap();
+        let output = convert_docx(&source).unwrap();
+        assert_eq!((output.sections, output.paragraphs), (1, 1));
+        assert!(!output.meta().warnings.iter().any(|w| w.code == "DOCX_LINK_TARGET_OMITTED"
+            || w.context.as_ref().is_some_and(|c| c.loss == "uninterpreted_part")));
+        let mut archive = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+        let mut value = String::new();
+        archive.by_name("Contents/section0.xml").unwrap().read_to_string(&mut value).unwrap();
+        let section = Element::parse(&value);
+        assert_eq!(section.descendants("hp:secPr").len(), 1);
+        let begin = section.descendants("hp:fieldBegin");
+        let end = section.descendants("hp:fieldEnd");
+        assert_eq!((begin.len(), end.len()), (1, 1));
+        let begin = begin[0];
+        let end = end[0];
+        assert_eq!(begin.attr("type"), Some("HYPERLINK"));
+        assert_eq!(end.attr("beginIDRef"), begin.attr("id"));
+        assert_ne!(end.attr("beginIDRef"), begin.attr("fieldid"));
+        assert_eq!(end.attr("fieldid"), begin.attr("fieldid"));
+        let parameters = begin.child("hp:parameters");
+        assert_eq!(parameters.attr("cnt"), Some("4"));
+        assert_eq!(
+            parameters
+                .children
+                .iter()
+                .map(|p| (p.name.as_str(), p.attr("name"), p.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("hp:stringParam", Some("Path"), url.replace("&amp;", "&").as_str()),
+                ("hp:stringParam", Some("Category"), category),
+                ("hp:stringParam", Some("TargetType"), "HWPHYPERLINK_TARGET_DOCUMENT_DONTCARE"),
+                ("hp:stringParam", Some("DocOpenType"), "HWPHYPERLINK_JUMP_NEWTAB")
+            ]
+        );
+        let run = section
+            .descendants("hp:run")
+            .into_iter()
+            .find(|r| !r.descendants("hp:fieldBegin").is_empty())
+            .unwrap();
+        let children: Vec<_> =
+            run.children.iter().filter(|c| c.name != "hp:secPr").map(|c| c.name.as_str()).collect();
+        assert_eq!(children, ["hp:ctrl", "hp:t", "hp:ctrl"]);
+        assert_eq!(run.child("hp:t").text, "A & 한글");
+        assert!(run.descendants("hp:fieldBegin").len() == 1);
+        let restored = hwpforge::hwpx::HwpxDecoder::decode(&output.bytes).unwrap();
+        let run = &restored.document.sections()[0].paragraphs[0].runs;
+        assert!(run.iter().any(|r|matches!(&r.content,hwpforge::core::RunContent::Control(c) if matches!(c.as_ref(),hwpforge::core::Control::Hyperlink {text,url:u} if text=="A & 한글" && u==&url.replace("&amp;","&")))));
+        let source_shape = &original.registry.char_shapes
+            [original.document.sections()[0].paragraphs[0].runs[0].char_shape_id.get()];
+        assert!(source_shape.bold);
+        assert_eq!(source_shape.size.as_i32(), 1000);
+    }
+}
+// 이것을 실패시키는 것: 정상 링크를 첫 실패 위치로 사용, facade 경고 context/count/순서 변경.
+#[test]
+fn hyperlink_loss_metadata_retains_first_failure_and_aggregation() {
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let body=format!("<w:p><w:hyperlink xmlns:r='{r}' r:id='a'><w:r><w:t>ok</w:t></w:r></w:hyperlink><w:hyperlink xmlns:r='{r}' r:id='missing'><w:r><w:t>saved</w:t></w:r></w:hyperlink></w:p><w:p><w:hyperlink xmlns:r='{r}' r:id='missing'><w:r><w:t>saved</w:t></w:r></w:hyperlink></w:p>");
+    let source=docx::package_with_defaults(&body,&format!("<Relationship Id='a' Type='{r}/hyperlink' Target='https://example.org' TargetMode='External'/>"));
+    let out = convert_docx(&source).unwrap();
+    let meta = serde_json::to_value(out.meta()).unwrap();
+    assert_eq!(meta["sections"], 1);
+    assert_eq!(meta["paragraphs"], 2);
+    let losses: Vec<_> = meta["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "DOCX_LINK_TARGET_OMITTED")
+        .collect();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(
+        losses[0]["context"],
+        json!({"format":"docx","stage":"decode","part":"body.xml","location":"hyperlink#7","loss":"hyperlink_target","action":"keep_text","count":2})
+    );
+}

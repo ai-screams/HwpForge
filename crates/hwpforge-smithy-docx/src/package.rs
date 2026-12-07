@@ -51,6 +51,9 @@ impl RelationshipKind {
             _ => Self::Other(uri.into()),
         }
     }
+    pub(crate) fn is_hyperlink(&self) -> bool {
+        matches!(self, Self::Other(uri) if uri.strip_prefix(OFFICE_REL) == Some("hyperlink"))
+    }
     fn singleton(&self) -> bool {
         matches!(
             self,

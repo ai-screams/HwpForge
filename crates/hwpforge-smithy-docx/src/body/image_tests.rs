@@ -4,7 +4,7 @@ use hwpforge_core::{
     RunContent,
 };
 #[path = "../../../hwpforge/tests/support/docx.rs"]
-mod docx;
+pub(super) mod docx;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = b"\xff\xd8\xff\xd9";
 fn relation(id: &str, target: &str) -> String {
