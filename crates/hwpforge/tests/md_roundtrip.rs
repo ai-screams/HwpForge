@@ -548,54 +548,48 @@ mod known_differences {
         );
     }
 
+    // 종류·운반체 손실 경고가 생기면 이 시험이 실패한다.
+    // 그때 이 시험을 모듈 밖 일반 시험으로 옮긴다.
+    #[test]
+    fn display_text_projections_have_no_loss_warnings() {
+        for kind in ["TextArt", "PathField", "UnknownSummary", "DateCodeField"] {
+            assert_display(kind, "DISPLAY", "body", "DISPLAY", "DISPLAY");
+        }
+        for kind in ["TextBox", "Ellipse", "Polygon"] {
+            assert_display(kind, "CAPTION", "body", "SHAPE CAPTION", "SHAPE CAPTION");
+        }
+        for kind in ["Line", "Rect", "Arc", "Curve", "ConnectLine"] {
+            assert_display(kind, "CAPTION", "body", "CAPTION", "CAPTION");
+        }
+    }
+
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 글맵시 payload의 차이 비교를 제외하기.
+    // 이것을 실패시키는 것: 그림 각주를 일반 글로 바꾸기.
     #[test]
     fn text_art_notes_leave_references_and_picture_notes_are_rejected() {
-        for name in ["art_only", "picture_only"] {
+        {
+            let name = "picture_only";
             let (doc, store, images) = first_note(name);
             let source = observed(&doc, &store, &images);
             let note = &source["sections"][0]["paragraphs"][0]["runs"][1]["content"]["Control"]
                 ["Footnote"]["paragraphs"][0];
-            if name == "art_only" {
-                assert_eq!(note["runs"][0]["content"]["Control"]["TextArt"]["text"], "DISPLAY");
-            } else {
-                assert_eq!(note["runs"][0]["content"]["Image"]["path"]["bytes"], json!(cases::PNG));
-            }
+            assert_eq!(note["runs"][0]["content"]["Image"]["path"]["bytes"], json!(cases::PNG));
             let output = encode(doc, &store, &images);
             assert!(output.warnings.is_empty());
-            if name == "art_only" {
-                assert_eq!(output.markdown, "BODY\\_BEFORE[^1]BODY\\_AFTER");
-                assert!(output.images.is_empty());
-                let (actual, warnings) = read(&output, name).unwrap();
-                assert!(warnings.is_empty());
-                let mut expected = source.clone();
-                expected["sections"][0]["paragraphs"] = json!([plain_value(
-                    &source["sections"][0]["paragraphs"][0],
-                    "BODY_BEFORE[^1]BODY_AFTER",
-                    1000
-                )]);
-                let differences = semantics::differences(&source, &actual);
-                assert_eq!(
-                    differences.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(),
-                    ["/sections/0/paragraphs/0/runs"]
-                );
-                assert_eq!(actual, expected);
-            } else {
-                assert_eq!(
-                    output.markdown,
-                    "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: ![image](images/image.png)"
-                );
-                assert_eq!(output.images.len(), 1);
-                assert_eq!(output.images["images/image.png"], cases::PNG);
-                let error = read(&output, name).unwrap_err();
-                assert_unsupported(
-                    error,
-                    "unsupported markdown feature: Start(Image",
-                    " in footnote definition",
-                    name,
-                );
-            }
+
+            assert_eq!(
+                output.markdown,
+                "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: ![image](images/image.png)"
+            );
+            assert_eq!(output.images.len(), 1);
+            assert_eq!(output.images["images/image.png"], cases::PNG);
+            let error = read(&output, name).unwrap_err();
+            assert_unsupported(
+                error,
+                "unsupported markdown feature: Start(Image",
+                " in footnote definition",
+                name,
+            );
         }
     }
 
@@ -664,50 +658,6 @@ mod known_differences {
         );
     }
 
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 글맵시 표시 글 DISPLAY를 DISPLAX로 바꾸기.
-    #[test]
-    fn text_art_display_is_omitted() {
-        assert_behavior(
-            "art",
-            "",
-            &[
-                "/sections/0/paragraphs/0/runs/0/content/Control",
-                "/sections/0/paragraphs/0/runs/0/content/Text",
-            ],
-            &[],
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 각 필드의 표시 글 한 글자를 바꾸기.
-    #[test]
-    fn field_display_values_are_omitted() {
-        for name in ["path", "summary", "date"] {
-            assert_behavior(
-                name,
-                "",
-                &[
-                    "/sections/0/paragraphs/0/runs/0/content/Control",
-                    "/sections/0/paragraphs/0/runs/0/content/Text",
-                ],
-                &[],
-            );
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 도형 캡션 글 CAPTION을 CAPTIOX로 바꾸기.
-    #[test]
-    fn shape_caption_is_omitted() {
-        assert_behavior(
-            "shape_caption",
-            "SHAPE",
-            &[
-                "/sections/0/paragraphs/0/runs/0/content/Control",
-                "/sections/0/paragraphs/0/runs/0/content/Text",
-            ],
-            &[],
-        );
-    }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: LF와 공백을 같은 것으로 비교하기.
     #[test]
@@ -2548,4 +2498,280 @@ fn picture_caption_prefixes_remain_text() {
     for (input, escaped) in [("- x", "\\- x"), ("1. x", "1\\. x"), ("1) x", "1\\) x")] {
         assert_caption("picture", input, escaped, input);
     }
+}
+
+fn display_control(kind: &str, value: &str, template: &hwpforge::core::Paragraph) -> Control {
+    let mut payload = cases::control_payloads().into_iter().find(|r| r.0 == kind).unwrap().1;
+    if matches!(kind, "TextArt" | "PathField" | "UnknownSummary" | "DateCodeField") {
+        payload[kind][if kind == "TextArt" { "text" } else { "display_text" }] = json!(value);
+    } else {
+        payload[kind]["caption"] = json!({"side":"Bottom","gap":850,"width":null,
+            "paragraphs":[serde_json::to_value(cases::text(template, value)).unwrap()]});
+        if matches!(kind, "TextBox" | "Ellipse" | "Polygon") {
+            payload[kind]["paragraphs"] = json!([cases::text(template, "SHAPE")]);
+        }
+    }
+    serde_json::from_value(payload).unwrap()
+}
+
+fn display_source(
+    kind: &str,
+    value: &str,
+    context: &str,
+) -> (Document<Draft>, HwpxStyleStore, hwpforge::core::ImageStore) {
+    let (mut doc, store, images) = cases::styled_seed();
+    let seed = doc.sections()[0].paragraphs.clone();
+    let body = &seed[4];
+    let mut inside = cases::text(body, "");
+    inside.runs =
+        vec![Run::control(display_control(kind, value, body), body.runs[0].char_shape_id)];
+    let unit = hwpforge::foundation::HwpUnit::new(1000).unwrap();
+    let mut host = cases::text(body, "");
+    match context {
+        "body" => host = inside,
+        "heading" => {
+            host = cases::text(&seed[0], "");
+            host.runs = std::mem::take(&mut inside.runs);
+        }
+        "cell" | "html" => {
+            let mut cell = hwpforge::core::TableCell::new(vec![inside], unit);
+            if context == "html" {
+                cell.col_span = 2;
+            }
+            host.runs = vec![Run::table(
+                hwpforge::core::Table::new(vec![hwpforge::core::TableRow::new(vec![cell])]),
+                body.runs[0].char_shape_id,
+            )];
+        }
+        "note" | "endnote" => {
+            let control = if context == "note" {
+                Control::footnote(vec![inside])
+            } else {
+                Control::endnote(vec![inside])
+            };
+            host.runs = vec![
+                Run::text("R", body.runs[0].char_shape_id),
+                Run::control(control, body.runs[0].char_shape_id),
+            ];
+        }
+        "caption" => {
+            host.runs = vec![cases::table(body, "CELL")];
+            let hwpforge::core::RunContent::Table(t) = &mut host.runs[0].content else { panic!() };
+            t.caption = Some(hwpforge::core::caption::Caption::new(
+                vec![inside],
+                hwpforge::core::caption::CaptionSide::Bottom,
+            ));
+        }
+        "textbox" => {
+            host.runs = vec![Run::control(
+                Control::text_box(vec![inside], unit, unit),
+                body.runs[0].char_shape_id,
+            )]
+        }
+        _ => panic!("{context}"),
+    }
+    doc.sections_mut()[0].paragraphs = vec![host];
+    (doc, store, images)
+}
+
+fn display_paragraph<'a>(actual: &'a Value, context: &str) -> &'a Value {
+    actual
+        .pointer(match context {
+            "cell" | "html" => {
+                "/sections/0/paragraphs/0/runs/0/content/Table/rows/0/cells/0/paragraphs/0"
+            }
+            "note" => "/sections/0/paragraphs/0/runs/1/content/Control/Footnote/paragraphs/0",
+            "endnote" => "/sections/0/paragraphs/0/runs/1/content/Control/Endnote/paragraphs/0",
+            "caption" => "/sections/0/paragraphs/1",
+            _ => "/sections/0/paragraphs/0",
+        })
+        .unwrap()
+}
+
+fn assert_display(kind: &str, value: &str, context: &str, markdown: &str, plain: &str) {
+    let (doc, store, images) = display_source(kind, value, context);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, markdown, "{kind} {context}");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "display_projection").unwrap();
+    assert!(warnings.is_empty());
+    let p = display_paragraph(&actual, context);
+    assert_eq!(
+        p["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["content"]["Text"].as_str().unwrap())
+            .collect::<String>(),
+        plain
+    );
+    if context != "heading" {
+        assert_eq!(p["role"], "Body");
+    }
+}
+
+// 이것을 실패시키는 것: Markdown 글맵시 표시 분기를 빈 값으로 돌리기.
+#[test]
+fn text_art_display_is_written_as_text() {
+    assert_display("TextArt", "DISPLAY", "body", "DISPLAY", "DISPLAY");
+    assert_display("TextArt", "", "body", "", "");
+}
+
+// 이것을 실패시키는 것: 각 필드의 표시 분기를 종류별로 하나씩 제거하기.
+#[test]
+fn field_display_values_are_written_as_text() {
+    for kind in ["PathField", "UnknownSummary", "DateCodeField"] {
+        assert_display(kind, "DISPLAY", "body", "DISPLAY", "DISPLAY");
+        assert_display(kind, "", "body", "", "");
+    }
+}
+
+// 이것을 실패시키는 것: 각 도형 종류의 캡션 방문을 제거하기.
+#[test]
+fn shape_caption_text_is_written() {
+    for kind in ["TextBox", "Ellipse", "Polygon"] {
+        for (context, markdown) in [
+            ("body", "SHAPE CAPTION"), ("cell", "| SHAPE CAPTION |\n| --- |"),
+            ("html", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">SHAPE CAPTION</td>\n</tr>\n</tbody>\n</table>"),
+            ("note", "R[^1]\n\n[^1]: SHAPE CAPTION"),
+            ("caption", "| CELL |\n| --- |\n\nSHAPE CAPTION"),
+            ("heading", "# SHAPE CAPTION"), ("textbox", "SHAPE CAPTION"),
+        ] { assert_display(kind,"CAPTION",context,markdown,"SHAPE CAPTION"); }
+    }
+    for kind in ["Line", "Rect", "Arc", "Curve", "ConnectLine"] {
+        for (context, markdown) in [
+            ("body", "CAPTION"), ("cell", "| CAPTION |\n| --- |"),
+            ("html", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">CAPTION</td>\n</tr>\n</tbody>\n</table>"),
+            ("note", "R[^1]\n\n[^1]: CAPTION"),
+            ("caption", "| CELL |\n| --- |\n\nCAPTION"),
+            ("heading", "# CAPTION"), ("textbox", "CAPTION"),
+        ] { assert_display(kind,"CAPTION",context,markdown,"CAPTION"); }
+    }
+}
+
+// 이것을 실패시키는 것: 표시 글의 Markdown 또는 HTML escape를 우회하기.
+#[test]
+fn display_text_is_escaped_in_each_context() {
+    for kind in ["TextArt", "PathField", "UnknownSummary", "DateCodeField"] {
+        for (context,markdown) in [
+            ("body","&lt;x&gt;\\&"),
+            ("cell","| &lt;x&gt;\\& |\n| --- |"),
+            ("html","<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">&lt;x&gt;&amp;</td>\n</tr>\n</tbody>\n</table>"),
+            ("note","R[^1]\n\n[^1]: &lt;x&gt;&"),
+            ("endnote","R[^e1]\n\n[^e1]: &lt;x&gt;&"),
+            ("caption","| CELL |\n| --- |\n\n&lt;x&gt;\\&"),
+            ("heading","# &lt;x&gt;&"),
+            ("textbox","&lt;x&gt;\\&"),
+        ] { assert_display(kind,"<x>&",context,markdown,"<x>&"); }
+    }
+}
+
+// 이것을 실패시키는 것: 각주 깊이에서 글맵시를 다시 생략하기.
+#[test]
+fn text_art_notes_keep_display_text() {
+    for (kind, markdown) in [
+        ("footnote", "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: DISPLAY"),
+        ("endnote", "BODY\\_BEFORE[^e1]BODY\\_AFTER\n\n[^e1]: DISPLAY"),
+    ] {
+        let (mut doc, store, images) = first_note("art_only");
+        if kind == "endnote" {
+            let run = &mut doc.sections_mut()[0].paragraphs[0].runs[1];
+            let Control::Footnote { paragraphs, .. } = run.content.as_control().unwrap() else {
+                panic!()
+            };
+            run.content =
+                hwpforge::core::RunContent::Control(Box::new(Control::endnote(paragraphs.clone())));
+        }
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, markdown);
+        assert!(output.warnings.is_empty());
+        let (actual, warnings) = read(&output, "art_note").unwrap();
+        assert!(warnings.is_empty());
+        let p = &actual["sections"][0]["paragraphs"][0];
+        assert_eq!(p["runs"].as_array().unwrap().len(), 3);
+        assert_eq!(p["runs"][0]["content"]["Text"], "BODY_BEFORE");
+        assert_eq!(p["runs"][2]["content"]["Text"], "BODY_AFTER");
+        assert_eq!(
+            display_paragraph(&actual, if kind == "footnote" { "note" } else { "endnote" })["runs"]
+                [0]["content"]["Text"],
+            "DISPLAY"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 도형 본문과 캡션 사이 구분자를 빈 줄로 바꾸기.
+#[test]
+fn shape_caption_text_stays_in_its_note() {
+    assert_display("TextBox", "CAPTION", "note", "R[^1]\n\n[^1]: SHAPE CAPTION", "SHAPE CAPTION");
+}
+
+// 이것을 실패시키는 것: 평문 대체에서 styled 표시 글 분기를 제거하기.
+#[test]
+fn display_text_survives_plain_text_fallback() {
+    for kind in ["TextArt", "PathField", "UnknownSummary", "DateCodeField"] {
+        let (mut doc, store, images) = display_source(kind, "DISPLAY", "body");
+        let p = &mut doc.sections_mut()[0].paragraphs[0];
+        let id = p.runs[0].char_shape_id;
+        p.runs.splice(0..0, [Run::text("1", id), Run::control(Control::compose(". x "), id)]);
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, "1\\. x DISPLAY");
+        assert_eq!(
+            output.warnings,
+            [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+        );
+        let (actual, warnings) = read(&output, "display_fallback").unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(
+            actual["sections"][0]["paragraphs"][0]["runs"][0]["content"]["Text"],
+            "1. x DISPLAY"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 도형 캡션 방문 제거 · 메모가 복사한 캡션의 각주 별칭 등록 제거.
+#[test]
+fn shape_caption_survives_plain_text_fallback() {
+    let (mut doc, store, images) = display_source("TextBox", "CAPTION", "body");
+    let p = &mut doc.sections_mut()[0].paragraphs[0];
+    let id = p.runs[0].char_shape_id;
+    p.runs.splice(0..0, [Run::text("1", id), Run::control(Control::compose(". x"), id)]);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "1\\. x SHAPE CAPTION");
+    assert_eq!(
+        output.warnings,
+        [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+    );
+    let (actual, warnings) = read(&output, "shape_fallback").unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(
+        actual["sections"][0]["paragraphs"][0]["runs"][0]["content"]["Text"],
+        "1. x SHAPE CAPTION"
+    );
+    // A memo makes a copy of the caption paragraph. Its note occurrence
+    // must still match the original when the parent falls back.
+    let (mut doc, store, images) = display_source("TextBox", "CAPTION", "body");
+    let p = &mut doc.sections_mut()[0].paragraphs[0];
+    let id = p.runs[0].char_shape_id;
+    let hwpforge::core::RunContent::Control(shape) = &mut p.runs[0].content else { panic!() };
+    let Control::TextBox { caption, .. } = shape.as_mut() else { panic!() };
+    let cap = &mut caption.as_mut().unwrap().paragraphs[0];
+    let note = cases::text(cap, "NOTE");
+    cap.runs.push(Run::control(Control::footnote(vec![note]), id));
+    cap.runs.push(Run::control(Control::memo(vec![]), id));
+    p.runs.splice(0..0, [Run::text("1", id), Run::control(Control::compose(". x"), id)]);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "1\\. x SHAPE CAPTION[^1] \n\n[^1]: NOTE");
+    assert_eq!(
+        output.warnings,
+        [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+    );
+    let (actual, warnings) = read(&output, "caption_note_occurrence").unwrap();
+    assert!(warnings.is_empty());
+    let p = &actual["sections"][0]["paragraphs"][0];
+    assert_eq!(p["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        p["runs"][1]["content"]["Control"]["Footnote"]["paragraphs"][0]["runs"][0]["content"]
+            ["Text"],
+        "NOTE"
+    );
 }

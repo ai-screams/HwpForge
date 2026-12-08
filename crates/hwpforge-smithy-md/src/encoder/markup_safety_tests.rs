@@ -462,6 +462,9 @@ mod cases {
     /// FieldBoundary, FormatSplit, Split, TextBox and Underline.
     /// Note definitions, memo bodies and all lossy rows keep their bytes.
     ///
+    /// Shape captions and the additional display controls leave these rows
+    /// unchanged: the existing carriers contain none of those values.
+    ///
     pub fn base_digests(
         styled: impl Fn(&Document<Validated>) -> String,
         lossy: impl Fn(&Document<Validated>) -> String,

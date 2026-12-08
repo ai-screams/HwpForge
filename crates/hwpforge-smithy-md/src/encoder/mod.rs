@@ -375,6 +375,10 @@ pub(crate) fn styled_display(
         } else {
             display_text.as_str().into()
         }),
+        Control::TextArt { text, .. } => Some(text.as_str().into()),
+        Control::PathField { display_text, .. }
+        | Control::UnknownSummary { display_text, .. }
+        | Control::DateCodeField { display_text, .. } => Some(display_text.as_str().into()),
         Control::Unknown { tag, .. } => Some(format!("[{tag}]").into()),
         _ => None,
     }

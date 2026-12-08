@@ -484,7 +484,13 @@ fn walk(
                 }
             }
             super::Part::Control(control) => match control {
-                Control::CrossRef { .. } | Control::Field { .. } | Control::Unknown { .. }
+                Control::CrossRef { .. }
+                | Control::Field { .. }
+                | Control::Unknown { .. }
+                | Control::TextArt { .. }
+                | Control::PathField { .. }
+                | Control::UnknownSummary { .. }
+                | Control::DateCodeField { .. }
                     if styled =>
                 {
                     push_text(out, &super::styled_display(control).unwrap_or_default());
@@ -505,10 +511,27 @@ fn walk(
                         None => paras(out, &mut runs_of(paragraphs), memo, keeper),
                     }
                 }
-                Control::TextBox { paragraphs, .. }
-                | Control::Ellipse { paragraphs, .. }
-                | Control::Polygon { paragraphs, .. } => {
-                    paras(out, &mut runs_of(paragraphs), memo, keeper)
+                Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. } => {
+                    let mut ps = runs_of(paragraphs).chain(
+                        caption.iter().filter(|_| styled).flat_map(|c| runs_of(&c.paragraphs)),
+                    );
+                    paras(out, &mut ps, memo, keeper);
+                }
+                Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. }
+                    if styled && caption.is_some() =>
+                {
+                    paras(
+                        out,
+                        &mut caption.iter().flat_map(|c| runs_of(&c.paragraphs)),
+                        memo,
+                        keeper,
+                    );
                 }
                 Control::FieldBoundary {
                     boundary: hwpforge_core::control::FieldBoundary::Start(start),

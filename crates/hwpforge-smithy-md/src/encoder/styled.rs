@@ -1112,25 +1112,17 @@ fn guarded_runs(
                 line.joined(guarded_caption(table.caption.as_ref(), styles, st, ctx));
             }
             Part::Control(
-                Control::TextBox { paragraphs, .. }
-                | Control::Ellipse { paragraphs, .. }
-                | Control::Polygon { paragraphs, .. },
-            ) => {
-                let Some(inner) = ctx.enter() else {
-                    line.raw(Md::syntax(TOO_DEEP));
-                    continue;
-                };
-                // Joined by a space and trimmed, as `shape_text` writes it.
-                let mut shape = Line::default();
-                for (i, p) in paragraphs.iter().enumerate() {
-                    if i > 0 {
-                        shape.raw(Md::syntax(" "));
-                    }
-                    guarded_runs(p, styles, st, inner, &mut shape);
-                }
-                shape.trim();
-                line.append(shape);
-            }
+                Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. },
+            ) => guarded_shape(paragraphs, caption.as_ref(), styles, st, ctx, line),
+            Part::Control(
+                Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. },
+            ) if caption.is_some() => guarded_shape(&[], caption.as_ref(), styles, st, ctx, line),
             Part::Control(Control::Memo { content, anchor_runs, .. }) => {
                 let Some(inner) = ctx.enter() else {
                     line.raw(Md::syntax(TOO_DEEP));
@@ -1166,11 +1158,41 @@ fn guarded_runs(
                 | Control::CrossRef { .. }
                 | Control::Field { .. }
                 | Control::AutoNumber { .. }
+                | Control::TextArt { .. }
+                | Control::PathField { .. }
+                | Control::UnknownSummary { .. }
+                | Control::DateCodeField { .. }
                 | Control::Unknown { .. }),
             ) => line.plain(control_md(control, styles, st, ctx)),
             Part::Control(control) => line.raw(control_md(control, styles, st, ctx)),
         }
     }
+}
+
+/// Collects a shape's body and caption in the same flattened text flow.
+fn guarded_shape(
+    paragraphs: &[Paragraph],
+    caption: Option<&hwpforge_core::caption::Caption>,
+    styles: &dyn StyleLookup,
+    st: &mut State,
+    ctx: Ctx,
+    line: &mut Line,
+) {
+    let Some(inner) = ctx.enter() else {
+        line.raw(Md::syntax(TOO_DEEP));
+        return;
+    };
+    let mut shape = Line::default();
+    for (i, p) in
+        paragraphs.iter().chain(caption.into_iter().flat_map(|c| &c.paragraphs)).enumerate()
+    {
+        if i > 0 {
+            shape.raw(Md::syntax(" "));
+        }
+        guarded_runs(p, styles, st, inner, &mut shape);
+    }
+    shape.trim();
+    line.append(shape);
 }
 
 /// An emphasis written with Markdown markers.
@@ -1885,9 +1907,20 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
                 note_definition(control, body, paragraphs, st, ctx)
             }
         }
-        Control::TextBox { paragraphs, .. }
-        | Control::Ellipse { paragraphs, .. }
-        | Control::Polygon { paragraphs, .. } => shape_text(paragraphs, styles, st, ctx),
+        Control::TextBox { paragraphs, caption, .. }
+        | Control::Ellipse { paragraphs, caption, .. }
+        | Control::Polygon { paragraphs, caption, .. } => {
+            shape_text(paragraphs, caption.as_ref(), styles, st, ctx)
+        }
+        Control::Line { caption, .. }
+        | Control::Rect { caption, .. }
+        | Control::Arc { caption, .. }
+        | Control::Curve { caption, .. }
+        | Control::ConnectLine { caption, .. }
+            if caption.is_some() =>
+        {
+            shape_text(&[], caption.as_ref(), styles, st, ctx)
+        }
         Control::Equation { script, .. } => match render_equation(script) {
             EqnRender::Latex(latex) => match Md::math(&latex) {
                 Some(latex) => latex,
@@ -1924,7 +1957,12 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
         // 쓰기(`markup_safety` 의 빈 상호 참조).
         // A field: the filled value if any, else the hint — the HWPX
         // encoder's hint fallback order.
-        Control::CrossRef { .. } | Control::Field { .. } => {
+        Control::CrossRef { .. }
+        | Control::Field { .. }
+        | Control::TextArt { .. }
+        | Control::PathField { .. }
+        | Control::UnknownSummary { .. }
+        | Control::DateCodeField { .. } => {
             text(&super::styled_display(control).unwrap_or_default(), ctx)
         }
         Control::FieldBoundary {
@@ -1986,9 +2024,20 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx
                 Html::note_mark(note_definition(control, body, paragraphs, st, ctx))
             }
         }
-        Control::TextBox { paragraphs, .. }
-        | Control::Ellipse { paragraphs, .. }
-        | Control::Polygon { paragraphs, .. } => shape_text_html(paragraphs, styles, st, ctx),
+        Control::TextBox { paragraphs, caption, .. }
+        | Control::Ellipse { paragraphs, caption, .. }
+        | Control::Polygon { paragraphs, caption, .. } => {
+            shape_text_html(paragraphs, caption.as_ref(), styles, st, ctx)
+        }
+        Control::Line { caption, .. }
+        | Control::Rect { caption, .. }
+        | Control::Arc { caption, .. }
+        | Control::Curve { caption, .. }
+        | Control::ConnectLine { caption, .. }
+            if caption.is_some() =>
+        {
+            shape_text_html(&[], caption.as_ref(), styles, st, ctx)
+        }
         // The LaTeX is cell text (a `<` or `&` in it is a character — a math
         // renderer reads the decoded text); a script too deep to convert is
         // ordinary cell text. 이것을 실패시키는 것: LaTeX 이스케이프 삭제
@@ -2002,7 +2051,12 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx
             Html::text(&format!("{main_text}({sub_text})"))
         }
         Control::Compose { compose_text, .. } => Html::text(compose_text),
-        Control::CrossRef { .. } | Control::Field { .. } => {
+        Control::CrossRef { .. }
+        | Control::Field { .. }
+        | Control::TextArt { .. }
+        | Control::PathField { .. }
+        | Control::UnknownSummary { .. }
+        | Control::DateCodeField { .. } => {
             Html::text(&super::styled_display(control).unwrap_or_default())
         }
         // Memo comments stay syntax in a cell; anchors remain HTML text.
@@ -2142,10 +2196,19 @@ fn extract_note_body_html(
 
 /// A text box's or shape's text in Markdown: each paragraph drawn, joined
 /// by a space and trimmed.
-fn shape_text(paragraphs: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn shape_text(
+    paragraphs: &[Paragraph],
+    caption: Option<&hwpforge_core::caption::Caption>,
+    styles: &dyn StyleLookup,
+    st: &mut State,
+    ctx: Ctx,
+) -> Md {
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
-    let parts: Vec<Md> =
-        paragraphs.iter().map(|p| paragraph_text_styled(p, styles, st, ctx)).collect();
+    let parts: Vec<Md> = paragraphs
+        .iter()
+        .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+        .map(|p| paragraph_text_styled(p, styles, st, ctx))
+        .collect();
     Md::join(parts, " ").layout(|s| s.trim().to_string())
 }
 
@@ -2153,13 +2216,17 @@ fn shape_text(paragraphs: &[Paragraph], styles: &dyn StyleLookup, st: &mut State
 /// 이것을 실패시키는 것: Markdown 렌더러로 그리기(`html_cell_shape_text_is_html`).
 fn shape_text_html(
     paragraphs: &[Paragraph],
+    caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
     st: &mut State,
     ctx: Ctx,
 ) -> Html {
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
-    let parts: Vec<Html> =
-        paragraphs.iter().map(|p| extract_paragraph_text_html(p, styles, st, ctx)).collect();
+    let parts: Vec<Html> = paragraphs
+        .iter()
+        .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+        .map(|p| extract_paragraph_text_html(p, styles, st, ctx))
+        .collect();
     Html::join(parts, " ").trimmed()
 }
 
@@ -5758,6 +5825,29 @@ mod tests {
         ] {
             let mut st = State::new();
             assert_eq!(styled_caption(Some(&caption), &styles, &mut st, ctx), "\n\n**“혁신”**을");
+            assert!(st.warnings.is_empty());
+        }
+    }
+    // 이것을 실패시키는 것: 글 없는 도형의 깊이 진입 전 반환 제거.
+    #[test]
+    fn captionless_shapes_at_depth_limit_draw_nothing() {
+        let styles = MockStyles::new();
+        let shape = Control::line(
+            hwpforge_core::control::ShapePoint::new(0, 0),
+            hwpforge_core::control::ShapePoint::new(1000, 0),
+        )
+        .unwrap();
+        for guarded in [false, true] {
+            let ctx = Ctx {
+                depth: crate::lossless_grammar::MAX_NESTING_DEPTH,
+                guarded,
+                ..Ctx::default()
+            };
+            let mut st = State::new();
+            let p = para(vec![Run::control(shape.clone(), CharShapeIndex::new(0))]);
+            assert_eq!(paragraph_text_styled(&p, &styles, &mut st, ctx), "");
+            assert_eq!(control_html(&shape, &styles, &mut st, ctx), "");
+            assert_eq!(fallback(&[p], ctx.depth, &mut st)[0], "");
             assert!(st.warnings.is_empty());
         }
     }
