@@ -768,6 +768,312 @@ mod tests {
         assert_eq!(changes, before);
     }
 
+    // 이것을 실패시키는 것: 직접 꼴 재인코드 또는 no-op에서 Preview 제거·변경 누적.
+    #[test]
+    fn legacy_header_unchanged_patch_preserves_preview_and_changes() {
+        use crate::test_support::{direct_header, edit_header};
+        let base = edit_header(&preview().write().unwrap(), direct_header);
+        let mut p = RawPackage::read(&base).unwrap();
+        let section = p.read_text_entry("Contents/section0.xml").unwrap();
+        p.replace_text_entry(
+            "Contents/section0.xml",
+            section.replacen("</hp:run>", "<hp:ole/></hp:run>", 1),
+        );
+        let base = p.write().unwrap();
+        let decoded = crate::HwpxDecoder::decode(&base).unwrap();
+        let section = &decoded.document.sections()[1];
+        let preservation =
+            crate::HwpxPatcher::export_section_preservation(&base, 1, section).unwrap();
+        let mut changes = OutputChanges {
+            rewritten: vec!["existing.xml".into()],
+            deleted: vec!["removed.xml".into()],
+        };
+        let before = changes.clone();
+        crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+        let result = crate::HwpxPatcher::patch_section_preserving_with_changes(
+            &base,
+            1,
+            section,
+            None,
+            Some(&preservation),
+            Some(&mut changes),
+        )
+        .unwrap();
+        assert_eq!(result.value, base);
+        assert_eq!(changes, before);
+        assert_eq!(result.decode_warnings, decoded.warnings);
+        assert!(!result.encode_warnings.iter().any(|w| w.code() == "PREVIEW_REMOVED"));
+        crate::patch::PRESERVING_BRANCHES.with(|b| assert!(b.borrow().is_empty()));
+        let after = RawPackage::read(&result.value).unwrap();
+        for path in ["Preview/PrvText.txt", "Preview/PrvImage.png", "META-INF/container.xml"] {
+            assert_eq!(after.read_entry(path).unwrap(), p.read_entry(path).unwrap());
+        }
+    }
+
+    // 이것을 실패시키는 것: 옛 header 판정, 뒤 구역 적용 누락 또는 decode 경고 중복 합침.
+    #[test]
+    fn legacy_header_fill_keeps_each_section_raw() {
+        use crate::test_support::{direct_header, edit_header, xml::Element};
+        let base = edit_header(&preview().write().unwrap(), direct_header);
+        let mut p = RawPackage::read(&base).unwrap();
+        let section = p.read_text_entry("Contents/section0.xml").unwrap();
+        p.replace_text_entry(
+            "Contents/section0.xml",
+            section.replacen("</hp:run>", "<hp:ole/></hp:run>", 1),
+        );
+        let base = p.write().unwrap();
+        let decoded = crate::HwpxDecoder::decode(&base).unwrap();
+        crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+        let result = crate::HwpxFiller::fill_with_codec_diagnostics(
+            &base,
+            &[("first".into(), "old가".into()), ("second".into(), "old나".into())]
+                .into_iter()
+                .collect(),
+        )
+        .unwrap();
+        crate::patch::PRESERVING_BRANCHES.with(|b| assert_eq!(*b.borrow(), ["raw", "raw"]));
+        assert_eq!(result.decode_warnings, decoded.warnings);
+        assert_eq!(
+            result.encode_warnings.iter().filter(|w| w.code() == "PREVIEW_REMOVED").count(),
+            1
+        );
+        let after = RawPackage::read(&result.value.bytes).unwrap();
+        for (i, text) in ["old가", "old나"].into_iter().enumerate() {
+            let tree = Element::parse(
+                &after.read_text_entry(&format!("Contents/section{i}.xml")).unwrap(),
+            );
+            assert_eq!(
+                tree.descendants("hp:t").iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+                [text]
+            );
+            assert_eq!(tree.descendants("hp:ole").len(), usize::from(i == 0));
+            if i == 0 {
+                assert_eq!(tree.find("hp:ole").child_names(), Vec::<&str>::new());
+            }
+        }
+        let output = crate::HwpxDecoder::decode(&result.value.bytes).unwrap();
+        assert!(output.requires_header_normalization());
+        assert!(!output.header_blocks_preserving_delete());
+        for path in p.entry_paths() {
+            if PAYLOADS.contains(&path) {
+                assert!(after.read_entry(path).is_err());
+            } else if !["Contents/section0.xml", "Contents/section1.xml", "META-INF/container.xml"]
+                .contains(&path)
+            {
+                assert_eq!(after.read_entry(path).unwrap(), p.read_entry(path).unwrap(), "{path}");
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 직접 여백·줄 간격, 직접 tabItem, 위치 0 CHAR default를 Other로 분류,
+    // 전체 재인코드 변경 선언 사용, header/첫 구역 재작성 또는 둘째 구역 누락.
+    #[test]
+    fn legacy_header_second_section_fill_accumulates_only_raw_changes() {
+        use crate::test_support::{direct_header, edit_header, xml::Element};
+        for form in ["direct-measures", "direct-tab", "zero-char-default"] {
+            let base = edit_header(&preview().write().unwrap(), |head| {
+                if form == "direct-measures" {
+                    direct_header(head);
+                } else {
+                    let mut store = crate::HwpxStyleStore::new();
+                    store.push_tab(hwpforge_core::TabDef {
+                        id: 0,
+                        auto_tab_left: false,
+                        auto_tab_right: false,
+                        stops: vec![hwpforge_core::TabStop {
+                            position: hwpforge_core::ParagraphMeasure::from_char_count(
+                                hwpforge_core::CharCount::from_ticks(1000),
+                            ),
+                            align: hwpforge_foundation::TabAlign::Left,
+                            leader: hwpforge_foundation::TabLeader::none(),
+                        }],
+                    });
+                    let xml = crate::encoder::header::encode_header(&store, 1, None).unwrap();
+                    let mut tabs: crate::schema::header::HxHead =
+                        crate::decoder::xml_from_str(&xml).unwrap();
+                    let mut tab = tabs
+                        .ref_list
+                        .as_mut()
+                        .unwrap()
+                        .tab_properties
+                        .as_mut()
+                        .unwrap()
+                        .items
+                        .remove(0);
+                    let sw = &mut tab.switches[0];
+                    if form == "direct-tab" {
+                        tab.items = sw.default.take().unwrap().items;
+                        tab.switches.clear();
+                        assert!(!tab.items.is_empty());
+                    } else {
+                        sw.cases[0].items[0].pos = 0;
+                        sw.cases[0].items[0].unit = "HWPUNIT".into();
+                        let default = sw.default.as_mut().unwrap();
+                        default.items[0].pos = 0;
+                        default.items[0].unit = "CHAR".into();
+                    }
+                    head.ref_list.as_mut().unwrap().tab_properties.as_mut().unwrap().items[0] = tab;
+                }
+            });
+            let mut p = RawPackage::read(&base).unwrap();
+            let section = p.read_text_entry("Contents/section0.xml").unwrap();
+            p.replace_text_entry(
+                "Contents/section0.xml",
+                section.replacen("</hp:run>", "<hp:ole/></hp:run>", 1),
+            );
+            let base = p.write().unwrap();
+            let decoded = crate::HwpxDecoder::decode(&base).unwrap();
+            let inventory = hwpforge_core::field_inventory::FieldInventory::from_sections(
+                decoded.document.sections(),
+            );
+            let mut document = decoded.document.clone();
+            assert!(hwpforge_core::field_inventory::FieldInventory::replace_values(
+                document.sections_mut(),
+                &[(&inventory.fields()[1], "old나")]
+            ));
+            let preservation = crate::HwpxPatcher::export_section_preservation(
+                &base,
+                1,
+                &decoded.document.sections()[1],
+            )
+            .unwrap();
+            let mut changes = OutputChanges::default();
+            crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+            let patched = crate::HwpxPatcher::patch_section_preserving_with_changes(
+                &base,
+                1,
+                &document.sections()[1],
+                None,
+                Some(&preservation),
+                Some(&mut changes),
+            );
+            assert!(patched.is_ok(), "{form}: {patched:?}");
+            let patched = patched.unwrap();
+            crate::patch::PRESERVING_BRANCHES.with(|b| assert_eq!(*b.borrow(), ["raw"], "{form}"));
+            crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+            let filled = crate::HwpxFiller::fill_with_codec_diagnostics(
+                &base,
+                &[("second".into(), "old나".into())].into_iter().collect(),
+            )
+            .unwrap();
+            crate::patch::PRESERVING_BRANCHES.with(|b| assert_eq!(*b.borrow(), ["raw"]));
+            assert_eq!(patched.value, filled.value.bytes);
+            assert_eq!(changes.rewritten.len(), 2);
+            assert_eq!(changes.deleted.len(), 2);
+            changes.rewritten.sort();
+            changes.deleted.sort();
+            assert_eq!(changes.rewritten, ["Contents/section1.xml", "META-INF/container.xml"]);
+            assert_eq!(changes.deleted, ["Preview/PrvImage.png", "Preview/PrvText.txt"]);
+            let after = RawPackage::read(&patched.value).unwrap();
+            for path in ["Contents/header.xml", "Contents/section0.xml"] {
+                assert_eq!(after.read_entry(path).unwrap(), p.read_entry(path).unwrap());
+            }
+            let first = Element::parse(&after.read_text_entry("Contents/section0.xml").unwrap());
+            assert_eq!(first.descendants("hp:ole").len(), 1);
+            let second = Element::parse(&after.read_text_entry("Contents/section1.xml").unwrap());
+            assert_eq!(second.find("hp:t").text, "old나");
+        }
+    }
+
+    // 이것을 실패시키는 것: 직접 꼴이면 번호 문제 무시, helper false 또는 의미 손실 거부 삭제.
+    #[test]
+    fn legacy_header_renumbering_still_reencodes() {
+        use crate::test_support::{direct_header, edit_header, xml::Element};
+        for form in ["renumbered", "renumbered-ole", "next-style-ole"] {
+            let base = edit_header(&generated().write().unwrap(), |head| {
+                direct_header(head);
+                let refs = head.ref_list.as_mut().unwrap();
+                if form == "next-style-ole" {
+                    refs.styles.as_mut().unwrap().items[0].next_style_id_ref = 99;
+                } else {
+                    refs.char_properties.as_mut().unwrap().items[0].id = 7;
+                }
+            });
+            let mut p = RawPackage::read(&base).unwrap();
+            if form != "renumbered" {
+                let section = p.read_text_entry("Contents/section0.xml").unwrap();
+                p.replace_text_entry(
+                    "Contents/section0.xml",
+                    section.replacen("</hp:run>", "<hp:ole/></hp:run>", 1),
+                );
+            }
+            let base = p.write().unwrap();
+            let decoded = crate::HwpxDecoder::decode(&base).unwrap();
+            assert!(decoded.requires_header_normalization());
+            assert!(decoded.header_blocks_preserving_delete());
+            assert!(crate::patch::needs_header_reencoding(&decoded).unwrap());
+            let inventory = hwpforge_core::field_inventory::FieldInventory::from_sections(
+                decoded.document.sections(),
+            );
+            let mut document = decoded.document.clone();
+            assert!(hwpforge_core::field_inventory::FieldInventory::replace_values(
+                document.sections_mut(),
+                &[(&inventory.fields()[1], "old나")]
+            ));
+            let preservation = crate::HwpxPatcher::export_section_preservation(
+                &base,
+                1,
+                &decoded.document.sections()[1],
+            )
+            .unwrap();
+            let mut changes = OutputChanges {
+                rewritten: vec!["existing.xml".into()],
+                deleted: vec!["removed.xml".into()],
+            };
+            let before = changes.clone();
+            crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+            let result = crate::HwpxPatcher::patch_section_preserving_with_changes(
+                &base,
+                1,
+                &document.sections()[1],
+                None,
+                Some(&preservation),
+                Some(&mut changes),
+            );
+            crate::patch::PRESERVING_BRANCHES.with(|b| assert_eq!(*b.borrow(), ["reencode"]));
+            if form == "renumbered" {
+                let result = result.unwrap();
+                let after = RawPackage::read(&result.value).unwrap();
+                assert_ne!(
+                    after.read_entry("Contents/header.xml").unwrap(),
+                    p.read_entry("Contents/header.xml").unwrap()
+                );
+                let head = Element::parse(&after.read_text_entry("Contents/header.xml").unwrap());
+                assert_eq!(head.find("hh:charPr").attr("id"), Some("0"));
+            } else {
+                assert!(
+                    matches!(result, Err(crate::PatchError::SemanticLoss { .. })),
+                    "{result:?}"
+                );
+                assert_eq!(changes, before);
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 빈 styles 입력에 임의 스타일을 만들어 decode 참조 오류를 숨기기.
+    #[test]
+    fn missing_style_definitions_keep_the_decode_refusal() {
+        use crate::test_support::{direct_header, edit_header};
+        for direct in [false, true] {
+            let base = edit_header(&generated().write().unwrap(), |head| {
+                if direct {
+                    direct_header(head);
+                }
+                head.ref_list.as_mut().unwrap().styles = None;
+            });
+            let error = crate::HwpxDecoder::decode(&base).unwrap_err();
+            assert!(
+                matches!(error, crate::HwpxError::InvalidStructure { ref detail } if detail.contains("style") && detail.contains('0')),
+                "{error:?}"
+            );
+            assert!(crate::HwpxFiller::fill_with_codec_diagnostics(
+                &base,
+                &[("second".into(), "old나".into())].into_iter().collect()
+            )
+            .is_err());
+        }
+    }
+
     // 이것을 실패시키는 것: OPF 내용 item에 파일명/media-type 허용 목록을 다시 적용.
     #[test]
     fn content_items_keep_their_role_for_arbitrary_names_and_media() {

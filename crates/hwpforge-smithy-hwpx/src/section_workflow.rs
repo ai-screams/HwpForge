@@ -207,6 +207,16 @@ impl HwpxPatcher {
     /// [`HwpxPatcher::patch_section_preserving_with_codec_diagnostics`]
     /// reports for text cleanup and derived Preview removal. Raw no-ops keep
     /// the original; fallback and legacy re-encoding have no removal guarantee.
+    ///
+    /// Source-preserving patch and fill, and set-cell when it takes the
+    /// source-preserving path, keep a header that differs only by older Hancom direct
+    /// paragraph-measure or tab definitions byte-for-byte instead of rewriting the whole document;
+    /// decoding may still report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output
+    /// losing that content. When definition renumbering or another header difference forces a
+    /// whole-document rewrite that would lose unread content, patch and fill refuse with
+    /// [`crate::PatchError::SemanticLoss`] and produce no output. A patch that leaves the text
+    /// unchanged is refused in this case too.
+    ///
     /// Header re-encoding that emits semantic-loss warnings is refused without bytes
     /// as [`SectionWorkflowError::PreservingPatch`] containing [`crate::PatchError::SemanticLoss`].
     ///

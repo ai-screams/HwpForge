@@ -942,8 +942,9 @@ impl PatchOutput {
 ///   that fails validation (`VALIDATION_FAILED`) or cannot be written
 ///   (`ENCODE_FAILED`), or a broken internal invariant (`INTERNAL_INVARIANT`).
 ///
-/// - [`OpsError::EncodeSemanticLoss`] (`ENCODE_SEMANTIC_LOSS`) when header
-///   re-encoding would lose content; no output bytes are returned.
+/// - [`OpsError::EncodeSemanticLoss`] (`ENCODE_SEMANTIC_LOSS`) when header re-encoding,
+///   or the whole-document rewrite an unversioned JSON patch needs, would lose content;
+///   no output bytes are returned.
 ///
 /// # Examples
 ///
@@ -977,6 +978,23 @@ pub fn patch(hwpx: &[u8], opts: &PatchOptions) -> Result<PatchOutput, OpsError> 
         // Legacy positional IDs do not prove cache identity, even if the
         // text-only patch itself passed the existing preservation checks.
         let decoded = HwpxDecoder::decode(&bytes).map_err(OpsError::decode)?;
+        // The rewrite below has no base, so content the reader could not carry
+        // would be missing from its output.
+        // 이것을 실패시키는 것: 이 거부를 지우거나 손실 판정을 다른 경고로 바꾸기.
+        let lost: Vec<WarningInfo> = decoded
+            .warnings
+            .iter()
+            .filter(|w| w.is_content_loss())
+            .map(|w| OpsWarning::Decode(w.clone()).info())
+            .collect();
+        if !lost.is_empty() {
+            let others = warnings
+                .iter()
+                .filter(|w| matches!(w, OpsWarning::Encode(_)))
+                .map(OpsWarning::info)
+                .collect();
+            return Err(OpsError::EncodeSemanticLoss { warnings: lost, others });
+        }
         let mut masterpage_offset = 0;
         for (index, section) in decoded.document.sections().iter().enumerate() {
             if let Some(path) = first_layout_cache_path(section, index, masterpage_offset) {

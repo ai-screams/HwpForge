@@ -42,3 +42,30 @@ pub(crate) fn corrupt_first_address(value: &mut serde_json::Value, patched: &mut
         _ => {}
     }
 }
+
+/// The same exchange JSON as an older release wrote it: no `format_version`, packed paragraph margins and `style_id` references.
+pub(crate) fn unversioned(json: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
+    value.as_object_mut().unwrap().remove("format_version");
+    for para in value["styles"]["para_shapes"].as_array_mut().unwrap() {
+        for key in ["margin_left", "margin_right", "indent", "spacing_before", "spacing_after"] {
+            para[key] = 0.into();
+        }
+    }
+    fn refs(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(r) = map.remove("style_ref") {
+                    map.insert("style_id".into(), r);
+                }
+                for child in map.values_mut() {
+                    refs(child);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(refs),
+            _ => {}
+        }
+    }
+    refs(&mut value);
+    value.to_string()
+}

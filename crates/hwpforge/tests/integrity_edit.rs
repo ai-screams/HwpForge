@@ -2,6 +2,9 @@
 #![cfg(feature = "ops-hwpx")]
 #[path = "support/document.rs"]
 mod document;
+#[path = "support/json.rs"]
+mod json;
+use json::unversioned as legacy;
 #[path = "../../hwpforge-smithy-hwpx/tests/support/integrity.rs"]
 mod integrity_cases;
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
@@ -127,32 +130,6 @@ fn append(base: &[u8], path: &str, body: &[u8], encrypted: bool) -> Vec<u8> {
     out.start_file(path, options).unwrap();
     out.write_all(body).unwrap();
     out.finish().unwrap().into_inner()
-}
-
-fn legacy(json: &str) -> String {
-    let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
-    value.as_object_mut().unwrap().remove("format_version");
-    for para in value["styles"]["para_shapes"].as_array_mut().unwrap() {
-        for key in ["margin_left", "margin_right", "indent", "spacing_before", "spacing_after"] {
-            para[key] = 0.into();
-        }
-    }
-    fn refs(value: &mut serde_json::Value) {
-        match value {
-            serde_json::Value::Object(map) => {
-                if let Some(r) = map.remove("style_ref") {
-                    map.insert("style_id".into(), r);
-                }
-                for child in map.values_mut() {
-                    refs(child);
-                }
-            }
-            serde_json::Value::Array(items) => items.iter_mut().for_each(refs),
-            _ => {}
-        }
-    }
-    refs(&mut value);
-    value.to_string()
 }
 
 // Export requests before damaging the input: decode-error tests must reach the editors.

@@ -4,7 +4,8 @@
 //! it patches section XML and removes existing derived Preview parts and their
 //! connections when text changes, keeping other untouched entries byte-for-byte
 //! when the semantic change is text-only and a stable preservation plan exists.
-//! Document re-encoding, such as header normalization, is outside this guarantee.
+//! Document re-encoding, such as definition renumbering, is outside this guarantee.
+//!
 //! Re-encoding that emits semantic-loss warnings is refused without bytes as
 //! [`PatchError::SemanticLoss`].
 
@@ -218,13 +219,22 @@ impl HwpxPatcher {
     /// Patches a single section preservingly, keeping both warning channels.
     ///
     /// Same bytes as [`HwpxPatcher::patch_section_preserving`]. The patch
-    /// splices XML rather than re-encoding the package, so the decode
+    /// uses source XML splicing when header re-encoding is unnecessary, so the decode
     /// warnings come from decoding the base to check the replacement against
     /// it. Changed text in a document with existing Hancom previews removes
-    /// Preview and reports PREVIEW_REMOVED. Document re-encoding, such as header
-    /// normalization, is outside this guarantee. Re-encoding that emits semantic-loss
+    /// Preview and reports PREVIEW_REMOVED. Document re-encoding, such as
+    /// definition renumbering, is outside this guarantee. Re-encoding that emits semantic-loss
     /// warnings is refused without bytes as [`PatchError::SemanticLoss`].
     /// Preview consumers may lack that data until a Hancom re-save.
+    ///
+    /// Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+    /// keep a header that differs only by older Hancom direct paragraph-measure or tab definitions
+    /// byte-for-byte instead of rewriting the whole document; decoding may still report
+    /// PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. When
+    /// definition renumbering or another header difference forces a whole-document rewrite that
+    /// would lose unread content, patch and fill refuse with [`PatchError::SemanticLoss`] and
+    /// produce no output. A patch that leaves the text unchanged is refused in this case too.
+    ///
     /// When whole-document re-encoding is unnecessary, unchanged text keeps the
     /// original. Rewriting styles has no such warning guarantee. A
     /// replacement text that holds characters XML 1.0 cannot represent (the
@@ -357,7 +367,7 @@ impl HwpxPatcher {
         raw_package.ensure_editable().map_err(codec(CodecStage::Decode))?;
         crate::paragraph_measure::validate_measure_output(&decoded.style_store)
             .map_err(codec(CodecStage::Validation))?;
-        let normalize_measures = decoded.requires_header_normalization();
+        let header_reencoding = needs_header_reencoding(&decoded);
         let decode_warnings = decoded.warnings.clone();
         let mut replacement = replacement.clone();
         let source_styles = styles.unwrap_or(&decoded.style_store);
@@ -631,11 +641,9 @@ impl HwpxPatcher {
         #[cfg(test)]
         fail_after_splice(section_idx)?;
 
-        // The text-only proof still applies, but an unnormalised header cannot
-        // escape through raw ZIP copying. Reuse the ordinary output/cache planner.
-        if needs_header_reencoding(normalize_measures, &decoded.style_store)
-            .map_err(codec(CodecStage::Encode))?
-        {
+        // Legacy-only header differences can retain the original bytes. Blocked headers
+        // and missing style zero still use the ordinary output/cache planner.
+        if header_reencoding.map_err(codec(CodecStage::Encode))? {
             #[cfg(test)]
             PRESERVING_BRANCHES.with(|branches| branches.borrow_mut().push("reencode"));
             let outcome = crate::HwpxEncoder::encode_with_base(
@@ -716,13 +724,20 @@ fn fail_after_splice(section_idx: usize) -> Result<(), PatchError> {
     Ok(())
 }
 
-/// Whether text editing also requires regenerating the header.
-pub(crate) fn needs_header_reencoding(
-    normalize_measures: bool,
-    styles: &HwpxStyleStore,
-) -> crate::HwpxResult<bool> {
-    Ok(normalize_measures
-        || crate::header_references::HeaderReferences::build(styles)?.style_index(0).is_err())
+/// Whether source-preserving text editing requires regenerating the header.
+///
+/// The decoder must retain its source basis, definition IDs must not need
+/// renumbering, and measure differences must be None or LegacyOnly. LegacyOnly
+/// accepts direct paragraph margins and line spacing together, direct tab items,
+/// and a CHAR default tab unit only when source default, expected default and
+/// case positions are all zero. Other differences and a missing source basis
+/// require re-encoding. Style position zero must also resolve successfully.
+/// The header blocker short-circuits the style lookup; lookup errors propagate.
+pub(crate) fn needs_header_reencoding(decoded: &crate::HwpxDocument) -> crate::HwpxResult<bool> {
+    Ok(decoded.header_blocks_preserving_delete()
+        || crate::header_references::HeaderReferences::build(&decoded.style_store)?
+            .style_index(0)
+            .is_err())
 }
 
 // Proof inputs already belong to the patch operation; keep them explicit instead

@@ -490,6 +490,15 @@ class Document:
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
 
+        Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+        keep a header that differs only by older Hancom direct paragraph-measure or tab
+        definitions byte-for-byte instead of rewriting the whole document; decoding may still
+        report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that
+        content. When definition renumbering or another header difference forces a
+        whole-document rewrite that would lose unread content, patch and fill refuse with
+        ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is
+        refused in this case too.
+
         Args:
             values: The text to put in each field, by field name.
             accept_conversion_loss: Explicitly accept semantic conversion loss.
@@ -499,6 +508,7 @@ class Document:
             before.
 
         Raises:
+            HwpForgeError: If re-encoding would lose meaning (ENCODE_SEMANTIC_LOSS).
             HwpForgeError: If a named field does not exist or cannot be filled.
         """
         data, report = _hwpforge.fill(
@@ -540,6 +550,12 @@ class Document:
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
 
+        Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+        keep a header that differs only by older Hancom direct paragraph-measure or tab
+        definitions byte-for-byte instead of rewriting the whole document; decoding may still
+        report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that
+        content.
+
         Args:
             table: The ordinal of the table to edit.
             at: The cell to write, as zero-based ``"row,col"``, for example
@@ -575,6 +591,18 @@ class Document:
     def patch(self, *, section: int, patch: str) -> DocumentResult[PatchReport]:
         """Return a new document with one section replaced; the receiver is unchanged.
 
+        Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+        keep a header that differs only by older Hancom direct paragraph-measure or tab
+        definitions byte-for-byte instead of rewriting the whole document; decoding may still
+        report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that
+        content. When definition renumbering or another header difference forces a
+        whole-document rewrite that would lose unread content, patch and fill refuse with
+        ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is
+        refused in this case too.
+        A patch from older JSON without format_version rewrites the whole document; if the input
+        holds content the reader could not carry (such as CONTENT_LOST), it is refused with
+        ENCODE_SEMANTIC_LOSS and produces no output. Re-export the section and patch again.
+
         Args:
             section: The index of the section to replace.
             patch: The JSON of the replacement section, as
@@ -584,6 +612,7 @@ class Document:
             The patched document, and a report naming the section that changed.
 
         Raises:
+            HwpForgeError: If re-encoding would lose meaning (ENCODE_SEMANTIC_LOSS).
             HwpForgeError: If the JSON is not a valid section, or if it carries
                 a grid address that no longer matches.
         """
