@@ -781,17 +781,6 @@ mod known_differences {
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 본문의 평문 대체도 강조 태그로 전환.
-    #[test]
-    fn quoted_bold_text_uses_plain_text_fallback() {
-        assert_behavior(
-            "quoted_bold",
-            "“혁신”한글",
-            &["/sections/0/paragraphs/0/runs"],
-            &["MarkupWrittenAsText { section: 0, paragraph: 0 }"],
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 원문의 표 뒤 탭 하나를 제거하기.
     #[test]
     fn table_trailing_tabs_change_read_structure() {
@@ -2936,6 +2925,123 @@ fn underlined_line_endings_keep_existing_bytes() {
         let (_, warnings) = read(&output, "space_breaks").unwrap();
         assert!(warnings.is_empty());
     }
+}
+
+// 이것을 실패시키는 것: 본문의 네 표지 후보 실패 뒤 태그 재표현 제거.
+#[test]
+fn quoted_bold_text_uses_tags_after_marker_failure() {
+    let source = behavior_case("quoted_bold");
+    let output = encode(source.doc, &source.store, &source.images);
+    assert_eq!(output.markdown, "<strong>“혁신”</strong>한글");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "quoted_tags").unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(
+        interpreted_runs(&actual["sections"][0]["paragraphs"][0]),
+        [("“혁신”".into(), true, false), ("한글".into(), false, false)]
+    );
+}
+
+// 이것을 실패시키는 것: 도형 경계 기록 또는 태그 후보의 생성 구분자 제거.
+#[test]
+fn tagged_shapes_keep_generated_separators() {
+    let (mut doc, store, mut images) = cases::styled_seed();
+    images.insert("image.png", cases::PNG.to_vec());
+    let body = doc.sections()[0].paragraphs[4].clone();
+    let plain = body.runs[0].char_shape_id;
+    let bold =
+        body.runs.iter().find(|r| r.content.as_text() == Some("BOLD")).unwrap().char_shape_id;
+    let unit = hwpforge::foundation::HwpUnit::new(1000).unwrap();
+    let mut a = cases::text(&body, "");
+    a.runs = vec![Run::text("A", bold)];
+    let empty = cases::text(&body, "");
+    let mut b = cases::text(&body, "");
+    b.runs = vec![Run::text("“B”", bold), Run::text("C", plain)];
+    let mut host = cases::text(&body, "");
+    host.runs = vec![
+        cases::picture(&body),
+        Run::control(Control::text_box(vec![a, empty], unit, unit), plain),
+        Run::control(Control::text_box(vec![b], unit, unit), plain),
+    ];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    let output = encode(doc, &store, &images);
+    assert_eq!(
+        output.markdown,
+        "![image](images/image.png) <strong>A</strong>  <strong>“B”</strong>C"
+    );
+    assert!(output.warnings.is_empty());
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images["images/image.png"], cases::PNG);
+    let (actual, warnings) = read(&output, "shape_tag_spaces").unwrap();
+    assert!(warnings.is_empty());
+    let p = &actual["sections"][0]["paragraphs"][0];
+    assert_eq!(
+        p["runs"].as_array().unwrap().iter().filter(|r| r["content"]["Image"].is_object()).count(),
+        1
+    );
+    let texts = json!({"runs":p["runs"].as_array().unwrap().iter().filter(|r|r["content"]["Text"].is_string()).collect::<Vec<_>>()});
+    assert_eq!(
+        interpreted_runs(&texts),
+        [
+            (" ".into(), false, false),
+            ("A".into(), true, false),
+            ("  ".into(), false, false),
+            ("“B”".into(), true, false),
+            ("C".into(), false, false)
+        ]
+    );
+}
+
+// 이것을 실패시키는 것: 태그 재표현에서 Plain·Math·Raw 중 하나 버리기.
+#[test]
+fn tagged_items_keep_controls_math_and_assets() {
+    let (mut doc, store, mut images) = cases::styled_seed();
+    images.insert("image.png", cases::PNG.to_vec());
+    let body = doc.sections()[0].paragraphs[4].clone();
+    let plain = body.runs[0].char_shape_id;
+    let bold =
+        body.runs.iter().find(|r| r.content.as_text() == Some("BOLD")).unwrap().char_shape_id;
+    let note = cases::text(&body, "NOTE");
+    let mut p = cases::text(&body, "");
+    p.runs = vec![
+        Run::text("“A”", bold),
+        Run::text("B", plain),
+        Run::control(Control::compose("C"), plain),
+        Run::control(Control::equation("x"), plain),
+        Run::text("R", plain),
+        Run::control(Control::footnote(vec![note]), plain),
+        cases::picture(&body),
+    ];
+    doc.sections_mut()[0].paragraphs = vec![p];
+    let output = encode(doc, &store, &images);
+    assert_eq!(
+        output.markdown,
+        "<strong>“A”</strong>BC$x$R[^1] ![image](images/image.png)\n\n[^1]: NOTE"
+    );
+    assert!(output.warnings.is_empty());
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images["images/image.png"], cases::PNG);
+    let (actual, warnings) = read(&output, "mixed_tags").unwrap();
+    assert!(warnings.is_empty());
+    let ps = actual["sections"][0]["paragraphs"].as_array().unwrap();
+    assert_eq!(ps.len(), 1);
+    let runs = ps[0]["runs"].as_array().unwrap();
+    assert_eq!(runs.iter().filter(|r| r["content"]["Image"].is_object()).count(), 1);
+    let notes = runs
+        .iter()
+        .filter_map(|r| r["content"]["Control"]["Footnote"].as_object())
+        .collect::<Vec<_>>();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["paragraphs"][0]["runs"][0]["content"]["Text"], "NOTE");
+    assert_eq!(runs.len(), 5);
+    assert!(runs[2]["content"]["Control"]["Footnote"].is_object());
+    assert!(runs[4]["content"]["Image"].is_object());
+    let texts =
+        json!({"runs":runs.iter().filter(|r|r["content"]["Text"].is_string()).collect::<Vec<_>>()});
+    assert_eq!(
+        interpreted_runs(&texts),
+        [("“A”".into(), true, false), ("BC$x$R ".into(), false, false)]
+    );
 }
 
 // 이것을 실패시키는 것: HTML 칸 공백에 Markdown의 가장자리 판정을 적용하기.

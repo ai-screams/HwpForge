@@ -468,6 +468,10 @@ mod cases {
     /// Internal underline spaces leave these rows unchanged: whitespace-only
     /// formatted groups here are at the edge, rather than between two outputs.
     ///
+    /// These carriers produce no failing marker compositions, so emphasis
+    /// tag retries leave every row unchanged. Successful candidates,
+    /// definition line breaks, HTML cells and lossy keep their bytes.
+    ///
     pub fn base_digests(
         styled: impl Fn(&Document<Validated>) -> String,
         lossy: impl Fn(&Document<Validated>) -> String,

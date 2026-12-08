@@ -932,17 +932,8 @@ fn paragraph_text_styled_in_view(
 ) -> Md {
     if ctx.guarded {
         let mut line = Line::default();
-        guarded_runs(paragraph, styles, st, ctx, &mut line);
-        let (md, kept) = line.finish(ctx);
-        if kept {
-            return md;
-        }
-        // The markers could not be placed so every character keeps its
-        // emphasis: this Body paragraph as plain text. Cells finish and
-        // fall back locally in `table_to_gfm`; captions join the parent.
-        // 이것을 실패시키는 것: 블록 전체로 넓히기(`emphasis_fallback_stays_in_its_paragraph`).
-        super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
-        return fallback(std::slice::from_ref(paragraph), ctx.depth, st).remove(0);
+        guarded_runs(paragraph, styles, st, ctx, &mut line, false);
+        return line.finish(ctx);
     }
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
@@ -1027,18 +1018,8 @@ fn paragraph_text_styled_in_view(
 
     // Position is known after collection; reuse rendered objects rather than
     // visiting controls again when an internal space group needs its underline.
-    let contexts = space_contexts(&items, ctx);
-    if contexts.iter().any(|ctx| ctx.underline_spaces) {
-        output = Writer::default();
-        for (item, ctx) in items.iter().zip(contexts) {
-            match item {
-                Item::Text(raw, fmt) => output.place_joined(fmt.wrap_recorded(raw, ctx, false)),
-                Item::Raw(md) | Item::Plain(md) | Item::Math(md) => {
-                    output.place(md.clone());
-                }
-                Item::Joined(_) => unreachable!("ungrouped paragraph items"),
-            }
-        }
+    if space_contexts(&items, ctx).iter().any(|ctx| ctx.underline_spaces) {
+        output = render_items(&items, ctx, false);
     }
 
     let Some(view) = view else { return output.out };
@@ -1071,14 +1052,29 @@ fn paragraph_text_styled_in_view(
     }
 }
 
-/// Rewraps only stored Text groups; Raw objects have already been rendered once.
+/// Rewraps stored text with tags; rendered objects are reused.
 fn tagged_items(items: &[Item], ctx: Ctx) -> Md {
-    let mut out = Md::new();
+    render_items(items, ctx, true).out
+}
+
+/// Renders every stored item, retaining ranges for paragraph emphasis checks.
+fn render_items(items: &[Item], ctx: Ctx, tags: bool) -> Writer {
+    let mut out = Writer::default();
     for (item, ctx) in items.iter().zip(space_contexts(items, ctx)) {
         match item {
-            Item::Text(raw, fmt) => out.push(fmt.wrap_recorded(raw, ctx, true).out),
-            Item::Raw(md) | Item::Plain(md) | Item::Math(md) => out.push(md.clone()),
-            Item::Joined(line) => out.push(tagged_items(&line.items, ctx)),
+            Item::Text(raw, fmt) => out.place_joined(fmt.wrap_recorded(raw, ctx, tags)),
+            Item::Raw(md) | Item::Plain(md) | Item::Math(md) => {
+                out.place(md.clone());
+            }
+            Item::Joined(line) => out.place_joined(render_items(&line.items, ctx, tags)),
+            Item::ShapeText(parts) => {
+                for part in parts {
+                    if !out.out.is_empty() {
+                        out.place(Md::syntax(" "));
+                    }
+                    out.place_joined(render_items(&part.items, ctx, tags));
+                }
+            }
         }
     }
     out
@@ -1118,6 +1114,7 @@ fn guarded_runs(
     st: &mut State,
     ctx: Ctx,
     line: &mut Line,
+    started: bool,
 ) {
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
@@ -1133,13 +1130,13 @@ fn guarded_runs(
                 let mut picture = Line::default();
                 picture.raw(emit_picture(image, styles, st, ctx));
                 picture.joined(guarded_caption(image.caption.as_ref(), styles, st, ctx));
-                if !image.path.is_empty() && !line.is_empty() {
+                if !image.path.is_empty() && (started || !line.is_empty()) {
                     line.raw(Md::syntax(" "));
                 }
                 line.joined(picture);
             }
             Part::Table(table) => {
-                if !line.is_empty() {
+                if started || !line.is_empty() {
                     line.raw(Md::syntax("\n"));
                 }
                 // A guarded table ends its block: text after it starts a new
@@ -1169,7 +1166,7 @@ fn guarded_runs(
                 };
                 let anchor = st.keep(super::memo_anchor(anchor_runs));
                 alias_copy(anchor_runs, &anchor.runs, st);
-                guarded_runs(&anchor, styles, st, inner, line);
+                guarded_runs(&anchor, styles, st, inner, line, started);
                 line.raw(memo(content, styles, st, ctx));
             }
             // A control whose output is document text (a link's text, a
@@ -1221,17 +1218,17 @@ fn guarded_shape(
         line.raw(Md::syntax(TOO_DEEP));
         return;
     };
-    let mut shape = Line::default();
+    let mut parts = Vec::new();
     for (i, p) in
         paragraphs.iter().chain(caption.into_iter().flat_map(|c| &c.paragraphs)).enumerate()
     {
-        if i > 0 {
-            shape.raw(Md::syntax(" "));
-        }
-        guarded_runs(p, styles, st, inner, &mut shape);
+        let mut part = Line::default();
+        // The original flattened flow inserted a space before later paragraphs,
+        // so a leading table or picture must also see an already-started line.
+        guarded_runs(p, styles, st, inner, &mut part, i > 0);
+        parts.push(part);
     }
-    shape.trim();
-    line.append(shape);
+    line.items.push(Item::ShapeText(parts));
 }
 
 /// An emphasis written with Markdown markers.
@@ -1255,6 +1252,7 @@ impl Mark {
 
 /// What a guarded paragraph draws, in order: text with its format, or
 /// markup drawn already.
+#[derive(Clone)]
 enum Item {
     Text(String, InlineFormat),
     Raw(Md),
@@ -1267,6 +1265,8 @@ enum Item {
     /// Preserve an existing Md join boundary, but carry its emphasis into
     /// the enclosing line's check instead of checking the child alone.
     Joined(Line),
+    /// Untrimmed shape paragraphs; marker candidates flatten them as before.
+    ShapeText(Vec<Line>),
 }
 
 /// A guarded paragraph's text and markup, collected first and written at
@@ -1276,10 +1276,10 @@ enum Item {
 /// common to neighbouring pieces stays open across them. Where the
 /// markers still have to close and open at the same place with the same
 /// character (`**a***b**` shapes), CommonMark may read them as one
-/// delimiter run: the line is parsed again, and if any marker reads as
-/// text or any text lost its emphasis, the paragraph is written as plain
-/// text with a warning instead.
-#[derive(Default)]
+/// delimiter run: each marker candidate is parsed again. If none preserves
+/// the emphasis, stored text uses inline tags before the final structure
+/// checks decide whether plain text is necessary.
+#[derive(Default, Clone)]
 struct Line {
     items: Vec<Item>,
 }
@@ -1323,7 +1323,11 @@ impl Line {
     }
 
     fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.iter().all(|item| match item {
+            Item::ShapeText(parts) => parts.iter().all(Line::is_blank),
+            Item::Joined(line) => line.is_empty(),
+            _ => false,
+        })
     }
 
     fn is_blank(&self) -> bool {
@@ -1362,20 +1366,51 @@ impl Line {
                 Item::Plain(md) => self.plain(md),
                 Item::Math(md) => self.math(md),
                 Item::Joined(line) => self.joined(line),
+                Item::ShapeText(parts) => self.items.push(Item::ShapeText(parts)),
             }
         }
     }
 
+    /// Recreates the original shape join and adjacent-text merging for the
+    /// marker candidates. Stored paragraphs remain available for tag output.
+    fn marker_items(&self) -> Line {
+        let mut normal = Line::default();
+        for item in &self.items {
+            if let Item::ShapeText(parts) = item {
+                normal.append(Self::shape_marker_items(parts));
+            } else {
+                normal.append(Line { items: vec![item.clone()] });
+            }
+        }
+        normal
+    }
+
+    /// The original space join and trimming for marker candidates.
+    fn shape_marker_items(parts: &[Line]) -> Line {
+        let mut shape = Line::default();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                shape.raw(Md::syntax(" "));
+            }
+            shape.append(part.marker_items());
+        }
+        shape.trim();
+        shape
+    }
+
     fn pieces(&self, ctx: Ctx) -> Vec<Piece> {
         // Text written with markers, or drawn as `wrap` draws it.
-        self.items
+        let normal = self.marker_items();
+        normal
+            .items
             .iter()
-            .zip(space_contexts(&self.items, ctx))
+            .zip(space_contexts(&normal.items, ctx))
             .flat_map(|(item, ctx)| match item {
                 Item::Raw(md) => vec![Piece::Raw(md.clone())],
                 Item::Plain(md) => vec![Piece::plain(md.clone())],
                 Item::Math(md) => vec![Piece::Math(md.clone())],
                 Item::Joined(line) => vec![Piece::Joined(line.pieces(ctx))],
+                Item::ShapeText(parts) => Self::shape_marker_items(parts).pieces(ctx),
                 Item::Text(raw, fmt) => match fmt.marks(raw) {
                     Some(marks) => marked(raw, marks, ctx),
                     // Text without markers (plain, or HTML tags) is checked
@@ -1388,21 +1423,15 @@ impl Line {
             .collect()
     }
 
-    /// The line's Markdown, and whether its emphasis was kept. Only this
-    /// final composition is checked: a rendered Body, or a complete cell.
-    fn finish(self, ctx: Ctx) -> (Md, bool) {
+    /// Checks emphasis in the final Body paragraph or complete cell and
+    /// returns its Markdown. After marker failure, plain-text fallback is
+    /// reserved for the final structure checks in `guard::checked` and `list_text`.
+    fn finish(self, ctx: Ctx) -> Md {
         let pieces = self.pieces(ctx);
-        // Spans common to neighbouring pieces stay open, those opened at one
-        // place ordered so the one lasting longer is outside, or else in a
-        // fixed order (strikeout, bold, italic — what `wrap` writes); or each
-        // piece closes its spans, as `wrap` writes them. The first that reads
-        // back right is kept; if none does, the paragraph is written as
-        // plain text (`paragraph_text_styled`).
-        // 이것을 실패시키는 것: 평문 대체 끄기(`three_emphasized_pieces_keep_their_emphasis`).
-        // Last, the first again with italic as `_`, which does not run
-        // together with a bold `**` (`**a_b_**_c_`).
-        // 이것을 실패시키는 것: 넷째 후보 삭제(`three_emphasized_pieces_keep_their_emphasis`).
-        let mut last = Md::new();
+        // Keep the four marker candidates in order. Only after all fail,
+        // reuse stored text and objects with inline emphasis tags. The final
+        // structure checks still decide whether plain text is required.
+        // 이것을 실패시키는 것: 태그 재표현 제거(`crossing_emphasis_uses_tags_locally`).
         for (keep_open, by_length, italic) in
             [(true, true, "*"), (true, false, "*"), (false, false, "*"), (true, true, "_")]
         {
@@ -1410,11 +1439,10 @@ impl Line {
             let kept = w.markers.is_empty()
                 || emphasis_kept(w.out.as_str(), &w.markers, &w.texts, &w.math, ctx.cell);
             if kept {
-                return (w.out, true);
+                return w.out;
             }
-            last = w.out;
         }
-        (last, false)
+        tagged_items(&self.items, ctx)
     }
 }
 
@@ -1425,7 +1453,7 @@ impl Item {
             Self::Joined(line) => {
                 line.items.iter().rev().find(|item| !item.is_blank()).is_some_and(Item::ends_block)
             }
-            Self::Text(..) => false,
+            Self::Text(..) | Self::ShapeText(_) => false,
         }
     }
 
@@ -1434,6 +1462,7 @@ impl Item {
             Self::Text(t, _) => t.trim().is_empty(),
             Self::Raw(md) | Self::Plain(md) | Self::Math(md) => md.as_str().trim().is_empty(),
             Self::Joined(line) => line.is_blank(),
+            Self::ShapeText(parts) => parts.iter().all(Line::is_blank),
         }
     }
 }
@@ -1449,6 +1478,14 @@ fn marked(raw: &str, marks: Vec<Mark>, ctx: Ctx) -> Vec<Piece> {
         trail: part[part.trim_end().len()..].to_string(),
         marks: marks.clone(),
     };
+    paragraph_parts(raw)
+        .into_iter()
+        .map(|(part, separator)| if separator { Piece::Raw(Md::text(part)) } else { piece(part) })
+        .collect()
+}
+
+/// Shares the marker writer's blank-line boundaries with tag spans.
+fn paragraph_parts(raw: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
     let (mut start, mut i) = (0, 0);
     while let Some(c) = raw[i..].chars().next() {
@@ -1459,13 +1496,13 @@ fn marked(raw: &str, marks: Vec<Mark>, ctx: Ctx) -> Vec<Piece> {
         let run = raw[i..].len() - raw[i..].trim_start().len();
         let blank = raw[i..i + run].matches(['\n', '\r']).count() >= 2;
         if blank && !raw[start..i].trim().is_empty() && i + run < raw.len() {
-            out.push(piece(&raw[start..i]));
-            out.push(Piece::Raw(Md::text(&raw[i..i + run])));
+            out.push((&raw[start..i], false));
+            out.push((&raw[i..i + run], true));
             start = i + run;
         }
         i += run;
     }
-    out.push(piece(&raw[start..]));
+    out.push((&raw[start..], false));
     out
 }
 
@@ -2351,6 +2388,17 @@ impl InlineFormat {
     }
 
     fn wrap_recorded(&self, text: &str, ctx: Ctx, tags: bool) -> Writer {
+        if tags && ctx.guarded && !ctx.cell && paragraph_parts(text).len() > 1 {
+            let mut out = Writer::default();
+            for (part, separator) in paragraph_parts(text) {
+                if separator {
+                    out.place(Md::text(part));
+                } else {
+                    out.place_joined(self.wrap_recorded(part, ctx, true));
+                }
+            }
+            return out;
+        }
         let md = |raw: &str| self::text(raw, ctx);
         if text.is_empty() {
             return Writer::default();
@@ -2557,21 +2605,10 @@ fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ct
                         line.raw(Md::syntax("\n"));
                     }
                     let mut part = Line::default();
-                    guarded_runs(p, styles, st, ctx, &mut part);
+                    guarded_runs(p, styles, st, ctx, &mut part, false);
                     line.joined(part);
                 }
-                let (md, kept) = line.finish(ctx);
-                let md = if kept {
-                    md
-                } else {
-                    // The final cell is the check and fallback unit. Other
-                    // cells, the table and its outer caption stay intact.
-                    // 이것을 실패시키는 것: 칸 실패를 부모 Body로 전파
-                    // (`joined_cell_emphasis_stays_local`).
-                    super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
-                    Md::join(fallback(&cell.paragraphs, ctx.depth, st), "\n")
-                };
-                cells.push(md.into_cell());
+                cells.push(line.finish(ctx).into_cell());
                 continue;
             }
             let parts: Vec<Md> =
@@ -2721,7 +2758,7 @@ fn guarded_caption(
     };
     for p in &caption.paragraphs {
         let mut part = Line::default();
-        guarded_runs(p, styles, st, ctx, &mut part);
+        guarded_runs(p, styles, st, ctx, &mut part, false);
         if !part.is_blank() {
             line.raw(Md::syntax("\n\n"));
             line.joined(part);
@@ -5909,5 +5946,29 @@ mod tests {
             assert_eq!(fallback(&[p], ctx.depth, &mut st)[0], "");
             assert!(st.warnings.is_empty());
         }
+    }
+
+    // 이것을 실패시키는 것: 저장된 문단 또는 도형 항목 방문 제거.
+    #[test]
+    fn stored_paragraph_and_shape_items_keep_their_text() {
+        let bold = InlineFormat { bold: true, ..InlineFormat::default() };
+        let mut joined = Line::default();
+        joined.text("A", bold);
+        let mut first = Line::default();
+        first.text("B", bold);
+        let mut second = Line::default();
+        second.text("C", InlineFormat::default());
+        let items = vec![
+            Item::Raw(Md::syntax("R")),
+            Item::Plain(Md::text("P")),
+            Item::Math(Md::syntax("$x$")),
+            Item::Joined(joined),
+            Item::ShapeText(vec![first, second]),
+        ];
+        assert_eq!(render_items(&items, Ctx::default(), false).out, "RP$x$**A** **B** C");
+        assert_eq!(
+            tagged_items(&items, Ctx::default()),
+            "RP$x$<strong>A</strong> <strong>B</strong> C"
+        );
     }
 }
