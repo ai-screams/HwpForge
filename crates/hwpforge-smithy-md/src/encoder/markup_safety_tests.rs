@@ -465,6 +465,9 @@ mod cases {
     /// Shape captions and the additional display controls leave these rows
     /// unchanged: the existing carriers contain none of those values.
     ///
+    /// Internal underline spaces leave these rows unchanged: whitespace-only
+    /// formatted groups here are at the edge, rather than between two outputs.
+    ///
     pub fn base_digests(
         styled: impl Fn(&Document<Validated>) -> String,
         lossy: impl Fn(&Document<Validated>) -> String,

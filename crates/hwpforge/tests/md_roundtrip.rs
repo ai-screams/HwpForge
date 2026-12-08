@@ -527,25 +527,45 @@ mod known_differences {
         assert!(detail.ends_with(" in footnote definition"), "{detail}");
     }
 
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 공백 밑줄을 가진 칸의 하위 run 차이 비교를 제외하기.
+    // 현재 남아 있는 가장자리 밑줄과 공백의 굵기·취소선 손실을 고정한다.
+    // 이것을 실패시키는 것: 가장자리 밑줄 공백 보존 · 공백에 취소선 태그도 적용하기.
     #[test]
-    fn underlined_spaces_in_html_cells_lose_formatting() {
-        const MARKDOWN: &str =
-            "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">A B</td>\n</tr>\n</tbody>\n</table>";
-        const TABLE_CELL_RUNS_PATH: &str =
-            "/sections/0/paragraphs/0/runs/0/content/Table/rows/0/cells/0/paragraphs/0/runs";
-
-        assert_behavior(
-            "underlined_html",
-            MARKDOWN,
-            &[
-                "/sections/0/paragraphs/0/runs/0/content/Table/out_margin",
-                TABLE_CELL_RUNS_PATH,
-                "/sections/0/paragraphs/0/runs/0/content/Table/rows/0/cells/0/width",
-            ],
-            &[],
-        );
+    fn edge_and_non_underline_whitespace_formats_are_lost() {
+        assert_behavior("underlined_edge", "A ", &["/sections/0/paragraphs/0/runs"], &[]);
+        for format in ["bold", "strike"] {
+            let (doc, store, images) = spaces_source("body", " ", format, false);
+            let output = encode(doc, &store, &images);
+            assert_eq!(output.markdown, "A B");
+            assert!(output.warnings.is_empty());
+            let (actual, warnings) = read(&output, "remaining_space_formats").unwrap();
+            assert!(warnings.is_empty());
+            let runs = actual["sections"][0]["paragraphs"][0]["runs"].as_array().unwrap();
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0]["content"]["Text"], "A B");
+            assert_eq!(runs[0]["char_shape_id"]["bold"], false);
+            assert_eq!(runs[0]["char_shape_id"]["strikeout"], false);
+        }
+        let (doc, store, images) = spaces_source("body", " ", "underline-strike", false);
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, "A<u> </u>B");
+        let (actual, warnings) = read(&output, "space_formats").unwrap();
+        assert!(output.warnings.is_empty());
+        assert!(warnings.is_empty());
+        let r = &actual["sections"][0]["paragraphs"][0]["runs"][1];
+        assert_eq!(r["char_shape_id"]["strikeout"], false);
+        assert_eq!(r["char_shape_id"]["bold"], false);
+        let (doc, store, images) = spaces_source("body", " ", "underline", true);
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, "A ");
+        assert!(output.warnings.is_empty());
+        let (actual, warnings) = read(&output, "space_edges").unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(actual["sections"][0]["paragraphs"][0]["runs"][0]["content"]["Text"], "A");
+        let (mut doc, store, images) = spaces_source("body", " ", "underline", false);
+        let p = &mut doc.sections_mut()[0].paragraphs[0];
+        let id = p.runs[1].char_shape_id;
+        p.runs = vec![Run::text(" A ", id)];
+        assert_eq!(encode(doc, &store, &images).markdown, "<u>A</u> ");
     }
 
     // 종류·운반체 손실 경고가 생기면 이 시험이 실패한다.
@@ -759,27 +779,7 @@ mod known_differences {
             &[],
         );
     }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 밑줄 공백을 포함한 run 차이 비교를 제외하기.
-    #[test]
-    fn underlined_spaces_lose_formatting() {
-        const TABLE_CELL_RUNS_PATH: &str =
-            "/sections/0/paragraphs/0/runs/0/content/Table/rows/0/cells/0/paragraphs/0/runs";
 
-        for (name, markdown) in [("underlined_space", "A B"), ("underlined_edge", "A ")] {
-            assert_behavior(name, markdown, &["/sections/0/paragraphs/0/runs"], &[]);
-        }
-        assert_behavior(
-            "underlined_cell",
-            "| A B |\n| --- |",
-            &[
-                "/sections/0/paragraphs/0/runs/0/content/Table/out_margin",
-                TABLE_CELL_RUNS_PATH,
-                "/sections/0/paragraphs/0/runs/0/content/Table/rows/0/cells/0/width",
-            ],
-            &[],
-        );
-    }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 본문의 평문 대체도 강조 태그로 전환.
     #[test]
@@ -2774,4 +2774,194 @@ fn shape_caption_survives_plain_text_fallback() {
             ["Text"],
         "NOTE"
     );
+}
+
+fn spaces_source(
+    context: &str,
+    spaces: &str,
+    format: &str,
+    edge: bool,
+) -> (Document<Draft>, HwpxStyleStore, hwpforge::core::ImageStore) {
+    let (mut doc, mut store, images) = display_source("TextArt", "PLACE", context);
+    let (seed, _, _) = cases::styled_seed();
+    let body = &seed.sections()[0].paragraphs[4];
+    let plain = body.runs[0].char_shape_id;
+    let mut shape = store.char_shape(plain).unwrap().clone();
+    shape.underline_type = if format.contains("underline") {
+        hwpforge::foundation::UnderlineType::Bottom
+    } else {
+        hwpforge::foundation::UnderlineType::None
+    };
+    shape.strikeout_shape = if format.contains("strike") {
+        hwpforge::foundation::StrikeoutShape::Solid
+    } else {
+        hwpforge::foundation::StrikeoutShape::None
+    };
+    shape.bold = format == "bold";
+    let styled = store.push_char_shape(shape);
+    doc.for_each_paragraph_mut(|p| {
+        if p.runs.iter().any(|r| matches!(r.content.as_control(), Some(Control::TextArt { .. }))) {
+            p.runs = if edge {
+                vec![Run::text(spaces, styled), Run::text("A", plain), Run::text(spaces, styled)]
+            } else {
+                vec![Run::text("A", plain), Run::text(spaces, styled), Run::text("B", plain)]
+            };
+        }
+    });
+    (doc, store, images)
+}
+
+fn assert_spaces(context: &str, spaces: &str, markdown: &str) {
+    let (doc, store, images) = spaces_source(context, spaces, "underline", false);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, markdown, "{context} {spaces:?}");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "underlined_spaces").unwrap();
+    assert!(warnings.is_empty());
+    let p = display_paragraph(&actual, context);
+    assert_eq!(
+        p["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (
+                r["content"]["Text"].as_str().unwrap(),
+                r["char_shape_id"]["underline"].as_str().unwrap() == "Bottom",
+                r["char_shape_id"]["bold"].as_bool().unwrap(),
+                r["char_shape_id"]["strikeout"].as_bool().unwrap(),
+            ))
+            .collect::<Vec<_>>(),
+        [("A", false, false, false), (spaces, true, false, false), ("B", false, false, false)]
+    );
+}
+
+// 이것을 실패시키는 것: 본문 또는 GFM 칸의 공백 밑줄 분기를 제거하기.
+#[test]
+fn underlined_spaces_keep_formatting() {
+    for (spaces, body, cell) in [
+        (" ", "A<u> </u>B", "| A<u> </u>B |\n| --- |"),
+        ("     ", "A<u>     </u>B", "| A<u>     </u>B |\n| --- |"),
+        ("\t", "A<u>\t</u>B", "| A<u>\t</u>B |\n| --- |"),
+        ("\u{a0}", "A<u>\u{a0}</u>B", "| A<u>\u{a0}</u>B |\n| --- |"),
+        ("\u{3000}", "A<u>\u{3000}</u>B", "| A<u>\u{3000}</u>B |\n| --- |"),
+    ] {
+        assert_spaces("body", spaces, body);
+        assert_spaces("cell", spaces, cell);
+    }
+}
+
+// 이것을 실패시키는 것: HTML 공백 조기 반환에서 밑줄도 버리기.
+#[test]
+fn underlined_spaces_in_html_cells_keep_formatting() {
+    assert_spaces(
+        "html",
+        " ",
+        "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">A<u> </u>B</td>\n</tr>\n</tbody>\n</table>",
+    );
+}
+
+// 이것을 실패시키는 것: 비보장 글 그룹에서 공백 밑줄을 끄기.
+#[test]
+fn underlined_spaces_keep_note_and_caption_text() {
+    assert_spaces("note", " ", "R[^1]\n\n[^1]: A<u> </u>B");
+    assert_spaces("endnote", " ", "R[^e1]\n\n[^e1]: A<u> </u>B");
+    assert_spaces("caption", " ", "| CELL |\n| --- |\n\nA<u> </u>B");
+    assert_spaces("textbox", " ", "A<u> </u>B");
+}
+
+// 이것을 실패시키는 것: 공백 밑줄 태그 제거.
+#[test]
+fn underlined_struck_spaces_keep_underline() {
+    let (doc, store, images) = spaces_source("body", " ", "underline-strike", false);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "A<u> </u>B");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "space_formats").unwrap();
+    assert!(warnings.is_empty());
+    let r = &actual["sections"][0]["paragraphs"][0]["runs"][1];
+    assert_eq!(r["content"]["Text"], " ");
+    assert_eq!(r["char_shape_id"]["underline"], "Bottom");
+    assert_eq!(r["char_shape_id"]["bold"], false);
+}
+
+// 이것을 실패시키는 것: 표 뒤 공백을 내부 공백으로 태그 처리하기.
+#[test]
+fn table_trailing_underlined_spaces_stay_omitted() {
+    for (tail, markdown) in [(false, "| CELL |\n| --- |"), (true, "| CELL |\n| --- |\n\nB")] {
+        let (mut doc, store, images) = spaces_source("body", " ", "underline", false);
+        let p = &mut doc.sections_mut()[0].paragraphs[0];
+        p.runs[0] = cases::table(p, "CELL");
+        if !tail {
+            p.runs.pop();
+        }
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, markdown);
+        assert!(output.warnings.is_empty());
+        let (actual, warnings) = read(&output, "space_table").unwrap();
+        assert!(warnings.is_empty());
+        assert!(actual["sections"][0]["paragraphs"][0]["runs"][0]["content"]["Table"].is_object());
+        assert_eq!(
+            actual["sections"][0]["paragraphs"].as_array().unwrap().len(),
+            if tail { 2 } else { 1 }
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 화면 글 없는 쪽 번호를 내부 공백의 이웃으로 세기.
+#[test]
+fn invisible_controls_do_not_make_spaces_interior() {
+    let (mut doc, store, images) = spaces_source("body", " ", "underline", false);
+    let p = &mut doc.sections_mut()[0].paragraphs[0];
+    let id = p.runs[0].char_shape_id;
+    p.runs[0] = Run::control(
+        Control::PageNumber { number: hwpforge::core::section::PageNumber::bottom_center() },
+        id,
+    );
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "B");
+    assert!(output.warnings.is_empty());
+    let (actual, warnings) = read(&output, "space_invisible").unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(actual["sections"][0]["paragraphs"][0]["runs"][0]["content"]["Text"], "B");
+}
+
+// 이것을 실패시키는 것: LF·CR을 포함한 공백을 밑줄 태그로 감싸기.
+#[test]
+fn underlined_line_endings_keep_existing_bytes() {
+    for (spaces, markdown) in [("\n", "A\nB"), ("\r", "A\nB"), ("\n\n", "A\n\nB")] {
+        let (doc, store, images) = spaces_source("body", spaces, "underline", false);
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, markdown);
+        assert!(output.warnings.is_empty());
+        let (_, warnings) = read(&output, "space_breaks").unwrap();
+        assert!(warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: HTML 칸 공백에 Markdown의 가장자리 판정을 적용하기.
+#[test]
+fn whitespace_only_html_cells_keep_underline_at_the_edges() {
+    for (context, markdown) in [
+        ("html", "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\"><u>       </u></td>\n</tr>\n</tbody>\n</table>"),
+        ("cell", "|         |\n| --- |"),
+        ("body", ""),
+    ] {
+        let (mut doc, store, images) = spaces_source(context, "       ", "underline", false);
+        doc.for_each_paragraph_mut(|p| {
+            if p.runs.iter().any(|r| r.content.as_text() == Some("       ")) {
+                let id = p.runs[1].char_shape_id;
+                p.runs = vec![Run::text("       ", id)];
+            }
+        });
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, markdown, "{context}");
+        assert!(output.warnings.is_empty());
+        let (actual, warnings) = read(&output, "space_only").unwrap();
+        assert!(warnings.is_empty());
+        if context == "html" {
+            let r = &display_paragraph(&actual, context)["runs"][0];
+            assert_eq!(r["content"]["Text"], "       ");
+            assert_eq!(r["char_shape_id"]["underline"], "Bottom");
+        }
+    }
 }

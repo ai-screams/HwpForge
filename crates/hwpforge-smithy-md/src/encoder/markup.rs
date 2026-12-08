@@ -320,6 +320,11 @@ impl Md {
         (range, shifted)
     }
 
+    /// Whether appended source spaces still follow a table's block boundary.
+    pub(crate) fn ends_block(&self) -> bool {
+        self.1
+    }
+
     /// The markup marked as ending with a table the encoder made: content
     /// pushed after it starts a new block ([`Md::push`]).
     pub(crate) fn ending_block(mut self) -> Self {

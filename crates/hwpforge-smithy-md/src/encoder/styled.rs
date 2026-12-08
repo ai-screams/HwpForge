@@ -230,6 +230,8 @@ struct Ctx {
     /// Escape caption text without enabling guarded paragraph composition.
     /// Note definitions and memo bodies turn this off with `guarded`.
     caption_text: bool,
+    /// This text group has visible output on both sides of its source spaces.
+    underline_spaces: bool,
     /// Drawing a GFM table cell: inline content, so the
     /// emphasis check reads it in a cell ([`emphasis_kept`]) and a comment
     /// opens no HTML block.
@@ -1023,6 +1025,22 @@ fn paragraph_text_styled_in_view(
         items.push(Item::Text(current_text.clone(), current_format));
     }
 
+    // Position is known after collection; reuse rendered objects rather than
+    // visiting controls again when an internal space group needs its underline.
+    let contexts = space_contexts(&items, ctx);
+    if contexts.iter().any(|ctx| ctx.underline_spaces) {
+        output = Writer::default();
+        for (item, ctx) in items.iter().zip(contexts) {
+            match item {
+                Item::Text(raw, fmt) => output.place_joined(fmt.wrap_recorded(raw, ctx, false)),
+                Item::Raw(md) | Item::Plain(md) | Item::Math(md) => {
+                    output.place(md.clone());
+                }
+                Item::Joined(_) => unreachable!("ungrouped paragraph items"),
+            }
+        }
+    }
+
     let Some(view) = view else { return output.out };
     if output.markers.is_empty() {
         return output.out;
@@ -1056,7 +1074,7 @@ fn paragraph_text_styled_in_view(
 /// Rewraps only stored Text groups; Raw objects have already been rendered once.
 fn tagged_items(items: &[Item], ctx: Ctx) -> Md {
     let mut out = Md::new();
-    for item in items {
+    for (item, ctx) in items.iter().zip(space_contexts(items, ctx)) {
         match item {
             Item::Text(raw, fmt) => out.push(fmt.wrap_recorded(raw, ctx, true).out),
             Item::Raw(md) | Item::Plain(md) | Item::Math(md) => out.push(md.clone()),
@@ -1064,6 +1082,27 @@ fn tagged_items(items: &[Item], ctx: Ctx) -> Md {
         }
     }
     out
+}
+
+/// Chooses internal source-space groups without counting invisible controls
+/// or the table before a fresh block as a neighbouring output character.
+fn space_contexts(items: &[Item], ctx: Ctx) -> Vec<Ctx> {
+    let mut before = false;
+    let mut contexts = Vec::with_capacity(items.len());
+    for item in items {
+        let space = matches!(item, Item::Text(raw, fmt)
+            if fmt.underline && !raw.is_empty() && raw.trim().is_empty());
+        contexts.push(Ctx { underline_spaces: space && before, ..ctx });
+        if !item.is_blank() {
+            before = !item.ends_block();
+        }
+    }
+    let mut after = false;
+    for (item, ctx) in items.iter().zip(contexts.iter_mut()).rev() {
+        ctx.underline_spaces &= after;
+        after |= !item.is_blank();
+    }
+    contexts
 }
 
 /// A guarded paragraph's runs collected into `line`, in drawing order:
@@ -1327,22 +1366,23 @@ impl Line {
         }
     }
 
-    fn pieces(self, ctx: Ctx) -> Vec<Piece> {
+    fn pieces(&self, ctx: Ctx) -> Vec<Piece> {
         // Text written with markers, or drawn as `wrap` draws it.
         self.items
-            .into_iter()
-            .flat_map(|item| match item {
-                Item::Raw(md) => vec![Piece::Raw(md)],
-                Item::Plain(md) => vec![Piece::plain(md)],
-                Item::Math(md) => vec![Piece::Math(md)],
+            .iter()
+            .zip(space_contexts(&self.items, ctx))
+            .flat_map(|(item, ctx)| match item {
+                Item::Raw(md) => vec![Piece::Raw(md.clone())],
+                Item::Plain(md) => vec![Piece::plain(md.clone())],
+                Item::Math(md) => vec![Piece::Math(md.clone())],
                 Item::Joined(line) => vec![Piece::Joined(line.pieces(ctx))],
-                Item::Text(raw, fmt) => match fmt.marks(&raw) {
-                    Some(marks) => marked(&raw, marks, ctx),
+                Item::Text(raw, fmt) => match fmt.marks(raw) {
+                    Some(marks) => marked(raw, marks, ctx),
                     // Text without markers (plain, or HTML tags) is checked
                     // to read with no marker emphasis, so a neighbour's
                     // markers cannot reach it (`**a。**b**z**`).
                     // 이것을 실패시키는 것: 평문을 검사에서 빼기(`plain_text_keeps_no_emphasis`).
-                    None => vec![Piece::plain(fmt.wrap(&raw, ctx))],
+                    None => vec![Piece::plain(fmt.wrap(raw, ctx))],
                 },
             })
             .collect()
@@ -1379,6 +1419,16 @@ impl Line {
 }
 
 impl Item {
+    fn ends_block(&self) -> bool {
+        match self {
+            Self::Raw(md) | Self::Plain(md) | Self::Math(md) => md.ends_block(),
+            Self::Joined(line) => {
+                line.items.iter().rev().find(|item| !item.is_blank()).is_some_and(Item::ends_block)
+            }
+            Self::Text(..) => false,
+        }
+    }
+
     fn is_blank(&self) -> bool {
         match self {
             Self::Text(t, _) => t.trim().is_empty(),
@@ -2320,6 +2370,12 @@ impl InlineFormat {
         let trimmed = text.trim();
         if !shows_emphasis(text) {
             let mut out = Writer::default();
+            if self.underline && ctx.underline_spaces && !text.contains(['\n', '\r']) {
+                out.place(Md::tag("u", false));
+                out.place(md(text));
+                out.place(Md::tag("u", true));
+                return out;
+            }
             out.place(Md::text(text));
             return out;
         }
@@ -2416,6 +2472,9 @@ impl InlineFormat {
         }
         let mut result = Html::text(text);
         if !shows_emphasis(text) {
+            if self.underline && !text.contains(['\n', '\r']) {
+                return Html::wrap("u", result);
+            }
             return result;
         }
         for (on, tag) in [
