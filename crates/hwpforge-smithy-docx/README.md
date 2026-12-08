@@ -40,6 +40,8 @@ for warning in &decoded.warnings {
 ## Input and losses
 
 - Imports supported paragraphs, effective character/paragraph styles, lists, tables, page settings, internal inline PNG/JPEG images and default header/footer text.
+- Records Word's per-character font choices in `CharShape.font_ranges`. HWPX output applies them to language slots and splits text at safe boundaries when one slot needs different fonts. Unsafe splits retain the original fonts with `CONTENT_LOST` (`font_split_unsafe`); unverified output slots retain their original values with `CONTENT_LOST` (`font_slot_unverified`) when correction is needed. Hyperlink fonts change only when the entire display text fits one character style.
+- For forced complex-script runs (`cs`/`rtl`), sizes or effects that differ from ordinary text retain the existing projection with `DOCX_SCRIPT_FORMAT_COLLAPSED`. Right-to-left writing order is unsupported. Missing-glyph fallback fonts can differ between Word and Hancom.
 - Preserves simple body/table-cell external http/https/mailto hyperlinks with one effective text style, including an http/https address and separately stored `#location`. Mixed-style, internal bookmark and relative targets retain text with target-loss warnings; header/footer hyperlinks retain text only.
 - Outline headings retain their level and omit overlapping list numbers with `DOCX_HEADING_NUMBER_LOST`.
 - First-page and even/odd header/footer distinctions use the default content with layout warnings. Ancillary tables, pictures and list markers are omitted. Eligible simple PAGE fields become current-page numbers; other fields retain saved results and warnings.
@@ -49,7 +51,7 @@ for warning in &decoded.warnings {
 
 Warnings preserve first-occurrence order and aggregate by code, loss and action. Each decoder warning exposes its first part/location when known and total occurrence count. Inspect warnings before saving or editing output. No external relationships are fetched. ODT import is not supported.
 
-See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples and current losses, including font-selection and layout differences.
+See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples, font placement limits and layout differences.
 
 ## Public API
 

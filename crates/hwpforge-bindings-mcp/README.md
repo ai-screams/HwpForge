@@ -158,6 +158,8 @@ The server exposes 20 tools, 4 resources and 3 prompts. Use `hwpforge_convert_do
 { "file_path": "report.docx", "output_path": "report.hwpx" }
 ```
 
-The `data` payload contains `output_path`, `size_bytes`, `sections`, `paragraphs`, and nonempty `warnings`. Paragraphs count top-level body paragraphs across sections. Warnings preserve source context and occurrence counts; read them before editing the output. `summary` includes warning information and `next` suggests inspection tools. Invalid DOCX, including tracked changes, returns `DOCX_DECODE_FAILED` with recovery guidance.
+The `data` payload contains `output_path`, `size_bytes`, `sections`, `paragraphs`, and nonempty `warnings`. Paragraphs count top-level body paragraphs across sections. Decoder warnings preserve source context and occurrence counts; read warnings before editing the output. `summary` includes warning information and `next` suggests inspection tools. Invalid DOCX, including tracked changes, returns `DOCX_DECODE_FAILED` with recovery guidance.
 
 See [Word import support and losses](https://ai-scream.ai/HwpForge/guide/docx-import.html).
+
+Word's per-character fonts are applied to HWPX language slots, splitting text at safe boundaries when needed. Font-placement `CONTENT_LOST` warnings are recorded per location without `context`. A `message` starting with `font_split_unsafe lost at …` means fonts were retained at an unsafe boundary; `font_slot_unverified lost at …` means unverified slots were retained when correction was needed. `DOCX_SCRIPT_FORMAT_COLLAPSED` reports distinct script fonts, sizes or effects collapsed into available slots; later font placement can still correct supported characters. Right-to-left writing order and matching missing-glyph fallback fonts are unsupported.

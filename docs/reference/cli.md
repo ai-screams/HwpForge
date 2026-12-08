@@ -91,9 +91,11 @@ CLI `from-json --base`·`patch`, Python `from_json(base=...)`·`patch`·`restyle
 hwpforge --json convert-docx report.docx -o report.hwpx
 ```
 
-문서 내용으로 입력 형식을 확인합니다. 결과는 HWPX이며 원본과 다른 경로에 저장합니다. 필수 인자는 `INPUT`과 `-o/--output OUTPUT`입니다. JSON 성공 결과는 `sections`, `paragraphs`, `warnings`이며 문단 수는 구역별 최상위 본문 문단 합입니다. 경고의 `context`에서 첫 위치·손실·처리·총 발생 수를 확인합니다.
+문서 내용으로 입력 형식을 확인합니다. 결과는 HWPX이며 원본과 다른 경로에 저장합니다. 필수 인자는 `INPUT`과 `-o/--output OUTPUT`입니다. JSON 성공 결과는 `sections`, `paragraphs`, `warnings`이며 문단 수는 구역별 최상위 본문 문단 합입니다. 디코드 경고의 `context`에서 첫 위치·손실·처리·총 발생 수를 확인합니다.
 
 변경 추적이 남아 있으면 `DOCX_DECODE_FAILED`(종료 2)로 거부합니다. Word에서 변경 내용을 수락한 뒤 다시 시도합니다. [Word 가져오기 제한과 손실](../guide/docx-import.md)을 확인합니다.
+
+글자별 글꼴을 HWPX 언어 칸에 반영하며, 같은 칸의 글꼴 충돌은 안전한 경계에서 텍스트를 나눕니다. 교정하지 못하면 `CONTENT_LOST`를 위치마다 기록하며 이 경고에는 `context`가 없습니다. `message`가 `font_split_unsafe lost at …`로 시작하면 안전하게 나누지 못한 것이고, `font_slot_unverified lost at …`로 시작하면 출력 칸을 확인하지 못한 것으로, 원래 글꼴 칸을 유지합니다. 복합 문자용 크기·효과의 차이는 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 확인합니다. 오른쪽에서 왼쪽으로 쓰는 순서와 대체 글꼴의 일치는 지원하지 않습니다.
 
 ## HWP5 · PDF
 

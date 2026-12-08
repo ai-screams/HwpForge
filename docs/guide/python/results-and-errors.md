@@ -174,4 +174,6 @@ except hwpforge.HwpForgeError as exc:
 
 `convert_docx`의 `ImportReport`는 `sections`, `paragraphs`, `warnings`를 담습니다. `paragraphs`는 구역별 최상위 본문 문단 합입니다. 경고의 `context`에는 `format`, `stage`, 첫 `part`·`location`, `loss`, `action`, `count`가 들어갈 수 있습니다. 반복된 경고는 첫 위치와 총수를 보유하며 다시 집계하지 않습니다.
 
+글자별 글꼴을 HWPX 언어 칸에 반영할 때 교정하지 못하면 `CONTENT_LOST`를 위치마다 기록하며 이 경고에는 `context`가 없습니다. `message`가 `font_split_unsafe lost at …`로 시작하면 안전하게 나눌 수 없어 원래 글꼴을 유지한 것이고, `font_slot_unverified lost at …`로 시작하면 출력 칸을 확인하지 못해 원래 칸을 유지한 것입니다. 복합 문자용 크기·효과가 달라 원래 투영을 유지하면 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 알립니다. 오른쪽에서 왼쪽으로 쓰는 순서와 두 앱의 대체 글꼴 일치는 지원하지 않습니다.
+
 입력 디코드 오류는 `DOCX_DECODE_FAILED`입니다. 변경 추적이 남았다면 Word에서 변경 내용을 수락한 뒤 다시 시도합니다. 투영·검증·출력 실패는 공유 오류를 사용합니다. [DOCX 손실 안내](../docx-import.md)를 확인합니다.

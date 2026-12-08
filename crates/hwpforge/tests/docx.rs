@@ -68,6 +68,70 @@ mod docx;
 #[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
 mod xml;
 
+// 이것을 실패시키는 것: 영문 칸 충돌을 공백에서 분리하지 않고 hAnsi 글꼴로 유지.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn ascii_and_high_ansi_fonts_split_at_spaces() {
+    use std::io::Read;
+    let bytes = docx::package_with_defaults(
+        "<w:p><w:r><w:rPr><w:rFonts w:ascii='Arial' w:hAnsi='Cambria' w:eastAsia='맑은 고딕'/></w:rPr><w:t>Abc é 한</w:t></w:r></w:p>",
+        "",
+    );
+    let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let header = xml::Element::parse(&header);
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let section = xml::Element::parse(&section);
+    let family = |shape: &xml::Element, language: &str, slot: &str| {
+        let id = shape.child("hh:fontRef").attr(slot).unwrap();
+        header
+            .descendants("hh:fontface")
+            .into_iter()
+            .find(|face| face.attr("lang") == Some(language))
+            .unwrap()
+            .children
+            .iter()
+            .find(|font| font.attr("id") == Some(id))
+            .unwrap()
+            .attr("face")
+            .unwrap()
+            .to_owned()
+    };
+    let mut actual = Vec::new();
+    for run in section.descendants("hp:run") {
+        for text in run.descendants("hp:t") {
+            let shape = header
+                .descendants("hh:charPr")
+                .into_iter()
+                .find(|shape| shape.attr("id") == run.attr("charPrIDRef"))
+                .unwrap();
+            actual.push((
+                text.text.clone(),
+                family(shape, "LATIN", "latin"),
+                family(shape, "HANGUL", "hangul"),
+            ));
+        }
+    }
+    assert_eq!(
+        actual
+            .iter()
+            .map(|(text, latin, hangul)| (text.as_str(), latin.as_str(), hangul.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Abc ", "Arial", "맑은 고딕"),
+            ("é", "Cambria", "맑은 고딕"),
+            (" 한", "Arial", "맑은 고딕")
+        ]
+    );
+    assert!(!output.warnings.iter().any(|warning| matches!(
+        warning,
+        hwpforge::ops::OpsWarning::Encode(hwpforge::hwpx::EncodeWarning::ContentLost { .. })
+    )));
+}
+
 // 이것을 실패시키는 것: facade의 그림/store 전달 누락, BinData 접두 중복, 크기·인라인 배치 변경.
 #[cfg(feature = "ops-docx")]
 #[test]

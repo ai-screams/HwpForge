@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Word 가져오기가 글자별 선택 글꼴을 HWPX 언어별 칸에 반영하고 안전한 경계에서 텍스트를 나눈다. 줄 높이·문단 끝 표시·번호 표식도 실제 배치 글꼴을 사용하므로 Cambria 등으로 옮겨진 기호가 있는 줄의 줄 간격 값이 바뀔 수 있다. 교정하지 못한 위치의 `CONTENT_LOST`(`font_split_unsafe`·`font_slot_unverified`)를 변환 경고에 전달한다.
+
 - DOCX 본문·표 칸의 단순 외부 텍스트 링크를 HWPX로 보존하고 대상 손실 경고를 줄인다. 링크가 있는 영문 문단도 기존 Word 가져오기 줄 간격 보정을 유지한다.
 
 ### Added

@@ -101,7 +101,7 @@ MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 �
 }
 ```
 
-`summary`에도 대표 경고를 알리고 `next`에 후속 검사 도구를 안내합니다. `count`는 발생 수이며 첫 위치만 남깁니다. DOCX 거부는 `DOCX_DECODE_FAILED`로 전달합니다. [보존 범위와 손실](../guide/docx-import.md)을 확인합니다.
+`summary`에도 대표 경고를 알리고 `next`에 후속 검사 도구를 안내합니다. 디코드 경고의 `count`는 발생 수이며 첫 위치만 남깁니다. 글자별 글꼴을 언어 칸에 반영할 때 안전하게 나누지 못하면 원래 글꼴을 유지하고 `CONTENT_LOST`(`font_split_unsafe`)를, 출력 칸을 확인하지 못해 교정할 수 없으면 원래 칸을 유지하고 `CONTENT_LOST`(`font_slot_unverified`)를 위치마다 기록합니다. 복합 문자용 크기·효과의 차이는 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 확인합니다. DOCX 거부는 `DOCX_DECODE_FAILED`로 전달합니다. [보존 범위와 손실](../guide/docx-import.md)을 확인합니다.
 
 ### 읽기 · 검사
 

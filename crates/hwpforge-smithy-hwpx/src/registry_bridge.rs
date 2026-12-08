@@ -144,6 +144,15 @@ pub(crate) fn record_font_fallback(
 }
 
 /// Bridge that converts registry-local style indices into store-local HWPX ids.
+///
+/// General and import constructors build font placement plans from registry font ranges.
+/// The canonical saved form for font-range corrections is the document before
+/// rebinding together with its registry. Rebuild the bridge from that pair before
+/// encoding; intermediate style-store JSON does not preserve range corrections.
+/// Saving and restoring a rebound document with its store as JSON keeps references
+/// valid, but discards font placement plans. The restored pair uses the stored
+/// projection without merging definitions or correcting font ranges, so reference
+/// numbers and fonts can differ from direct encoding.
 #[derive(Debug, Clone)]
 pub struct HwpxRegistryBridge {
     style_store: HwpxStyleStore,

@@ -82,7 +82,18 @@ result.document.save("report.hwpx")
 
 필드의 저장 결과와 내용 컨트롤의 표시 내용은 남기며, 계산·잠금·바인딩·체크 동작은 복원하지 않습니다. 단순 PAGE는 위 조건의 예외입니다. 대체 본문(`AlternateContent`)은 첫 Fallback을 선택하고 `DOCX_ALTERNATE_CONTENT_SELECTED`를 알립니다.
 
-기호·문장부호와 일부 언어의 글꼴 선택이 달라 표시 위치나 줄바꿈에 차이가 날 수 있습니다. 해당 글자가 포함된 문서를 확인합니다.
+### 글꼴 선택
+
+Word가 글자마다 고른 글꼴을 한글의 언어별 글꼴 칸에 반영합니다. 같은 칸에 다른 글꼴이 필요하면 안전한 경계에서 텍스트 조각을 나눕니다. 예를 들어 `ascii=Arial`, `hAnsi=Cambria`, `eastAsia=맑은 고딕`이고 hint가 없는 `Abc é 한`은 `Abc`를 Arial, `é`를 Cambria, `한`을 맑은 고딕으로 옮깁니다.
+
+다음 경우에는 원래 출력을 유지하거나 Word와 표시가 다를 수 있습니다.
+
+- 나누면 글자 모양이 깨질 수 있는 경계에서는 나누지 않고 원래 글꼴을 유지하며 `CONTENT_LOST`(`font_split_unsafe`)를 알립니다. 다른 문자 체계의 글자, 결합 부호, 이체 선택자 등과 붙은 자리가 여기에 해당합니다. `ascii`와 `hAnsi`가 달라도 나눌 수 없는 자리에서는 원래 영문 칸의 글꼴을 유지합니다.
+- 한글의 어느 언어 칸으로 그려지는지 확인하지 않은 글자는 원래 칸을 유지합니다. 요청 글꼴을 반영하려면 칸을 바꿔야 하는 경우 `CONTENT_LOST`(`font_slot_unverified`)를 알립니다.
+- 복합 문자 글꼴을 강제한 run(`cs`·`rtl`)은 Word에서 run 전체를 복합 문자 글꼴로 그립니다. 복합 문자용 크기·굵기·기울임이 일반 글자와 다르면 이를 한글에 옮기지 못해 원래 출력을 유지하고 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 알립니다. 복합 문자용 크기가 없으면 일반 크기를 대신 쓰지 않으므로 이 경우에도 글꼴 교정을 적용하지 못할 수 있습니다. 오른쪽에서 왼쪽으로 쓰는 순서는 지원하지 않습니다.
+- 요청한 글꼴에 글자가 없을 때 쓰는 대체 글꼴은 Word와 한글이 서로 다르게 고르므로 맞추지 않습니다.
+
+하이퍼링크의 글꼴은 표시 글자 전체를 하나의 글자 모양으로 표현할 수 있을 때만 바꿉니다. 여러 글자 모양이 필요하면 원래 글꼴을 유지합니다.
 
 ### 거부된 입력
 
@@ -91,5 +102,7 @@ result.document.save("report.hwpx")
 ## 경고 읽는 법
 
 경고에는 `code`, `message`와 선택적인 `hint`, `context`가 있습니다. DOCX 디코드 경고의 `context`에는 `format: "docx"`, `stage: "decode"`, 첫 `part`·`location`, `loss`·`action`이 들어갑니다. 같은 경고가 여러 번 나오면 총 발생 수 `count`가 들어가며, 한 번이면 `count` 키가 생략됩니다(키가 없으면 1회). 위치를 모르면 해당 키는 생략됩니다. 같은 코드·손실·처리의 반복은 첫 위치와 총수로 묶으므로 경고 배열 길이가 발생 수는 아닙니다. 투영·HWPX 출력 경고도 이어서 확인합니다.
+
+글꼴 투영의 `CONTENT_LOST`는 위치마다 기록하며 `context`가 없습니다. `message`가 `font_split_unsafe lost at …`로 시작하면 안전하게 나눌 수 없어 원래 글꼴을 유지한 것이고, `font_slot_unverified lost at …`로 시작하면 출력 언어 칸이 확인되지 않아 원래 칸을 유지한 것입니다. 디코드 단계의 `DOCX_SCRIPT_FORMAT_COLLAPSED`는 서로 다른 문자별 글꼴·크기·효과를 사용 가능한 칸으로 줄였다는 알림이며, 뒤의 글꼴 투영에서 교정할 수 있는 글자도 포함할 수 있습니다.
 
 Rust에서는 `ops-docx` feature의 `hwpforge::ops::convert_docx(&bytes)`를 사용합니다. 반환된 `ImportOutput.bytes`를 저장하고 `meta()`로 바이트 없는 `ImportMeta`를 얻습니다. `full`에는 `ops-docx`가 포함되지 않습니다.

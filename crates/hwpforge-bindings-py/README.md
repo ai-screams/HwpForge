@@ -208,6 +208,8 @@ for warning in result.report["warnings"]:
 result.document.save("report.hwpx")
 ```
 
-`convert_docx(data: bytes)` returns `DocumentResult[ImportReport]`. The report contains `sections`, top-level body `paragraphs` across sections, and ordered `warnings` (an empty list when none). Warning context preserves the first part/location, loss/action and occurrence count. Save to a different path: bytes input retains no source file identity. This is an explicit import; `Document.open` does not auto-convert DOCX. The HWP5 editing option `accept_conversion_loss` does not apply.
+`convert_docx(data: bytes)` returns `DocumentResult[ImportReport]`. The report contains `sections`, top-level body `paragraphs` across sections, and ordered `warnings` (an empty list when none). Decoder warning context preserves the first part/location, loss/action and occurrence count. Save to a different path: bytes input retains no source file identity. This is an explicit import; `Document.open` does not auto-convert DOCX. The HWP5 editing option `accept_conversion_loss` does not apply.
 
 Read the [support and loss guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) before editing or distributing the result. DOCX import does not guarantee PDF rendering.
+
+Word's per-character fonts are applied to HWPX language slots, splitting text at safe boundaries when needed. Font-placement `CONTENT_LOST` warnings are recorded per location without `context`. A `message` starting with `font_split_unsafe lost at …` means fonts were retained at an unsafe boundary; `font_slot_unverified lost at …` means unverified slots were retained when correction was needed. `DOCX_SCRIPT_FORMAT_COLLAPSED` reports distinct script fonts, sizes or effects collapsed into available slots; later font placement can still correct supported characters. Right-to-left writing order and matching missing-glyph fallback fonts are unsupported.
