@@ -224,8 +224,12 @@ struct Ctx {
     /// it draws ends its block ([`Md::ending_block`]). Set in
     /// [`encode_paragraph_styled`] only; a heading, a memo, a note body and a
     /// one-table or one-picture paragraph's caption turn it off; everything
-    /// else passes it on. Outside it, output is as before.
+    /// else passes it on. Captions separately select text escaping without
+    /// changing block boundaries or paragraph checks.
     guarded: bool,
+    /// Escape caption text without enabling guarded paragraph composition.
+    /// Note definitions and memo bodies turn this off with `guarded`.
+    caption_text: bool,
     /// Drawing a GFM table cell: inline content, so the
     /// emphasis check reads it in a cell ([`emphasis_kept`]) and a comment
     /// opens no HTML block.
@@ -233,13 +237,13 @@ struct Ctx {
 }
 
 /// Document text in Markdown as the context needs it: [`Md::guarded_text`]
-/// where text is guarded, [`Md::text`] elsewhere. Every place the styled
+/// where text is guarded or in a caption, [`Md::text`] elsewhere. Every place the styled
 /// view writes document text that can start a line goes through it (link
 /// labels and picture alt text cannot: they follow `[` and hold no line
 /// ending).
 /// 이것을 실패시키는 것: `guarded` 무시(`guarded_text_reaches_every_carrier`).
 fn text(raw: &str, ctx: Ctx) -> Md {
-    if ctx.guarded {
+    if ctx.guarded || ctx.caption_text {
         Md::guarded_text(raw)
     } else {
         Md::text(raw)
@@ -2077,7 +2081,7 @@ fn math_free_text(raw: &str, ctx: Ctx) -> Md {
 /// Author/date are no longer carried (Memo): HWPX wire never surfaced them.
 fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
     let Some(inner) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
-    let inner = Ctx { in_comment: true, guarded: false, ..inner };
+    let inner = Ctx { in_comment: true, guarded: false, caption_text: false, ..inner };
     let body: Vec<Md> =
         content.iter().map(|p| paragraph_text_styled(p, styles, st, inner)).collect();
     let body = Md::join(body, " ");
@@ -2105,6 +2109,7 @@ fn extract_note_body(
         cell: if view.is_some() { false } else { ctx.cell },
         note_depth: ctx.note_depth + 1,
         guarded: false,
+        caption_text: false,
         ..inner
     };
     paragraphs
@@ -2126,7 +2131,8 @@ fn extract_note_body_html(
     ctx: Ctx,
 ) -> Vec<Html> {
     let Some(inner) = ctx.enter() else { return vec![Html::syntax(TOO_DEEP)] };
-    let inner = Ctx { note_depth: ctx.note_depth + 1, guarded: false, ..inner };
+    let inner =
+        Ctx { note_depth: ctx.note_depth + 1, guarded: false, caption_text: false, ..inner };
     paragraphs
         .iter()
         .map(|p| extract_paragraph_text_html(p, styles, st, inner).trimmed())
@@ -2634,6 +2640,7 @@ fn styled_caption(
 ) -> Md {
     let Some(caption) = caption else { return Md::new() };
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
+    let ctx = Ctx { caption_text: !ctx.in_comment && ctx.note_depth == 0, ..ctx };
     let view =
         (!ctx.in_comment && ctx.note_depth == 0 && !ctx.cell).then_some(EmphasisView::Caption);
     let mut out = Md::new();

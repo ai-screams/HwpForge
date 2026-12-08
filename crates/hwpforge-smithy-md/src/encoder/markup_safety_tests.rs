@@ -456,6 +456,12 @@ mod cases {
     /// which must keep their existing bytes rather than span inline tags
     /// across line or paragraph boundaries.
     ///
+    /// Caption source text escapes block openers and incomplete trailing
+    /// entities. Only styled Caption rows change: AroundCrossRef, AroundLink,
+    /// Bold, Code, Compose, CrossRef, DutmalMain, DutmalSub, Field,
+    /// FieldBoundary, FormatSplit, Split, TextBox and Underline.
+    /// Note definitions, memo bodies and all lossy rows keep their bytes.
+    ///
     pub fn base_digests(
         styled: impl Fn(&Document<Validated>) -> String,
         lossy: impl Fn(&Document<Validated>) -> String,

@@ -927,14 +927,9 @@ fn continuation_is_its_own_block() {
 /// 보장 문맥 물려주기 · 범위 밖 문단 안 표에 `ending_block`.
 #[test]
 fn out_of_scope_is_base_output() {
-    for name in [
-        "g3_heading_one_image",
-        "g3_code",
-        "g3_body_table_last",
-        "g3_body_inline_media",
-        "g3_one_table_caption",
-        "g3_memo",
-    ] {
+    for name in
+        ["g3_heading_one_image", "g3_code", "g3_body_table_last", "g3_body_inline_media", "g3_memo"]
+    {
         let (out, fallbacks) = styled(&case(name));
         assert_eq!(out, base(name).0, "{name}");
         assert_eq!(fallbacks, 0, "{name}");
@@ -989,8 +984,8 @@ fn list_text_is_guarded() {
 /// on its own: two Body blocks `a`, `: b`. (c) Lossy keeps its check. (d)
 /// A continuation after a page break. (e) A one-table caption holding
 /// `x`, `:y`. (f) An empty-path picture's caption `:b` after Body `a`: every
-/// block falls back, the heading too.
-/// 이것을 실패시키는 것: `:` 규칙 삭제(a) · `decoder_structure` 삭제(b·e·f) · lossy 에
+/// caption remains text without flattening the heading.
+/// 이것을 실패시키는 것: `:` 규칙 삭제(a) · `decoder_structure` 삭제(b) · 캡션 표시 끄기(e·f) · lossy 에
 /// 적용(c) · continuation 을 출처 없는 블록에 붙이기(d).
 #[test]
 fn definition_lists_never_reach_the_decoder() {
@@ -1037,14 +1032,16 @@ fn definition_lists_never_reach_the_decoder() {
     let caption = vec![body(vec![t("x")]), body(vec![t(":y")])];
     let (out, fallbacks) =
         styled(&doc(vec![body(vec![captioned(one_cell(body(vec![t("c")])), caption)])]));
-    assert_eq!((out.as_str(), fallbacks), ("c x \\:y", 1));
+    assert_eq!((out.as_str(), fallbacks), ("| c |\n| --- |\n\nx\n\n\\:y", 0));
+    assert!(no_list(&out));
+    assert_eq!(decodes(&out), Some(true));
     // (f)
     let (out, fallbacks) = styled(&doc(vec![
         cases::p(HEADING, vec![t("h")]),
         body(vec![t("a")]),
         body(vec![image("", Some(vec![body(vec![t(":b")])]))]),
     ]));
-    assert_eq!((out.as_str(), fallbacks), ("h\n\na\n\n\\:b", 3));
+    assert_eq!((out.as_str(), fallbacks), ("# h\n\na\n\n\n\n\\:b", 0));
     assert!(no_list(&out));
     assert_eq!(decodes(&out), Some(true));
 }
@@ -1071,9 +1068,7 @@ fn entity_split_is_closed_where_guarded() {
         assert_eq!(fallbacks, 0);
         assert!(visible(&out).contains("&amp;"), "{out}");
     }
-    for name in ["g5_note", "g5_caption"] {
-        assert_eq!(styled(&case(name)).0, base(name).0, "{name}");
-    }
+    assert_eq!(styled(&case("g5_note")).0, base("g5_note").0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1799,11 +1794,12 @@ fn math_check_is_linear() {
 
 /// A paragraph written as plain text keeps its content: pictures, note
 /// references and allowed links stay as they were drawn, only the text is
-/// escaped. Every fallback path — a guarded paragraph's emphasis, a GFM
+/// escaped. A protected caption also keeps its surrounding blocks. Every fallback path — a guarded paragraph's emphasis, a GFM
 /// cell's, the Body check, the whole-document check — and the edges: a note
 /// reference at a line start before `:`, a memo in the paragraph (its body is
 /// text, as before), a link not allowed (its text, as before).
-/// 이것을 실패시키는 것: 그림·각주 참조·링크를 남기지 않기 · 둘째 조각부터 앞 공백 지우기.
+/// 이것을 실패시키는 것: 그림·각주 참조·링크를 남기지 않기 · 둘째 조각부터 앞 공백 지우기 ·
+/// 캡션 구조 보호 사례에서 캡션 표시 끄기.
 #[test]
 fn fallback_keeps_pictures_links_and_notes() {
     use hwpforge_core::control::Control;
@@ -1861,8 +1857,8 @@ fn fallback_keeps_pictures_links_and_notes() {
                 body(vec![t("a "), picture()]),
                 body(vec![image("", Some(vec![body(vec![t(":b")])]))]),
             ]),
-            "h\n\na ![p](images/p.png)\n\n\\:b",
-            3,
+            "# h\n\na  ![p](images/p.png)\n\n\n\n\\:b",
+            0,
         ),
         // A memo in the paragraph (it is drawn from a copy): the reference
         // still kept; the memo's body is text, as before.
@@ -1891,6 +1887,10 @@ fn fallback_keeps_pictures_links_and_notes() {
     ];
     for (doc, want, warnings) in cases {
         assert_eq!(styled(&doc), (want.to_string(), warnings));
+        if warnings == 0 {
+            assert!(!forbidden(want).iter().any(|k| k.starts_with("DefinitionList")));
+            assert!(crate::MdDecoder::decode_with_default(want).unwrap().warnings.is_empty());
+        }
     }
 }
 
@@ -3145,14 +3145,14 @@ fn heading_list_prefixes_keep_emphasis_markers() {
     }
 }
 
-// 이것을 실패시키는 것: 표지 없는 평문 범위도 반드시 Text로 읽히도록 요구.
+// 이것을 실패시키는 것: 캡션 글을 Md::text로 돌리기.
 #[test]
 fn caption_list_prefixes_keep_emphasis_markers() {
     for (prefix, expected) in [
-        ("- ", "| CELL |\n| --- |\n\n- **BOLD**"),
-        ("+ ", "| CELL |\n| --- |\n\n+ **BOLD**"),
-        ("1. ", "| CELL |\n| --- |\n\n1. **BOLD**"),
-        ("1) ", "| CELL |\n| --- |\n\n1) **BOLD**"),
+        ("- ", "| CELL |\n| --- |\n\n\\- **BOLD**"),
+        ("+ ", "| CELL |\n| --- |\n\n\\+ **BOLD**"),
+        ("1. ", "| CELL |\n| --- |\n\n1\\. **BOLD**"),
+        ("1) ", "| CELL |\n| --- |\n\n1\\) **BOLD**"),
     ] {
         let output = encode_styled(
             &doc(vec![body(vec![captioned(
@@ -3186,7 +3186,7 @@ fn heading_initial_memo_keeps_emphasis_markers() {
     assert_eq!(decoded.warnings, [crate::MdWarning::ContentLost { kind: "memo" }]);
 }
 
-// 이것을 실패시키는 것: 표지 없는 평문 범위도 반드시 Text로 읽히도록 요구.
+// 이것을 실패시키는 것: 캡션 글 표시를 켜지 않아 캡션 구분 행 escape를 빼기.
 #[test]
 fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
     for (plain, note_expected, caption_expected) in [
@@ -3194,7 +3194,7 @@ fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
         (
             "\n|a|\n|---|",
             "a[^1]\n\n[^1]: **BOLD**\n|a|\n|---|",
-            "| CELL |\n| --- |\n\n**BOLD**\n|a|\n|---|",
+            "| CELL |\n| --- |\n\n**BOLD**\n|a|\n|\\---|",
         ),
     ] {
         let paragraph = body(vec![styled_t("BOLD", BOLD), t(plain)]);
@@ -3214,4 +3214,35 @@ fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
                 .is_empty());
         }
     }
+}
+
+// 이것을 실패시키는 것: 캡션 글에 Md::text를 사용하기.
+#[test]
+fn caption_text_escapes_block_openers_and_terminal_ampersands() {
+    for (raw, expected) in [
+        ("- x", "| c |\n| --- |\n\n\\- x"),
+        (": x", "| c |\n| --- |\n\n\\: x"),
+        ("= x", "| c |\n| --- |\n\n\\= x"),
+        ("|---|", "| c |\n| --- |\n\n|\\---|"),
+        ("TAIL&", "| c |\n| --- |\n\nTAIL\\&"),
+    ] {
+        let (actual, warnings) = styled(&doc(vec![body(vec![captioned(
+            one_cell(body(vec![t("c")])),
+            vec![body(vec![t(raw)])],
+        )])]));
+        assert_eq!(actual, expected);
+        assert_eq!(warnings, 0);
+    }
+    assert_eq!(styled(&case("g3_one_table_caption")), ("| c |\n| --- |\n\n\\- x".into(), 0));
+    assert_eq!(styled(&case("g5_caption")), ("| c |\n| --- |\n\n\\&amp;".into(), 0));
+}
+
+// 이것을 실패시키는 것: 정의 본문에 들어갈 때 캡션 글 표시를 끄지 않기.
+#[test]
+fn caption_notes_keep_definition_text_bytes() {
+    let source = doc(vec![body(vec![captioned(
+        one_cell(body(vec![t("CELL")])),
+        vec![body(vec![t("R"), footnote(vec![body(vec![t("&"), compose("amp;")])])])],
+    )])]);
+    assert_eq!(styled(&source), ("| CELL |\n| --- |\n\nR[^1]\n\n[^1]: &amp;".into(), 0));
 }

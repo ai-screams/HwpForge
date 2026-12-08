@@ -425,54 +425,6 @@ mod known_differences {
         );
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 표 캡션의 x를 y로 바꾸기.
-    #[test]
-    fn table_caption_prefixes_become_list_items() {
-        for (input, markdown, role) in [
-            (
-                "- x",
-                "| CELL |\n| --- |\n\n- x",
-                "ListItem { kind: Bullet, level: 0, checked: None, source: ParaShape }",
-            ),
-            (
-                "1. x",
-                "| CELL |\n| --- |\n\n1. x",
-                "ListItem { kind: Number, level: 0, checked: None, source: ParaShape }",
-            ),
-            (
-                "1) x",
-                "| CELL |\n| --- |\n\n1) x",
-                "ListItem { kind: Number, level: 0, checked: None, source: ParaShape }",
-            ),
-        ] {
-            assert_list_caption("table", input, markdown, role);
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 그림 캡션의 x를 y로 바꾸기.
-    #[test]
-    fn picture_caption_prefixes_become_list_items() {
-        for (input, markdown, role) in [
-            (
-                "- x",
-                "![image](images/image.png)\n\n- x",
-                "ListItem { kind: Bullet, level: 0, checked: None, source: ParaShape }",
-            ),
-            (
-                "1. x",
-                "![image](images/image.png)\n\n1. x",
-                "ListItem { kind: Number, level: 0, checked: None, source: ParaShape }",
-            ),
-            (
-                "1) x",
-                "![image](images/image.png)\n\n1) x",
-                "ListItem { kind: Number, level: 0, checked: None, source: ParaShape }",
-            ),
-        ] {
-            assert_list_caption("picture", input, markdown, role);
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 둘째 문단의 chart 주석을 평문으로 바꾸기.
     #[test]
     fn an_omitted_second_note_paragraph_disappears() {
@@ -2272,25 +2224,6 @@ fn assert_markup(
     }
 }
 
-fn assert_list_caption(kind: &str, input: &str, markdown: &str, role: &str) {
-    let (doc, store, images) = caption_source(kind, input);
-    let output = encode(doc, &store, &images);
-    assert_eq!(output.markdown, markdown);
-    assert!(output.warnings.is_empty());
-    let (actual, warnings) = read(&output, &format!("list_caption_{kind}")).unwrap();
-    assert!(warnings.is_empty());
-    let p = &actual["sections"][0]["paragraphs"][1];
-    assert_eq!(
-        p["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["content"]["Text"].as_str().unwrap())
-            .collect::<String>(),
-        "x"
-    );
-    assert_eq!(p["role"], role);
-}
 // 이것을 실패시키는 것: 날짜 Field의 표시 글을 다른 글로 바꾸기.
 #[test]
 fn a_date_field_keeps_its_display_text() {
@@ -2564,5 +2497,55 @@ fn adjacent_emphasis_runs_keep_their_characters() {
             &[("ab", true, false), ("c", true, true), ("d", false, true)]
         };
         assert_markup(context, false, markdown, runs);
+    }
+}
+
+// 이것을 실패시키는 것: 캡션 글의 줄머리 escape 선택을 끄기.
+#[test]
+fn table_caption_prefixes_remain_text() {
+    for (input, escaped) in [("- x", "\\- x"), ("1. x", "1\\. x"), ("1) x", "1\\) x")] {
+        assert_caption("table", input, escaped, input);
+    }
+    // 같은 서식의 분할 run도 하나의 글 그룹으로 보호한다.
+    for (number, split, expected) in [
+        (false, true, "| CELL |\n| --- |\n\n1\\. x"),
+        // 쪽 번호는 화면 글을 쓰지 않지만 기존 보호 경로를 선택한다.
+        (true, false, "| CELL |\n| --- |\n\n1\\. x"),
+    ] {
+        let (mut doc, store, images) = caption_source("table", "1. x");
+        let p = &mut doc.sections_mut()[0].paragraphs[0];
+        let id = p.runs[0].char_shape_id;
+        if split {
+            let hwpforge::core::RunContent::Table(table) = &mut p.runs[0].content else { panic!() };
+            table.caption.as_mut().unwrap().paragraphs[0].runs =
+                vec![Run::text("1", id), Run::text(". x", id)];
+        }
+        if number {
+            p.runs.insert(
+                0,
+                Run::control(
+                    Control::PageNumber {
+                        number: hwpforge::core::section::PageNumber::bottom_center(),
+                    },
+                    id,
+                ),
+            );
+        }
+        let output = encode(doc, &store, &images);
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+        let (actual, warnings) = read(&output, "split_caption").unwrap();
+        assert!(warnings.is_empty());
+        let p = &actual["sections"][0]["paragraphs"][1];
+        assert_eq!(p["role"], "Body");
+        assert_eq!(p["runs"][0]["content"]["Text"], "1. x");
+    }
+}
+
+// 이것을 실패시키는 것: 그림 캡션에서 글의 줄머리 escape 선택을 우회하기.
+#[test]
+fn picture_caption_prefixes_remain_text() {
+    for (input, escaped) in [("- x", "\\- x"), ("1. x", "1\\. x"), ("1) x", "1\\) x")] {
+        assert_caption("picture", input, escaped, input);
     }
 }
