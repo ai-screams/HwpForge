@@ -1054,3 +1054,93 @@ fn set_cell_preserves_unmodeled_run_content() {
 fn two_run_target(bytes: &[u8]) -> Vec<u8> {
     cell_package::two_text_runs(bytes, "<hp:t/>")
 }
+
+fn outline_selection_input() -> Vec<u8> {
+    let decoded = decode(&base(false));
+    let mut doc = decoded.document;
+    let mut store = decoded.style_store;
+    store.push_numbering(hwpforge::core::NumberingDef::default_outline());
+    doc.sections_mut()[0].outline_numbering = Some(hwpforge::foundation::NumberingIndex::new(1));
+    HwpxEncoder::encode(&doc.validate().unwrap(), &store, &decoded.image_store).unwrap()
+}
+
+// 이것을 실패시키는 것: 정상 개요 선택을 손실로 남겨 header 재인코드를 거부.
+#[test]
+fn section_outline_selection_survives_header_reencoding_patch_and_fill() {
+    let bytes = with_old_header(&outline_selection_input());
+    for out in [
+        patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes)))
+            .unwrap()
+            .bytes,
+        fill(&bytes, &[("이름".into(), "쇠부리".into())], &FillOptions::default()).unwrap().bytes,
+    ] {
+        let tree = xml::Element::parse(&part(&out, SECTION));
+        assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some("2"));
+        let header = xml::Element::parse(&part(&out, "Contents/header.xml"));
+        assert_eq!(
+            header
+                .descendants("hh:charPr")
+                .iter()
+                .filter(|node| node.attr("id") == Some("0"))
+                .count(),
+            1
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 개요 선택 허용이 다른 재인코드 손실까지 면제.
+#[test]
+fn section_outline_selection_does_not_exempt_unread_content() {
+    let bytes = with_old_header(&replace_marker(
+        &outline_selection_input(),
+        "BODY",
+        "<hp:t>BODY</hp:t><hp:ole/>",
+    ));
+    let err =
+        patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes))).unwrap_err();
+    assert_eq!(err.code(), OpsCode::EncodeSemanticLoss);
+}
+
+// 이것을 실패시키는 것: 개요 kind를 재인코드 손실 거부에서 면제.
+#[test]
+fn section_outline_selection_refuses_out_of_range_and_duplicate_properties() {
+    let original = with_old_header(&outline_selection_input());
+    let source = part(&original, SECTION);
+    let start = source.find("<hp:secPr ").unwrap();
+    let end = source.find("</hp:secPr>").unwrap() + "</hp:secPr>".len();
+    for bytes in [
+        with_part(
+            &original,
+            SECTION,
+            Some(&source.replace("outlineShapeIDRef=\"2\"", "outlineShapeIDRef=\"3\"")),
+        ),
+        with_part(
+            &original,
+            SECTION,
+            Some(&format!("{}{}{}", &source[..end], &source[start..end], &source[end..])),
+        ),
+    ] {
+        let err = patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes)))
+            .unwrap_err();
+        assert_eq!(err.code(), OpsCode::EncodeSemanticLoss);
+    }
+}
+
+// 이것을 실패시키는 것: raw patch가 header 또는 구역 속성 태그 바이트를 바꿈.
+#[test]
+fn section_outline_selection_raw_patch_keeps_header_and_property_bytes() {
+    let bytes = outline_selection_input();
+    let source = part(&bytes, SECTION);
+    let source = source.replacen("outlineShapeIDRef=\"2\"", "outlineShapeIDRef='2' ", 1);
+    let bytes = with_part(&bytes, SECTION, Some(&source));
+    let out =
+        patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes))).unwrap();
+    assert_eq!(part(&out.bytes, "Contents/header.xml"), part(&bytes, "Contents/header.xml"));
+    let opening = |bytes: &[u8]| {
+        let source = part(bytes, SECTION);
+        let start = source.find("<hp:secPr ").unwrap();
+        let end = start + source[start..].find('>').unwrap() + 1;
+        source[start..end].to_owned()
+    };
+    assert_eq!(opening(&out.bytes), opening(&bytes));
+}

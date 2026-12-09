@@ -387,3 +387,27 @@ fn set_cell_preserves_the_note_number_head() {
     let after = cell_package::section_xml(&output.bytes);
     assert_eq!(after, before.replace("<hp:t>셀</hp:t>", "<hp:t>새 값</hp:t>"));
 }
+
+use cell_package as outline_package;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod outline_xml;
+
+// 독립 변이 없음: 인코더 변이는 section_outline_selection_emits_each_selection과
+// section_outline_selection_survives_restyle이, 비교 변이는
+// section_outline_selection_is_part_of_both_document_comparisons가 맡는다.
+#[test]
+fn section_outline_selection_survives_set_cell() {
+    let bytes = document::outline_selections();
+    let out = set_cell(
+        &bytes,
+        &SetCellOptions::default().with_table(0).with_at("0,1").with_text("edited"),
+    )
+    .unwrap();
+    for (section, expected) in ["2", "0", "1"].into_iter().enumerate() {
+        let tree = outline_xml::Element::parse(&outline_package::part(
+            &out.bytes,
+            &format!("Contents/section{section}.xml"),
+        ));
+        assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some(expected));
+    }
+}

@@ -279,3 +279,33 @@ fn omitted_styles_use_submitted_base_even_with_a_different_header() {
         assert!(diff(&b, &result.bytes).unwrap().diff.semantic.is_empty());
     }
 }
+
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod outline_package;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod outline_xml;
+
+#[path = "support/document.rs"]
+mod document;
+
+// 이것을 실패시키는 것: patch 구역 구조 비교에서 선택을 제외.
+#[test]
+fn section_outline_selection_is_structural_for_patch() {
+    let bytes = document::outline_selections();
+    let exported =
+        export_section(&bytes, &ExportSectionOptions::default().with_section(0)).unwrap();
+    let mut value = exported.section;
+    let mut absent = value.clone();
+    absent["section"].as_object_mut().unwrap().remove("outline_numbering");
+    let err = patch(&bytes, &PatchOptions::default().with_patch(absent.to_string())).unwrap_err();
+    assert!(err.to_string().contains("structural change detected"), "{err}");
+    value["section"]["paragraphs"][0]["runs"][0]["content"]["Text"] = "edited".into();
+    let out = patch(&bytes, &PatchOptions::default().with_patch(value.to_string())).unwrap();
+    for (section, expected) in ["2", "0", "1"].into_iter().enumerate() {
+        let tree = outline_xml::Element::parse(&outline_package::part(
+            &out.bytes,
+            &format!("Contents/section{section}.xml"),
+        ));
+        assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some(expected));
+    }
+}

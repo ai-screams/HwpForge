@@ -67,3 +67,23 @@ pub(crate) fn two_candidates() -> Vec<u8> {
 pub(crate) fn run_para(run: Run) -> Paragraph {
     Paragraph::with_runs(vec![run], ParaShapeIndex::new(0))
 }
+
+/// An editable section selecting the second outline definition, followed by
+/// sections selecting no definition and the first definition.
+pub(crate) fn outline_selections() -> Vec<u8> {
+    let mut decoded = HwpxDecoder::decode(&editable()).expect("decode");
+    decoded.style_store.push_numbering(hwpforge::core::NumberingDef::default_outline());
+    decoded.document.sections_mut()[0].outline_numbering =
+        Some(hwpforge::foundation::NumberingIndex::new(1));
+    for selection in [None, Some(hwpforge::foundation::NumberingIndex::new(0))] {
+        let mut section = Section::with_paragraphs(vec![text_para("plain")], PageSettings::a4());
+        section.outline_numbering = selection;
+        decoded.document.add_section(section);
+    }
+    HwpxEncoder::encode(
+        &decoded.document.validate().expect("validate"),
+        &decoded.style_store,
+        &decoded.image_store,
+    )
+    .expect("encode")
+}

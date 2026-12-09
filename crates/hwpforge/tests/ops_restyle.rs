@@ -532,3 +532,22 @@ fn restyle_refuses_signature_markers() {
     assert_eq!(err.code(), OpsCode::DecodeFailed);
     assert!(err.to_string().contains("package integrity"), "{err}");
 }
+
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod outline_package;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod outline_xml;
+
+// 이것을 실패시키는 것: 경고 없이 첫 번호 정의로 선택을 바꿈.
+#[test]
+fn section_outline_selection_survives_restyle() {
+    let bytes = document::outline_selections();
+    let out = restyle(&bytes, &RestyleOptions::default().with_preset("modern")).unwrap();
+    for (section, expected) in ["2", "0", "1"].into_iter().enumerate() {
+        let tree = outline_xml::Element::parse(&outline_package::part(
+            &out.bytes,
+            &format!("Contents/section{section}.xml"),
+        ));
+        assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some(expected));
+    }
+}
