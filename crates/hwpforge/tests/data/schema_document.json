@@ -19,7 +19,7 @@
   ],
   "$defs": {
     "Section": {
-      "description": "A document section: paragraphs + page geometry.\n\n# Examples\n\n```\nuse hwpforge_core::section::Section;\nuse hwpforge_core::PageSettings;\nuse hwpforge_core::paragraph::Paragraph;\nuse hwpforge_foundation::ParaShapeIndex;\n\nlet section = Section::with_paragraphs(\n    vec![Paragraph::new(ParaShapeIndex::new(0))],\n    PageSettings::a4(),\n);\nassert_eq!(section.paragraph_count(), 1);\n```",
+      "description": "A document section: paragraphs + page geometry.\n\nThis struct is `#[non_exhaustive]`, so outside this crate build it with\n[`Section::new`] or [`Section::with_paragraphs`], then set its fields instead of using a literal.\n\n# Examples\n\n```\nuse hwpforge_core::section::Section;\nuse hwpforge_core::PageSettings;\nuse hwpforge_core::paragraph::Paragraph;\nuse hwpforge_foundation::ParaShapeIndex;\n\nlet section = Section::with_paragraphs(\n    vec![Paragraph::new(ParaShapeIndex::new(0))],\n    PageSettings::a4(),\n);\nassert_eq!(section.paragraph_count(), 1);\n```",
       "type": "object",
       "properties": {
         "paragraphs": {
@@ -128,7 +128,7 @@
           "default": "Horizontal"
         },
         "outline_numbering": {
-          "description": "Numbering definition the outline paragraphs of this section use.\n\n`Some(i)` selects the i-th definition (zero-based, the position a\n`ParagraphListRef::Number` uses). `None` carries a source that selects\nno definition; it makes no promise about how such a section renders.\nA new section selects the first definition. In JSON an absent key is\nthe first definition and `null` is `None`.",
+          "description": "Numbering definition the outline paragraphs of this section use.\n\nA zero-based position in the document's numbering definitions (the same\nposition a numbered paragraph list refers to), or `None` when the section\nselects no definition. New sections use the first definition. `None`\nkeeps a source document that selects none; how such a section renders is\nnot specified. In JSON an absent key means the first definition and\n`null` means `None`.",
           "anyOf": [
             {
               "$ref": "#/$defs/Index"

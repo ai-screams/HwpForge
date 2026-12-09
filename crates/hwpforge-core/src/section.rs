@@ -608,6 +608,9 @@ impl std::fmt::Display for PageNumber {
 
 /// A document section: paragraphs + page geometry.
 ///
+/// This struct is `#[non_exhaustive]`, so outside this crate build it with
+/// [`Section::new`] or [`Section::with_paragraphs`], then set its fields instead of using a literal.
+///
 /// # Examples
 ///
 /// ```
@@ -674,11 +677,12 @@ pub struct Section {
     pub text_direction: TextDirection,
     /// Numbering definition the outline paragraphs of this section use.
     ///
-    /// `Some(i)` selects the i-th definition (zero-based, the position a
-    /// `ParagraphListRef::Number` uses). `None` carries a source that selects
-    /// no definition; it makes no promise about how such a section renders.
-    /// A new section selects the first definition. In JSON an absent key is
-    /// the first definition and `null` is `None`.
+    /// A zero-based position in the document's numbering definitions (the same
+    /// position a numbered paragraph list refers to), or `None` when the section
+    /// selects no definition. New sections use the first definition. `None`
+    /// keeps a source document that selects none; how such a section renders is
+    /// not specified. In JSON an absent key means the first definition and
+    /// `null` means `None`.
     #[serde(
         default = "Section::first_outline_numbering",
         skip_serializing_if = "Section::is_first_outline_numbering"
