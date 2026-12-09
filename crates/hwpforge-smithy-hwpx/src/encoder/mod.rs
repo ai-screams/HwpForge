@@ -1438,6 +1438,7 @@ impl HwpxEncoder {
         references.validate(style_store, true)?;
         let border_ids = 1..=style_store.border_fill_count() as u32;
         crate::header_references::HeaderReferences::validate_body_borders(document, border_ids)?;
+        // Check what the header emits: even an empty store emits one default definition.
         let count = header::emitted_numbering_count(style_store);
         for section in document.sections() {
             if let Some(index) = section.outline_numbering {

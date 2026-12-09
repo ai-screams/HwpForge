@@ -20,8 +20,8 @@ use hwpforge_core::table::{
 };
 use hwpforge_core::PageSettings;
 use hwpforge_foundation::{
-    ApplyPageType, BorderLineType, CharShapeIndex, Color, HwpUnit, PageNumberPosition,
-    ParaShapeIndex, StyleRef, TextDirection,
+    ApplyPageType, BorderLineType, CharShapeIndex, Color, HwpUnit, NumberingIndex,
+    PageNumberPosition, ParaShapeIndex, StyleRef, TextDirection,
 };
 
 use crate::color::parse_hex_color_raw;
@@ -99,7 +99,7 @@ fn decode_optional_hwp_unit(value: i32, field_name: &str) -> HwpxResult<Option<H
 /// Result of parsing a section XML file.
 #[derive(Debug)]
 pub struct SectionParseResult {
-    pub(crate) outline_numbering: Option<hwpforge_foundation::NumberingIndex>,
+    pub(crate) outline_numbering: Option<NumberingIndex>,
     pub(crate) master_page_cnt: u32,
     pub(crate) has_memo: bool,
     pub(crate) source: super::source_map::SourceRecorder,

@@ -16,6 +16,7 @@ use hwpforge_core::field_inventory::FieldInventory;
 use hwpforge_core::node_path::{CorePath, NodeKind};
 use hwpforge_core::source_xml::{UnclosedOrigin, XmlSource};
 use hwpforge_core::{Control, Paragraph, RunContent, Section};
+use hwpforge_foundation::NumberingIndex;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -158,7 +159,8 @@ pub(crate) struct SourceRecorder {
     pub(crate) losses: Vec<super::preserved_loss::LossEvidence>,
     source: XmlSource,
     section_property_origin: Option<usize>,
-    outline_numbering: Option<hwpforge_foundation::NumberingIndex>,
+    // Only this section's own first-paragraph secPr changes the initial first definition.
+    outline_numbering: Option<NumberingIndex>,
     paragraphs: HashMap<usize, ParagraphOrigin>,
 }
 impl Default for SourceRecorder {
@@ -167,7 +169,7 @@ impl Default for SourceRecorder {
             losses: Vec::new(),
             source: XmlSource::default(),
             section_property_origin: None,
-            outline_numbering: Some(hwpforge_foundation::NumberingIndex::new(0)),
+            outline_numbering: Some(NumberingIndex::new(0)),
             paragraphs: HashMap::new(),
         }
     }
@@ -179,27 +181,15 @@ impl SourceRecorder {
         let (annotated, source) = XmlSource::read(xml)
             .map_err(|detail| HwpxError::XmlParse { file: "section.xml".into(), detail })?;
         let section_property_origin = section_property_origin(xml, &source);
-        Ok((
-            annotated,
-            Self {
-                source,
-                section_property_origin,
-                outline_numbering: Some(hwpforge_foundation::NumberingIndex::new(0)),
-                paragraphs: HashMap::new(),
-                losses: Vec::new(),
-            },
-        ))
+        Ok((annotated, Self { source, section_property_origin, ..Self::default() }))
     }
     pub(crate) fn owns_section_property(&self, origin: usize) -> bool {
         self.section_property_origin == Some(origin)
     }
-    pub(crate) fn select_outline_numbering(
-        &mut self,
-        selection: Option<hwpforge_foundation::NumberingIndex>,
-    ) {
+    pub(crate) fn select_outline_numbering(&mut self, selection: Option<NumberingIndex>) {
         self.outline_numbering = selection;
     }
-    pub(crate) fn outline_numbering(&self) -> Option<hwpforge_foundation::NumberingIndex> {
+    pub(crate) fn outline_numbering(&self) -> Option<NumberingIndex> {
         self.outline_numbering
     }
     pub(crate) fn record_loss(
@@ -804,10 +794,7 @@ mod outline_tests {
                 1
             );
             assert!(recorder.losses.is_empty());
-            assert_eq!(
-                recorder.outline_numbering(),
-                Some(hwpforge_foundation::NumberingIndex::new(0))
-            );
+            assert_eq!(recorder.outline_numbering(), Some(NumberingIndex::new(0)));
         }
         let (_, mut recorder) = SourceRecorder::read(&xml).unwrap();
         let warnings = refs
@@ -818,17 +805,14 @@ mod outline_tests {
             )
             .unwrap();
         assert!(recorder.losses.is_empty());
-        assert_eq!(recorder.outline_numbering(), Some(hwpforge_foundation::NumberingIndex::new(1)));
+        assert_eq!(recorder.outline_numbering(), Some(NumberingIndex::new(1)));
         assert_eq!(refs.validate_auxiliary_xml(&xml, "Contents/section1.xml").unwrap().len(), 1);
         assert!(warnings.is_empty());
         let absent = SourceRecorder::read("<sec/>").unwrap().1;
         assert!(absent.section_property_origin.is_none());
         assert!(!absent.owns_section_property(1));
-        assert_eq!(absent.outline_numbering(), Some(hwpforge_foundation::NumberingIndex::new(0)));
-        assert_eq!(
-            SourceRecorder::default().outline_numbering(),
-            Some(hwpforge_foundation::NumberingIndex::new(0))
-        );
+        assert_eq!(absent.outline_numbering(), Some(NumberingIndex::new(0)));
+        assert_eq!(SourceRecorder::default().outline_numbering(), Some(NumberingIndex::new(0)));
         assert!(absent.losses.is_empty());
         // 이것을 실패시키는 것: Tag의 무접두사/빈 namespace 예외를 원본 증명에도 허용.
         for xml in ["<sec/>", "<sec xmlns=''/>", "<p/>", "<run/>", "<secPr/>"] {
