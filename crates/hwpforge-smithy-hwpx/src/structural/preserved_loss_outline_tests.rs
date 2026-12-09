@@ -1,4 +1,6 @@
 use super::*;
+use crate::test_support::xml as outline_xml;
+use hwpforge_foundation::NumberingIndex;
 
 fn outline_input() -> Vec<u8> {
     replace(
@@ -20,8 +22,6 @@ fn outline_refused(base: &[u8], targets: &[ParagraphLocator]) {
 // 이것을 실패시키는 것: 유효성 검사 생략 또는 2만 허용.
 #[test]
 fn outline_other_section_plain_delete() {
-    use crate::decoder::preserved_loss::{LossCause, LossLocation};
-    use sha2::Digest;
     for id in [2, 3] {
         let base = replace(
             &outline_seed(2, id),
@@ -30,22 +30,11 @@ fn outline_other_section_plain_delete() {
             &format!("outlineShapeIDRef=\"{id}\""),
         );
         let decoded = HwpxDecoder::decode(&base).unwrap();
-        let before = RawPackage::read(&base).unwrap();
-        let original = before.read_text_entry("Contents/section1.xml").unwrap();
-        let start = original.find("<hp:secPr ").unwrap();
-        let end = original[start..].find("</hp:secPr>").unwrap() + start + "</hp:secPr>".len();
-        let losses = &decoded.source_basis.as_ref().unwrap().losses;
-        // 이것을 실패시키는 것: selection 3의 근거 복제/cause 교환/outer 시작 이동/part SHA 대입.
-        assert_eq!(losses.len(), 1);
-        assert_eq!(losses[0].cause, LossCause::SectionOutlineSelection);
-        let LossLocation::SectionProperty { part, span, digest } = &losses[0].location else {
-            panic!("expected original section property evidence");
-        };
-        assert_eq!(part, "Contents/section1.xml");
-        assert_eq!(*span, start..end);
+        assert!(decoded.source_basis.as_ref().unwrap().losses.is_empty());
+        assert!(decoded.warnings.is_empty());
         assert_eq!(
-            *digest,
-            <[u8; 32]>::from(sha2::Sha256::digest(&original.as_bytes()[start..end]))
+            decoded.document.sections()[1].outline_numbering,
+            Some(NumberingIndex::new(id - 1))
         );
         let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(
             &base,
@@ -53,7 +42,7 @@ fn outline_other_section_plain_delete() {
         )
         .unwrap();
         assert_eq!(out.decode_warnings, decoded.warnings);
-        assert_eq!(out.decode_warnings.len(), 1);
+        assert_eq!(out.decode_warnings.len(), 0);
         let before = RawPackage::read(&base).unwrap();
         let after = RawPackage::read(&out.value).unwrap();
         for part in ["Contents/section1.xml", "Contents/header.xml"] {
@@ -65,38 +54,45 @@ fn outline_other_section_plain_delete() {
     }
 }
 
-// 이것을 실패시키는 것: section 경로 소유 개수를 1 이상이면 승인.
+// 이것을 실패시키는 것: 선택이 다른 구역의 삭제 거부, 선택 버림, 남는 secPr 재작성.
 #[test]
-fn outline_duplicate_section_path_refused() {
+fn outline_same_section_plain_delete_preserves_source() {
     let base = outline_input();
     let decoded = HwpxDecoder::decode(&base).unwrap();
-    let mut package = RawPackage::read(&base).unwrap();
-    preserved_loss::check_candidates(&base, &package, &decoded).unwrap();
-    // The real resolver rejects repeated spine targets and decodes using unique
-    // file-number fallback. Inject only that private order to reach count == 2.
-    package.order.sections[0] = package.order.sections[1].clone();
-    assert_eq!(package.section_path(0).unwrap(), package.section_path(1).unwrap());
-    let error = preserved_loss::check_candidates(&base, &package, &decoded).unwrap_err();
-    assert!(
-        matches!(error, crate::HwpxError::InvalidStructure { detail } if detail == "unproven input decode loss")
+    let target = ParagraphLocator { section: 1, index: 1 };
+    let out = HwpxStructuralEditor::delete_paragraphs(&base, &[target]).unwrap();
+    assert!(visits().contains(&"plain-source"));
+    let before = RawPackage::read(&base).unwrap();
+    let source = before.read_text_entry("Contents/section1.xml").unwrap();
+    let span = &decoded.source_maps[1].paragraphs[1].outer;
+    let after = RawPackage::read(&out).unwrap();
+    assert_eq!(
+        after.read_entry("Contents/section1.xml").unwrap(),
+        format!("{}{}", &source[..span.start], &source[span.end..]).as_bytes()
     );
+    let tree =
+        outline_xml::Element::parse(&after.read_text_entry("Contents/section1.xml").unwrap());
+    assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some("2"));
+    let mut expected = decoded.document;
+    assert_eq!(expected.sections()[1].outline_numbering, Some(NumberingIndex::new(1)));
+    expected.sections_mut()[1].paragraphs.remove(1);
+    assert_eq!(HwpxDecoder::decode(&out).unwrap().document, expected);
 }
 
-// 이것을 실패시키는 것: 손실 구역 membership 검사 제거.
+// 이것을 실패시키는 것: 원문 보존 삭제에서 여러 대상을 허용.
 #[test]
-fn outline_same_section_refused() {
+fn outline_preserving_delete_requires_one_target() {
     let base = outline_input();
-    outline_refused(&base, &[ParagraphLocator { section: 1, index: 1 }]);
     outline_refused(
         &base,
         &[ParagraphLocator { section: 0, index: 1 }, ParagraphLocator { section: 1, index: 1 }],
     );
 }
 
-// 이것을 실패시키는 것: found.is_ok() 검사 제거.
+// 이것을 실패시키는 것: 원본 범위 검사 제거.
 #[test]
 fn outline_zero_one_and_invalid_id() {
-    for id in ["0", "1", "3"] {
+    for id in ["0", "1", "2", "3"] {
         let base = replace(
             &outline_seed(2, 2),
             "Contents/section1.xml",
@@ -106,6 +102,14 @@ fn outline_zero_one_and_invalid_id() {
         let d = HwpxDecoder::decode(&base).unwrap();
         assert_eq!(d.warnings.len(), usize::from(id == "3"));
         assert!(d.source_basis.as_ref().unwrap().losses.is_empty());
+        assert_eq!(
+            d.document.sections()[1].outline_numbering,
+            match id {
+                "0" => None,
+                "2" => Some(NumberingIndex::new(1)),
+                _ => Some(NumberingIndex::new(0)),
+            }
+        );
         if id == "3" {
             outline_refused(&base, &[ParagraphLocator { section: 0, index: 1 }]);
         }
@@ -122,6 +126,11 @@ fn outline_zero_one_and_invalid_id() {
     let decoded = HwpxDecoder::decode(&missing).unwrap();
     assert_eq!(decoded.warnings.iter().filter(|w|matches!(w,crate::DecodeWarning::ContentLost{kind,..}if kind=="secPr.outlineShapeIDRef")).count(), 2);
     assert!(decoded.source_basis.as_ref().unwrap().losses.is_empty());
+    assert!(decoded
+        .document
+        .sections()
+        .iter()
+        .all(|section| section.outline_numbering == Some(NumberingIndex::new(0))));
     outline_refused(&missing, &[ParagraphLocator { section: 0, index: 1 }]);
     for id in ["4294967296", "invalid"] {
         let base = replace(
@@ -159,7 +168,8 @@ fn outline_check(
         })
         .collect();
     let effects = facts.effects(&edits)?;
-    preserved_loss::check_locations(&decoded, &effects)
+    preserved_loss::check_locations(&decoded, &effects)?;
+    effects.check_deleted_plain_headings(&decoded)
 }
 
 // 이것을 실패시키는 것: 개요 근거 없는 입력의 삭제 heading 검사 호출 제거.
@@ -171,7 +181,7 @@ fn outline_legacy_heading_control(base: &[u8]) {
     assert_eq!(losses.len(), 1);
     assert_eq!(losses[0].cause, LossCause::PerLanguageScalar);
     let targets = [ParagraphLocator { section: 0, index: 1 }];
-    outline_check(&input, &targets, |_| {}).unwrap();
+    assert!(outline_check(&input, &targets, |_| {}).is_err());
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&input, &targets)
             .unwrap_err(),
@@ -196,10 +206,10 @@ fn outline_direct_heading_refused() {
             "outlineShapeIDRef=\"1\"",
         );
         outline_legacy_heading_control(&control);
-        outline_check(&control, &[ParagraphLocator { section: 0, index: 1 }], |d| {
+        assert!(outline_check(&control, &[ParagraphLocator { section: 0, index: 1 }], |d| {
             d.document.sections_mut()[0].paragraphs[1].heading_level = Some(1)
         })
-        .unwrap();
+        .is_err());
     }
     assert!(outline_check(&outline_input(), &[ParagraphLocator { section: 0, index: 1 }], |d| d
         .document
@@ -239,17 +249,17 @@ fn outline_inherited_heading_refused() {
             "outlineShapeIDRef=\"1\"",
         );
         outline_legacy_heading_control(&control);
-        outline_check(&control, &[ParagraphLocator { section: 0, index: 1 }], |d| {
+        assert!(outline_check(&control, &[ParagraphLocator { section: 0, index: 1 }], |d| {
             d.document.sections_mut()[0].paragraphs[1].heading_level = Some(1)
         })
-        .unwrap();
+        .is_err());
     }
     let input =
         replace(&outline_input(), "Contents/header.xml", "name=\"Plain\"", "name=\"개요 1\"");
     assert!(outline_check(&input, &[ParagraphLocator { section: 0, index: 1 }], |_| {}).is_err());
     outline_refused(&input, &[ParagraphLocator { section: 0, index: 1 }]);
 }
-// 이것을 실패시키는 것: strict 목록/스타일 조회를 lossy para_list 또는 기본 스타일로 치환.
+// 이것을 실패시키는 것: 알 수 없는 목록·스타일 참조를 기본 스타일로 허용.
 #[test]
 fn outline_unknown_list_and_style_refused() {
     use hwpforge_core::StyleLookup;
@@ -359,10 +369,9 @@ fn outline_all_deleted_paragraphs_checked() {
     }
 }
 
-// 이것을 실패시키는 것: 동일 secPr 중복 허용 또는 source map section 소유 덮어쓰기.
+// 이것을 실패시키는 것: 첫 구역 값만 반영, 다른 구역의 선택 재작성, 선택이 있는 구역 삭제 거부.
 #[test]
-fn outline_each_section_needs_its_own_evidence() {
-    use crate::decoder::preserved_loss::{LossCause, LossLocation};
+fn outline_selections_survive_edits_in_each_section() {
     let base = replace(
         &outline_seed(3, 2),
         "Contents/section1.xml",
@@ -375,211 +384,32 @@ fn outline_each_section_needs_its_own_evidence() {
         "outlineShapeIDRef=\"1\"",
         "outlineShapeIDRef=\"2\"",
     );
-    let d = HwpxDecoder::decode(&base).unwrap();
-    let losses = &d.source_basis.as_ref().unwrap().losses;
-    assert_eq!(losses.len(), 2);
-    for (i, loss) in losses.iter().enumerate() {
-        assert_eq!(loss.warning, i);
-        assert_eq!(loss.cause, LossCause::SectionOutlineSelection);
-        let LossLocation::SectionProperty { part, span, digest } = &loss.location else { panic!() };
-        assert_eq!(part, &format!("Contents/section{}.xml", i + 1));
-        let xml = RawPackage::read(&base).unwrap().read_text_entry(part).unwrap();
-        use sha2::Digest;
-        assert_eq!(span.start, xml.find("<hp:secPr ").unwrap());
-        assert_eq!(span.end, xml.find("</hp:secPr>").unwrap() + 11);
-        assert_eq!(*digest, <[u8; 32]>::from(sha2::Sha256::digest(&xml.as_bytes()[span.clone()])));
-    }
-    HwpxStructuralEditor::delete_paragraphs(&base, &[ParagraphLocator { section: 0, index: 1 }])
-        .unwrap();
-    for change in ["missing", "copied", "same-property", "owner"] {
-        assert!(
-            outline_check(&base, &[ParagraphLocator { section: 0, index: 1 }], |d| {
-                let basis = std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap());
-                match change {
-                    "missing" => {
-                        basis.losses.pop();
-                    }
-                    "copied" => basis.losses[1].location = basis.losses[0].location.clone(),
-                    "same-property" => {
-                        basis.losses[1].location = basis.losses[0].location.clone();
-                        let crate::DecodeWarning::ContentLost { part, .. } = &mut d.warnings[1]
-                        else {
-                            panic!()
-                        };
-                        *part = "Contents/section1.xml".into();
-                    }
-                    "owner" => d.source_maps[2] = d.source_maps[1].clone(),
-                    _ => unreachable!(),
-                }
-            })
-            .is_err(),
-            "{change}"
-        );
-    }
-    let mut duplicate = HwpxDecoder::decode(&base).unwrap();
-    let basis = std::sync::Arc::make_mut(duplicate.source_basis.as_mut().unwrap());
-    basis.losses[1].location = basis.losses[0].location.clone();
-    let crate::DecodeWarning::ContentLost { part, .. } = &mut duplicate.warnings[1] else {
-        panic!()
-    };
-    *part = "Contents/section1.xml".into();
-    assert!(preserved_loss::check_candidates(&base, &RawPackage::read(&base).unwrap(), &duplicate)
-        .is_err());
-}
-
-// 이것을 실패시키는 것: package/span digest·cause/location 짝·index·kind·part 대조 각각 생략.
-#[test]
-fn outline_private_evidence_is_one_to_one() {
-    use crate::decoder::preserved_loss::{LossCause, LossLocation};
-    let base = scalar(&outline_input());
-    for change in [
-        "missing",
-        "extra",
-        "index",
-        "order",
-        "kind",
-        "part",
-        "span-start",
-        "span-end",
-        "digest",
-        "cause",
-        "cause-with-kind",
-        "span-cropped-digest",
-        "body",
-        "run",
-        "package-part",
-    ] {
-        assert!(
-            outline_check(&base, &[ParagraphLocator { section: 0, index: 1 }], |d| {
-                let basis = std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap());
-                assert_eq!(basis.losses.len(), 2);
-                match change {
-                    "missing" => {
-                        basis.losses.pop();
-                    }
-                    "extra" => basis.losses.push(basis.losses[1].clone()),
-                    "index" => basis.losses[1].warning = 99,
-                    "order" => basis.losses.swap(0, 1),
-                    "kind" => {
-                        let crate::DecodeWarning::ContentLost { kind, .. } = &mut d.warnings[1]
-                        else {
-                            panic!()
-                        };
-                        *kind = "unknown".into();
-                    }
-                    "part" => {
-                        let crate::DecodeWarning::ContentLost { part, .. } = &mut d.warnings[1]
-                        else {
-                            panic!()
-                        };
-                        *part = "Contents/section0.xml".into();
-                    }
-                    "cause" => basis.losses[1].cause = LossCause::InlineStyle,
-                    "cause-with-kind" => {
-                        basis.losses[1].cause = LossCause::InlineStyle;
-                        let crate::DecodeWarning::ContentLost { kind, .. } = &mut d.warnings[1]
-                        else {
-                            panic!()
-                        };
-                        *kind = "t.charStyleIDRef".into();
-                    }
-                    "span-cropped-digest" => {
-                        let LossLocation::SectionProperty { part, span, digest } =
-                            &mut basis.losses[1].location
-                        else {
-                            panic!()
-                        };
-                        span.end -= 1;
-                        let source =
-                            RawPackage::read(&base).unwrap().read_text_entry(part).unwrap();
-                        use sha2::Digest;
-                        *digest = sha2::Sha256::digest(&source.as_bytes()[span.clone()]).into();
-                    }
-                    "body" => {
-                        let LossLocation::SectionProperty { part, span, digest } =
-                            basis.losses[1].location.clone()
-                        else {
-                            panic!()
-                        };
-                        basis.losses[1].location = LossLocation::Body { part, span, digest };
-                    }
-                    "run" => {
-                        let LossLocation::SectionProperty { span, .. } =
-                            &mut basis.losses[1].location
-                        else {
-                            panic!()
-                        };
-                        *span = d.source_maps[1]
-                            .nodes()
-                            .find(|n| n.kind() == hwpforge_core::node_path::NodeKind::Run)
-                            .unwrap()
-                            .ranges()[0]
-                            .clone();
-                    }
-                    _ => {
-                        let LossLocation::SectionProperty { part, span, digest } =
-                            &mut basis.losses[1].location
-                        else {
-                            panic!()
-                        };
-                        match change {
-                            "span-start" => span.start += 1,
-                            "span-end" => span.end -= 1,
-                            "digest" => digest[0] ^= 1,
-                            "package-part" => *part = "Contents/header.xml".into(),
-                            _ => unreachable!(),
-                        };
-                    }
-                }
-            })
-            .is_err(),
-            "{change}"
-        );
-    }
-    let (mut extra, package, _) = admit_delete(&base).unwrap();
-    let basis = std::sync::Arc::make_mut(extra.source_basis.as_mut().unwrap());
-    basis.losses.push(basis.losses[1].clone());
-    assert!(preserved_loss::check_candidates(&base, &package, &extra).is_err());
-    let (mut d, p, _) = admit_delete(&base).unwrap();
-    assert!(preserved_loss::check_candidates(&outline_input(), &p, &d).is_err());
-    let basis = std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap());
-    let LossLocation::SectionProperty { part, .. } = &mut basis.losses[1].location else {
-        panic!()
-    };
-    *part = "Contents/header.xml".into();
-    let crate::DecodeWarning::ContentLost { part, .. } = &mut d.warnings[1] else { panic!() };
-    *part = "Contents/header.xml".into();
-    assert!(preserved_loss::check_candidates(&base, &p, &d).is_err());
-    let mixed = inline(&scalar(&outline_input()), "0 survive");
-    outline_check(&mixed, &[ParagraphLocator { section: 0, index: 1 }], |d| {
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    assert!(decoded.warnings.is_empty());
+    for section in [1, 2] {
         assert_eq!(
-            d.source_basis.as_ref().unwrap().losses.iter().map(|l| l.cause).collect::<Vec<_>>(),
-            [
-                LossCause::PerLanguageScalar,
-                LossCause::InlineStyle,
-                LossCause::SectionOutlineSelection
-            ]
+            decoded.document.sections()[section].outline_numbering,
+            Some(NumberingIndex::new(1))
         );
-    })
-    .unwrap();
-    for index in [1, 2] {
-        assert!(outline_check(&mixed, &[ParagraphLocator { section: 0, index: 1 }], |d| {
-            let loss =
-                &mut std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap()).losses[index];
-            match &mut loss.location {
-                LossLocation::Body { digest, .. }
-                | LossLocation::SectionProperty { digest, .. } => digest[0] ^= 1,
-                _ => panic!(),
-            }
-        })
-        .is_err());
     }
+    let output = HwpxStructuralEditor::delete_paragraphs(
+        &base,
+        &[ParagraphLocator { section: 0, index: 1 }],
+    )
+    .unwrap();
+    let before = RawPackage::read(&base).unwrap();
+    let after = RawPackage::read(&output).unwrap();
+    for part in ["Contents/section1.xml", "Contents/section2.xml"] {
+        assert_eq!(before.read_entry(part).unwrap(), after.read_entry(part).unwrap());
+    }
+    HwpxStructuralEditor::delete_paragraphs(&base, &[ParagraphLocator { section: 2, index: 1 }])
+        .unwrap();
 }
 
 // 이것을 실패시키는 것: reason의 validated numbering 문구로 면제.
 #[test]
 fn outline_warning_text_is_not_policy() {
-    let base = outline_input();
+    let base = scalar(&outline_input());
     outline_check(&base, &[ParagraphLocator { section: 0, index: 1 }], |d| {
         let crate::DecodeWarning::ContentLost { reason, .. } = &mut d.warnings[0] else { panic!() };
         *reason = "opaque unrelated sentence".into();
@@ -596,8 +426,10 @@ fn outline_warning_text_is_not_policy() {
 #[test]
 fn outline_and_script_evidence_coexist() {
     use crate::decoder::preserved_loss::LossCause;
-    let base =
-        scripts(&outline_input(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>");
+    let base = inline(
+        &scripts(&outline_input(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>"),
+        "0 survive",
+    );
     let d = HwpxDecoder::decode(&base).unwrap();
     assert_eq!(
         d.source_basis
@@ -607,7 +439,7 @@ fn outline_and_script_evidence_coexist() {
             .iter()
             .map(|l| (l.warning, l.cause))
             .collect::<Vec<_>>(),
-        [(0, LossCause::ScriptAuxiliaryOrder), (1, LossCause::SectionOutlineSelection)]
+        [(0, LossCause::ScriptAuxiliaryOrder), (1, LossCause::InlineStyle)]
     );
     HwpxStructuralEditor::delete_paragraphs(&base, &[ParagraphLocator { section: 0, index: 1 }])
         .unwrap();
@@ -653,6 +485,8 @@ fn outline_final_payload_corruption_refused() {
         ("Contents/section1.xml", "<hp:grid ", "<hp:grid changed='1' "),
         ("Contents/section1.xml", "survive", "survivx"),
         ("Contents/header.xml", "^1가)", "^1나)"),
+        // 이것을 실패시키는 것: 최종 원문 구간 검증 호출 삭제.
+        ("Contents/section0.xml", "tabStop=\"8000\"", "tabStop=\"8001\""),
     ] {
         let altered = replace(&output, part, from, to);
         let change = SectionChange {
@@ -673,7 +507,7 @@ fn outline_final_payload_corruption_refused() {
                 &[change]
             )
             .is_err(),
-            "{part}"
+            "{part}: {from}"
         );
     }
 }
@@ -760,7 +594,7 @@ fn outline_original_admission_error_and_noop() {
 // 이것을 실패시키는 것: 개요 근거가 다른 ContentLost 또는 비선형 body 손실까지 면제.
 #[test]
 fn outline_other_losses_and_nonlinear_remain_refused() {
-    let base = outline_input();
+    let base = scalar(&outline_input());
     for content in [
         "<hp:ctrl><hp:autoNum num='1' numType='UNKNOWN'/></hp:ctrl>",
         "<hp:ctrl><hp:fieldBegin id='10' type='CROSSREF' dirty='0'><hp:parameters><hp:stringParam name='RefType'>TARGET_OUTLINE</hp:stringParam><hp:stringParam name='RefContentType'>OBJECT_TYPE_NUMBER</hp:stringParam><hp:stringParam name='RefPath'>?mark;</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>3</hp:t><hp:ctrl><hp:fieldEnd beginIDRef='10'/></hp:ctrl>",
@@ -821,6 +655,11 @@ fn outline_masterpage_and_header_have_no_evidence() {
     let base = extra(&package.write().unwrap(), "Scripts/opaque.bin", b"payload");
     let decoded = HwpxDecoder::decode(&base).unwrap();
     assert!(decoded.warnings.iter().any(|w|matches!(w,crate::DecodeWarning::ContentLost{kind,..} if kind=="secPr.outlineShapeIDRef")));
+    assert!(decoded
+        .document
+        .sections()
+        .iter()
+        .all(|section| section.outline_numbering == Some(NumberingIndex::new(0))));
     assert!(decoded.source_basis.as_ref().unwrap().losses.is_empty());
     outline_refused(&base, &[ParagraphLocator { section: 0, index: 1 }]);
     let refs = crate::header_references::HeaderReferences::build(&decoded.style_store).unwrap();
@@ -877,7 +716,7 @@ fn outline_tables_and_caches_stay_scoped() {
 }
 
 // 이것을 실패시키는 것: outline 입력군에서 stamp/patch/fill/insert 성공 결과의 payload 한 바이트 변경 또는 경고 삭제.
-// 손실 입력의 오류 비교와 일반 re-encode의 선택 정규화도 유지한다.
+// 손실 입력의 오류 비교와 재인코드의 구역 선택 보존을 함께 확인한다.
 #[test]
 fn outline_other_editors_and_reencode_unchanged() {
     let mut successes = [0; 4];
@@ -913,7 +752,14 @@ fn outline_other_editors_and_reencode_unchanged() {
         };
         let d = HwpxDecoder::decode(&base).unwrap();
         let c = HwpxDecoder::decode(&control).unwrap();
-        assert_eq!(d.document, c.document);
+        let mut normalized = d.document.clone();
+        assert_eq!(d.document.sections()[1].outline_numbering, Some(NumberingIndex::new(1)));
+        assert_eq!(
+            c.document.sections()[1].outline_numbering,
+            Some(NumberingIndex::new(usize::from(!has_loss)))
+        );
+        normalized.sections_mut()[1].outline_numbering = c.document.sections()[1].outline_numbering;
+        assert_eq!(normalized, c.document);
         assert_eq!(d.style_store, c.style_store);
         assert_eq!(d.image_store, c.image_store);
         let reencode = |d: &HwpxDocument| {
@@ -927,13 +773,37 @@ fn outline_other_editors_and_reencode_unchanged() {
         };
         let a = reencode(&d);
         let b = reencode(&c);
-        assert_eq!(a.bytes, b.bytes);
         assert_eq!(a.warnings, b.warnings);
-        assert!(RawPackage::read(&a.bytes)
-            .unwrap()
-            .read_text_entry("Contents/section1.xml")
-            .unwrap()
-            .contains("outlineShapeIDRef=\"1\""));
+        let mut normalized = RawPackage::read(&a.bytes).unwrap();
+        let section = normalized.read_text_entry("Contents/section1.xml").unwrap();
+        assert_eq!(
+            outline_xml::Element::parse(&section).find("hp:secPr").attr("outlineShapeIDRef"),
+            Some("2")
+        );
+        let control_package = RawPackage::read(&b.bytes).unwrap();
+        assert_eq!(
+            outline_xml::Element::parse(
+                &control_package.read_text_entry("Contents/section1.xml").unwrap()
+            )
+            .find("hp:secPr")
+            .attr("outlineShapeIDRef"),
+            Some(if has_loss { "1" } else { "2" })
+        );
+        normalized.replace_text_entry(
+            "Contents/section1.xml",
+            if has_loss {
+                section.replace("outlineShapeIDRef=\"2\"", "outlineShapeIDRef=\"1\"")
+            } else {
+                section
+            },
+        );
+        for path in control_package.entry_paths() {
+            assert_eq!(
+                normalized.read_entry(path).unwrap(),
+                control_package.read_entry(path).unwrap(),
+                "{path}"
+            );
+        }
         let normalize = |path: &str, bytes: &[u8]| {
             if has_loss && path == "Contents/section1.xml" {
                 assert_eq!(bytes, RawPackage::read(&base).unwrap().read_entry(path).unwrap());
@@ -941,6 +811,14 @@ fn outline_other_editors_and_reencode_unchanged() {
                     .unwrap()
                     .replace("outlineShapeIDRef=\"2\"", "outlineShapeIDRef=\"1\"")
                     .into_bytes()
+            } else if !has_loss && path == "Contents/section1.xml" {
+                assert_eq!(
+                    outline_xml::Element::parse(std::str::from_utf8(bytes).unwrap())
+                        .find("hp:secPr")
+                        .attr("outlineShapeIDRef"),
+                    Some("2")
+                );
+                bytes.to_vec()
             } else if path == "Contents/content.hpf" {
                 std::str::from_utf8(bytes)
                     .unwrap()
@@ -1030,13 +908,12 @@ fn outline_other_editors_and_reencode_unchanged() {
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 
-// 이것을 실패시키는 것: 개요 손실 근거마다 전체 source map을 다시 순회.
-// 삭제 문단/InlineStyle 손실 축과 개요 손실 구역 축을 각각 두 배로 늘린다.
-// 이것을 실패시키는 것: 개요 검사 배치 계수 증가 제거.
+// 이것을 실패시키는 것: 손실마다 source map 전체를 다시 순회.
+// 삭제 문단과 InlineStyle 손실을 함께 늘린다.
 #[test]
 fn outline_work_is_bounded() {
-    let measure = |n: usize, outline_sections: usize| {
-        let base = outline_seed(outline_sections + 1, 2);
+    let measure = |n: usize| {
+        let base = outline_seed(3, 2);
         let mut package = RawPackage::read(&base).unwrap();
         let source = package.read_text_entry("Contents/section0.xml").unwrap();
         let d = HwpxDecoder::decode(&base).unwrap();
@@ -1052,7 +929,7 @@ fn outline_work_is_bounded() {
                 ),
             ),
         );
-        for section in 1..=outline_sections {
+        for section in 1..=2 {
             let part = format!("Contents/section{section}.xml");
             let source = package
                 .read_text_entry(&part)
@@ -1061,36 +938,17 @@ fn outline_work_is_bounded() {
             package.replace_text_entry(&part, source);
         }
         let base = package.write().unwrap();
-        let before = HwpxDecoder::decode(&base).unwrap();
-        assert_eq!(
-            before
-                .source_basis
-                .as_ref()
-                .unwrap()
-                .losses
-                .iter()
-                .filter(|loss| {
-                    loss.cause == crate::decoder::preserved_loss::LossCause::SectionOutlineSelection
-                })
-                .count(),
-            outline_sections
-        );
         let targets: Vec<_> = (1..=n).map(|index| ParagraphLocator { section: 0, index }).collect();
         crate::derived_values::COLLECTIONS.with(|c| c.set(0));
         crate::work::WORK.with(|w| w.set(0));
-        crate::derived_values::OUTLINE_BATCHES.with(|c| c.set(0));
         outline_check(&base, &targets, |_| {}).unwrap();
-        assert_eq!(crate::derived_values::OUTLINE_BATCHES.with(std::cell::Cell::get), 1);
         let work = crate::work::WORK.with(std::cell::Cell::get);
         assert_eq!(crate::derived_values::COLLECTIONS.with(std::cell::Cell::get), 1);
         work
     };
-    for (small, large) in
-        [(measure(160, 2), measure(320, 2)), (measure(160, 160), measure(320, 320))]
-    {
-        assert!(large > small);
-        assert!(large <= small * 2 + 256, "{small} {large}");
-    }
+    let (small, large) = (measure(160), measure(320));
+    assert!(large > small);
+    assert!(large <= small * 2 + 256, "{small} {large}");
 }
 
 // 이것을 실패시키는 것: 비교 helper가 호출자의 기대 실패를 기대 성공으로 덮어씀.
@@ -1098,7 +956,7 @@ fn outline_work_is_bounded() {
 #[test]
 fn outline_editor_comparison_detects_corruption() {
     use crate::diagnostics::WithCodecWarnings;
-    let base = outline_input();
+    let base = scalar(&outline_input());
     let control = replace(
         &base,
         "Contents/section1.xml",
@@ -1154,39 +1012,4 @@ fn outline_editor_comparison_detects_corruption() {
         });
         assert!(result.is_err(), "{change}");
     }
-}
-
-// 이것을 실패시키는 것: part 소유 section 개수를 무시하고 하나를 선택하거나 근거 소비에서 XML 전체 재파싱.
-#[test]
-fn outline_part_owners_are_unique() {
-    let base = replace(
-        &outline_seed(3, 2),
-        "Contents/section1.xml",
-        "outlineShapeIDRef=\"1\"",
-        "outlineShapeIDRef=\"2\"",
-    );
-    let base = replace(
-        &base,
-        "Contents/section2.xml",
-        "outlineShapeIDRef=\"1\"",
-        "outlineShapeIDRef=\"2\"",
-    );
-    let original = HwpxDecoder::decode(&base).unwrap();
-    let package = RawPackage::read(&base).unwrap();
-    let facts = crate::derived_values::DerivedFacts::collect(&package, &original).unwrap();
-    let ordinals = [facts.body_ordinal(0, 1).unwrap()];
-    let effects = facts
-        .effects(&[crate::derived_values::DerivedEdit::Delete {
-            section: 0,
-            paragraphs: &ordinals,
-        }])
-        .unwrap();
-    let before = hwpforge_core::source_xml::source_work();
-    preserved_loss::check_locations(&original, &effects).unwrap();
-    let after = hwpforge_core::source_xml::source_work();
-    assert_eq!((after.0, after.1), (before.0, before.1));
-    let mut ambiguous = HwpxDecoder::decode(&base).unwrap();
-    ambiguous.source_maps[2] = ambiguous.source_maps[1].clone();
-    std::sync::Arc::make_mut(ambiguous.source_basis.as_mut().unwrap()).losses.truncate(1);
-    assert!(preserved_loss::check_locations(&ambiguous, &effects).is_err());
 }

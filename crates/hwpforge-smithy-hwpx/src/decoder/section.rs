@@ -99,6 +99,7 @@ fn decode_optional_hwp_unit(value: i32, field_name: &str) -> HwpxResult<Option<H
 /// Result of parsing a section XML file.
 #[derive(Debug)]
 pub struct SectionParseResult {
+    pub(crate) outline_numbering: Option<hwpforge_foundation::NumberingIndex>,
     pub(crate) master_page_cnt: u32,
     pub(crate) has_memo: bool,
     pub(crate) source: super::source_map::SourceRecorder,
@@ -314,6 +315,7 @@ pub(crate) fn parse_section_with_references(
 
     let page_number = PageNumber::first_in(&paragraphs);
     Ok(SectionParseResult {
+        outline_numbering: ctx.source.outline_numbering(),
         master_page_cnt,
         has_memo: ctx.has_memo,
         paragraphs,

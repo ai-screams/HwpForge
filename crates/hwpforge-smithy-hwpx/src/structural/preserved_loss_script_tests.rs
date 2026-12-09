@@ -509,6 +509,8 @@ fn script_final_payload_corruption_refused() {
         ),
         ("Contents/header.xml", "latin=\"91\"", "latin=\"87\""),
         ("Contents/section0.xml", "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\""),
+        // 이것을 실패시키는 것: 최종 원문 구간 검증 호출 삭제.
+        ("Contents/section0.xml", "tabStop=\"8000\"", "tabStop=\"8001\""),
     ] {
         let altered = replace(&output, part, from, to);
         let change = SectionChange {
@@ -529,7 +531,7 @@ fn script_final_payload_corruption_refused() {
                 &[change]
             )
             .is_err(),
-            "{part}"
+            "{part}: {from}"
         );
     }
 }

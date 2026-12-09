@@ -1438,6 +1438,18 @@ impl HwpxEncoder {
         references.validate(style_store, true)?;
         let border_ids = 1..=style_store.border_fill_count() as u32;
         crate::header_references::HeaderReferences::validate_body_borders(document, border_ids)?;
+        let count = header::emitted_numbering_count(style_store);
+        for section in document.sections() {
+            if let Some(index) = section.outline_numbering {
+                if index.get() >= count {
+                    return Err(HwpxError::IndexOutOfBounds {
+                        kind: "numbering definition",
+                        index: index.get() as u32,
+                        max: count as u32,
+                    });
+                }
+            }
+        }
         let mut context = section::DocumentEncodeContext::for_document(document, image_store);
         context.references = Some(references);
         // Core already follows the decoder's manifest-resolved spine order.

@@ -158,6 +158,18 @@
           "description": "Text writing direction for this section.\nDefaults to [`TextDirection::Horizontal`] (가로쓰기).",
           "$ref": "#/$defs/TextDirection",
           "default": "Horizontal"
+        },
+        "outline_numbering": {
+          "description": "Numbering definition the outline paragraphs of this section use.\n\n`Some(i)` selects the i-th definition (zero-based, the position a\n`ParagraphListRef::Number` uses). `None` carries a source that selects\nno definition; it makes no promise about how such a section renders.\nA new section selects the first definition. In JSON an absent key is\nthe first definition and `null` is `None`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Index"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 0
         }
       },
       "required": [

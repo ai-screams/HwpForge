@@ -175,31 +175,45 @@ impl HeaderReferences {
                     }
 
                     "outlineShapeIDRef" => {
-                        if id == 0 {
-                            continue;
-                        }
-                        let found = one_based(id as usize, self.numberings, "section numbering");
-                        if id == 1 && found.is_ok() {
-                            continue;
-                        }
-                        if id > 1 && found.is_ok() {
+                        let found = if id == 0 {
+                            Ok(())
+                        } else {
+                            one_based(id as usize, self.numberings, "section numbering")
+                        };
+                        if let Err(error) = found {
+                            format!("{error}; the first numbering definition is selected")
+                        } else {
+                            if id == 1 {
+                                continue;
+                            }
                             if let Some(source) = source.as_deref_mut() {
                                 let origin = element
                                     .attributes()
                                     .filter_map(Result::ok)
                                     .find(|a| a.key.as_ref() == "_hwpforge_origin")
-                                    .and_then(|a| a.value.as_ref().parse::<usize>().ok())
-                                    .unwrap_or(0);
-                                source.record_section_property_loss(warnings.len(), part, origin);
+                                    .and_then(|a| a.value.as_ref().parse::<usize>().ok());
+                                if origin.is_some_and(|origin| source.owns_section_property(origin))
+                                {
+                                    source.select_outline_numbering(if id == 0 {
+                                        None
+                                    } else {
+                                        Some(hwpforge_foundation::NumberingIndex::new(
+                                            id as usize - 1,
+                                        ))
+                                    });
+                                    continue;
+                                }
                             }
+                            if id == 0 && source.is_none() {
+                                continue;
+                            }
+                            let selection = if id == 0 {
+                                "selection 0".to_owned()
+                            } else {
+                                format!("validated numbering {id}")
+                            };
+                            format!("{selection}; only the section's own first-paragraph secPr selects outline numbering; not carried")
                         }
-                        format!(
-                            "{}; Core does not carry section outline selection; output selects 1",
-                            found.err().map_or_else(
-                                || format!("validated numbering {id}"),
-                                |e| e.to_string()
-                            )
-                        )
                     }
                     "memoShapeIDRef" => {
                         if id == 0 {
@@ -363,6 +377,13 @@ impl HeaderReferences {
         }
         Ok(())
     }
+}
+
+/// Convert a section's definition position to the HWPX selection attribute.
+pub(crate) fn outline_numbering_id(
+    selection: Option<hwpforge_foundation::NumberingIndex>,
+) -> usize {
+    selection.map_or(0, |index| index.get() + 1)
 }
 
 #[cfg(test)]
