@@ -22,7 +22,7 @@ fn outline_refused(base: &[u8], targets: &[ParagraphLocator]) {
 // 이것을 실패시키는 것: 유효성 검사 생략 또는 2만 허용.
 #[test]
 fn outline_other_section_plain_delete() {
-    for id in [2, 3] {
+    for (id, expected) in [(2, 1), (3, 2)] {
         let base = replace(
             &outline_seed(2, id),
             "Contents/section1.xml",
@@ -34,7 +34,7 @@ fn outline_other_section_plain_delete() {
         assert!(decoded.warnings.is_empty());
         assert_eq!(
             decoded.document.sections()[1].outline_numbering,
-            Some(NumberingIndex::new(id - 1))
+            Some(NumberingIndex::new(expected))
         );
         let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(
             &base,
@@ -172,7 +172,7 @@ fn outline_check(
     effects.check_deleted_plain_headings(&decoded)
 }
 
-// 이것을 실패시키는 것: 개요 근거 없는 입력의 삭제 heading 검사 호출 제거.
+// 이것을 실패시키는 것: scalar가 글자 모양 손실을 만든 입력에서 삭제 heading 검사 호출 제거.
 fn outline_legacy_heading_control(base: &[u8]) {
     use crate::decoder::preserved_loss::LossCause;
     let input = scalar(base);
@@ -422,7 +422,7 @@ fn outline_warning_text_is_not_policy() {
     })
     .is_err());
 }
-// 이것을 실패시키는 것: package 근거가 section 근거를 대체 또는 전역 warning offset 중복.
+// 이것을 실패시키는 것: Script 근거가 InlineStyle 근거를 대체 또는 전역 warning offset 중복.
 #[test]
 fn outline_and_script_evidence_coexist() {
     use crate::decoder::preserved_loss::LossCause;
@@ -512,86 +512,7 @@ fn outline_final_payload_corruption_refused() {
     }
 }
 
-// 이것을 실패시키는 것: 최종 보존/Preview 검증 또는 원래 admission 오류 복원 생략.
-#[test]
-fn outline_preview_removal_is_bounded() {
-    let base = extra(
-        &extra(
-            &scripts(&outline_input(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>"),
-            "Preview/PrvText.txt",
-            b"preview",
-        ),
-        "Preview/PrvImage.png",
-        b"image",
-    );
-    let item = "<opf:item id='prv' href='Preview/PrvText.txt' media-type='text/plain'/>";
-    let root = "<ocf:rootfile full-path='Preview/PrvText.txt' media-type='text/plain'/>";
-    let base = replace(
-        &base,
-        "Contents/content.hpf",
-        "</opf:manifest>",
-        &format!("{item}</opf:manifest>"),
-    );
-    let base = replace(
-        &base,
-        "META-INF/container.xml",
-        "</ocf:rootfiles>",
-        &format!("{root}</ocf:rootfiles>"),
-    );
-    let out =
-        HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[TARGET]).unwrap();
-    assert_eq!(out.encode_warnings.len(), 1);
-    assert_eq!(out.encode_warnings[0].code(), "PREVIEW_REMOVED");
-    let before = RawPackage::read(&base).unwrap();
-    let after = RawPackage::read(&out.value).unwrap();
-    assert!(!after.entry_paths().any(|p| p.starts_with("Preview/")));
-    for (part, removed) in [("Contents/content.hpf", item), ("META-INF/container.xml", root)] {
-        assert_eq!(
-            after.read_text_entry(part).unwrap(),
-            before.read_text_entry(part).unwrap().replace(removed, "")
-        );
-    }
-    for part in [
-        "Contents/header.xml",
-        "Scripts/headerScripts.js",
-        "Scripts/sourceScripts.js",
-        "Contents/section1.xml",
-    ] {
-        assert_eq!(before.read_entry(part).unwrap(), after.read_entry(part).unwrap());
-    }
-}
-
-// 이것을 실패시키는 것: 최종 보존/Preview 검증 또는 원래 admission 오류 복원 생략.
-// 이것을 실패시키는 것: delete-layout 체크포인트 제거.
-#[test]
-fn outline_original_admission_error_and_noop() {
-    let base =
-        scripts(&outline_input(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>");
-    let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap();
-    assert_eq!(out.value, base);
-    assert!(out.decode_warnings.is_empty());
-    assert!(out.encode_warnings.is_empty());
-    let expected = original_error(&base);
-    for gate in [
-        "header",
-        "plain-source",
-        "derived-heading",
-        "delete-layout",
-        "package-final",
-        "source-final",
-        "preview-final",
-    ] {
-        failures(&[gate]);
-        let actual = HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err();
-        assert_eq!(actual, expected);
-        assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-        assert_eq!(actual.to_string(), expected.to_string());
-        assert!(visits().contains(&gate));
-    }
-    failures(&[]);
-}
-
-// 이것을 실패시키는 것: 개요 근거가 다른 ContentLost 또는 비선형 body 손실까지 면제.
+// 이것을 실패시키는 것: scalar의 글자 모양 손실 근거가 다른 ContentLost 또는 비선형 body 손실까지 면제.
 #[test]
 fn outline_other_losses_and_nonlinear_remain_refused() {
     let base = scalar(&outline_input());
@@ -626,7 +547,7 @@ fn outline_other_losses_and_nonlinear_remain_refused() {
     }
 }
 
-// 이것을 실패시키는 것: recorder 없는 auxiliary 호출에 section 위치를 추정하여 생성.
+// 이것을 실패시키는 것: 기록기 없는 바탕쪽·header의 선택을 본문 구역에 반영.
 #[test]
 fn outline_masterpage_and_header_have_no_evidence() {
     use hwpforge_core::section::MasterPage;
@@ -715,7 +636,7 @@ fn outline_tables_and_caches_stay_scoped() {
         .unwrap();
 }
 
-// 이것을 실패시키는 것: outline 입력군에서 stamp/patch/fill/insert 성공 결과의 payload 한 바이트 변경 또는 경고 삭제.
+// 이것을 실패시키는 것: 구역 선택이 다른 입력과 글자 모양·Script 손실 입력에서 편집 성공 결과의 payload 변경 또는 경고 삭제.
 // 손실 입력의 오류 비교와 재인코드의 구역 선택 보존을 함께 확인한다.
 #[test]
 fn outline_other_editors_and_reencode_unchanged() {

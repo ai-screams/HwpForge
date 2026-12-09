@@ -1,14 +1,18 @@
 //! `ops::from_json` — building a package from an exported JSON document.
 #![cfg(feature = "ops-hwpx")]
 
+#[path = "support/document.rs"]
+mod document;
 #[path = "support/fixtures.rs"]
 mod fixtures;
+#[path = "support/json.rs"]
+mod json;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod outline_xml;
 #[path = "support/style_references.rs"]
 mod style_references;
 
 use fixtures::hwpx_fixture as fixture;
-#[path = "support/json.rs"]
-mod json;
 use hwpforge::foundation::diagnostics::OpsCode;
 use hwpforge::ops::exchange::{from_json, to_json, FromJsonOptions, ToJsonOptions};
 use json::{corrupt_first_address, key_set as keys};
@@ -947,14 +951,6 @@ fn blank_memo_times(value: &mut serde_json::Value, blanked: &mut usize) {
     }
 }
 
-#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
-mod outline_package;
-#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod outline_xml;
-
-#[path = "support/document.rs"]
-mod document;
-
 // 이것을 실패시키는 것: 구역 선택 직렬화 생략, 인코더가 선택을 버림, base에서 빠진 선택을 물려받음.
 #[test]
 fn section_outline_selection_survives_json_and_missing_key_uses_first() {
@@ -968,21 +964,11 @@ fn section_outline_selection_survives_json_and_missing_key_uses_first() {
     );
     assert!(value["document"]["sections"][2].get("outline_numbering").is_none());
     let out = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap();
-    for (section, expected) in ["2", "0", "1"].into_iter().enumerate() {
-        let tree = outline_xml::Element::parse(&outline_package::part(
-            &out.bytes,
-            &format!("Contents/section{section}.xml"),
-        ));
-        assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some(expected));
-    }
+    assert_eq!(outline_xml::outline_selection_values(&out.bytes), ["2", "0", "1"]);
     let mut absent = value;
     absent["document"]["sections"][0].as_object_mut().unwrap().remove("outline_numbering");
     for options in [FromJsonOptions::default(), FromJsonOptions::default().with_base(bytes)] {
         let out = from_json(&absent.to_string(), &options).unwrap();
-        let tree = outline_xml::Element::parse(&outline_package::part(
-            &out.bytes,
-            "Contents/section0.xml",
-        ));
-        assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some("1"));
+        assert_eq!(outline_xml::outline_selection_values(&out.bytes)[0], "1");
     }
 }

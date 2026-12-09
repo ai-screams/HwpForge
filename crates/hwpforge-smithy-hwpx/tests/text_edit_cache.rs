@@ -1343,38 +1343,6 @@ fn nested_tables_inside_notes_stay_unproven() {
     );
 }
 
-// 값 0의 번호 참조 변이는 section_outline_zero_is_not_a_numbering_reference와
-// section_outline_zero_reencoding_keeps_unchanged_line_caches가 맡는다.
-#[test]
-fn section_outline_zero_keeps_unchanged_line_caches() {
-    let bytes = input(vec![para("앞"), para("원래 값"), para("뒤")]);
-    let bytes = package::splice(&bytes, "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\"");
-    let decoded = HwpxDecoder::decode(&bytes).unwrap();
-    let mut section = decoded.document.sections()[0].clone();
-    let preservation = HwpxPatcher::export_section_preservation(&bytes, 0, &section).unwrap();
-    section.paragraphs[1].runs[0].content = RunContent::Text("가".into());
-    let out = HwpxPatcher::patch_section_preserving_with_codec_diagnostics(
-        &bytes,
-        0,
-        &section,
-        None,
-        Some(&preservation),
-    )
-    .unwrap();
-    assert!(!out
-        .encode_warnings
-        .iter()
-        .any(|warning| warning.to_string().contains("policy: unresolved reference")));
-    let tree = Element::parse(&package::section_xml(&out.value));
-    assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some("0"));
-    let before = caches(&package::section_xml(&bytes));
-    let after = caches(&package::section_xml(&out.value));
-    for index in [0, 2] {
-        assert!(before[index].is_some());
-        assert_eq!(after[index], before[index]);
-    }
-}
-
 // 이것을 실패시키는 것: 재인코드에서 개요 선택 0을 해결할 수 없는 번호 참조로 취급.
 #[test]
 fn section_outline_zero_reencoding_keeps_unchanged_line_caches() {
