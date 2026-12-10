@@ -9,6 +9,9 @@ use hwpforge_core::ParagraphListRef;
 use hwpforge_foundation::{BulletIndex, HwpUnit, ParaShapeIndex};
 use std::collections::HashSet;
 
+mod notes;
+pub use notes::derive_markdown_note_style;
+
 /// List levels a Markdown list item can have (0 to 9).
 const LEVELS: usize = ParagraphListRef::MAX_LEVEL as usize + 1;
 
@@ -669,11 +672,21 @@ fn bullet_levels(registry: &StyleRegistry, ids: &[u32]) -> BlueprintResult<[Bull
     Ok(out)
 }
 
-/// A list item's paragraph shape: an equal one with the same list, or a
-/// new one. Its list tells it apart, so sharing an equal shape keeps a
-/// second application from adding shapes.
+/// Reuses an equal paragraph shape, except the dedicated shapes whose names
+/// identify continuation paragraphs. Unlisted note blocks must keep their own
+/// identity even when their values match a continuation.
 fn list_shape(registry: &mut StyleRegistry, shape: ParaShape) -> ParaShapeIndex {
-    if let Some(index) = registry.para_shapes.iter().position(|p| *p == shape) {
+    if let Some(index) = registry.para_shapes.iter().enumerate().position(|(index, p)| {
+        *p == shape
+            && (shape.list.is_some()
+                || !registry.style_entries().iter().any(|(name, entry)| {
+                    entry.para_shape_id.get() == index
+                        && [None, Some("footnote"), Some("endnote")].into_iter().any(|note_role| {
+                            parse_list_continuation_style_name(name, note_role).is_some()
+                                || parse_code_continuation_style_name(name, note_role).is_some()
+                        })
+                }))
+    }) {
         return ParaShapeIndex::new(index);
     }
     registry.para_shapes.push(shape);
