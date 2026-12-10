@@ -265,7 +265,7 @@ impl Ctx {
 /// What the whole document collects while it is drawn: the note
 /// definitions and the image assets.
 struct State<'doc> {
-    links: super::SourceLinks<'doc>,
+    links: super::SourceLosses<'doc>,
     destinations: std::collections::HashSet<String>,
     notes: FootnoteCollector,
     assets: Assets,
@@ -480,7 +480,7 @@ fn emit_picture_html(
 pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLookup) -> MdOutput {
     let mut blocks: Vec<Block> = Vec::new();
     let mut st = State::new();
-    st.links = super::SourceLinks::new(document.sections());
+    st.links = super::SourceLosses::new(document.sections());
     let mut measures = ListMeasures::default();
     list_format::container_list_losses(document.sections(), styles, &mut st.warnings);
     // The plain-text fallback of a block: its paragraphs' raw text.
@@ -1982,7 +1982,7 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
                 Md::link(Md::text(text), url, &mut st.destinations)
             } else {
                 if !ctx.in_comment {
-                    st.links.rejected(control, st.at);
+                    st.links.record(control, st.at, "hyperlink", "url_not_allowed");
                 }
                 self::text(text, ctx)
             }
@@ -2105,7 +2105,7 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
                 Html::link(text, url, &mut st.destinations)
             } else {
                 if !ctx.in_comment {
-                    st.links.rejected(control, st.at);
+                    st.links.record(control, st.at, "hyperlink", "url_not_allowed");
                 }
                 Html::text(text)
             }
@@ -3050,7 +3050,7 @@ mod tests {
             ),
         ];
         assert_eq!(super::super::guard::link_order(&runs).len(), 8);
-        let mut links = super::super::SourceLinks::default();
+        let mut links = super::super::SourceLosses::default();
         assert_eq!(links.alias_copy(&runs, &runs.clone()).len(), 8);
     }
 
@@ -3075,7 +3075,7 @@ mod tests {
         let p = &document.sections()[0].paragraphs[0];
         let control = p.runs[0].content.as_control().unwrap();
         let mut st = State::new();
-        st.links = super::super::SourceLinks::new(document.sections());
+        st.links = super::super::SourceLosses::new(document.sections());
         assert_eq!(fallback(std::slice::from_ref(p), 0, &mut st)[0], "A");
         assert!(st.links.groups.is_empty());
         control_md(control, &MockStyles::new(), &mut st, Ctx::default());
@@ -3104,7 +3104,7 @@ mod tests {
         )]);
         let document = validated_document(vec![p]);
         let mut st = State::new();
-        st.links = super::super::SourceLinks::new(document.sections());
+        st.links = super::super::SourceLosses::new(document.sections());
         let ctx = Ctx { depth: 32, ..Ctx::default() };
         let p = &document.sections()[0].paragraphs[0];
         assert_eq!(paragraph_text_styled(p, &MockStyles::new(), &mut st, ctx), TOO_DEEP);

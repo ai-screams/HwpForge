@@ -75,13 +75,13 @@ fn representation_display_keeps_all_locations() {
 #[test]
 #[should_panic(expected = "hyperlink copy occurrence counts differ")]
 fn hyperlink_alias_count_mismatch_is_rejected() {
-    super::SourceLinks::default().pair(&[1, 2], &[3]);
+    super::SourceLosses::default().pair(&[1, 2], &[3]);
 }
 
 // 이것을 실패시키는 것: 알 수 없는 식별에 빈 위치를 돌려주기.
 #[test]
 fn unknown_hyperlink_keeps_the_top_paragraph_location() {
-    assert_eq!(super::SourceLinks::default().path(1, (0, 0)), CorePath::new(0, "paragraphs[0]"));
+    assert_eq!(super::SourceLosses::default().path(1, (0, 0)), CorePath::new(0, "paragraphs[0]"));
 }
 
 // 이것을 실패시키는 것: 이미 방문한 원래 링크를 다시 기록하기.
@@ -97,9 +97,9 @@ fn repeated_rendering_reports_one_original_link() {
         PageSettings::a4(),
     )];
     let control = sections[0].paragraphs[0].runs[0].content.as_control().unwrap();
-    let mut links = super::SourceLinks::new(&sections);
-    links.rejected(control, (0, 0));
-    links.rejected(control, (0, 0));
+    let mut links = super::SourceLosses::new(&sections);
+    links.record(control, (0, 0), "hyperlink", "url_not_allowed");
+    links.record(control, (0, 0), "hyperlink", "url_not_allowed");
     assert_eq!(
         links.warnings().collect::<Vec<_>>(),
         vec![MdWarning::RepresentationLost {
@@ -141,14 +141,14 @@ fn hyperlink_identity_walk_is_not_render_depth_limited() {
     }
     assert_eq!(super::guard::link_order(&runs).len(), 2);
     let copy = runs.clone();
-    let mut links = super::SourceLinks::default();
+    let mut links = super::SourceLosses::default();
     assert_eq!(links.alias_copy(&runs, &copy).len(), 2);
 }
 
 // 이것을 실패시키는 것: 별칭에서 복제할 때 최종 입력 식별로 풀지 않기.
 #[test]
 fn hyperlink_aliases_resolve_copies_of_copies() {
-    let mut links = super::SourceLinks::default();
+    let mut links = super::SourceLosses::default();
     assert_eq!(links.pair(&[1], &[2]), vec![2]);
     assert_eq!(links.pair(&[2], &[3]), vec![3]);
     assert_eq!(links.original(3), 1);
@@ -158,11 +158,11 @@ fn hyperlink_aliases_resolve_copies_of_copies() {
 #[test]
 fn unknown_hyperlink_losses_are_deduplicated_within_each_paragraph() {
     let control = hwpforge_core::Control::hyperlink("A", "#x");
-    let mut links = super::SourceLinks::default();
-    links.rejected(&control, (0, 0));
-    links.rejected(&control, (0, 0));
-    links.rejected(&control, (0, 1));
-    links.rejected(&control, (0, 1));
+    let mut links = super::SourceLosses::default();
+    links.record(&control, (0, 0), "hyperlink", "url_not_allowed");
+    links.record(&control, (0, 0), "hyperlink", "url_not_allowed");
+    links.record(&control, (0, 1), "hyperlink", "url_not_allowed");
+    links.record(&control, (0, 1), "hyperlink", "url_not_allowed");
     assert_eq!(
         links.warnings().collect::<Vec<_>>(),
         vec![
@@ -176,6 +176,47 @@ fn unknown_hyperlink_losses_are_deduplicated_within_each_paragraph() {
                 kind: "hyperlink",
                 reason: "url_not_allowed",
                 paths: vec![CorePath::new(0, "paragraphs[1]")],
+                range: None
+            },
+        ]
+    );
+}
+
+// 이것을 실패시키는 것: 묶음 비교에서 종류 또는 이유를 제외하기.
+#[test]
+fn loss_groups_keep_kind_reason_and_first_record_order() {
+    let control = hwpforge_core::Control::hyperlink("A", "#x");
+    let mut losses = super::SourceLosses::default();
+    losses.record(&control, (0, 0), "hyperlink", "url_not_allowed");
+    losses.record(&control, (0, 0), "equation", "omitted");
+    losses.record(&control, (0, 0), "text_art", "omitted");
+    losses.record(&control, (0, 0), "equation", "kind_projected_to_text");
+    losses.record(&control, (0, 0), "equation", "omitted");
+    assert_eq!(
+        losses.warnings().collect::<Vec<_>>(),
+        vec![
+            MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![CorePath::new(0, "paragraphs[0]")],
+                range: None
+            },
+            MdWarning::RepresentationLost {
+                kind: "equation",
+                reason: "omitted",
+                paths: vec![CorePath::new(0, "paragraphs[0]")],
+                range: None
+            },
+            MdWarning::RepresentationLost {
+                kind: "text_art",
+                reason: "omitted",
+                paths: vec![CorePath::new(0, "paragraphs[0]")],
+                range: None
+            },
+            MdWarning::RepresentationLost {
+                kind: "equation",
+                reason: "kind_projected_to_text",
+                paths: vec![CorePath::new(0, "paragraphs[0]")],
                 range: None
             },
         ]

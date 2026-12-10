@@ -303,18 +303,24 @@ fn byte_location(range: &std::ops::Range<usize>) -> String {
     format!("bytes {}..{}", range.start, range.end)
 }
 
-/// Original hyperlink occurrences and the live copies that render them.
+/// Original loss occurrences and the live copies that render them.
 /// Paths come only from the shared field inventory, never from copied runs.
 #[derive(Default)]
-struct SourceLinks<'a> {
+struct SourceLosses<'a> {
     sections: &'a [hwpforge_core::Section],
     originals: Option<std::collections::HashMap<usize, hwpforge_core::node_path::CorePath>>,
     aliases: std::collections::HashMap<usize, usize>,
-    seen: std::collections::HashSet<usize>,
-    groups: std::collections::BTreeMap<(usize, usize), Vec<hwpforge_core::node_path::CorePath>>,
+    groups: std::collections::BTreeMap<(usize, usize), Vec<LossGroup>>,
 }
 
-impl<'a> SourceLinks<'a> {
+struct LossGroup {
+    kind: &'static str,
+    reason: &'static str,
+    paths: Vec<hwpforge_core::node_path::CorePath>,
+    seen: std::collections::HashSet<hwpforge_core::node_path::CorePath>,
+}
+
+impl<'a> SourceLosses<'a> {
     fn new(sections: &'a [hwpforge_core::Section]) -> Self {
         Self { sections, ..Self::default() }
     }
@@ -369,25 +375,37 @@ impl<'a> SourceLinks<'a> {
         })
     }
 
-    fn rejected(&mut self, control: &hwpforge_core::Control, at: (usize, usize)) {
-        let id = self.original(control as *const hwpforge_core::Control as usize);
-        let path = self.path(id, at);
-        let is_new = if self.originals.as_ref().is_some_and(|originals| originals.contains_key(&id))
+    fn record(
+        &mut self,
+        control: &hwpforge_core::Control,
+        at: (usize, usize),
+        kind: &'static str,
+        reason: &'static str,
+    ) {
+        let path = self.path(control as *const hwpforge_core::Control as usize, at);
+        let groups = self.groups.entry(at).or_default();
+        // 이것을 실패시키는 것: 묶음 비교에서 종류 또는 이유를 제외하기.
+        if let Some(group) =
+            groups.iter_mut().find(|group| group.kind == kind && group.reason == reason)
         {
-            self.seen.insert(id)
+            if group.seen.insert(path.clone()) {
+                group.paths.push(path);
+            }
         } else {
-            !self.groups.get(&at).is_some_and(|paths| paths.contains(&path))
-        };
-        if is_new {
-            self.groups.entry(at).or_default().push(path);
+            groups.push(LossGroup {
+                kind,
+                reason,
+                seen: std::iter::once(path.clone()).collect(),
+                paths: vec![path],
+            });
         }
     }
 
     fn warnings(self) -> impl Iterator<Item = MdWarning> {
-        self.groups.into_values().map(|paths| MdWarning::RepresentationLost {
-            kind: "hyperlink",
-            reason: "url_not_allowed",
-            paths,
+        self.groups.into_values().flatten().map(|group| MdWarning::RepresentationLost {
+            kind: group.kind,
+            reason: group.reason,
+            paths: group.paths,
             range: None,
         })
     }

@@ -83,7 +83,7 @@ impl StyleLookup for RegistryLists<'_> {
 #[derive(Default)]
 struct RenderState<'a> {
     values: std::collections::HashSet<String>,
-    links: super::SourceLinks<'a>,
+    links: super::SourceLosses<'a>,
     at: (usize, usize),
 }
 
@@ -111,7 +111,7 @@ fn encode_body(
 ) -> String {
     use super::guard::{Block, Source};
     let mut state =
-        RenderState { links: super::SourceLinks::new(document.sections()), ..Default::default() };
+        RenderState { links: super::SourceLosses::new(document.sections()), ..Default::default() };
     let mut blocks: Vec<Block> = Vec::new();
     let mut lists = ListIndent::default();
     let mut measures = ListMeasures::default();
@@ -673,7 +673,7 @@ fn paragraph_pieces_at<S: Sink>(
                         let link = Md::link(Md::lossy_label(label), url, &mut state.values);
                         pieces.push(Piece::Markup(S::from_md(link)));
                     } else {
-                        state.links.rejected(control, state.at);
+                        state.links.record(control, state.at, "hyperlink", "url_not_allowed");
                         text(&mut pieces, label);
                     }
                 }
@@ -981,7 +981,7 @@ mod tests {
             .collect();
         let sections = vec![Section::with_paragraphs(paragraphs, PageSettings::a4())];
         let mut state =
-            RenderState { links: super::super::SourceLinks::new(&sections), ..Default::default() };
+            RenderState { links: super::super::SourceLosses::new(&sections), ..Default::default() };
         for (index, paragraph) in sections[0].paragraphs.iter().enumerate() {
             state.at = (0, index);
             let _: Vec<Piece<Md>> = paragraph_pieces_at(paragraph, &mut vec![], &mut state, 0);
