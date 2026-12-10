@@ -280,6 +280,9 @@ pub fn hwp5_to_hwpx_bytes_with_diagnostics(
 /// defaults from the `"default"` preset, and unsupported style payloads surface
 /// as explicit projection-fallback warnings instead of silent lies.
 ///
+/// A numbering slot that failed to parse keeps its position: the default outline
+/// definition is written in its place, with a `numbering.slot` warning.
+///
 /// A border fill's image reference counts `DocInfo` `BIN_DATA` records, but
 /// the store does not know their order, so this writes reference `N` as
 /// `BIN{N:04X}` — the wrong image when the document's stored ids are not
@@ -393,11 +396,17 @@ pub(crate) fn hwp5_style_store_to_hwpx_with_image_ids(
                 numbering_positions.push(Some(out.numbering_count() as u32));
             }
             None => {
+                // A failed slot keeps its position so that later definitions and
+                // every position-based reference stay where the source has them.
+                out.push_numbering(hwpforge_core::NumberingDef {
+                    id: slot.id,
+                    ..hwpforge_core::NumberingDef::default_outline()
+                });
                 numbering_positions.push(None);
                 warnings.push(Hwp5Warning::ParserFallback {
                     subject: "numbering.slot",
                     reason: format!(
-                        "numbering definition slot {} failed to parse earlier; emitting no numbering entry",
+                        "numbering definition slot {} failed to parse earlier; the default outline definition keeps its position",
                         slot.id
                     ),
                 });
@@ -457,7 +466,8 @@ pub(crate) fn hwp5_style_store_to_hwpx_with_image_ids(
             raw_id,
             &mut warnings,
         )?;
-        // Failed list slots are omitted, so rebind source positions once here.
+        // Failed bullet slots are omitted, so rebind their source positions here.
+        // Numbering positions stay fixed; lookup rejects references to failed slots.
         // Zero remains the inherited/inactive sentinel; a failed slot is an error.
         let list = match shape.heading_type {
             HeadingType::Number | HeadingType::Outline => Some(("numbering", &numbering_positions)),
