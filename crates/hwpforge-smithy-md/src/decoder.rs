@@ -638,6 +638,8 @@ struct ReadFrame {
     pending_items: Vec<PendingItem>,
     list_stack: Vec<ListState>,
     pending_image: Option<PendingImage>,
+    /// Labels in this container's in-order placeholder sequence.
+    pending_notes: Vec<UniCase<String>>,
 }
 
 impl ReadFrame {
@@ -663,6 +665,7 @@ impl ReadFrame {
             pending_items: Vec::new(),
             list_stack: Vec::new(),
             pending_image: None,
+            pending_notes: Vec::new(),
         }
     }
 }
@@ -679,8 +682,6 @@ struct DecoderState<'a> {
     derived_shapes: std::collections::HashMap<(usize, u8), CharShapeIndex>,
     /// 각주/미주 정의 — 키는 파서(UniCase)와 동일한 case-fold canonical.
     note_definitions: std::collections::HashMap<UniCase<String>, NoteDefinition>,
-    /// 참조를 만난 순서 (resolve 가 이 순서로 빈 컨트롤을 채운다).
-    pending_notes: Vec<UniCase<String>>,
     /// 정의 수집 모드 (Some 이면 활성).
     definition_capture: Option<DefinitionCapture>,
     /// builtin "각주" 스타일 (없으면 body 폴백).
@@ -724,7 +725,6 @@ impl<'a> DecoderState<'a> {
             mapping,
             registry,
             note_definitions: std::collections::HashMap::new(),
-            pending_notes: Vec::new(),
             definition_capture: None,
             footnote_style,
             endnote_style,
@@ -788,7 +788,7 @@ impl<'a> DecoderState<'a> {
     /// 이 보장의 계약 범위는 MD 디코더가 생성 가능한 형상이다: 본문 문단,
     /// GFM 표 셀, HTML 표 셀(병합 칸 포함)과 칸 안에 중첩된 HTML 표의 셀.
     fn resolve_notes(&mut self) -> MdResult<()> {
-        let mut queue = std::mem::take(&mut self.pending_notes).into_iter();
+        let mut queue = std::mem::take(&mut self.frame.pending_notes).into_iter();
         let mut expanded_bytes = 0usize;
 
         fn walk_paragraphs(
@@ -1412,7 +1412,7 @@ impl<'a> DecoderState<'a> {
         } else {
             Control::footnote(Vec::new())
         };
-        self.pending_notes.push(canonical);
+        self.frame.pending_notes.push(canonical);
         let char_shape_id = self.current_char_shape_id();
         self.push_run_to_active_context(Run {
             content: RunContent::Control(Box::new(control)),
