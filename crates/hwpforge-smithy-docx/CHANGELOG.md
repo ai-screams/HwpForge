@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 가나다·ㄱㄴㄷ 번호 목록을 보존하고, 가나다의 14개 주기마다 고정 시작값 정의를 나눈다. 구간 사이 한컴 편집은 번호를 자동으로 잇지 않는다.
+
 - Word 가져오기가 rFonts의 ascii·hAnsi·eastAsia·cs, hint·언어·cs/rtl에 따른 글자별 글꼴 선택을 `CharShape.font_ranges`에 기록한다. 해석하지 못한 선택은 범위표에 확정하지 않으며, 선택한 가족을 HWPX 글꼴 목록과 언어별 칸에 반영한다.
 
 - 줄 높이와 번호 표식의 높이 계산에 글자별 선택 글꼴을 사용한다. 측정된 보통체의 지원 글자에만 적용하며 크기·효과가 일치하지 않거나 글꼴을 확인하지 못하면 기존 판정을 유지한다.
