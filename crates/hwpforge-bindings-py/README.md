@@ -163,6 +163,8 @@ An unverifiable deletion returns the original admission error and no bytes.
 | `templates()`                                          | `TemplatesReport`                   | —                       |
 | `schema(*, kind="document")`                           | `SchemaReport`                      | —                       |
 
+Markdown views report rejected link destinations as `REPRESENTATION_LOST`, retaining the label and all original Core locations in the message. See [Markdown warnings](../../docs/guide/markdown-bridge.md). Links in memo bodies are excluded from this warning.
+
 Every report but `templates()` and `schema()` carries a `warnings` key, which is always
 present and worth reading before saving the result.
 

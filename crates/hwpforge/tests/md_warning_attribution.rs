@@ -215,7 +215,6 @@ fn ops_keeps_the_complete_located_warning_message() {
 }
 
 mod known_differences {
-    use super::*;
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 한 링크의 표시 글 A를 C로 바꾸기.
     #[test]
@@ -246,45 +245,885 @@ mod known_differences {
             assert_eq!(urls, Vec::<String>::new(), "{name}");
         }
     }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 첫 표 칸 링크의 표시 글 A를 C로 바꾸기.
-    #[test]
-    fn rejected_urls_in_separate_cells_have_no_loss_warning() {
-        let (mut doc, store, images) = md_cases::styled_seed();
-        let body = doc.sections()[0].paragraphs[4].clone();
-        let cells = [("A", "javascript:x"), ("B", "javascript:y")].map(|(text, url)| {
-            let mut p = md_cases::text(&body, "");
-            p.runs = vec![Run::control(
-                hwpforge::core::Control::hyperlink(text, url),
-                body.runs[0].char_shape_id,
-            )];
-            assert_eq!(
-                hwpforge::core::classify_paragraph(&p, &HwpxStyleLookup::new(&store, &images)),
-                hwpforge::core::ParaKind::Body
-            );
-            TableCell::new(vec![p], HwpUnit::new(8000).unwrap())
-        });
-        let mut host = md_cases::text(&body, "");
-        host.runs = vec![Run::table(
-            Table::new(vec![TableRow::new(cells.into())]),
+}
+
+// 이것을 실패시키는 것: 두 칸의 경로를 같은 부모 경로로 바꾸기.
+#[test]
+fn rejected_urls_in_separate_cells_keep_source_paths() {
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let body = doc.sections()[0].paragraphs[4].clone();
+    let cells = [("A", "javascript:x"), ("B", "javascript:y")].map(|(text, url)| {
+        let mut p = md_cases::text(&body, "");
+        p.runs = vec![Run::control(
+            hwpforge::core::Control::hyperlink(text, url),
             body.runs[0].char_shape_id,
         )];
-        doc.sections_mut()[0].paragraphs = vec![host];
-        let output = MdEncoder::encode_styled(
-            &doc.validate().unwrap(),
-            &HwpxStyleLookup::new(&store, &images),
+        assert_eq!(
+            hwpforge::core::classify_paragraph(&p, &HwpxStyleLookup::new(&store, &images)),
+            hwpforge::core::ParaKind::Body
         );
-        assert_eq!(output.markdown, "| A | B |\n| --- | --- |");
-        assert!(output.warnings.is_empty());
-        let decoded = hwpforge::md::MdDecoder::decode_with_default(&output.markdown).unwrap();
-        assert!(decoded.warnings.is_empty());
-        let table =
-            decoded.document.sections()[0].paragraphs[0].runs[0].content.as_table().unwrap();
-        let texts =
-            table.rows[0].cells.iter().map(|c| c.paragraphs[0].text_content()).collect::<Vec<_>>();
-        assert_eq!(texts, ["A", "B"]);
-        for cell in &table.rows[0].cells {
-            assert!(cell.paragraphs[0].runs.iter().all(|r| r.content.is_text()));
+        TableCell::new(vec![p], HwpUnit::new(8000).unwrap())
+    });
+    let mut host = md_cases::text(&body, "");
+    host.runs =
+        vec![Run::table(Table::new(vec![TableRow::new(cells.into())]), body.runs[0].char_shape_id)];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    let output =
+        MdEncoder::encode_styled(&doc.validate().unwrap(), &HwpxStyleLookup::new(&store, &images));
+    assert_eq!(output.markdown, "| A | B |\n| --- | --- |");
+    assert_eq!(
+        output.warnings,
+        vec![hwpforge::md::MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![
+                hwpforge::core::node_path::CorePath::new(
+                    0,
+                    "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]"
+                ),
+                hwpforge::core::node_path::CorePath::new(
+                    0,
+                    "paragraphs[0].runs[0].table.rows[0].cells[1].paragraphs[0].runs[0]"
+                ),
+            ],
+            range: None,
+        }]
+    );
+    let decoded = hwpforge::md::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert!(decoded.warnings.is_empty());
+    let table = decoded.document.sections()[0].paragraphs[0].runs[0].content.as_table().unwrap();
+    let texts =
+        table.rows[0].cells.iter().map(|c| c.paragraphs[0].text_content()).collect::<Vec<_>>();
+    assert_eq!(texts, ["A", "B"]);
+    for cell in &table.rows[0].cells {
+        assert!(cell.paragraphs[0].runs.iter().all(|r| r.content.is_text()));
+    }
+}
+
+fn rejected_link(template: &hwpforge::core::Paragraph, text: &str) -> Run {
+    Run::control(hwpforge::core::Control::hyperlink(text, "#x"), template.runs[0].char_shape_id)
+}
+
+fn assert_written_paths(
+    document: &hwpforge::core::Document<hwpforge::core::Validated>,
+    lookup: &dyn StyleLookup,
+    styled: &str,
+    lossy: &str,
+    paths: &[&str],
+) {
+    use hwpforge::core::{field_inventory::FieldInventory, node_path::CorePath};
+    use hwpforge::md::MdWarning;
+    let expected = vec![MdWarning::RepresentationLost {
+        kind: "hyperlink",
+        reason: "url_not_allowed",
+        paths: paths.iter().map(|path| CorePath::new(0, *path)).collect(),
+        range: None,
+    }];
+    let output = MdEncoder::encode_styled(document, lookup);
+    assert_eq!(output.markdown, styled);
+    assert_eq!(output.warnings, expected);
+    let (markdown, warnings) = MdEncoder::encode_lossy_with_styles(document, lookup).unwrap();
+    assert_eq!(markdown, lossy);
+    assert_eq!(warnings, expected);
+    let inventory = FieldInventory::from_sections(document.sections());
+    for path in paths {
+        assert!(
+            inventory
+                .fields()
+                .iter()
+                .any(|field| field.kind() == "HYPERLINK" && field.start() == path),
+            "missing Core location {path}"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 거부 링크의 위치를 최상위 문단으로 바꾸기.
+#[test]
+fn rejected_links_in_one_paragraph_keep_distinct_runs() {
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut p = md_cases::text(&doc.sections()[0].paragraphs[4], " ");
+    p.runs = vec![rejected_link(&p, "A"), p.runs[0].clone(), rejected_link(&p, "B")];
+    doc.sections_mut()[0].paragraphs = vec![p];
+    assert_written_paths(
+        &doc.validate().unwrap(),
+        &HwpxStyleLookup::new(&store, &images),
+        "A B",
+        "A B",
+        &["paragraphs[0].runs[0]", "paragraphs[0].runs[2]"],
+    );
+}
+
+// 이것을 실패시키는 것: 경로 문자열로 정렬해 runs[10]을 runs[2]보다 앞에 놓기.
+#[test]
+fn rejected_paths_follow_numeric_run_order() {
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut p = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    p.runs = (0..12).map(|_| rejected_link(&p, "A")).collect();
+    doc.sections_mut()[0].paragraphs = vec![p];
+    assert_written_paths(
+        &doc.validate().unwrap(),
+        &HwpxStyleLookup::new(&store, &images),
+        "AAAAAAAAAAAA",
+        "AAAAAAAAAAAA",
+        &[
+            "paragraphs[0].runs[0]",
+            "paragraphs[0].runs[1]",
+            "paragraphs[0].runs[2]",
+            "paragraphs[0].runs[3]",
+            "paragraphs[0].runs[4]",
+            "paragraphs[0].runs[5]",
+            "paragraphs[0].runs[6]",
+            "paragraphs[0].runs[7]",
+            "paragraphs[0].runs[8]",
+            "paragraphs[0].runs[9]",
+            "paragraphs[0].runs[10]",
+            "paragraphs[0].runs[11]",
+        ],
+    );
+}
+
+// 이것을 실패시키는 것: 구역 또는 최상위 문단을 묶음 키에서 빼기.
+#[test]
+fn rejected_links_group_by_section_and_top_paragraph() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut p = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    p.runs = vec![rejected_link(&p, "A")];
+    let mut second = p.clone();
+    second.runs = vec![rejected_link(&p, "B")];
+    doc.sections_mut()[0].paragraphs = vec![p, second];
+    let mut section = doc.sections()[0].clone();
+    section.paragraphs.truncate(1);
+    doc.add_section(section);
+    let doc = doc.validate().unwrap();
+    let expected = vec![
+        MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![CorePath::new(0, "paragraphs[0].runs[0]")],
+            range: None,
+        },
+        MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![CorePath::new(0, "paragraphs[1].runs[0]")],
+            range: None,
+        },
+        MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![CorePath::new(1, "paragraphs[0].runs[0]")],
+            range: None,
+        },
+    ];
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let output = MdEncoder::encode_styled(&doc, &lookup);
+    assert_eq!(output.markdown, "A\n\nB\n\n<!-- hwpforge:section -->\n\nA");
+    assert_eq!(output.warnings, expected);
+    let (markdown, warnings) = MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap();
+    assert_eq!(markdown, "A\n\nB\n\n<!-- hwpforge:section -->\n\nA");
+    assert_eq!(warnings, expected);
+}
+
+// 이것을 실패시키는 것: 부모 흐름 경로를 먼저 정렬하거나 캡션을 칸보다 먼저 정렬하기.
+#[test]
+fn rejected_paths_follow_cells_then_caption_then_body() {
+    use hwpforge::core::caption::Caption;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let mut cell = base.clone();
+    cell.runs = vec![rejected_link(&base, "A")];
+    let mut caption = base.clone();
+    caption.runs = vec![rejected_link(&base, "B")];
+    let mut table = Table::new(vec![TableRow::new(vec![TableCell::new(
+        vec![cell],
+        HwpUnit::new(8000).unwrap(),
+    )])]);
+    table.caption = Some(Caption::new(vec![caption], Default::default()));
+    let mut host = base.clone();
+    host.runs = vec![Run::table(table, base.runs[0].char_shape_id), rejected_link(&base, "C")];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    assert_written_paths(
+        &doc.validate().unwrap(),
+        &HwpxStyleLookup::new(&store, &images),
+        "| A |\n| --- |\n\nBC",
+        "\n\n| A |\n| --- |\n\n\n\nB\n\nC",
+        &[
+            "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[1]",
+        ],
+    );
+}
+
+// 이것을 실패시키는 것: 복제의 최상위 링크만 짝짓거나 lossy 별칭 등록을 빼기.
+#[test]
+fn memo_copies_keep_following_and_nested_link_paths() {
+    use hwpforge::core::Control;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let memo = Run::control(
+        Control::Memo {
+            content: vec![md_cases::text(&base, "M")],
+            anchor_runs: vec![],
+            metadata: Default::default(),
+        },
+        base.runs[0].char_shape_id,
+    );
+    let mut cell = base.clone();
+    cell.runs = vec![rejected_link(&base, "B")];
+    let table = Run::table(
+        Table::new(vec![TableRow::new(vec![TableCell::new(
+            vec![cell.clone()],
+            HwpUnit::new(8000).unwrap(),
+        )])]),
+        base.runs[0].char_shape_id,
+    );
+    let textbox = Run::control(
+        Control::TextBox {
+            paragraphs: vec![cell],
+            width: HwpUnit::new(1000).unwrap(),
+            height: HwpUnit::new(1000).unwrap(),
+            frame: Default::default(),
+            placement: None,
+            caption: None,
+            style: None,
+            text_vertical_align: Default::default(),
+            text_margin: None,
+        },
+        base.runs[0].char_shape_id,
+    );
+    for (child, styled, lossy, path) in [
+        (rejected_link(&base, "B"), "<!-- memo: M -->\nB", "B", "paragraphs[0].runs[1]"),
+        (
+            table,
+            "<!-- memo: M -->\n| B |\n| --- |",
+            "\n\n| B |\n| --- |\n\n",
+            "paragraphs[0].runs[1].table.rows[0].cells[0].paragraphs[0].runs[0]",
+        ),
+        (
+            textbox,
+            "<!-- memo: M -->\nB",
+            "B",
+            "paragraphs[0].runs[1].control.textbox.paragraphs[0].runs[0]",
+        ),
+    ] {
+        let mut host = base.clone();
+        host.runs = vec![memo.clone(), child];
+        doc.sections_mut()[0].paragraphs = vec![host];
+        assert_written_paths(
+            &doc.clone().validate().unwrap(),
+            &HwpxStyleLookup::new(&store, &images),
+            styled,
+            lossy,
+            &[path],
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 메모 본문 억제를 빼거나 anchor 주소를 새 문자열로 조립하기.
+#[test]
+fn memo_anchor_uses_the_inventory_location() {
+    use hwpforge::core::Control;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let mut content = base.clone();
+    content.runs = vec![rejected_link(&base, "M")];
+    base.runs = vec![Run::control(
+        Control::Memo {
+            content: vec![content],
+            anchor_runs: vec![rejected_link(&base, "A")],
+            metadata: Default::default(),
+        },
+        base.runs[0].char_shape_id,
+    )];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    assert_written_paths(
+        &doc.validate().unwrap(),
+        &HwpxStyleLookup::new(&store, &images),
+        "<!-- memo: M -->\nA",
+        "A",
+        &["paragraphs[0].runs[0].control.memo.anchor[0].runs[0]"],
+    );
+}
+
+// 이것을 실패시키는 것: 미주 정의를 그릴 때 거부 링크 기록을 생략하기.
+// 주석·글상자·묶음 도형에서 링크 식별을 건너뛰는 기존 변이도 검출합니다.
+#[test]
+fn flattened_links_keep_each_container_location() {
+    use hwpforge::core::{control::GroupChild, Control};
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let mut linked = base.clone();
+    linked.runs = vec![rejected_link(&base, "A")];
+    let char_id = base.runs[0].char_shape_id;
+    let textbox = Control::text_box(
+        vec![linked.clone()],
+        HwpUnit::new(1000).unwrap(),
+        HwpUnit::new(1000).unwrap(),
+    );
+    let endnote = Control::endnote(vec![linked.clone()]);
+    assert!(matches!(endnote, Control::Endnote { .. }));
+    for (control, styled, lossy, path) in [
+        (
+            endnote,
+            "R[^e1]\n\n[^e1]: A",
+            "R(endnote: A)",
+            "paragraphs[0].runs[1].control.endnote.paragraphs[0].runs[0]",
+        ),
+        (
+            Control::footnote(vec![linked.clone()]),
+            "R[^1]\n\n[^1]: A",
+            "R(footnote: A)",
+            "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]",
+        ),
+        (
+            textbox.clone(),
+            "RA",
+            "RA",
+            "paragraphs[0].runs[1].control.textbox.paragraphs[0].runs[0]",
+        ),
+        (
+            Control::Group {
+                children: vec![GroupChild::Shape(textbox)],
+                width: HwpUnit::new(1000).unwrap(),
+                height: HwpUnit::new(1000).unwrap(),
+                frame: Default::default(),
+                placement: None,
+                inst_id: None,
+            },
+            "RA",
+            "RA",
+            "paragraphs[0].runs[1].control.group.children[0].textbox.paragraphs[0].runs[0]",
+        ),
+    ] {
+        let mut host = base.clone();
+        host.runs = vec![Run::text("R", char_id), Run::control(control, char_id)];
+        doc.sections_mut()[0].paragraphs = vec![host];
+        assert_written_paths(
+            &doc.clone().validate().unwrap(),
+            &HwpxStyleLookup::new(&store, &images),
+            styled,
+            lossy,
+            &[path],
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 둘째 anchor 복제의 링크 별칭 등록을 빼기.
+#[test]
+fn nested_memo_anchor_copies_keep_original_occurrences() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::core::Control;
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let memo = |runs| {
+        Run::control(
+            Control::Memo {
+                content: vec![md_cases::text(&base, "M")],
+                anchor_runs: runs,
+                metadata: Default::default(),
+            },
+            base.runs[0].char_shape_id,
+        )
+    };
+    base.runs = vec![memo(vec![memo(vec![rejected_link(&base, "A")]), rejected_link(&base, "B")])];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    let doc = doc.validate().unwrap();
+    let output = MdEncoder::encode_styled(&doc, &HwpxStyleLookup::new(&store, &images));
+    assert_eq!(output.warnings,vec![MdWarning::RepresentationLost { kind:"hyperlink",reason:"url_not_allowed",paths:vec![
+        CorePath::new(0,"paragraphs[0].runs[0].control.memo.anchor[0].runs[0].control.memo.anchor[0].runs[0]"),
+        CorePath::new(0,"paragraphs[0].runs[0].control.memo.anchor[0].runs[1]"),
+    ],range:None }]);
+}
+
+// 이것을 실패시키는 것: 새 링크 경고를 기존 목록 경고보다 먼저 넣기.
+#[test]
+fn rejected_link_warnings_follow_existing_list_warnings() {
+    use hwpforge::core::{node_path::CorePath, ParagraphListRef};
+    use hwpforge::foundation::BulletIndex;
+    use hwpforge::md::MdWarning;
+    let (mut doc, mut store, images) = md_cases::styled_seed();
+    let mut cell = doc.sections()[0].paragraphs[1].clone();
+    cell.runs = vec![rejected_link(&cell, "A")];
+    store.para_shape_mut(cell.para_shape_id).unwrap().margin_left =
+        hwpforge::core::ParagraphMeasure::from_hwp_unit(HwpUnit::ZERO);
+    let mut host = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    host.runs = vec![Run::table(
+        Table::new(vec![TableRow::new(vec![TableCell::new(
+            vec![cell],
+            HwpUnit::new(8000).unwrap(),
+        )])]),
+        host.runs[0].char_shape_id,
+    )];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    let doc = doc.validate().unwrap();
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let expected = vec![
+        MdWarning::ListSemanticsLost {
+            section: 0,
+            path: "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0]".into(),
+            list: ParagraphListRef::Bullet { bullet_id: BulletIndex::new(0), level: 0 },
+            reason: "container_projection",
+        },
+        MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![CorePath::new(
+                0,
+                "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]",
+            )],
+            range: None,
+        },
+    ];
+    assert_eq!(MdEncoder::encode_styled(&doc, &lookup).warnings, expected);
+    assert_eq!(MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap().1, expected);
+}
+
+// 이것을 실패시키는 것: 허용 URL도 거부 링크 수집기에 넣기.
+#[test]
+fn allowed_urls_keep_their_output_without_loss_warnings() {
+    use hwpforge::core::Control;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    for (url, expected) in [
+        ("", "[A]()"),
+        ("https://e.invalid", "[A](https://e.invalid)"),
+        ("HTTPS://e.invalid", "[A](HTTPS://e.invalid)"),
+        ("mailto:a@e.invalid", "[A](mailto:a@e.invalid)"),
+    ] {
+        base.runs = vec![Run::control(Control::hyperlink("A", url), base.runs[0].char_shape_id)];
+        doc.sections_mut()[0].paragraphs = vec![base.clone()];
+        let doc = doc.clone().validate().unwrap();
+        let lookup = HwpxStyleLookup::new(&store, &images);
+        let output = MdEncoder::encode_styled(&doc, &lookup);
+        assert_eq!(output.markdown, expected);
+        assert_eq!(output.warnings, vec![]);
+        assert_eq!(
+            MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap(),
+            (expected.into(), vec![])
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 한 lossy report 진입점에서 URL 경고 수집을 빼기.
+#[test]
+fn lossy_report_entrypoints_keep_original_link_locations() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    base.runs = vec![rejected_link(&base, "A")];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    let doc = doc.validate().unwrap();
+    let expected = vec![MdWarning::RepresentationLost {
+        kind: "hyperlink",
+        reason: "url_not_allowed",
+        paths: vec![CorePath::new(0, "paragraphs[0].runs[0]")],
+        range: None,
+    }];
+    assert_eq!(MdEncoder::encode_lossy_with_report(&doc).unwrap(), ("A".into(), expected.clone()));
+    assert_eq!(
+        MdEncoder::encode_lossy_with_styles(&doc, &HwpxStyleLookup::new(&store, &images)).unwrap(),
+        ("A".into(), expected.clone())
+    );
+    let (_, warnings) = MdEncoder::encode_with_report(
+        &doc,
+        &hwpforge::blueprint::builtins::builtin_default().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(warnings, expected);
+}
+
+// 이것을 실패시키는 것: 제목 또는 그림·도형 캡션 경로를 부모 경로로 바꾸기.
+#[test]
+fn headings_and_captions_keep_original_link_locations() {
+    use hwpforge::core::{caption::Caption, Control};
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut heading = md_cases::text(&doc.sections()[0].paragraphs[0], "");
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    heading.runs = vec![rejected_link(&base, "A")];
+    doc.sections_mut()[0].paragraphs = vec![heading];
+    assert_written_paths(
+        &doc.clone().validate().unwrap(),
+        &HwpxStyleLookup::new(&store, &images),
+        "# A",
+        "# A",
+        &["paragraphs[0].runs[0]"],
+    );
+    let mut caption = base.clone();
+    caption.runs = vec![rejected_link(&base, "A")];
+    let mut image = md_cases::picture(&base);
+    if let hwpforge::core::RunContent::Image(image) = &mut image.content {
+        image.caption = Some(Caption::new(vec![caption.clone()], Default::default()));
+    }
+    let mut host = base.clone();
+    host.runs = vec![image];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    assert_written_paths(
+        &doc.clone().validate().unwrap(),
+        &HwpxStyleLookup::new(&store, &images),
+        "![image](images/image.png)\n\nA",
+        "![image](image.png)\n\nA",
+        &["paragraphs[0].runs[0].image.caption.paragraphs[0].runs[0]"],
+    );
+    let mut rect = Control::rect(HwpUnit::new(1000).unwrap(), HwpUnit::new(1000).unwrap()).unwrap();
+    if let Control::Rect { caption: target, .. } = &mut rect {
+        *target = Some(Caption::new(vec![caption], Default::default()));
+    }
+    let mut host = base.clone();
+    host.runs = vec![Run::control(rect, base.runs[0].char_shape_id)];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    let doc = doc.validate().unwrap();
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let output = MdEncoder::encode_styled(&doc, &lookup);
+    assert_eq!(output.markdown, "A");
+    assert_eq!(
+        output.warnings,
+        vec![hwpforge::md::MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![hwpforge::core::node_path::CorePath::new(
+                0,
+                "paragraphs[0].runs[0].control.rect.caption.paragraphs[0].runs[0]"
+            )],
+            range: None
+        }]
+    );
+    assert_eq!(MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap(), ("".into(), vec![]));
+    let inventory = hwpforge::core::field_inventory::FieldInventory::from_sections(doc.sections());
+    assert_eq!(
+        inventory.fields().iter().find(|f| f.kind() == "HYPERLINK").unwrap().start(),
+        "paragraphs[0].runs[0].control.rect.caption.paragraphs[0].runs[0]"
+    );
+}
+
+// 이것을 실패시키는 것: HTML 링크 거부 자리에서 손실 기록을 빼기.
+#[test]
+fn html_cells_keep_the_original_rejected_link_path() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let mut linked = base.clone();
+    linked.runs = vec![rejected_link(&base, "A")];
+    let mut cell = TableCell::new(vec![linked], HwpUnit::new(8000).unwrap());
+    cell.col_span = 2;
+    base.runs =
+        vec![Run::table(Table::new(vec![TableRow::new(vec![cell])]), base.runs[0].char_shape_id)];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    let doc = doc.validate().unwrap();
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let loss = MdWarning::RepresentationLost {
+        kind: "hyperlink",
+        reason: "url_not_allowed",
+        paths: vec![CorePath::new(
+            0,
+            "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]",
+        )],
+        range: None,
+    };
+    let output = MdEncoder::encode_styled(&doc, &lookup);
+    assert_eq!(
+        output.markdown,
+        "<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">A</td>\n</tr>\n</tbody>\n</table>"
+    );
+    assert_eq!(output.warnings, vec![loss.clone()]);
+    let (markdown, warnings) = MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap();
+    assert_eq!(markdown, "| A |\n| --- |");
+    assert_eq!(warnings, vec![MdWarning::MergedCellsFlattened { merged_cells: 1 }, loss]);
+    let inventory = hwpforge::core::field_inventory::FieldInventory::from_sections(doc.sections());
+    assert_eq!(
+        inventory.fields().iter().find(|f| f.kind() == "HYPERLINK").unwrap().start(),
+        "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]"
+    );
+}
+
+// 이것을 실패시키는 것: 식별 순회를 깊이로 자르거나 생략한 표의 URL을 미리 보고하기.
+#[test]
+fn links_at_render_limits_keep_original_locations() {
+    use hwpforge::core::{node_path::CorePath, Control};
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let wrap = |p| {
+        let mut host = base.clone();
+        host.runs = vec![Run::table(
+            Table::new(vec![TableRow::new(vec![TableCell::new(
+                vec![p],
+                HwpUnit::new(8000).unwrap(),
+            )])]),
+            base.runs[0].char_shape_id,
+        )];
+        host
+    };
+    for (tables, styled) in [(31, true), (8, false)] {
+        let mut leaf = base.clone();
+        leaf.runs = vec![
+            Run::control(
+                Control::Memo {
+                    content: vec![],
+                    anchor_runs: vec![rejected_link(&base, "A")],
+                    metadata: Default::default(),
+                },
+                base.runs[0].char_shape_id,
+            ),
+            rejected_link(&base, "B"),
+        ];
+        if !styled {
+            let mut cut = base.clone();
+            cut.runs = vec![rejected_link(&base, "C")];
+            leaf.runs.push(wrap(cut).runs.remove(0));
+        }
+        let mut host = leaf;
+        for _ in 0..tables {
+            host = wrap(host);
+        }
+        doc.sections_mut()[0].paragraphs = vec![host];
+        let doc = doc.clone().validate().unwrap();
+        let lookup = HwpxStyleLookup::new(&store, &images);
+        let prefix = format!(
+            "paragraphs[0]{}",
+            ".runs[0].table.rows[0].cells[0].paragraphs[0]".repeat(tables)
+        );
+        let paths = vec![
+            CorePath::new(0, format!("{prefix}.runs[0].control.memo.anchor[0].runs[0]")),
+            CorePath::new(0, format!("{prefix}.runs[1]")),
+        ];
+        let loss = MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths,
+            range: None,
+        };
+        if styled {
+            assert_eq!(MdEncoder::encode_styled(&doc, &lookup).warnings, vec![loss]);
+        } else {
+            assert_eq!(
+                MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap().1,
+                vec![
+                    MdWarning::ContainerTooDeep {
+                        container: "table",
+                        limit: 8,
+                        section: 0,
+                        paragraph: 0
+                    },
+                    loss
+                ]
+            );
         }
     }
+}
+
+// 이것을 실패시키는 것: 원본 색인 구축 자체에서 머리말 링크 손실을 생산하기.
+#[test]
+fn hidden_headers_do_not_report_rejected_links() {
+    use hwpforge::core::section::HeaderFooter;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "BODY");
+    let mut hidden = base.clone();
+    hidden.runs = vec![rejected_link(&base, "A")];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    doc.sections_mut()[0].headers = vec![HeaderFooter::all_pages(vec![hidden])];
+    let doc = doc.validate().unwrap();
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let out = MdEncoder::encode_styled(&doc, &lookup);
+    assert_eq!(out.markdown, "BODY");
+    assert_eq!(out.warnings, vec![]);
+    assert_eq!(
+        MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap(),
+        ("BODY".into(), vec![])
+    );
+}
+
+// 이것을 실패시키는 것: 중첩 호출 종료 때 바깥 문단의 별칭까지 모두 지우기.
+#[test]
+fn nested_memo_cleanup_keeps_outer_copy_aliases() {
+    use hwpforge::core::{node_path::CorePath, Control};
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let memo = |runs| {
+        Run::control(
+            Control::Memo { content: vec![], anchor_runs: runs, metadata: Default::default() },
+            base.runs[0].char_shape_id,
+        )
+    };
+    let mut cell = base.clone();
+    cell.runs = vec![memo(vec![rejected_link(&base, "A")]), rejected_link(&base, "B")];
+    let table = Run::table(
+        Table::new(vec![TableRow::new(vec![TableCell::new(
+            vec![cell],
+            HwpUnit::new(8000).unwrap(),
+        )])]),
+        base.runs[0].char_shape_id,
+    );
+    base.runs = vec![memo(vec![]), table, rejected_link(&base, "C")];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    let doc = doc.validate().unwrap();
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let expected=vec![MdWarning::RepresentationLost {kind:"hyperlink",reason:"url_not_allowed",paths:vec![
+        CorePath::new(0,"paragraphs[0].runs[1].table.rows[0].cells[0].paragraphs[0].runs[0].control.memo.anchor[0].runs[0]"),
+        CorePath::new(0,"paragraphs[0].runs[1].table.rows[0].cells[0].paragraphs[0].runs[1]"),
+        CorePath::new(0,"paragraphs[0].runs[2]"),
+    ],range:None}];
+    assert_eq!(MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap().1, expected);
+    assert_eq!(MdEncoder::encode_styled(&doc, &lookup).warnings, expected);
+}
+
+// 이것을 실패시키는 것: lossy 미주 본문의 원래 링크 주소를 부모 위치로 바꾸기.
+#[test]
+fn lossy_endnotes_keep_original_rejected_link_paths() {
+    use hwpforge::core::{node_path::CorePath, Control};
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let mut base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    let mut content = base.clone();
+    content.runs = vec![rejected_link(&base, "A")];
+    base.runs = vec![Run::control(Control::endnote(vec![content]), base.runs[0].char_shape_id)];
+    doc.sections_mut()[0].paragraphs = vec![base];
+    let doc = doc.validate().unwrap();
+    assert_eq!(
+        MdEncoder::encode_lossy_with_styles(&doc, &HwpxStyleLookup::new(&store, &images)).unwrap(),
+        (
+            "(endnote: A)".into(),
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![CorePath::new(
+                    0,
+                    "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
+                )],
+                range: None
+            }]
+        )
+    );
+    let inventory = hwpforge::core::field_inventory::FieldInventory::from_sections(doc.sections());
+    assert_eq!(
+        inventory.fields().iter().find(|f| f.kind() == "HYPERLINK").unwrap().start(),
+        "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
+    );
+}
+
+fn boundary_paragraphs(base: &hwpforge::core::Paragraph) -> Vec<hwpforge::core::Paragraph> {
+    use hwpforge::core::{
+        control::{FieldBoundary, FieldStart},
+        Control,
+    };
+    let char_id = base.runs[0].char_shape_id;
+    let start = |id: &str| {
+        let mut field = FieldStart::default();
+        field.id = id.into();
+        field.kind = "HYPERLINK".into();
+        Run::control(
+            Control::FieldBoundary { boundary: FieldBoundary::Start(Box::new(field)) },
+            char_id,
+        )
+    };
+    let mut closed = base.clone();
+    closed.runs = vec![
+        start("closed"),
+        Run::text("B", char_id),
+        Run::control(
+            Control::FieldBoundary {
+                boundary: FieldBoundary::End { begin_id: "closed".into(), field_id: String::new() },
+            },
+            char_id,
+        ),
+    ];
+    let mut open = base.clone();
+    open.runs = vec![Run::text("C", char_id), start("open")];
+    let mut link = base.clone();
+    link.runs = vec![Run::control(Control::hyperlink("A", "#x"), char_id)];
+    vec![closed, link, open]
+}
+
+fn boundary_document(
+    mut doc: hwpforge::core::Document<hwpforge::core::Draft>,
+    store: &hwpforge::hwpx::style_store::HwpxStyleStore,
+    images: &hwpforge::core::ImageStore,
+) -> hwpforge::core::Document<hwpforge::core::Validated> {
+    use hwpforge::core::{control::FieldBoundary, field_inventory::FieldInventory, Control};
+    use std::io::{Cursor, Read, Write};
+    // 끝 없는 경계는 원본 패키지의 증거를 복원해야 Core 검증을 통과합니다.
+    let mut paired = doc.clone();
+    let open = &mut paired.sections_mut()[0].paragraphs[2];
+    open.runs.push(Run::control(
+        Control::FieldBoundary {
+            boundary: FieldBoundary::End { begin_id: "open".into(), field_id: String::new() },
+        },
+        open.runs[0].char_shape_id,
+    ));
+    let bytes =
+        hwpforge::hwpx::HwpxEncoder::encode(&paired.validate().unwrap(), store, images).unwrap();
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut entry = input.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "Contents/section0.xml" {
+            let mut xml = String::from_utf8(bytes).unwrap();
+            let start = xml.rfind("<hp:fieldEnd").unwrap();
+            let end = start + xml[start..].find("/>").unwrap() + 2;
+            xml.replace_range(start..end, "");
+            bytes = xml.into_bytes();
+        }
+        output.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    let source =
+        hwpforge::hwpx::HwpxDecoder::decode(&output.finish().unwrap().into_inner()).unwrap();
+    let hwpforge::core::RunContent::Control(control) =
+        &mut doc.sections_mut()[0].paragraphs[2].runs[1].content
+    else {
+        unreachable!()
+    };
+    let Control::FieldBoundary { boundary: FieldBoundary::Start(start) } = control.as_mut() else {
+        unreachable!()
+    };
+    start.unclosed = true;
+    FieldInventory::restore_source_provenance(doc.sections_mut(), source.document.sections());
+    doc.validate().unwrap()
+}
+
+fn assert_boundary_links(styled: bool) {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    let (mut doc, store, images) = md_cases::styled_seed();
+    let base = md_cases::text(&doc.sections()[0].paragraphs[4], "");
+    doc.sections_mut()[0].paragraphs = boundary_paragraphs(&base);
+    let doc = boundary_document(doc, &store, &images);
+    let lookup = HwpxStyleLookup::new(&store, &images);
+    let (markdown, warnings) = if styled {
+        let output = MdEncoder::encode_styled(&doc, &lookup);
+        (output.markdown, output.warnings)
+    } else {
+        MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap()
+    };
+    assert_eq!(markdown, "B\n\nA\n\nC");
+    assert_eq!(
+        warnings,
+        vec![MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![CorePath::new(0, "paragraphs[1].runs[0]")],
+            range: None,
+        }]
+    );
+}
+
+// 이것을 실패시키는 것: 실제 Hyperlink 본문만 고르는 조건 제거 · 빈 본문에 직접 색인하기.
+#[test]
+fn hyperlink_boundaries_keep_styled_output_and_only_folded_link_losses() {
+    assert_boundary_links(true);
+}
+
+// 이것을 실패시키는 것: 실제 Hyperlink 본문만 고르는 조건 제거 · 빈 본문에 직접 색인하기.
+#[test]
+fn hyperlink_boundaries_keep_lossy_output_and_only_folded_link_losses() {
+    assert_boundary_links(false);
 }

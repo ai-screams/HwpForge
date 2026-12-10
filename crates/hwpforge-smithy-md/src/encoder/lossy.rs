@@ -80,6 +80,13 @@ impl StyleLookup for RegistryLists<'_> {
     }
 }
 
+#[derive(Default)]
+struct RenderState<'a> {
+    values: std::collections::HashSet<String>,
+    links: super::SourceLinks<'a>,
+    at: (usize, usize),
+}
+
 /// A paragraph as the lossy view wrote it.
 struct Written {
     markdown: String,
@@ -103,7 +110,8 @@ fn encode_body(
     warnings: &mut Vec<super::MdWarning>,
 ) -> String {
     use super::guard::{Block, Source};
-    let mut destinations = std::collections::HashSet::new();
+    let mut state =
+        RenderState { links: super::SourceLinks::new(document.sections()), ..Default::default() };
     let mut blocks: Vec<Block> = Vec::new();
     let mut lists = ListIndent::default();
     let mut measures = ListMeasures::default();
@@ -121,6 +129,7 @@ fn encode_body(
 
         for (paragraph_index, paragraph) in section.paragraphs.iter().enumerate() {
             let at = (section_index, paragraph_index);
+            state.at = at;
             // A code block a list item holds is a fence of its own, in the
             // open item of its level, its text's bytes kept
             // (`ListIndent::block`); no open item, at column 0.
@@ -135,7 +144,7 @@ fn encode_body(
                     lists.reset();
                     fence
                 };
-                let text = fallback_text(paragraph, &mut destinations);
+                let text = fallback_text(paragraph, &mut state.values);
                 let source = Source { prefix: String::new(), texts: vec![text], at: vec![at] };
                 let tight = lists.take_tight();
                 blocks.push(Block { markdown, source: Some(source), body: false, tight });
@@ -157,7 +166,7 @@ fn encode_body(
                 styles,
                 continuation,
                 warnings,
-                &mut destinations,
+                &mut state,
                 &mut lists,
             );
             // Place the depth warnings this paragraph raised.
@@ -193,7 +202,7 @@ fn encode_body(
                 _ => written.markdown,
             };
             if !markdown.trim().is_empty() {
-                let text = fallback_text(paragraph, &mut destinations);
+                let text = fallback_text(paragraph, &mut state.values);
                 // A continuation is its own block, as in the styled view.
                 if continuation && !fills_item {
                     let depth = Held::Continuation(lists.depth());
@@ -231,13 +240,14 @@ fn encode_body(
     // The finished Markdown, parsed again, may hold only what lossy writes.
     let allowed = super::guard::Allowed {
         tags: super::guard::LOSSY_TAGS,
-        destinations: &destinations,
+        destinations: &state.values,
         decoder_structure: false,
     };
     let (markdown, fell_back) = super::guard::checked(blocks, &allowed, warnings);
     if let Some(styles) = styles.filter(|_| report) {
         measures.report(fell_back, document, styles, warnings);
     }
+    warnings.extend(state.links.warnings());
     markdown
 }
 
@@ -268,7 +278,7 @@ impl super::guard::Keeper for Kept<'_> {
         })
     }
 
-    fn link(&mut self, text: &str, url: &str) -> Option<Md> {
+    fn link(&mut self, _: &Control, text: &str, url: &str) -> Option<Md> {
         super::link_url_allowed(url)
             .then(|| Md::link(Md::lossy_label(text), url, self.destinations))
     }
@@ -284,7 +294,7 @@ fn encode_paragraph(
     styles: Option<&dyn StyleLookup>,
     continuation: bool,
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
     lists: &mut ListIndent,
 ) -> Written {
     let item = list_item_kind(paragraph, styles);
@@ -297,7 +307,7 @@ fn encode_paragraph(
             // (`ListIndent`).
             // 이것을 실패시키는 것: 닫기 삭제(`lossy_blocks_in_item_paragraph`) · 분류 전에
             // 블록으로 반환 · 항목으로 쓴 것을 항목 아님으로(`list_paragraph_holds_its_one_table`).
-            let block = paragraph_text_markdown(paragraph, warnings, destinations)
+            let block = paragraph_text_markdown(paragraph, warnings, state)
                 .as_str()
                 .trim_matches('\n')
                 .to_string();
@@ -331,7 +341,7 @@ fn encode_paragraph(
         || (mapping.is_none() && !list)
     {
         let markdown = format_paragraph_text(
-            paragraph_text_markdown(paragraph, warnings, destinations).into_string(),
+            paragraph_text_markdown(paragraph, warnings, state).into_string(),
             paragraph,
             mapping,
             styles,
@@ -340,7 +350,7 @@ fn encode_paragraph(
         return Written { markdown, laid: false, as_item: false };
     }
 
-    let pieces = paragraph_pieces_at::<Md>(paragraph, warnings, destinations, 0);
+    let pieces = paragraph_pieces_at::<Md>(paragraph, warnings, state, 0);
     let mut out = Vec::new();
     let mut inline = Vec::new();
     let mut as_item = item.is_some();
@@ -487,9 +497,9 @@ fn mapping_list_level(paragraph: &Paragraph, mapping: &MdMapping) -> Option<u8> 
 fn paragraph_text_markdown(
     paragraph: &Paragraph,
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
 ) -> Md {
-    paragraph_text_at(paragraph, warnings, destinations, 0)
+    paragraph_text_at(paragraph, warnings, state, 0)
 }
 
 /// A paragraph's text runs as they are (a code block's content).
@@ -588,19 +598,25 @@ const TABLE_TOO_DEEP: &str = "(중첩 표 생략)";
 fn paragraph_text_at<S: Sink>(
     paragraph: &Paragraph,
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
     depth: usize,
 ) -> S {
-    S::from_pieces(paragraph_pieces_at(paragraph, warnings, destinations, depth))
+    S::from_pieces(paragraph_pieces_at(paragraph, warnings, state, depth))
 }
 
 fn paragraph_pieces_at<S: Sink>(
     paragraph: &Paragraph,
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
     depth: usize,
 ) -> Vec<Piece<S>> {
-    let paragraph = hwpforge_core::field_view::expand_memos(paragraph);
+    let original = paragraph;
+    let paragraph = hwpforge_core::field_view::expand_memos(original);
+    let aliases = if matches!(paragraph, std::borrow::Cow::Owned(_)) {
+        state.links.alias_copy(&original.runs, &paragraph.runs)
+    } else {
+        Vec::new()
+    };
     let mut pieces: Vec<Piece<S>> = Vec::new();
     let text = |pieces: &mut Vec<Piece<S>>, t: &str| match pieces.last_mut() {
         Some(Piece::Text(last)) => last.push_str(t),
@@ -637,13 +653,13 @@ fn paragraph_pieces_at<S: Sink>(
                     pieces.push(Piece::Markup(S::from_md(Md::image(
                         alt,
                         &image.path,
-                        destinations,
+                        &mut state.values,
                     ))));
                 }
                 pieces.push(Piece::Block(lossy_caption(
                     image.caption.as_ref(),
                     warnings,
-                    destinations,
+                    state,
                     depth,
                 )));
             }
@@ -654,9 +670,10 @@ fn paragraph_pieces_at<S: Sink>(
                 // destination reads back as the URL.
                 Control::Hyperlink { text: label, url } => {
                     if super::link_url_allowed(url) {
-                        let link = Md::link(Md::lossy_label(label), url, destinations);
+                        let link = Md::link(Md::lossy_label(label), url, &mut state.values);
                         pieces.push(Piece::Markup(S::from_md(link)));
                     } else {
+                        state.links.rejected(control, state.at);
                         text(&mut pieces, label);
                     }
                 }
@@ -673,7 +690,7 @@ fn paragraph_pieces_at<S: Sink>(
                     if let Some(prefix) = prefix {
                         text(&mut pieces, prefix);
                     }
-                    pieces.extend(container_pieces_at(paragraphs, warnings, destinations, depth));
+                    pieces.extend(container_pieces_at(paragraphs, warnings, state, depth));
                     if prefix.is_some() {
                         text(&mut pieces, ")");
                     }
@@ -711,16 +728,19 @@ fn paragraph_pieces_at<S: Sink>(
                 if !S::BLOCK_TABLES && written(&pieces) {
                     block.append(S::from_md(Md::syntax("\n")));
                 }
-                block.append(table_to_markdown(table, warnings, destinations, depth));
+                block.append(table_to_markdown(table, warnings, state, depth));
                 pieces.push(Piece::Block(block));
                 pieces.push(Piece::Block(lossy_caption(
                     table.caption.as_ref(),
                     warnings,
-                    destinations,
+                    state,
                     depth,
                 )));
             }
         }
+    }
+    for key in aliases {
+        state.links.aliases.remove(&key);
     }
     pieces
 }
@@ -731,7 +751,7 @@ fn paragraph_pieces_at<S: Sink>(
 fn container_pieces_at<S: Sink>(
     paragraphs: &[Paragraph],
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
     depth: usize,
 ) -> Vec<Piece<S>> {
     let mut pieces = Vec::new();
@@ -739,7 +759,7 @@ fn container_pieces_at<S: Sink>(
         if index > 0 {
             pieces.push(Piece::Text(" ".into()));
         }
-        pieces.extend(paragraph_pieces_at::<S>(paragraph, warnings, destinations, depth));
+        pieces.extend(paragraph_pieces_at::<S>(paragraph, warnings, state, depth));
     }
     // Preserve the old shape/note body's trim, including whitespace-only boxes.
     for piece in &mut pieces {
@@ -774,13 +794,13 @@ fn container_pieces_at<S: Sink>(
 fn lossy_caption<S: Sink>(
     caption: Option<&hwpforge_core::caption::Caption>,
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
     depth: usize,
 ) -> S {
     let mut pieces = Vec::new();
     let Some(caption) = caption else { return S::default() };
     for p in &caption.paragraphs {
-        let text: S = paragraph_text_at(p, warnings, destinations, depth);
+        let text: S = paragraph_text_at(p, warnings, state, depth);
         if !text.as_str().trim().is_empty() {
             if !S::BLOCK_TABLES {
                 pieces.push(Piece::Markup(S::from_md(Md::syntax("\n\n"))));
@@ -800,7 +820,7 @@ fn lossy_caption<S: Sink>(
 fn table_to_markdown<S: Sink>(
     table: &Table,
     warnings: &mut Vec<super::MdWarning>,
-    destinations: &mut std::collections::HashSet<String>,
+    state: &mut RenderState<'_>,
     depth: usize,
 ) -> S {
     if depth >= MAX_TABLE_NESTING {
@@ -843,7 +863,7 @@ fn table_to_markdown<S: Sink>(
                         if i > 0 {
                             text.push_md(Md::syntax(" "));
                         }
-                        text.push(paragraph_text_at(p, warnings, destinations, depth + 1));
+                        text.push(paragraph_text_at(p, warnings, state, depth + 1));
                     }
                     text
                 })
@@ -934,6 +954,65 @@ mod tests {
     }
 
     /// 이것을 실패시키는 것: 격자 팽창률 제한 삭제 또는 파싱 전 셀 내용 손실.
+    // 이것을 실패시키는 것: 복제 수명이 끝날 때 해당 별칭 키를 지우지 않기.
+    #[test]
+    fn memo_copy_aliases_end_with_each_paragraph() {
+        use hwpforge_core::{PageSettings, Section};
+        use hwpforge_foundation::CharShapeIndex;
+        let paragraphs = (0..2)
+            .map(|_| {
+                Paragraph::with_runs(
+                    vec![
+                        hwpforge_core::Run::control(
+                            Control::Memo {
+                                content: vec![],
+                                anchor_runs: vec![],
+                                metadata: Default::default(),
+                            },
+                            CharShapeIndex::new(0),
+                        ),
+                        hwpforge_core::Run::control(
+                            Control::hyperlink("A", "#x"),
+                            CharShapeIndex::new(0),
+                        ),
+                    ],
+                    ParaShapeIndex::new(0),
+                )
+            })
+            .collect();
+        let sections = vec![Section::with_paragraphs(paragraphs, PageSettings::a4())];
+        let mut state =
+            RenderState { links: super::super::SourceLinks::new(&sections), ..Default::default() };
+        for (index, paragraph) in sections[0].paragraphs.iter().enumerate() {
+            state.at = (0, index);
+            let _: Vec<Piece<Md>> = paragraph_pieces_at(paragraph, &mut vec![], &mut state, 0);
+            assert!(state.links.aliases.is_empty());
+        }
+        assert_eq!(
+            state.links.warnings().collect::<Vec<_>>(),
+            vec![
+                super::super::MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![hwpforge_core::node_path::CorePath::new(
+                        0,
+                        "paragraphs[0].runs[1]"
+                    )],
+                    range: None
+                },
+                super::super::MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![hwpforge_core::node_path::CorePath::new(
+                        0,
+                        "paragraphs[1].runs[1]"
+                    )],
+                    range: None
+                },
+            ]
+        );
+    }
+
     #[test]
     fn sparse_tables_keep_gfm_cells_with_linear_output() {
         let mut lengths = Vec::new();

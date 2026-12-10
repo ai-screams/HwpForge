@@ -38,6 +38,8 @@ print([w["code"] for w in result.report["warnings"]])              # ['IMAGE_EMB
 
 ## `to_md` — 문서를 Markdown으로
 
+허용하지 않는 링크 주소를 버리면 report의 `warnings`에 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 전체 메시지가 남습니다. [경고 코드 안내](results-and-errors.md)를 참고하세요. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.
+
 ```python
 doc = hwpforge.Document.open("hancom.hwpx")
 styled = doc.to_md()                       # mode="styled": 스타일 frontmatter 유지

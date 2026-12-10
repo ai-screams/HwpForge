@@ -453,3 +453,25 @@ fn lossy_reads_lists_from_the_original_styles() {
         lost[0]
     );
 }
+
+// 이것을 실패시키는 것: Markdown export에서 새 경고를 meta로 전달하지 않기.
+#[test]
+fn rejected_link_reports_keep_original_paths_in_export_meta() {
+    use hwpforge::ops::{
+        convert_md, from_json, to_json, ConvertMdOptions, FromJsonOptions, ToJsonOptions,
+    };
+    let base = convert_md("A", None, &ConvertMdOptions::default()).unwrap().bytes;
+    let mut value =
+        serde_json::to_value(to_json(&base, &ToJsonOptions::default()).unwrap().exported).unwrap();
+    value["document"]["sections"][0]["paragraphs"][0]["runs"][0]["content"] =
+        serde_json::json!({"Control":{"Hyperlink":{"text":"A","url":"https://e.invalid/a b"}}});
+    let bytes = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap().bytes;
+    for mode in [MdMode::Styled, MdMode::Lossy] {
+        let out = to_md(&bytes, &MdExportOptions::default().with_mode(mode)).unwrap();
+        assert_eq!(out.markdown, "A");
+        let warnings = out.meta().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "REPRESENTATION_LOST");
+        assert_eq!(warnings[0].message,"Markdown write representation lost: kind=hyperlink, reason=url_not_allowed, locations=[section 0: paragraphs[0].runs[0]]");
+    }
+}

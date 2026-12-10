@@ -330,7 +330,12 @@ pub(crate) trait Keeper {
     /// (no path, or a picture whose asset the view never registered).
     fn picture(&mut self, image: &hwpforge_core::image::Image) -> Option<super::markup::Md>;
     /// The link's Markdown, its text escaped, when its URL is allowed.
-    fn link(&mut self, text: &str, url: &str) -> Option<super::markup::Md>;
+    fn link(
+        &mut self,
+        control: &hwpforge_core::Control,
+        text: &str,
+        url: &str,
+    ) -> Option<super::markup::Md>;
     /// The reference the view registered for this note occurrence; `None`
     /// for one it wrote inline or did not draw (a cut cell's), whose body
     /// is then written as text.
@@ -345,7 +350,7 @@ pub(crate) fn deep_text(
     styled: bool,
 ) -> String {
     let mut out = Vec::new();
-    walk(&paragraph.runs, depth, styled, &mut None, false, &mut out, &mut || {});
+    walk(&paragraph.runs, depth, WalkMode::Draw(styled), &mut None, false, &mut out, &mut || {});
     out.into_iter()
         .map(|p| match p {
             Fallback::Text(t) => t,
@@ -373,7 +378,15 @@ pub(crate) fn fallback_markdown(
         .iter()
         .map(|p| {
             let mut out = Vec::new();
-            walk(&p.runs, depth, styled, &mut Some(&mut *keeper), false, &mut out, &mut || {});
+            walk(
+                &p.runs,
+                depth,
+                WalkMode::Draw(styled),
+                &mut Some(&mut *keeper),
+                false,
+                &mut out,
+                &mut || {},
+            );
             if let Some(Fallback::Text(t)) = out.first_mut() {
                 *t = t.trim_start().to_string();
             }
@@ -391,7 +404,12 @@ pub(crate) fn note_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
         fn picture(&mut self, _: &hwpforge_core::image::Image) -> Option<super::markup::Md> {
             None
         }
-        fn link(&mut self, _: &str, _: &str) -> Option<super::markup::Md> {
+        fn link(
+            &mut self,
+            _: &hwpforge_core::Control,
+            _: &str,
+            _: &str,
+        ) -> Option<super::markup::Md> {
             None
         }
         fn note(&mut self, note: &hwpforge_core::Control) -> Option<super::markup::Md> {
@@ -400,7 +418,38 @@ pub(crate) fn note_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
         }
     }
     let mut order = Order(Vec::new());
-    walk(runs, 0, true, &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
+    walk(runs, 0, WalkMode::Draw(true), &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
+    order.0
+}
+
+#[derive(Clone, Copy)]
+enum WalkMode {
+    Draw(bool),
+    Links,
+}
+
+/// Link identity is independent of rendering depth and ignores memo bodies.
+pub(super) fn link_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
+    struct Order(Vec<usize>);
+    impl Keeper for Order {
+        fn picture(&mut self, _: &hwpforge_core::image::Image) -> Option<super::markup::Md> {
+            None
+        }
+        fn link(
+            &mut self,
+            control: &hwpforge_core::Control,
+            _: &str,
+            _: &str,
+        ) -> Option<super::markup::Md> {
+            self.0.push(control as *const hwpforge_core::Control as usize);
+            None
+        }
+        fn note(&mut self, _: &hwpforge_core::Control) -> Option<super::markup::Md> {
+            None
+        }
+    }
+    let mut order = Order(Vec::new());
+    walk(runs, 0, WalkMode::Links, &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
     order.0
 }
 
@@ -419,27 +468,34 @@ fn push_text(out: &mut Vec<Fallback>, text: &str) {
 fn walk(
     runs: &[hwpforge_core::Run],
     depth: usize,
-    styled: bool,
+    mode: WalkMode,
     keeper: &mut Option<&mut dyn Keeper>,
     memo: bool,
     out: &mut Vec<Fallback>,
     visit: &mut impl FnMut(),
 ) {
     visit();
+    let styled = matches!(mode, WalkMode::Draw(true));
     use hwpforge_core::Control;
     // Nested paragraphs (their runs), a space between them and before them.
     let mut paras = |out: &mut Vec<Fallback>,
                      ps: &mut dyn Iterator<Item = &[hwpforge_core::Run]>,
                      memo: bool,
                      keeper: &mut Option<&mut dyn Keeper>| {
-        let Some(inner) = enter_depth(depth) else {
-            push_text(out, TOO_DEEP);
-            return;
+        let inner = match mode {
+            WalkMode::Links => depth,
+            WalkMode::Draw(_) => match enter_depth(depth) {
+                Some(inner) => inner,
+                None => {
+                    push_text(out, TOO_DEEP);
+                    return;
+                }
+            },
         };
         for p in ps {
             // Each paragraph walked on its own, as a separate string before.
             let mut sub = Vec::new();
-            walk(p, inner, styled, keeper, memo, &mut sub, visit);
+            walk(p, inner, mode, keeper, memo, &mut sub, visit);
             if !out.is_empty() {
                 push_text(out, " ");
             }
@@ -455,6 +511,58 @@ fn walk(
         ps.iter().map(|p| p.runs.as_slice())
     }
     for (part, _) in super::spread_groups(runs) {
+        if matches!(mode, WalkMode::Links) {
+            match part {
+                super::Part::Image(image) => {
+                    if let Some(caption) = &image.caption {
+                        paras(out, &mut runs_of(&caption.paragraphs), false, keeper);
+                    }
+                }
+                super::Part::Table(table) => {
+                    for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                        paras(out, &mut runs_of(&cell.paragraphs), false, keeper);
+                    }
+                    if let Some(caption) = &table.caption {
+                        paras(out, &mut runs_of(&caption.paragraphs), false, keeper);
+                    }
+                }
+                super::Part::Control(control) => match control {
+                    Control::Hyperlink { text, url } => {
+                        if let Some(keeper) = keeper.as_mut() {
+                            keeper.link(control, text, url);
+                        }
+                    }
+                    Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                        paras(out, &mut runs_of(paragraphs), false, keeper);
+                    }
+                    Control::TextBox { paragraphs, caption, .. }
+                    | Control::Ellipse { paragraphs, caption, .. }
+                    | Control::Polygon { paragraphs, caption, .. } => {
+                        let mut ps = runs_of(paragraphs)
+                            .chain(caption.iter().flat_map(|c| runs_of(&c.paragraphs)));
+                        paras(out, &mut ps, false, keeper);
+                    }
+                    Control::Line { caption, .. }
+                    | Control::Rect { caption, .. }
+                    | Control::Arc { caption, .. }
+                    | Control::Curve { caption, .. }
+                    | Control::ConnectLine { caption, .. } => {
+                        paras(
+                            out,
+                            &mut caption.iter().flat_map(|c| runs_of(&c.paragraphs)),
+                            false,
+                            keeper,
+                        );
+                    }
+                    Control::Memo { anchor_runs, .. } => {
+                        paras(out, &mut std::iter::once(anchor_runs.as_slice()), false, keeper);
+                    }
+                    _ => {}
+                },
+                super::Part::Text(_) => {}
+            }
+            continue;
+        }
         match part {
             super::Part::Text(content) => {
                 if let Some(t) = content.plain_text() {
@@ -496,7 +604,8 @@ fn walk(
                     push_text(out, &super::styled_display(control).unwrap_or_default());
                 }
                 Control::Hyperlink { text, url } => {
-                    match keeper.as_mut().filter(|_| !memo).and_then(|k| k.link(text, url)) {
+                    match keeper.as_mut().filter(|_| !memo).and_then(|k| k.link(control, text, url))
+                    {
                         Some(md) => out.push(Fallback::Kept(md)),
                         None => push_text(out, text),
                     }
@@ -865,7 +974,15 @@ mod tests {
             for depth in [0, 1, 31, 32] {
                 let mut visits = 0;
                 let mut parts = Vec::new();
-                walk(&p.runs, depth, true, &mut None, false, &mut parts, &mut || visits += 1);
+                walk(
+                    &p.runs,
+                    depth,
+                    WalkMode::Draw(true),
+                    &mut None,
+                    false,
+                    &mut parts,
+                    &mut || visits += 1,
+                );
                 let raw: String = parts
                     .into_iter()
                     .map(|p| match p {

@@ -129,3 +129,7 @@ Existing operation `warnings` keep their shapes above. HWP5 input adds `conversi
 Original-file protection checks file identity only for existing outputs, including relative/absolute paths, symlinks, hard links and case aliases on case-insensitive filesystems. A missing output is allowed. Identity lookup failure is `FILE_WRITE_FAILED` (exit 2 for `insert-para`/`delete-para`, otherwise 1 among the automatic-conversion commands). Paths must remain stable during execution.
 
 Conversion failures precede the existing operation's argument checks. They may report `HWP5_DECODE_FAILED`, `HWP5_CONVERT_FAILED`, `VALIDATION_FAILED` or `ENCODE_FAILED`. Existing exit values remain; validation/encode failures in `set-cell` use 1, the other conversion failures use 2. MCP does not automatically convert HWP5 inputs. Supported Python operations convert HWP5 inputs and use the same rejected warning list in error details (see [Python conversion policy](python.md#hwp5-input-and-loss-acceptance)).
+
+## Markdown representation warnings
+
+`REPRESENTATION_LOST` reports a successful Markdown conversion that discarded a representation. Writing currently reports `hyperlink` / `url_not_allowed`, keeping the label and the original Core locations in the complete message. It does not mean the edit refusal `ENCODE_SEMANTIC_LOSS` or `HWP5_CONVERSION_LOSS`. See [Markdown conversion](../../../docs/guide/markdown-bridge.md).

@@ -93,3 +93,29 @@ fn warning_channel_keeps_all_layout_warnings() {
         }
     }
 }
+
+// 이것을 실패시키는 것: to-md의 JSON stderr에서 새 경고를 빼기.
+#[test]
+fn to_md_json_keeps_the_complete_rejected_link_warning() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&warning_inputs::plain_document_json()).unwrap();
+    value["document"]["sections"][0]["paragraphs"][0]["runs"][0]["content"] =
+        serde_json::json!({"Control":{"Hyperlink":{"text":"A","url":"https://e.invalid/a b"}}});
+    let bytes = hwpforge::ops::from_json(&value.to_string(), &Default::default()).unwrap().bytes;
+    let tmp = test_tmp();
+    let input = tmp.join("input.hwpx");
+    let output = tmp.join("output.md");
+    std::fs::write(&input, bytes).unwrap();
+    let (_, _, stderr, exit) =
+        run_json_with_stdout(&["to-md", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(exit, 0, "{stderr}");
+    let warnings: Vec<serde_json::Value> =
+        stderr.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(
+        warnings,
+        vec![
+            serde_json::json!({"status":"warning","code":"REPRESENTATION_LOST","message":"Markdown write representation lost: kind=hyperlink, reason=url_not_allowed, locations=[section 0: paragraphs[0].runs[0]]"})
+        ]
+    );
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "A");
+}

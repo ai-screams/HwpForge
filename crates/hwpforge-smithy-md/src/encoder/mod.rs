@@ -303,6 +303,96 @@ fn byte_location(range: &std::ops::Range<usize>) -> String {
     format!("bytes {}..{}", range.start, range.end)
 }
 
+/// Original hyperlink occurrences and the live copies that render them.
+/// Paths come only from the shared field inventory, never from copied runs.
+#[derive(Default)]
+struct SourceLinks<'a> {
+    sections: &'a [hwpforge_core::Section],
+    originals: Option<std::collections::HashMap<usize, hwpforge_core::node_path::CorePath>>,
+    aliases: std::collections::HashMap<usize, usize>,
+    seen: std::collections::HashSet<usize>,
+    groups: std::collections::BTreeMap<(usize, usize), Vec<hwpforge_core::node_path::CorePath>>,
+}
+
+impl<'a> SourceLinks<'a> {
+    fn new(sections: &'a [hwpforge_core::Section]) -> Self {
+        Self { sections, ..Self::default() }
+    }
+
+    fn original(&self, id: usize) -> usize {
+        self.aliases.get(&id).copied().unwrap_or(id)
+    }
+
+    fn alias_copy(
+        &mut self,
+        original: &[hwpforge_core::Run],
+        copy: &[hwpforge_core::Run],
+    ) -> Vec<usize> {
+        self.pair(&guard::link_order(original), &guard::link_order(copy))
+    }
+
+    fn pair(&mut self, original: &[usize], copy: &[usize]) -> Vec<usize> {
+        if original.len() != copy.len() {
+            debug_assert!(original.len() == copy.len(), "hyperlink copy occurrence counts differ");
+            return Vec::new();
+        }
+        for (&from, &to) in original.iter().zip(copy) {
+            self.aliases.insert(to, self.original(from));
+        }
+        copy.to_vec()
+    }
+
+    fn path(&mut self, id: usize, at: (usize, usize)) -> hwpforge_core::node_path::CorePath {
+        let id = self.original(id);
+        let originals = self.originals.get_or_insert_with(|| {
+            let inventory =
+                hwpforge_core::field_inventory::FieldInventory::from_sections(self.sections);
+            inventory
+                .fields()
+                .iter()
+                .filter_map(|field| {
+                    let body = field.body().first()?;
+                    let Some(control @ hwpforge_core::Control::Hyperlink { .. }) =
+                        body.content().as_control()
+                    else {
+                        return None;
+                    };
+                    Some((
+                        control as *const hwpforge_core::Control as usize,
+                        body.address().clone(),
+                    ))
+                })
+                .collect()
+        });
+        originals.get(&id).cloned().unwrap_or_else(|| {
+            hwpforge_core::node_path::CorePath::new(at.0, format!("paragraphs[{}]", at.1))
+        })
+    }
+
+    fn rejected(&mut self, control: &hwpforge_core::Control, at: (usize, usize)) {
+        let id = self.original(control as *const hwpforge_core::Control as usize);
+        let path = self.path(id, at);
+        let is_new = if self.originals.as_ref().is_some_and(|originals| originals.contains_key(&id))
+        {
+            self.seen.insert(id)
+        } else {
+            !self.groups.get(&at).is_some_and(|paths| paths.contains(&path))
+        };
+        if is_new {
+            self.groups.entry(at).or_default().push(path);
+        }
+    }
+
+    fn warnings(self) -> impl Iterator<Item = MdWarning> {
+        self.groups.into_values().map(|paths| MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths,
+            range: None,
+        })
+    }
+}
+
 impl MdEncoder {
     /// Encodes a validated document into markdown with frontmatter.
     ///

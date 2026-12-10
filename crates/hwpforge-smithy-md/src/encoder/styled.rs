@@ -264,7 +264,8 @@ impl Ctx {
 
 /// What the whole document collects while it is drawn: the note
 /// definitions and the image assets.
-struct State {
+struct State<'doc> {
+    links: super::SourceLinks<'doc>,
     destinations: std::collections::HashSet<String>,
     notes: FootnoteCollector,
     assets: Assets,
@@ -288,7 +289,7 @@ struct State {
     lists: ListIndent,
 }
 
-impl State {
+impl State<'_> {
     /// Keeps a copy drawn from until the document is drawn.
     fn keep(&mut self, copy: Paragraph) -> std::rc::Rc<Paragraph> {
         let copy = std::rc::Rc::new(copy);
@@ -303,6 +304,7 @@ impl State {
 
     fn new() -> Self {
         Self {
+            links: Default::default(),
             destinations: Default::default(),
             notes: FootnoteCollector::new(),
             assets: Assets::default(),
@@ -442,7 +444,7 @@ fn suffixed_key(key: &str, n: u32) -> String {
 fn emit_picture(
     image: &hwpforge_core::image::Image,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     // 이것을 실패시키는 것: 빈 경로 가드 삭제(빈 그림 링크/자산 생성).
@@ -460,7 +462,7 @@ fn emit_picture(
 fn emit_picture_html(
     image: &hwpforge_core::image::Image,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     // 이것을 실패시키는 것: 빈 경로 가드 삭제(HTML 표에 빈 img 생성).
@@ -478,6 +480,7 @@ fn emit_picture_html(
 pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLookup) -> MdOutput {
     let mut blocks: Vec<Block> = Vec::new();
     let mut st = State::new();
+    st.links = super::SourceLinks::new(document.sections());
     let mut measures = ListMeasures::default();
     list_format::container_list_losses(document.sections(), styles, &mut st.warnings);
     // The plain-text fallback of a block: its paragraphs' raw text.
@@ -668,6 +671,7 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     };
     let (markdown, fell_back) = super::guard::checked(blocks, &allowed, &mut st.warnings);
     measures.report(fell_back, document, styles, &mut st.warnings);
+    st.warnings.extend(st.links.warnings());
 
     MdOutput { markdown, images: st.assets.images, warnings: st.warnings }
 }
@@ -697,7 +701,7 @@ enum Drawn {
 fn encode_paragraph_styled(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     continuation: bool,
 ) -> (String, Drawn) {
     let ctx = Ctx::default();
@@ -782,7 +786,7 @@ fn encode_paragraph_styled(
 /// one by one joined into a marker), the paragraph as plain text with one
 /// warning, as a Body block falls back; the item's marker is kept.
 /// 이것을 실패시키는 것: 검사 삭제(`joined_pieces_make_no_list_in_an_item`).
-fn list_text(paragraph: &Paragraph, text: String, st: &mut State) -> String {
+fn list_text(paragraph: &Paragraph, text: String, st: &mut State<'_>) -> String {
     if !super::list_format::makes_structure(&text) {
         return text;
     }
@@ -917,7 +921,7 @@ enum EmphasisView {
 fn paragraph_text_styled(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     paragraph_text_styled_in_view(paragraph, styles, st, ctx, None)
@@ -926,7 +930,7 @@ fn paragraph_text_styled(
 fn paragraph_text_styled_in_view(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
     view: Option<EmphasisView>,
 ) -> Md {
@@ -1111,7 +1115,7 @@ fn space_contexts(items: &[Item], ctx: Ctx) -> Vec<Ctx> {
 fn guarded_runs(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
     line: &mut Line,
     started: bool,
@@ -1210,7 +1214,7 @@ fn guarded_shape(
     paragraphs: &[Paragraph],
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
     line: &mut Line,
 ) {
@@ -1899,7 +1903,7 @@ fn emphasis_kept_in_view(
 /// whole document ([`State::keep`]): the paragraph to draw.
 fn expanded<'a>(
     original: &'a Paragraph,
-    st: &mut State,
+    st: &mut State<'_>,
     kept: &'a mut Option<std::rc::Rc<Paragraph>>,
 ) -> &'a Paragraph {
     match hwpforge_core::field_view::expand_memos(original) {
@@ -1921,7 +1925,8 @@ fn expanded<'a>(
 /// which no fallback walk of the document meets: their text.
 /// 이것을 실패시키는 것: 별칭 삭제 · 별칭을 문서 주소로 풀지 않기
 /// (`fallback_keeps_notes_by_occurrence`).
-fn alias_copy(original: &[hwpforge_core::Run], copy: &[hwpforge_core::Run], st: &mut State) {
+fn alias_copy(original: &[hwpforge_core::Run], copy: &[hwpforge_core::Run], st: &mut State<'_>) {
+    st.links.alias_copy(original, copy);
     let from = super::guard::note_order(copy);
     let to = super::guard::note_order(original);
     if from.len() == to.len() {
@@ -1936,24 +1941,24 @@ fn alias_copy(original: &[hwpforge_core::Run], copy: &[hwpforge_core::Run], st: 
 /// ([`super::guard::fallback_markdown`]): it keeps the pictures the view
 /// registered, allowed links, and the references of the notes it
 /// registered.
-fn fallback(paragraphs: &[Paragraph], depth: usize, st: &mut State) -> Vec<Md> {
+fn fallback(paragraphs: &[Paragraph], depth: usize, st: &mut State<'_>) -> Vec<Md> {
     super::guard::fallback_markdown(paragraphs, depth, true, &mut Kept { st })
 }
 
 /// The styled view's [`super::guard::Keeper`]: pictures with the key the
 /// view gave their source (none is registered anew), allowed links, the
 /// reference registered for the very note.
-struct Kept<'a> {
-    st: &'a mut State,
+struct Kept<'a, 'doc> {
+    st: &'a mut State<'doc>,
 }
 
-impl super::guard::Keeper for Kept<'_> {
+impl super::guard::Keeper for Kept<'_, '_> {
     fn picture(&mut self, image: &hwpforge_core::image::Image) -> Option<Md> {
         let key = self.st.assets.drawn.get(&image.path)?;
         Some(Md::image(Md::text(image_stem(&image.path)), key, &mut self.st.destinations))
     }
 
-    fn link(&mut self, text: &str, url: &str) -> Option<Md> {
+    fn link(&mut self, _: &Control, text: &str, url: &str) -> Option<Md> {
         super::link_url_allowed(url).then(|| {
             let label = Md::plain_parts(&[super::guard::Fallback::Text(text.to_string())]);
             Md::link(label, url, &mut self.st.destinations)
@@ -1966,7 +1971,7 @@ impl super::guard::Keeper for Kept<'_> {
 }
 
 /// Encodes a single control element into styled markdown.
-fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
     match control {
         // Only an allowed URL (`link_url_allowed`) is written as a link; its
         // text is Markdown text either way.
@@ -1976,6 +1981,9 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
             if super::link_url_allowed(url) {
                 Md::link(Md::text(text), url, &mut st.destinations)
             } else {
+                if !ctx.in_comment {
+                    st.links.rejected(control, st.at);
+                }
                 self::text(text, ctx)
             }
         }
@@ -2090,12 +2098,15 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
 /// 이것을 실패시키는 것: 표시 문자열 이스케이프 삭제 · href 이스케이프 삭제
 /// (`link_text_cannot_inject_markup`) · HTML 칸 인라인 각주를 Markdown 으로 그린
 /// 뒤 HTML escape 하기.
-fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Html {
+fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Html {
     match control {
         Control::Hyperlink { text, url } => {
             if super::link_url_allowed(url) {
                 Html::link(text, url, &mut st.destinations)
             } else {
+                if !ctx.in_comment {
+                    st.links.rejected(control, st.at);
+                }
                 Html::text(text)
             }
         }
@@ -2178,7 +2189,7 @@ fn note_definition(
     control: &Control,
     body: Vec<Md>,
     paragraphs: &[Paragraph],
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     let raw = match ctx.enter() {
@@ -2220,7 +2231,7 @@ fn math_free_text(raw: &str, ctx: Ctx) -> Md {
 /// one comment and not text, and every `-` escaped, so the body holds no
 /// `--` and cannot close the comment ([`super::guard::comment_kind`]).
 /// Author/date are no longer carried (Memo): HWPX wire never surfaced them.
-fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
     let Some(inner) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
     let inner = Ctx { in_comment: true, guarded: false, caption_text: false, ..inner };
     let body: Vec<Md> =
@@ -2241,7 +2252,7 @@ fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ct
 fn extract_note_body(
     paragraphs: &[Paragraph],
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Md> {
     let Some(inner) = ctx.enter() else { return vec![Md::syntax(TOO_DEEP)] };
@@ -2268,7 +2279,7 @@ fn extract_note_body(
 fn extract_note_body_html(
     paragraphs: &[Paragraph],
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Html> {
     let Some(inner) = ctx.enter() else { return vec![Html::syntax(TOO_DEEP)] };
@@ -2287,7 +2298,7 @@ fn shape_text(
     paragraphs: &[Paragraph],
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
@@ -2305,7 +2316,7 @@ fn shape_text_html(
     paragraphs: &[Paragraph],
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
@@ -2570,7 +2581,7 @@ fn table_to_styled_markdown(
     table: &Table,
     styles: &dyn StyleLookup,
     html_context: bool,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     if table.rows.is_empty() {
@@ -2590,7 +2601,7 @@ fn table_to_styled_markdown(
 /// It fixes the width; a later row's cells past it are not drawn at all,
 /// so they leave no picture asset and no note definition behind.
 /// 이것을 실패시키는 것: 잘릴 칸도 그린 뒤 버리기(`gfm_cut_cells_leave_nothing`).
-fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
     let width = table.rows.first().map_or(0, |r| r.cells.len()).max(1);
     let mut rows: Vec<Vec<Cell>> = Vec::new();
@@ -2627,7 +2638,7 @@ fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ct
 }
 
 /// Renders a table as HTML `<table>` with colspan/rowspan attributes.
-fn table_to_html(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Html {
+fn table_to_html(table: &Table, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Html {
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
     let mut lines = vec![Html::syntax("<table>"), Html::syntax("<tbody>")];
     for row in &table.rows {
@@ -2682,7 +2693,7 @@ fn style_base(paragraph: &Paragraph, styles: &dyn StyleLookup) -> Option<InlineF
 fn extract_paragraph_text_html(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     let mut kept = None;
@@ -2747,7 +2758,7 @@ fn extract_paragraph_text_html(
 fn guarded_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Line {
     let mut line = Line::default();
@@ -2798,7 +2809,7 @@ fn image_rel_path(path: &str, styles: &dyn StyleLookup) -> String {
 fn styled_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     let Some(caption) = caption else { return Md::new() };
@@ -2825,7 +2836,7 @@ fn styled_caption(
 fn html_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     let Some(caption) = caption else { return Html::new() };
@@ -2992,6 +3003,113 @@ mod tests {
     // -----------------------------------------------------------------------
     // Task 4: Basic encode_styled skeleton
     // -----------------------------------------------------------------------
+
+    // 이것을 실패시키는 것: fallback의 Keeper에서 거부 URL 손실을 기록하기.
+    // 이것을 실패시키는 것: HTML 칸의 메모 본문 링크에도 손실 경고를 내기.
+    // 이것을 실패시키는 것: 식별 순회에서 칸·캡션·주석·메모 anchor 중 하나를 건너뛰기.
+    #[test]
+    fn hyperlink_identity_visits_container_bodies_and_captions() {
+        use hwpforge_core::caption::Caption;
+        use hwpforge_core::control::{FieldBoundary, FieldStart, GroupChild};
+        let link = || Run::control(Control::hyperlink("A", "#x"), CharShapeIndex::new(0));
+        let caption = || Caption::new(vec![para(vec![link()])], Default::default());
+        let mut table = Table::new(vec![TableRow::new(vec![TableCell::new(
+            vec![para(vec![link()])],
+            u(8000),
+        )])]);
+        table.caption = Some(caption());
+        let mut image = Image::new("image.png", u(1000), u(1000), ImageFormat::Png);
+        image.caption = Some(caption());
+        let mut textbox = text_box(vec![para(vec![link()])]);
+        if let Control::TextBox { caption: target, .. } = &mut textbox {
+            *target = Some(caption());
+        }
+        let mut rect = Control::rect(u(1000), u(1000)).unwrap();
+        if let Control::Rect { caption: target, .. } = &mut rect {
+            *target = Some(caption());
+        }
+        let mut start = FieldStart::default();
+        start.annotation = Some(vec![para(vec![link()])]);
+        let runs = vec![
+            Run::table(table, CharShapeIndex::new(0)),
+            Run::image(image, CharShapeIndex::new(0)),
+            group(vec![GroupChild::Shape(textbox)]),
+            Run::control(rect, CharShapeIndex::new(0)),
+            note(vec![link()]),
+            Run::control(
+                Control::Memo {
+                    content: vec![para(vec![link()])],
+                    anchor_runs: vec![link()],
+                    metadata: Default::default(),
+                },
+                CharShapeIndex::new(0),
+            ),
+            Run::control(
+                Control::FieldBoundary { boundary: FieldBoundary::Start(Box::new(start)) },
+                CharShapeIndex::new(0),
+            ),
+        ];
+        assert_eq!(super::super::guard::link_order(&runs).len(), 8);
+        let mut links = super::super::SourceLinks::default();
+        assert_eq!(links.alias_copy(&runs, &runs.clone()).len(), 8);
+    }
+
+    #[test]
+    fn memo_html_link_losses_stay_suppressed() {
+        let content = vec![para(vec![merged_cell_table(vec![Run::control(
+            Control::hyperlink("A", "#x"),
+            CharShapeIndex::new(0),
+        )])])];
+        let control = Control::Memo { content, anchor_runs: vec![], metadata: Default::default() };
+        let document =
+            validated_document(vec![para(vec![Run::control(control, CharShapeIndex::new(0))])]);
+        let output = encode_styled(&document, &MockStyles::new());
+        assert!(output.markdown.contains(">A</td>"));
+        assert_eq!(output.warnings, vec![]);
+    }
+
+    #[test]
+    fn fallback_candidates_do_not_create_link_losses() {
+        let p = para(vec![Run::control(Control::hyperlink("A", "#x"), CharShapeIndex::new(0))]);
+        let document = validated_document(vec![p]);
+        let p = &document.sections()[0].paragraphs[0];
+        let control = p.runs[0].content.as_control().unwrap();
+        let mut st = State::new();
+        st.links = super::super::SourceLinks::new(document.sections());
+        assert_eq!(fallback(std::slice::from_ref(p), 0, &mut st)[0], "A");
+        assert!(st.links.groups.is_empty());
+        control_md(control, &MockStyles::new(), &mut st, Ctx::default());
+        control_md(control, &MockStyles::new(), &mut st, Ctx::default());
+        fallback(std::slice::from_ref(p), 0, &mut st);
+        assert_eq!(
+            st.links.warnings().collect::<Vec<_>>(),
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![hwpforge_core::node_path::CorePath::new(0, "paragraphs[0].runs[0]")],
+                range: None
+            }]
+        );
+    }
+
+    // 이것을 실패시키는 것: 깊이로 생략해야 할 하위 트리까지 그리기.
+    #[test]
+    fn cut_subtrees_do_not_report_link_losses() {
+        let p = para(vec![Run::control(
+            text_box(vec![para(vec![Run::control(
+                Control::hyperlink("A", "#x"),
+                CharShapeIndex::new(0),
+            )])]),
+            CharShapeIndex::new(0),
+        )]);
+        let document = validated_document(vec![p]);
+        let mut st = State::new();
+        st.links = super::super::SourceLinks::new(document.sections());
+        let ctx = Ctx { depth: 32, ..Ctx::default() };
+        let p = &document.sections()[0].paragraphs[0];
+        assert_eq!(paragraph_text_styled(p, &MockStyles::new(), &mut st, ctx), TOO_DEEP);
+        assert_eq!(st.links.warnings().collect::<Vec<_>>(), vec![]);
+    }
 
     #[test]
     fn encode_styled_plain_text() {
