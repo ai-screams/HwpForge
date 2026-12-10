@@ -661,7 +661,11 @@ fn walk(
                 Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
                     // A memo's body was a comment: its notes are inline.
                     match keeper.as_mut().filter(|_| !memo).and_then(|k| k.note(control)) {
-                        Some(mark) => out.push(Fallback::Kept(mark)),
+                        Some(mark) => {
+                            if !mark.as_str().is_empty() {
+                                out.push(Fallback::Kept(mark));
+                            }
+                        }
                         None => paras(out, &mut runs_of(paragraphs), memo, keeper),
                     }
                 }

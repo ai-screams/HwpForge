@@ -514,3 +514,41 @@ fn equation_representation_reports_reach_export_meta() {
         assert_eq!(warnings[0].message, message);
     }
 }
+
+// 이것을 실패시키는 것: 빈 주석 생략 또는 손실 경고 기록을 제거하기.
+#[test]
+fn empty_note_omission_reaches_export_meta() {
+    const EXPECTED_FOOTNOTE_MESSAGE: &str = "Markdown write representation lost: kind=footnote, reason=empty_note, locations=[section 0: paragraphs[0].runs[1]]";
+    const EXPECTED_ENDNOTE_MESSAGE: &str = "Markdown write representation lost: kind=endnote, reason=empty_note, locations=[section 0: paragraphs[0].runs[1]]";
+
+    use hwpforge::ops::{convert_md, from_json, to_json};
+    for (tag, message, lossy) in [
+        ("Footnote", EXPECTED_FOOTNOTE_MESSAGE, "BEFORE(footnote: )AFTER"),
+        ("Endnote", EXPECTED_ENDNOTE_MESSAGE, "BEFORE(endnote: )AFTER"),
+    ] {
+        let base = convert_md("A", None, &Default::default()).unwrap().bytes;
+        let mut value =
+            serde_json::to_value(to_json(&base, &Default::default()).unwrap().exported).unwrap();
+        let p = &mut value["document"]["sections"][0]["paragraphs"][0];
+        let mut before = p["runs"][0].clone();
+        before["content"] = serde_json::json!({"Text":"BEFORE"});
+        let mut after = before.clone();
+        after["content"] = serde_json::json!({"Text":"AFTER"});
+        let mut inner = p.clone();
+        inner["runs"] = serde_json::json!([{ "content":{"Text":" \t"},"char_shape_id":0 }]);
+        let mut note = before.clone();
+        note["content"] = serde_json::json!({"Control":{tag:{"paragraphs":[inner]}}});
+        p["runs"] = serde_json::json!([before, note, after]);
+        let bytes = from_json(&value.to_string(), &Default::default()).unwrap().bytes;
+        let out = to_md(&bytes, &MdExportOptions::default()).unwrap();
+        assert_eq!(out.markdown, "BEFOREAFTER");
+        let warnings = out.meta().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "REPRESENTATION_LOST");
+        assert_eq!(warnings[0].message, message);
+        assert_eq!(
+            to_md(&bytes, &MdExportOptions::default().with_mode(MdMode::Lossy)).unwrap().markdown,
+            lossy
+        );
+    }
+}

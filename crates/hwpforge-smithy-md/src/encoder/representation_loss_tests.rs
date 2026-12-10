@@ -1454,3 +1454,811 @@ fn empty_display_values_still_report_each_representation() {
     }
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+fn note(endnote: bool, paragraphs: Vec<hwpforge_core::Paragraph>) -> Run {
+    ctrl(if endnote { Control::endnote(paragraphs) } else { Control::footnote(paragraphs) })
+}
+fn excluded_note_cases(
+    endnote: bool,
+) -> Vec<(&'static str, hwpforge_core::Document<hwpforge_core::Validated>)> {
+    let wrap = |ps| doc(vec![body(vec![t("BEFORE"), note(endnote, ps), t("AFTER")])]);
+    let mut page = body(vec![]);
+    page.page_break = true;
+    let mut column = body(vec![]);
+    column.column_break = true;
+    vec![
+        ("lf", wrap(vec![body(vec![t("\n")])])),
+        ("cr", wrap(vec![body(vec![t("\r")])])),
+        ("nbsp", wrap(vec![body(vec![t("\u{a0}")])])),
+        ("page", wrap(vec![page])),
+        ("column", wrap(vec![column])),
+        ("bookmark", wrap(vec![body(vec![ctrl(Control::bookmark("B"))])])),
+        ("image", wrap(vec![body(vec![image("", None)])])),
+        ("table", wrap(vec![body(vec![table(one_cell(body(vec![t("CELL")])))])])),
+        (
+            "memo",
+            doc(vec![body(vec![memo(vec![body(vec![note(
+                endnote,
+                vec![body(vec![t(" \t")])],
+            )])])])]),
+        ),
+        (
+            "nested",
+            doc(vec![body(vec![footnote(vec![body(vec![note(
+                endnote,
+                vec![body(vec![t(" \t")])],
+            )])])])]),
+        ),
+        (
+            "fallback",
+            doc(vec![body(vec![
+                t("1"),
+                compose(". x"),
+                note(endnote, vec![body(vec![t(" \t")])]),
+                t("AFTER"),
+            ])]),
+        ),
+    ]
+}
+fn note_contexts(
+    endnote: bool,
+) -> Vec<(&'static str, hwpforge_core::Document<hwpforge_core::Validated>)> {
+    let payload = || body(vec![t("BEFORE"), note(endnote, vec![body(vec![t(" \t")])]), t("AFTER")]);
+    vec![
+        ("body", doc(vec![payload()])),
+        ("heading", doc(vec![p(HEADING, payload().runs.clone())])),
+        ("gfm", doc(vec![body(vec![table(one_cell(payload()))])])),
+        ("html", doc(vec![body(vec![table(merged(payload()))])])),
+        ("footnote", doc(vec![body(vec![footnote(vec![payload()])])])),
+        ("endnote", doc(vec![body(vec![ctrl(Control::endnote(vec![payload()]))])])),
+        (
+            "table_caption",
+            doc(vec![body(vec![captioned(one_cell(body(vec![t("CELL")])), vec![payload()])])]),
+        ),
+        ("image_caption", doc(vec![body(vec![image("p.png", Some(vec![payload()]))])])),
+        ("shape_caption", {
+            let mut b = text_box(vec![body(vec![t("BOX")])]);
+            if let hwpforge_core::RunContent::Control(c) = &mut b.content {
+                if let Control::TextBox { caption, .. } = c.as_mut() {
+                    *caption = Some(hwpforge_core::caption::Caption::new(
+                        vec![payload()],
+                        hwpforge_core::caption::CaptionSide::Bottom,
+                    ));
+                }
+            }
+            doc(vec![body(vec![b])])
+        }),
+        ("shape", doc(vec![body(vec![text_box(vec![payload()])])])),
+        ("group", {
+            let shape = Control::text_box(vec![payload()], u(100), u(100));
+            {
+                let mut g: Control =
+                    serde_yaml::from_str("!Group {children: [], width: 1000, height: 1000}")
+                        .unwrap();
+                if let Control::Group { children, .. } = &mut g {
+                    *children = vec![hwpforge_core::control::GroupChild::Shape(shape)];
+                }
+                doc(vec![body(vec![ctrl(g)])])
+            }
+        }),
+    ]
+}
+
+// 이것을 실패시키는 것: 빈 판정 제거, HTML 판정 누락, 메모·중첩 판정 확대.
+#[test]
+fn empty_notes_skip_references_in_general_contexts() {
+    for end in [false, true] {
+        for (name, document) in note_contexts(end) {
+            let (text, lossy_text, expected, lossy_expected) = match (end, name) {
+                (false,
+ "body") => ("BEFOREAFTER",
+ "BEFORE(footnote: )AFTER",
+ vec![loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[1]")],
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[1]")]),
+
+                (false,
+ "heading") => ("# BEFOREAFTER",
+ "BEFORE(footnote: )AFTER",
+ vec![loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[1]")],
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[1]")]),
+
+                (false,
+ "gfm") => ("| BEFOREAFTER |\n| --- |",
+ "| BEFORE(footnote: )AFTER |\n| --- |",
+ vec![loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")],
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")]),
+
+                (false,
+ "html") => ("<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFOREAFTER</td>\n</tr>\n</tbody>\n</table>",
+ "| BEFORE(footnote: )AFTER |\n| --- |",
+ vec![loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")],
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")]),
+
+                (false,
+ "footnote") => ("[^1]\n\n[^1]: BEFORE(주: )AFTER",
+ "(footnote: BEFORE(footnote: )AFTER)",
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")],
+ vec![MdWarning::RepresentationLost {
+ kind: "footnote",
+ reason: "container_flattened",
+ paths: vec![CorePath::new(0,
+ "paragraphs[0].runs[0]"),
+ CorePath::new(0,
+ "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")],
+ range: None }
+]),
+
+                (false,
+ "endnote") => ("[^e1]\n\n[^e1]: BEFORE(주: )AFTER",
+ "(endnote: BEFORE(footnote: )AFTER)",
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[1]")],
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0]"),
+ loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[1]")]),
+
+                (false,
+ "table_caption") => ("| CELL |\n| --- |\n\nBEFOREAFTER",
+ "| CELL |\n| --- |\n\n\n\nBEFORE(footnote: )AFTER",
+ vec![loss("table_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.caption"),
+ loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[1]")],
+ vec![loss("table_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.caption"),
+ loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[1]")]),
+
+                (false,
+ "image_caption") => ("![p](images/p.png)\n\nBEFOREAFTER",
+ "![p](p.png)\n\nBEFORE(footnote: )AFTER",
+ vec![loss("image_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].image.caption"),
+ loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].image.caption.paragraphs[0].runs[1]")],
+ vec![loss("image_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].image.caption"),
+ loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].image.caption.paragraphs[0].runs[1]")]),
+
+                (false,
+ "shape_caption") => ("BOX BEFOREAFTER",
+ "BOX",
+ vec![loss("shape_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.textbox.caption"),
+ loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].control.textbox.caption.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")],
+ vec![loss("shape_caption",
+ "omitted",
+ "paragraphs[0].runs[0].control.textbox.caption"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")]),
+
+                (false,
+ "shape") => ("BEFOREAFTER",
+ "BEFORE(footnote: )AFTER",
+ vec![loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].control.textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")],
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")]),
+
+                (false,
+ "group") => ("BEFOREAFTER",
+ "BEFORE(footnote: )AFTER",
+ vec![loss("group",
+ "container_flattened",
+ "paragraphs[0].runs[0]"),
+ loss("footnote",
+ "empty_note",
+ "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.group.children[0]")],
+ vec![loss("group",
+ "container_flattened",
+ "paragraphs[0].runs[0]"),
+ loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.group.children[0]")]),
+
+                (true,
+ "body") => ("BEFOREAFTER",
+ "BEFORE(endnote: )AFTER",
+ vec![loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[1]")],
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[1]")]),
+
+                (true,
+ "heading") => ("# BEFOREAFTER",
+ "BEFORE(endnote: )AFTER",
+ vec![loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[1]")],
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[1]")]),
+
+                (true,
+ "gfm") => ("| BEFOREAFTER |\n| --- |",
+ "| BEFORE(endnote: )AFTER |\n| --- |",
+ vec![loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")],
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")]),
+
+                (true,
+ "html") => ("<table>\n<tbody>\n<tr>\n  <td colspan=\"2\">BEFOREAFTER</td>\n</tr>\n</tbody>\n</table>",
+ "| BEFORE(endnote: )AFTER |\n| --- |",
+ vec![loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")],
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")]),
+
+                (true,
+ "footnote") => ("[^1]\n\n[^1]: BEFORE(주: )AFTER",
+ "(footnote: BEFORE(endnote: )AFTER)",
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")],
+ vec![loss("footnote",
+ "container_flattened",
+ "paragraphs[0].runs[0]"),
+ loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")]),
+
+                (true,
+ "endnote") => ("[^e1]\n\n[^e1]: BEFORE(주: )AFTER",
+ "(endnote: BEFORE(endnote: )AFTER)",
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[1]")],
+ vec![MdWarning::RepresentationLost {
+ kind: "endnote",
+ reason: "container_flattened",
+ paths: vec![CorePath::new(0,
+ "paragraphs[0].runs[0]"),
+ CorePath::new(0,
+ "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[1]")],
+ range: None }
+]),
+
+                (true,
+ "table_caption") => ("| CELL |\n| --- |\n\nBEFOREAFTER",
+ "| CELL |\n| --- |\n\n\n\nBEFORE(endnote: )AFTER",
+ vec![loss("table_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.caption"),
+ loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[1]")],
+ vec![loss("table_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.caption"),
+ loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[1]")]),
+
+                (true,
+ "image_caption") => ("![p](images/p.png)\n\nBEFOREAFTER",
+ "![p](p.png)\n\nBEFORE(endnote: )AFTER",
+ vec![loss("image_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].image.caption"),
+ loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].image.caption.paragraphs[0].runs[1]")],
+ vec![loss("image_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].image.caption"),
+ loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].image.caption.paragraphs[0].runs[1]")]),
+
+                (true,
+ "shape_caption") => ("BOX BEFOREAFTER",
+ "BOX",
+ vec![loss("shape_caption",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.textbox.caption"),
+ loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].control.textbox.caption.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")],
+ vec![loss("shape_caption",
+ "omitted",
+ "paragraphs[0].runs[0].control.textbox.caption"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")]),
+
+                (true,
+ "shape") => ("BEFOREAFTER",
+ "BEFORE(endnote: )AFTER",
+ vec![loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].control.textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")],
+ vec![loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0]")]),
+
+                (true,
+ "group") => ("BEFOREAFTER",
+ "BEFORE(endnote: )AFTER",
+ vec![loss("group",
+ "container_flattened",
+ "paragraphs[0].runs[0]"),
+ loss("endnote",
+ "empty_note",
+ "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.group.children[0]")],
+ vec![loss("group",
+ "container_flattened",
+ "paragraphs[0].runs[0]"),
+ loss("endnote",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[1]"),
+ loss("text_box",
+ "container_flattened",
+ "paragraphs[0].runs[0].control.group.children[0]")]),
+
+                _ => panic!("unknown note context {end}/{name}"),
+            };
+            let output = MdEncoder::encode_styled(&document, &Styles);
+            assert_eq!(output.markdown, text, "styled {end}/{name}");
+            assert_eq!(losses(output.warnings), expected, "styled {end}/{name}");
+            let (text, warnings) = MdEncoder::encode_lossy_with_report(&document).unwrap();
+            assert_eq!(text, lossy_text, "lossy {end}/{name}");
+            assert_eq!(losses(warnings), lossy_expected, "lossy {end}/{name}");
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 빈 배열 허용, break 무시, trim 사용, 비텍스트 run 허용.
+#[test]
+fn empty_note_depends_on_original_runs_and_breaks() {
+    use hwpforge_core::{
+        inline::{InlineSegment, InlineTabAttr, InlineText},
+        RunContent,
+    };
+    assert!(!super::empty_note(&[]));
+    let mut inline = t("");
+    inline.content =
+        RunContent::InlineText(InlineText::from_segments([InlineSegment::Plain(" \t".into())]));
+    let mut tab = t("");
+    tab.content =
+        RunContent::InlineText(InlineText::from_segments([InlineSegment::Tab(InlineTabAttr {
+            width: u(100),
+            leader: 1,
+            tab_type: 2,
+        })]));
+    for paragraph in [
+        body(vec![]),
+        body(vec![t("")]),
+        body(vec![t(" \t")]),
+        body(vec![inline]),
+        body(vec![tab]),
+        body(vec![styled_t("", BOLD)]),
+    ] {
+        assert!(super::empty_note(&[paragraph.clone(), body(vec![])]));
+        for end in [false, true] {
+            let document =
+                doc(vec![body(vec![t("BEFORE"), note(end, vec![paragraph.clone()]), t("AFTER")])]);
+            let output = MdEncoder::encode_styled(&document, &Styles);
+            assert_eq!(output.markdown, "BEFOREAFTER");
+            assert_eq!(
+                output.warnings,
+                vec![loss(
+                    if end { "endnote" } else { "footnote" },
+                    "empty_note",
+                    "paragraphs[0].runs[1]"
+                )]
+            );
+        }
+    }
+    assert!(!super::empty_note(&[body(vec![]), body(vec![t("X")])]));
+    assert!(!super::empty_note(&[body(vec![t(""), t("X")])]));
+    let mut inline_break = t("");
+    inline_break.content =
+        RunContent::InlineText(InlineText::from_segments([InlineSegment::Plain("\n".into())]));
+    assert!(!super::empty_note(&[body(vec![inline_break])]));
+    for text in ["\n", "\r", "\u{a0}", "X"] {
+        assert!(!super::empty_note(&[body(vec![t(text)])]), "{text:?}");
+    }
+    for run in [ctrl(Control::bookmark("B")), image("", None), table(one_cell(body(vec![])))] {
+        assert!(!super::empty_note(&[body(vec![run])]));
+    }
+    let mut page = body(vec![]);
+    page.page_break = true;
+    assert!(!super::empty_note(&[page]));
+    let mut column = body(vec![]);
+    column.column_break = true;
+    assert!(!super::empty_note(&[column]));
+    for end in [false, true] {
+        let mut draft = hwpforge_core::Document::new();
+        draft.add_section(hwpforge_core::Section::with_paragraphs(
+            vec![body(vec![note(end, vec![])])],
+            hwpforge_core::PageSettings::a4(),
+        ));
+        assert!(draft.validate().is_err());
+    }
+}
+
+// 이것을 실패시키는 것: 판정을 trim 또는 렌더링 결과로 바꾸거나 메모·중첩 제외를 없애기.
+#[test]
+fn nonempty_original_notes_and_inline_notes_keep_their_bytes() {
+    for end in [false, true] {
+        for (name, document) in
+            excluded_note_cases(end).into_iter().filter(|(name, _)| *name != "fallback")
+        {
+            let (text, lossy_text, expected, lossy_expected) = match (end, name) {
+                (false, "lf") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![],
+                    vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (false, "cr") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![],
+                    vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (false, "nbsp") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![],
+                    vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (false, "page") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![loss(
+                        "page_break",
+                        "omitted",
+                        "paragraphs[0].runs[1].control.footnote.paragraphs[0].page_break",
+                    )],
+                    vec![
+                        loss("footnote", "container_flattened", "paragraphs[0].runs[1]"),
+                        loss(
+                            "page_break",
+                            "omitted",
+                            "paragraphs[0].runs[1].control.footnote.paragraphs[0].page_break",
+                        ),
+                    ],
+                ),
+                (false, "column") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![],
+                    vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (false, "bookmark") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![loss(
+                        "bookmark",
+                        "omitted",
+                        "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]",
+                    )],
+                    vec![
+                        loss("footnote", "container_flattened", "paragraphs[0].runs[1]"),
+                        loss(
+                            "bookmark",
+                            "omitted",
+                            "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]",
+                        ),
+                    ],
+                ),
+                (false, "image") => (
+                    "BEFORE[^1]AFTER",
+                    "BEFORE(footnote: )AFTER",
+                    vec![],
+                    vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (false, "table") => (
+                    "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n| --- |",
+                    "BEFORE(footnote: \n\n| CELL |\n| --- |\n\n)AFTER",
+                    vec![],
+                    vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (false, "memo") => (
+                    "<!-- memo: (주: ) -->",
+                    "",
+                    vec![],
+                    vec![loss("memo", "omitted", "paragraphs[0].runs[0]")],
+                ),
+                (false, "nested") => (
+                    "[^1]\n\n[^1]: (주: )",
+                    "(footnote: (footnote: ))",
+                    vec![loss(
+                        "footnote",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
+                    )],
+                    vec![MdWarning::RepresentationLost {
+                        kind: "footnote",
+                        reason: "container_flattened",
+                        paths: vec![
+                            CorePath::new(0, "paragraphs[0].runs[0]"),
+                            CorePath::new(
+                                0,
+                                "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
+                            ),
+                        ],
+                        range: None,
+                    }],
+                ),
+                (true, "lf") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![],
+                    vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (true, "cr") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![],
+                    vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (true, "nbsp") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![],
+                    vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (true, "page") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![loss(
+                        "page_break",
+                        "omitted",
+                        "paragraphs[0].runs[1].control.endnote.paragraphs[0].page_break",
+                    )],
+                    vec![
+                        loss("endnote", "container_flattened", "paragraphs[0].runs[1]"),
+                        loss(
+                            "page_break",
+                            "omitted",
+                            "paragraphs[0].runs[1].control.endnote.paragraphs[0].page_break",
+                        ),
+                    ],
+                ),
+                (true, "column") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![],
+                    vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (true, "bookmark") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![loss(
+                        "bookmark",
+                        "omitted",
+                        "paragraphs[0].runs[1].control.endnote.paragraphs[0].runs[0]",
+                    )],
+                    vec![
+                        loss("endnote", "container_flattened", "paragraphs[0].runs[1]"),
+                        loss(
+                            "bookmark",
+                            "omitted",
+                            "paragraphs[0].runs[1].control.endnote.paragraphs[0].runs[0]",
+                        ),
+                    ],
+                ),
+                (true, "image") => (
+                    "BEFORE[^e1]AFTER",
+                    "BEFORE(endnote: )AFTER",
+                    vec![],
+                    vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (true, "table") => (
+                    "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n| --- |",
+                    "BEFORE(endnote: \n\n| CELL |\n| --- |\n\n)AFTER",
+                    vec![],
+                    vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
+                ),
+                (true, "memo") => (
+                    "<!-- memo: (주: ) -->",
+                    "",
+                    vec![],
+                    vec![loss("memo", "omitted", "paragraphs[0].runs[0]")],
+                ),
+                (true, "nested") => (
+                    "[^1]\n\n[^1]: (주: )",
+                    "(footnote: (endnote: ))",
+                    vec![loss(
+                        "endnote",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
+                    )],
+                    vec![
+                        loss("footnote", "container_flattened", "paragraphs[0].runs[0]"),
+                        loss(
+                            "endnote",
+                            "container_flattened",
+                            "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
+                        ),
+                    ],
+                ),
+                _ => panic!("unknown exclusion {end}/{name}"),
+            };
+            let output = MdEncoder::encode_styled(&document, &Styles);
+            assert_eq!(output.markdown, text, "styled {end}/{name}");
+            assert_eq!(losses(output.warnings), expected, "styled {end}/{name}");
+            let (text, warnings) = MdEncoder::encode_lossy_with_report(&document).unwrap();
+            assert_eq!(text, lossy_text, "lossy {end}/{name}");
+            assert_eq!(losses(warnings), lossy_expected, "lossy {end}/{name}");
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 빈 주석을 collector에 넣거나 각주·미주 카운터를 공유하기.
+#[test]
+fn empty_notes_do_not_consume_independent_numbers() {
+    for (end, expected) in
+        [(false, "BEFORE[^1]AFTER\n\n[^1]: NOTE"), (true, "BEFORE[^e1]AFTER\n\n[^e1]: NOTE")]
+    {
+        let document = doc(vec![body(vec![
+            t("BEFORE"),
+            note(end, vec![body(vec![])]),
+            note(end, vec![body(vec![t("NOTE")])]),
+            t("AFTER"),
+        ])]);
+        let out = MdEncoder::encode_styled(&document, &Styles);
+        assert_eq!(out.markdown, expected);
+        assert_eq!(
+            out.warnings,
+            vec![loss(
+                if end { "endnote" } else { "footnote" },
+                "empty_note",
+                "paragraphs[0].runs[1]"
+            )]
+        );
+    }
+    let document = doc(vec![body(vec![
+        t("BEFORE"),
+        note(false, vec![body(vec![])]),
+        note(true, vec![body(vec![])]),
+        note(true, vec![body(vec![t("END")])]),
+        note(false, vec![body(vec![t("NOTE")])]),
+        t("AFTER"),
+    ])]);
+    let out = MdEncoder::encode_styled(&document, &Styles);
+    assert_eq!(out.markdown, "BEFORE[^e1][^1]AFTER\n\n[^1]: NOTE\n\n[^e1]: END");
+    assert_eq!(
+        out.warnings,
+        vec![
+            loss("footnote", "empty_note", "paragraphs[0].runs[1]"),
+            loss("endnote", "empty_note", "paragraphs[0].runs[2]")
+        ]
+    );
+    let document = doc(vec![body(vec![
+        t("BEFORE"),
+        note(false, vec![body(vec![])]),
+        note(true, vec![body(vec![])]),
+        note(false, vec![body(vec![t("NOTE")])]),
+        note(true, vec![body(vec![t("END")])]),
+        t("AFTER"),
+    ])]);
+    let out = MdEncoder::encode_styled(&document, &Styles);
+    assert_eq!(out.markdown, "BEFORE[^1][^e1]AFTER\n\n[^1]: NOTE\n\n[^e1]: END");
+    assert_eq!(
+        out.warnings,
+        vec![
+            loss("footnote", "empty_note", "paragraphs[0].runs[1]"),
+            loss("endnote", "empty_note", "paragraphs[0].runs[2]")
+        ]
+    );
+}
+
+// 이것을 실패시키는 것: fallback에서 빈 표식을 본문으로 재순회하거나 빈 조각도 출력하기.
+#[test]
+fn fallback_does_not_reinsert_omitted_empty_notes() {
+    struct EmptyMark;
+    impl super::guard::Keeper for EmptyMark {
+        fn picture(&mut self, _: &hwpforge_core::image::Image) -> Option<super::markup::Md> {
+            None
+        }
+        fn link(&mut self, _: &Control, _: &str, _: &str) -> Option<super::markup::Md> {
+            None
+        }
+        fn note(&mut self, _: &Control) -> Option<super::markup::Md> {
+            Some(super::markup::Md::new())
+        }
+    }
+    let paragraph = body(vec![footnote(vec![body(vec![])]), text_box(vec![body(vec![t("X")])])]);
+    let pieces = super::guard::fallback_markdown(&[paragraph], 0, true, &mut EmptyMark);
+    assert_eq!(
+        pieces.into_iter().map(super::markup::Md::into_string).collect::<Vec<_>>(),
+        vec!["X"]
+    );
+
+    for end in [false, true] {
+        let document = doc(vec![body(vec![
+            t("1"),
+            compose(". x"),
+            note(end, vec![body(vec![t(" \t")])]),
+            t("AFTER"),
+        ])]);
+        let out = MdEncoder::encode_styled(&document, &Styles);
+        assert_eq!(out.markdown, "1\\. xAFTER");
+        assert_eq!(
+            out.warnings,
+            vec![
+                MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+                loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]"),
+                loss(
+                    if end { "endnote" } else { "footnote" },
+                    "empty_note",
+                    "paragraphs[0].runs[2]"
+                )
+            ]
+        );
+    }
+}

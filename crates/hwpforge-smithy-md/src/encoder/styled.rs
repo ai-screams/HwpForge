@@ -276,7 +276,7 @@ struct State<'doc> {
     /// The paragraphs already reported as written as plain text
     /// ([`super::guard::written_as_text`]).
     warned: std::collections::HashSet<(usize, usize)>,
-    /// The reference registered for each note occurrence of the document
+    /// The reference or empty omission mark for each note occurrence of the document
     /// (its address, [`State::note_at`]), which a fallback keeps
     /// ([`fallback`]).
     note_marks: HashMap<usize, Md>,
@@ -2034,6 +2034,9 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
         // a memo is written inline. 이것을 실패시키는 것: 깊이 조건 삭제 · 메모
         // 조건 삭제(`notes_follow_depth_and_memo`).
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+            if omit_empty_note(control, paragraphs, st, ctx) {
+                return Md::new();
+            }
             if ctx.note_depth > 0 && !ctx.in_comment {
                 st.links.record(control, st.at, control.kind_name(), "container_flattened");
             }
@@ -2165,6 +2168,9 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
             }
         }
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+            if omit_empty_note(control, paragraphs, st, ctx) {
+                return Html::new();
+            }
             if ctx.note_depth > 0 && !ctx.in_comment {
                 st.links.record(control, st.at, control.kind_name(), "container_flattened");
             }
@@ -2242,6 +2248,23 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
         }
         _ => Html::new(),
     }
+}
+
+/// Remember an omitted occurrence as an empty mark so fallback does not visit
+/// its whitespace body or consume a reference number.
+fn omit_empty_note(
+    control: &Control,
+    paragraphs: &[Paragraph],
+    st: &mut State<'_>,
+    ctx: Ctx,
+) -> bool {
+    if ctx.note_depth != 0 || ctx.in_comment || !super::empty_note(paragraphs) {
+        return false;
+    }
+    st.links.record(control, st.at, control.kind_name(), "empty_note");
+    let at = st.note_at(control as *const Control as usize);
+    st.note_marks.insert(at, Md::new());
+    true
 }
 
 /// Registers a note definition (its raw text and place kept for the final

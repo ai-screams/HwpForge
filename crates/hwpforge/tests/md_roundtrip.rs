@@ -744,29 +744,6 @@ mod known_differences {
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 빈 주석에 비공백 X를 넣기.
-    #[test]
-    fn empty_notes_leave_literal_references() {
-        for kind in ["footnote", "endnote"] {
-            for text in ["", " \t"] {
-                let (doc, store, images) = note_source(kind, text, false, false, false);
-
-                let source = observed(&doc, &store, &images);
-                let output = encode(doc, &store, &images);
-                let label = if kind == "footnote" { "1" } else { "e1" };
-                let literal = format!("BEFORE[^{label}]AFTER");
-                assert_eq!(output.markdown, literal);
-                assert!(output.warnings.is_empty());
-                let (actual, warnings) = read(&output, "empty_notes").unwrap();
-                assert!(warnings.is_empty());
-                let mut expected = source.clone();
-                expected["sections"][0]["paragraphs"] =
-                    json!([plain_value(&source["sections"][0]["paragraphs"][0], &literal, 1000)]);
-                assert_eq!(actual, expected);
-            }
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 굵게 속성 수집을 생략하기.
     #[test]
     fn bold_notes_gain_note_size_and_indentation() {
@@ -3339,5 +3316,30 @@ fn page_furniture_omission_reports_each_source() {
             _ => write_loss("master_page", "container_omitted", "master_pages[0]"),
         };
         assert_behavior(name, "BODY", &[&format!("/sections/0/{key}")], &[&format!("{warning:?}")]);
+    }
+}
+
+// 이것을 실패시키는 것: 빈 주석 생략 판정을 제거하기.
+#[test]
+fn empty_notes_disappear_without_literal_references() {
+    for kind in ["footnote", "endnote"] {
+        for text in ["", " \t"] {
+            let (doc, store, images) = note_source(kind, text, false, false, false);
+
+            let source = observed(&doc, &store, &images);
+            let output = encode(doc, &store, &images);
+            let literal = "BEFOREAFTER";
+            assert_eq!(output.markdown, literal);
+            assert_eq!(
+                output.warnings,
+                vec![write_loss(kind, "empty_note", "paragraphs[0].runs[1]")]
+            );
+            let (actual, warnings) = read(&output, "empty_notes").unwrap();
+            assert!(warnings.is_empty());
+            let mut expected = source.clone();
+            expected["sections"][0]["paragraphs"] =
+                json!([plain_value(&source["sections"][0]["paragraphs"][0], literal, 1000)]);
+            assert_eq!(actual, expected);
+        }
     }
 }

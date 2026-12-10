@@ -714,6 +714,22 @@ fn index_control(
     }
 }
 
+/// Only original text with ASCII spaces and tabs may disappear as an empty note.
+fn empty_note(paragraphs: &[hwpforge_core::Paragraph]) -> bool {
+    use hwpforge_core::RunContent;
+    let blank = |text: &str| text.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
+    !paragraphs.is_empty()
+        && paragraphs.iter().all(|paragraph| {
+            !paragraph.page_break
+                && !paragraph.column_break
+                && paragraph.runs.iter().all(|run| match &run.content {
+                    RunContent::Text(text) => blank(text),
+                    RunContent::InlineText(text) => blank(&text.plain_text()),
+                    _ => false,
+                })
+        })
+}
+
 /// Loss selected by a scalar rendering branch; container output is decided
 /// only after its existing child buffer has been rendered.
 fn control_loss(

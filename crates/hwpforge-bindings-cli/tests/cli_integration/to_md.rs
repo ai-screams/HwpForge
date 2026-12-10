@@ -163,3 +163,53 @@ fn to_md_reports_equation_loss_in_text_and_json() {
         ]
     );
 }
+
+// 이것을 실패시키는 것: 빈 주석 생략 또는 해당 경고 기록을 제거하기.
+#[test]
+fn to_md_omits_empty_notes_and_reports_text_and_json() {
+    const EXPECTED_FOOTNOTE_MESSAGE: &str = "Markdown write representation lost: kind=footnote, reason=empty_note, locations=[section 0: paragraphs[0].runs[1]]";
+    const EXPECTED_ENDNOTE_MESSAGE: &str = "Markdown write representation lost: kind=endnote, reason=empty_note, locations=[section 0: paragraphs[0].runs[1]]";
+
+    for (tag, message) in
+        [("Footnote", EXPECTED_FOOTNOTE_MESSAGE), ("Endnote", EXPECTED_ENDNOTE_MESSAGE)]
+    {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&warning_inputs::plain_document_json()).unwrap();
+        let p = &mut value["document"]["sections"][0]["paragraphs"][0];
+        let mut before = p["runs"][0].clone();
+        before["content"] = serde_json::json!({"Text":"BEFORE"});
+        let mut after = before.clone();
+        after["content"] = serde_json::json!({"Text":"AFTER"});
+        let mut inner = p.clone();
+        inner["runs"] = serde_json::json!([{ "content":{"Text":" \t"},"char_shape_id":0 }]);
+        let mut note = before.clone();
+        note["content"] = serde_json::json!({"Control":{tag:{"paragraphs":[inner]}}});
+        p["runs"] = serde_json::json!([before, note, after]);
+        let bytes =
+            hwpforge::ops::from_json(&value.to_string(), &Default::default()).unwrap().bytes;
+        let tmp = test_tmp();
+        let input = tmp.join("input.hwpx");
+        let output = tmp.join("output.md");
+        std::fs::write(&input, bytes).unwrap();
+        let (_, stderr, exit) =
+            run(&["to-md", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        assert_eq!(exit, 0, "{stderr}");
+        assert_eq!(stderr, format!("Warning: {message}\n"));
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "BEFOREAFTER");
+        let (stdout, _, stderr, exit) = run_json_with_stdout(&[
+            "to-md",
+            input.to_str().unwrap(),
+            "-o",
+            output.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            warnings::collect("to-md", &stdout, &stderr, exit).unwrap(),
+            vec![serde_json::json!({
+            "status":"warning",
+            "code":"REPRESENTATION_LOST",
+            "message":message}
+            )]
+        );
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "BEFOREAFTER");
+    }
+}
