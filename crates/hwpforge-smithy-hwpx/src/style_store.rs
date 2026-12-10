@@ -1206,6 +1206,10 @@ pub struct HwpxStyleStore {
     #[serde(skip)]
     #[cfg_attr(feature = "schemars", schemars(skip))]
     pub(crate) imported_percentages: BTreeMap<u32, f64>,
+    // Packed physical minimum, authorized only by the import bridge.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub(crate) imported_atleast: BTreeMap<u32, i32>,
     #[serde(skip)]
     #[cfg_attr(feature = "schemars", schemars(skip))]
     pub(crate) imported_paragraph_marks: bool,
@@ -1259,6 +1263,7 @@ impl<'de> Deserialize<'de> for HwpxStyleStore {
             header_fidelity: wire.header_fidelity,
             list_marker_layouts: wire.list_marker_layouts,
             imported_percentages: BTreeMap::new(),
+            imported_atleast: BTreeMap::new(),
             imported_paragraph_marks: false,
             imported_border_widths: BTreeMap::new(),
             font_placement: None,
@@ -1466,6 +1471,14 @@ impl HwpxStyleStore {
         let mut built =
             build_store_from_registry_with(registry, style_set, ListHeadPolicy::PreserveEffective)?;
         for (shape, position) in registry.para_shapes.iter().zip(&built.para_shape_map) {
+            if shape.line_spacing_type == LineSpacingType::AtLeast {
+                let source =
+                    u32::try_from(position.get()).map_err(|_| HwpxError::InvalidStructure {
+                        detail: "paragraph shape position overflow".into(),
+                    })?;
+                let packed = built.store.para_shape(*position)?.line_spacing;
+                built.store.imported_atleast.insert(source, packed);
+            }
             let original = shape.line_spacing_value;
             if shape.line_spacing_type == LineSpacingType::Percentage
                 && original > 0.
@@ -2743,6 +2756,37 @@ mod tests {
 
     // ── HwpxStyleStore basic operations ──────────────────────────
 
+    // 이것을 실패시키는 것: 일반 registry에 최소값 권한 부여, import 기록 누락, 원본/반올림값 혼동, JSON 권한 승계.
+    #[test]
+    fn minimum_spacing_authority_is_import_only() {
+        let mut registry = StyleRegistry::with_fonts(vec![]);
+        let mut shape = ParaShape::default();
+        shape.line_spacing_type = LineSpacingType::AtLeast;
+        shape.line_spacing_value = 2200.4;
+        registry.para_shapes.push(shape.clone());
+        for kind in [LineSpacingType::Fixed, LineSpacingType::Percentage] {
+            shape.line_spacing_type = kind;
+            registry.para_shapes.push(shape.clone());
+        }
+        let plain = HwpxStyleStore::from_registry(&registry).unwrap();
+        assert!(plain.imported_atleast.is_empty());
+        let built =
+            HwpxStyleStore::from_registry_import_mappings(&registry, Default::default()).unwrap();
+        let id = built.para_shape_map[0];
+        let store = built.store;
+        assert_eq!(store.imported_atleast.get(&(id.get() as u32)), Some(&2200));
+        assert_eq!(store.imported_atleast.len(), 1);
+        assert_eq!(store.clone().imported_atleast, store.imported_atleast);
+        assert_eq!(registry.para_shapes[0].line_spacing_value, 2200.4);
+        assert_eq!(registry.para_shapes[0].line_spacing_type, LineSpacingType::AtLeast);
+        let mut json = serde_json::to_value(&store).unwrap();
+        assert!(json.get("imported_atleast").is_none());
+        json["imported_atleast"] = serde_json::json!({id.get().to_string():2200});
+        let decoded: HwpxStyleStore = serde_json::from_value(json).unwrap();
+        assert!(decoded.imported_atleast.is_empty());
+        assert!(decoded.same_definitions(&store));
+        assert_ne!(decoded, store);
+    }
     #[test]
     fn deserialization_validates_and_rebuilds_style_inverse() {
         // 이것을 실패시키는 것: 역표에 reference 대신 position 저장, 중복/누락 검증 삭제.

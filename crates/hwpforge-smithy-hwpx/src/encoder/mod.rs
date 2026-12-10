@@ -1370,6 +1370,7 @@ impl HwpxEncoder {
         // list preparation and the full-store no-op equality check.
         let mut base_store;
         let style_store = if style_store.imported_percentages.is_empty()
+            && style_store.imported_atleast.is_empty()
             && style_store.imported_border_widths.is_empty()
             && !style_store.imported_paragraph_marks
         {
@@ -1377,6 +1378,7 @@ impl HwpxEncoder {
         } else {
             base_store = style_store.clone();
             base_store.imported_percentages.clear();
+            base_store.imported_atleast.clear();
             base_store.imported_border_widths.clear();
             base_store.imported_paragraph_marks = false;
             &base_store
@@ -1888,6 +1890,9 @@ impl HwpxEncoder {
         if let Some(warning) = context.paragraph_mark_projection.as_ref().and_then(|p| p.warning())
         {
             context.warnings.push(warning);
+        }
+        if let Some(projection) = &context.paragraph_mark_projection {
+            context.warnings.extend(projection.minimum_warnings());
         }
         Ok((EncodeOutcome { bytes, warnings: context.warnings }, dropped_caches))
     }

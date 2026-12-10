@@ -117,19 +117,31 @@ pub(crate) fn candidate(
     end: Option<CharShapeIndex>,
     original: f64,
 ) -> Option<i32> {
+    let (_, metrics) = supplier(p, store, facts, end)?;
+    let (numerator, denominator) = metrics.ratio()?;
+    let value = (original * numerator / denominator).round() as i32;
+    (value != store.para_shape(p.para_shape_id).ok()?.line_spacing).then_some(value)
+}
+// Auto and physical-minimum projections share the effective line suppliers.
+fn supplier(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    facts: &crate::word_paragraph_mark::TextFacts<'_>,
+    end: Option<CharShapeIndex>,
+) -> Option<(i32, FontMetrics)> {
     if !(facts.all_text || facts.leading_block_tables) || !facts.latin_text {
         return None;
     }
-    let metrics = if facts.text.is_empty() || facts.text.ends_with('\n') {
+    let supplied = if facts.text.is_empty() || facts.text.ends_with('\n') {
         let supplier = end.or_else(|| p.runs.last().map(|run| run.char_shape_id))?;
-        let (supplier_family, _, metrics) = text_shape(store, store.char_shape(supplier).ok()?)?;
+        let (supplier_family, size, metrics) = text_shape(store, store.char_shape(supplier).ok()?)?;
         if !facts.text.is_empty() && facts.identity.is_none() {
             return None;
         }
         if facts.identity.is_some_and(|(family, _, _)| family != supplier_family) {
             return None;
         }
-        metrics
+        (size, metrics)
     } else {
         let (family, body_height, metrics) = facts.identity?;
         if let Some(id) = end {
@@ -143,11 +155,76 @@ pub(crate) fn candidate(
                 return None;
             }
         }
-        metrics
+        (body_height, metrics)
     };
-    let (numerator, denominator) = metrics.ratio()?;
-    let value = (original * numerator / denominator).round() as i32;
-    (value != store.para_shape(p.para_shape_id).ok()?.line_spacing).then_some(value)
+    Some(supplied)
+}
+pub(crate) fn minimum_candidate(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    facts: &crate::word_paragraph_mark::TextFacts<'_>,
+    end: Option<CharShapeIndex>,
+) -> Option<i32> {
+    let para = store.para_shape(p.para_shape_id).ok()?;
+    let position = u32::try_from(p.para_shape_id.get()).ok()?;
+    let raw = *store.imported_atleast.get(&position)?;
+    if para.line_spacing_type != LineSpacingType::AtLeast || para.line_spacing != raw {
+        return None;
+    }
+    if !facts.all_text || facts.text.split('\n').any(|line| line.trim().is_empty()) {
+        return None;
+    }
+    let (size, metrics) = supplier(p, store, facts, end)?;
+    if let Some(id) = end {
+        if Some(text_shape(store, store.char_shape(id).ok()?)?) != facts.identity {
+            return None;
+        }
+    }
+    let (word, hancom) = metrics.ratio()?;
+    let size = f64::from(size) / 100.0;
+    minimum_percentage(
+        f64::from(raw) / 200.0,
+        size * word / 2048.0,
+        size * hancom / 2048.0,
+        size * metrics.descent / 2048.0,
+        metrics.alignment.map(|a| size * f64::from(a.baseline) / f64::from(a.reference_size)),
+    )
+}
+fn minimum_percentage(
+    m: f64,
+    word: f64,
+    hancom: f64,
+    descent: f64,
+    baseline: Option<f64>,
+) -> Option<i32> {
+    if !word.is_finite()
+        || !hancom.is_finite()
+        || word <= 0.0
+        || hancom <= 0.0
+        || !m.is_finite()
+        || m < 0.0
+    {
+        return None;
+    }
+    let target = m.max(word);
+    let q = (100.0 * target / hancom).round() as i32;
+    // Since target = max(m, W), q < 100 also requires H > W and m < H.
+    if q >= 100 {
+        return None;
+    }
+    let projected = f64::from(q) * hancom / 100.0;
+    if (projected - target).abs() >= (m.max(hancom) - target).abs() {
+        return None;
+    }
+    if m > word {
+        let natural = baseline?;
+        let first = target - descent;
+        // Cambria fails beyond m > (H + D_W) / 1.2, about 1.306 * size.
+        if (0.8 * projected - first).abs() > (natural + (m - hancom).max(0.0) - first).abs() {
+            return None;
+        }
+    }
+    Some(q)
 }
 // Allow only body and table-cell ancestry, including all ancestors of nested tables.
 pub(crate) fn body_scope(path: &[PathSeg]) -> bool {
@@ -172,6 +249,7 @@ impl Projection {
         let mut definitions = BTreeMap::new();
         for (position, value) in keys {
             let mut shape = store.para_shape(ParaShapeIndex::new(position))?.clone();
+            shape.line_spacing_type = LineSpacingType::Percentage;
             shape.line_spacing = value;
             let id = store.push_para_shape(shape).get();
             let source = u32::try_from(position)
@@ -212,6 +290,124 @@ mod tests {
     use crate::HwpxError;
     use hwpforge_core::{Document, LayoutProfile, RunContent, Validated};
     use std::borrow::Cow;
+    // 이것을 실패시키는 것: base fast path의 최소값 권한 검사/제거 삭제, 파생 권한으로 편집 재보정.
+    #[test]
+    fn minimum_spacing_base_clears_authority_before_edits() {
+        let (d, mut s) = fixture();
+        s.imported_percentages.clear();
+        let shape = s.para_shape_mut(ParaShapeIndex::new(0)).unwrap();
+        shape.line_spacing_type = LineSpacingType::AtLeast;
+        shape.line_spacing = 2200;
+        let bytes = HwpxEncoder::encode(&d, &s, &ImageStore::new()).unwrap();
+        let decoded = HwpxDecoder::decode(&bytes).unwrap();
+        let id = decoded.document.sections()[0].paragraphs[0].para_shape_id;
+        let plain = decoded.style_store;
+        let mut state = plain.clone();
+        state.imported_atleast.insert(id.get() as u32, 2200);
+        let before = state.clone();
+        let no_edit = HwpxEncoder::encode_with_base(
+            &bytes,
+            &decoded.document.clone().validate().unwrap(),
+            &state,
+            &ImageStore::new(),
+            EncodeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(no_edit.bytes, bytes);
+        assert!(no_edit.warnings.is_empty());
+        let mut edit = decoded.document;
+        edit.sections_mut()[0].paragraphs[0].runs[0].content = RunContent::Text("edited".into());
+        let edit = edit.validate().unwrap();
+        let a = HwpxEncoder::encode_with_base(
+            &bytes,
+            &edit,
+            &state,
+            &ImageStore::new(),
+            EncodeOptions::default(),
+        )
+        .unwrap();
+        let b = HwpxEncoder::encode_with_base(
+            &bytes,
+            &edit,
+            &plain,
+            &ImageStore::new(),
+            EncodeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.warnings, b.warnings);
+        assert_eq!(state, before);
+    }
+    // 이것을 실패시키는 것: 유한/양수/최소 범위 검사, q=100 가드, 진행 개선, M 기준선 또는 m=W 경계 변경.
+    #[test]
+    fn minimum_spacing_arithmetic_boundaries() {
+        assert_eq!(minimum_percentage(12.0, 12.0, 14.0, 2.0, None), Some(86));
+        assert_eq!(minimum_percentage(12.0 - f64::EPSILON * 8.0, 12.0, 14.0, 2.0, None), Some(86));
+        assert_eq!(minimum_percentage(12.0 + f64::EPSILON * 8.0, 12.0, 14.0, 2.0, None), None);
+        for m in [14.0, 14.0 + f64::EPSILON * 8.0, -0.01, f64::NAN, f64::INFINITY] {
+            assert_eq!(minimum_percentage(m, 12.0, 14.0, 2.0, Some(11.0)), None);
+        }
+        for (word, hancom) in [
+            (0.0, 14.0),
+            (-1.0, 14.0),
+            (14.0, 14.0),
+            (15.0, 14.0),
+            (f64::INFINITY, 14.0),
+            (f64::NAN, 14.0),
+            (12.0, f64::NAN),
+            (12.0, f64::INFINITY),
+            (12.0, 0.0),
+            (12.0, -14.0),
+        ] {
+            assert_eq!(minimum_percentage(0.0, word, hancom, 2.0, Some(11.0)), None);
+        }
+        assert_eq!(minimum_percentage(0.0, 12.0, 14.0, 2.0, None), Some(86));
+        // Multiplication followed by division rounds the reconstructed 100% slightly down.
+        assert_eq!(minimum_percentage(0.0, 0.118881, 0.119, 0.02, None), None);
+        // At this midpoint 99% does not strictly improve the advance.
+        assert_eq!(minimum_percentage(0.0, 0.10547, 0.106, 0.02, None), None);
+        assert_eq!(
+            minimum_percentage(14.0, 12.89599609375, 14.7919921875, 2.44384765625, Some(12.35)),
+            Some(95)
+        );
+        assert_eq!(
+            minimum_percentage(14.5, 12.89599609375, 14.7919921875, 2.44384765625, Some(12.35)),
+            None
+        );
+    }
+    // 이것을 실패시키는 것: import/현재값/종류 일치 검사 삭제, AtLeast를 원래 백분율로 취급, 준비만 된 정의의 권한 복사.
+    #[test]
+    fn minimum_spacing_import_state_and_derived_authority() {
+        let (d, mut s) = fixture();
+        let p = &d.sections()[0].paragraphs[0];
+        let (_, mut auto) = crate::word_paragraph_mark::prepare(&d, &s).unwrap();
+        auto.output(p, &[PathSeg::Section(0), PathSeg::BodyParagraph(0)]).unwrap();
+        assert!(auto.minimum_warnings().is_empty());
+        let shape = s.para_shape_mut(p.para_shape_id).unwrap();
+        shape.line_spacing_type = LineSpacingType::AtLeast;
+        shape.line_spacing = 2200;
+        s.imported_percentages.insert(0, 2200.0);
+        assert_eq!(source_percentage(p, &s), None);
+        s.imported_percentages.clear();
+        assert_eq!(candidate(p, &s, d.layout_profile(), true), None);
+        s.imported_atleast.insert(0, 2200);
+        assert_eq!(candidate(p, &s, d.layout_profile(), true), Some((0, 87)));
+        s.imported_atleast.insert(0, 2100);
+        assert_eq!(candidate(p, &s, d.layout_profile(), true), None);
+        s.imported_atleast.insert(0, 2200);
+        s.para_shape_mut(p.para_shape_id).unwrap().line_spacing_type = LineSpacingType::Fixed;
+        assert_eq!(candidate(p, &s, d.layout_profile(), true), None);
+        s.para_shape_mut(p.para_shape_id).unwrap().line_spacing_type = LineSpacingType::AtLeast;
+        let (out, projection) = crate::word_paragraph_mark::prepare(&d, &s).unwrap();
+        assert!(projection.minimum_warnings().is_empty());
+        assert!(projection.finish().is_err());
+        assert_eq!(out.imported_atleast, s.imported_atleast);
+        let id = ParaShapeIndex::new(s.para_shape_count());
+        assert_eq!(out.para_shape(id).unwrap().line_spacing_type, LineSpacingType::Percentage);
+        let mut derived = p.clone();
+        derived.para_shape_id = id;
+        assert_eq!(candidate(&derived, &out, d.layout_profile(), true), None);
+    }
     // 이것을 실패시키는 것: 줄 높이와 정렬용 정수 캐시 지표를 혼동.
     #[test]
     fn measured_alignment_metrics_preserve_independent_units() {

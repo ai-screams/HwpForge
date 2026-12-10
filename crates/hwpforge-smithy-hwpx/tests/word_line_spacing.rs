@@ -16,6 +16,15 @@ mod package;
 #[path = "support/xml.rs"]
 mod xml;
 fn fixture(family: &str, size: i32, percent: f64, text: &str) -> (Document<Draft>, HwpxStyleStore) {
+    spacing_fixture(family, size, percent, text, LineSpacingType::Percentage)
+}
+fn spacing_fixture(
+    family: &str,
+    size: i32,
+    value: f64,
+    text: &str,
+    kind: LineSpacingType,
+) -> (Document<Draft>, HwpxStyleStore) {
     let mut registry: StyleRegistry = serde_json::from_value(serde_json::json!({"fonts":["맑은 고딕",family],"char_shapes":[],"para_shapes":[],"style_entries":{}})).unwrap();
     let mut c = PartialCharShape::default();
     c.font = Some("맑은 고딕".into());
@@ -23,7 +32,8 @@ fn fixture(family: &str, size: i32, percent: f64, text: &str) -> (Document<Draft
     c.size = Some(HwpUnit::new(size).unwrap());
     registry.char_shapes.push(c.resolve("body").unwrap());
     let mut p = ParaShape::default();
-    p.line_spacing_value = percent;
+    p.line_spacing_value = value;
+    p.line_spacing_type = kind;
     registry.para_shapes.push(p);
     let mut doc = Document::new();
     doc.set_layout_profile(LayoutProfile::WordCompatible);
@@ -1301,4 +1311,349 @@ fn latin_letters_preserve_import_authority() {
     );
     assert_eq!(s, original);
     assert_eq!(out.bytes, encode(d, &s).bytes);
+}
+
+fn minimum_fixture(
+    family: &str,
+    size: i32,
+    raw: f64,
+    text: &str,
+) -> (Document<Draft>, HwpxStyleStore) {
+    spacing_fixture(family, size, raw, text, LineSpacingType::AtLeast)
+}
+fn minimum_loss(out: &EncodeOutcome) -> Vec<(&str, String)> {
+    out.warnings
+        .iter()
+        .filter_map(|w| match w {
+            hwpforge_smithy_hwpx::EncodeWarning::ContentLost { part, path, kind, .. }
+                if kind == "atleast_minimum" =>
+            {
+                Some((part.as_str(), path.to_string()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn spacing_properties(bytes: &[u8]) -> Vec<(String, String, String, String)> {
+    let h = xml::Element::parse(&package::part(bytes, "Contents/header.xml"));
+    let s = xml::Element::parse(&package::part(bytes, "Contents/section0.xml"));
+    s.descendants("hp:p")
+        .iter()
+        .map(|p| {
+            let id = p.attr("paraPrIDRef").unwrap();
+            let def =
+                h.descendants("hh:paraPr").into_iter().find(|d| d.attr("id") == Some(id)).unwrap();
+            let switch = def.child("hp:switch");
+            let a = switch.child("hp:case").child("hh:lineSpacing");
+            let b = switch.child("hp:default").child("hh:lineSpacing");
+            assert_eq!(def.child("hh:align").attr("vertical"), Some("BASELINE"));
+            (
+                id.into(),
+                a.attr("type").unwrap().into(),
+                a.attr("value").unwrap().into(),
+                b.attr("value").unwrap().into(),
+            )
+        })
+        .collect()
+}
+// 이것을 실패시키는 것: 물리 최소를 백분율로 오인, 출력 type 미변경, 첫 기준선 검사 제거, 최소값 경계 누락.
+#[test]
+fn minimum_spacing_keeps_boundary_and_shared_styles() {
+    for (family, size, raw, expected) in [
+        ("Cambria", 1100, 2200., Some(87)),
+        ("Cambria", 1100, 2800., Some(95)),
+        ("Cambria", 2000, 4400., Some(87)),
+        ("Cambria", 2000, 5000., Some(93)),
+        ("Calibri", 1100, 2400., Some(85)),
+        ("Calibri", 1100, 3000., Some(95)),
+        ("Calibri", 2000, 4600., Some(85)),
+        ("Calibri", 2000, 5400., Some(94)),
+        ("Cambria", 1100, 3200., None),
+        ("Calibri", 1100, 3400., None),
+        ("Cambria", 2000, 5600., None),
+        ("Calibri", 2000, 6000., None),
+        ("Cambria", 1100, 2900., None),
+        ("Cambria", 1100, 2950., None),
+        ("Cambria", 1100, 2578., Some(87)),
+        ("Cambria", 1100, 2580., Some(87)),
+        ("Cambria", 1100, 2958., None),
+        ("Cambria", 1100, 2960., None),
+    ] {
+        let (d, s) = minimum_fixture(family, size, raw, "first\nsecond\nthird");
+        let original = s.clone();
+        let out = encode(d.clone(), &s);
+        assert_eq!(s, original);
+        let props = spacing_properties(&out.bytes);
+        let (_, kind, a, b) = &props[0];
+        match expected {
+            Some(q) => {
+                assert_eq!(
+                    (kind.as_str(), a.as_str(), b.as_str()),
+                    ("PERCENT", q.to_string().as_str(), q.to_string().as_str()),
+                    "{family}/{size}/{raw}"
+                );
+                assert_eq!(minimum_loss(&out).len(), 1);
+                assert_eq!(paragraph_count(&out.bytes), s.para_shape_count() + 1);
+            }
+            None => {
+                assert_eq!(kind, "AT_LEAST", "{family}/{size}/{raw}");
+                assert_eq!(a, &((raw as i32) / 2).to_string());
+                assert_eq!(b, &(raw as i32).to_string());
+                assert!(minimum_loss(&out).is_empty());
+                assert_eq!(paragraph_count(&out.bytes), s.para_shape_count());
+            }
+        }
+        let again = encode(d, &s);
+        assert_eq!(out.bytes, again.bytes);
+        assert_eq!(out.warnings, again.warnings);
+    }
+}
+
+// 이것을 실패시키는 것: 빈 논리 줄/비텍스트/혼합/효과/끝 표시 동형/프로필/scope 검사를 생략하거나 auto 자격을 축소.
+#[test]
+fn minimum_spacing_projects_only_eligible_paragraphs() {
+    for text in ["", "\nA", "A\n", "A\n\nB", "A\n \nB", "한글A", "A\tB", "A\u{301}", "A\nB\nC"] {
+        let (d, s) = minimum_fixture("Cambria", 1100, 2200., text);
+        let out = encode(d, &s);
+        assert_eq!(minimum_loss(&out).len(), usize::from(text == "A\nB\nC"), "{text:?}");
+    }
+    for change in [
+        "family",
+        "superscript",
+        "subscript",
+        "relative",
+        "offset",
+        "zero",
+        "size",
+        "mixed_family",
+        "reverse",
+        "control",
+        "carrier",
+        "small_mark",
+        "other_mark",
+        "large_incompatible",
+        "hancom",
+        "header",
+    ] {
+        let (mut d, mut s) = minimum_fixture("Cambria", 1100, 2200., "A");
+        let p = &mut d.sections_mut()[0].paragraphs[0];
+        let body = p.runs[0].char_shape_id;
+        let other = supplier_shape(&mut s, body, "Cambria", 1100);
+        match change {
+            "family" => {
+                p.runs[0].char_shape_id = supplier_shape(&mut s, body, "Arial", 1100);
+            }
+            "superscript" => {
+                s.char_shape_mut(body).unwrap().vertical_position = VerticalPosition::Superscript
+            }
+            "subscript" => {
+                s.char_shape_mut(body).unwrap().vertical_position = VerticalPosition::Subscript
+            }
+            "relative" => s.char_shape_mut(body).unwrap().rel_sz = 99,
+            "offset" => s.char_shape_mut(body).unwrap().char_offset = 1,
+            "zero" => s.char_shape_mut(body).unwrap().height = HwpUnit::ZERO,
+            "size" | "reverse" => {
+                s.char_shape_mut(other).unwrap().height = HwpUnit::new(2000).unwrap();
+                p.runs.push(Run::text("B", other));
+                if change == "reverse" {
+                    p.runs.reverse();
+                }
+            }
+            "mixed_family" => {
+                let other = supplier_shape(&mut s, body, "Calibri", 1100);
+                p.runs.push(Run::text("B", other));
+            }
+            "control" => p.runs.push(Run::control(hwpforge_core::Control::field("value"), body)),
+            "carrier" => p.runs.insert(
+                0,
+                Run::table(
+                    hwpforge_core::Table::new(vec![hwpforge_core::TableRow::new(vec![
+                        hwpforge_core::TableCell::new(
+                            vec![Paragraph::with_runs(
+                                vec![Run::text("한글", body)],
+                                p.para_shape_id,
+                            )],
+                            HwpUnit::new(10000).unwrap(),
+                        ),
+                    ])]),
+                    body,
+                ),
+            ),
+            "small_mark" => p.end_char_shape = Some(supplier_shape(&mut s, body, "Cambria", 900)),
+            "other_mark" => p.end_char_shape = Some(supplier_shape(&mut s, body, "Calibri", 1100)),
+            "large_incompatible" => {
+                let id = supplier_shape(&mut s, body, "Cambria", 2000);
+                s.char_shape_mut(id).unwrap().spacing = 1;
+                p.end_char_shape = Some(id);
+            }
+            "hancom" => d.set_layout_profile(LayoutProfile::Hancom),
+            "header" => {
+                let p = p.clone();
+                d.sections_mut()[0].paragraphs[0].runs[0].content =
+                    hwpforge_core::RunContent::Text("한글".into());
+                d.sections_mut()[0].headers.push(hwpforge_core::section::HeaderFooter::new(
+                    vec![p],
+                    hwpforge_foundation::ApplyPageType::Both,
+                ));
+            }
+            _ => unreachable!(),
+        }
+        let out = encode(d, &s);
+        assert!(minimum_loss(&out).is_empty(), "{change}");
+    }
+}
+
+// 이것을 실패시키는 것: 같은 원본의 제외 문단까지 변경, q별 파생 분리 누락, 최소 규칙 가짜 복원, 재읽기/편집 재투영, cache 보존.
+#[test]
+fn minimum_spacing_sharing_reread_and_editing() {
+    let (mut d, mut s) = minimum_fixture("Cambria", 1100, 2800., "A");
+    let p = d.sections()[0].paragraphs[0].clone();
+    let body = p.runs[0].char_shape_id;
+    let large = supplier_shape(&mut s, body, "Cambria", 2000);
+    for (text, id) in [("B", body), ("한글", body), ("C", large), ("", body)] {
+        let mut extra = p.clone();
+        extra.runs = vec![Run::text(text, id)];
+        d.sections_mut()[0].paragraphs.push(extra);
+    }
+    d.sections_mut()[0].paragraphs[0].layout_cache =
+        Some(hwpforge_core::layout::LayoutCache::new(vec![
+            hwpforge_core::layout::LineSeg::default(),
+        ]));
+    let original = s.clone();
+    let doc = d.validate().unwrap();
+    let out = encode_valid(&doc, &s, EncodeOptions::default().with_emit_layout_cache(true));
+    assert_eq!(out.bytes, encode_valid(&doc, &s, EncodeOptions::default()).bytes);
+    let props = spacing_properties(&out.bytes);
+    assert_eq!(
+        props.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(),
+        ["PERCENT", "PERCENT", "AT_LEAST", "PERCENT", "AT_LEAST"]
+    );
+    assert_eq!(
+        props.iter().map(|p| p.2.as_str()).collect::<Vec<_>>(),
+        ["95", "95", "1400", "87", "1400"]
+    );
+    assert_eq!(props[0].0, props[1].0);
+    assert_ne!(props[0].0, props[3].0);
+    assert_eq!(props[2].0, props[4].0);
+    assert_eq!(props[2].0, p.para_shape_id.get().to_string());
+    assert_eq!(paragraph_count(&out.bytes), s.para_shape_count() + 2);
+    assert_eq!(
+        minimum_loss(&out),
+        [
+            ("Contents/section0.xml", "section[0].para[0]".into()),
+            ("Contents/section0.xml", "section[0].para[1]".into()),
+            ("Contents/section0.xml", "section[0].para[3]".into())
+        ]
+    );
+    let tree = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+    assert!(tree.descendants("hp:linesegarray").is_empty());
+    assert_eq!(s, original);
+    let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let id = decoded.document.sections()[0].paragraphs[0].para_shape_id;
+    let shape = decoded.style_store.para_shape(id).unwrap();
+    assert_eq!((shape.line_spacing_type, shape.line_spacing), (LineSpacingType::Percentage, 95));
+    let mut edited = decoded.document;
+    edited.sections_mut()[0].paragraphs[0].runs[0].content =
+        hwpforge_core::RunContent::Text("edited".into());
+    let edit = encode(edited, &decoded.style_store);
+    assert!(minimum_loss(&edit).is_empty());
+    assert_eq!(spacing_properties(&edit.bytes), props);
+    let restored: HwpxStyleStore =
+        serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+    let native = encode_valid(&doc, &restored, EncodeOptions::default());
+    assert!(minimum_loss(&native).is_empty());
+    assert!(spacing_properties(&native.bytes).iter().all(|p| p.1 == "AT_LEAST"));
+    let native_decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&native.bytes).unwrap();
+    let native_out = encode(native_decoded.document, &native_decoded.style_store);
+    assert!(minimum_loss(&native_out).is_empty());
+    assert!(spacing_properties(&native_out.bytes).iter().all(|p| p.1 == "AT_LEAST"));
+}
+
+// 이것을 실패시키는 것: 칸 본문 scope 제외, 저장된 행 하한에 출력 q 재적용, 파생 정의에 최소 권한 복사.
+#[test]
+fn minimum_spacing_keeps_cell_minima_and_margins() {
+    use hwpforge_core::{Table, TableCell, TableRow};
+    for (raw, height, q) in [(2200., 3870, "87"), (2800., 4200, "95"), (3200., 4800, "1600")] {
+        let (mut d, s) = minimum_fixture("Cambria", 1100, raw, "first\nsecond\nthird");
+        let p = d.sections()[0].paragraphs[0].clone();
+        let body = p.runs[0].char_shape_id;
+        let mut row =
+            TableRow::new(vec![TableCell::new(vec![p.clone()], HwpUnit::new(10000).unwrap())]);
+        row.height = Some(HwpUnit::new(height).unwrap());
+        let host =
+            Paragraph::with_runs(vec![Run::table(Table::new(vec![row]), body)], p.para_shape_id);
+        d.sections_mut()[0].paragraphs = vec![p, host];
+        let out = encode(d.clone(), &s);
+        let props = spacing_properties(&out.bytes);
+        assert_eq!(props[0].2, q);
+        assert_eq!(props[2].2, q);
+        assert_eq!(props[0].0, props[2].0);
+        let native: HwpxStyleStore =
+            serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        let plain = encode(d, &native);
+        let a = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+        let b = xml::Element::parse(&package::part(&plain.bytes, "Contents/section0.xml"));
+        for name in
+            ["hp:cellSz", "hp:cellMargin", "hp:inMargin", "hp:pagePr", "hp:cellSpan", "hp:cellAddr"]
+        {
+            assert_eq!(a.descendants(name), b.descendants(name));
+        }
+        assert_eq!(a.find("hp:cellSz").attr("height"), Some(height.to_string().as_str()));
+        assert_eq!(minimum_loss(&out).len(), if raw == 3200. { 0 } else { 2 });
+    }
+}
+
+// 이것을 실패시키는 것: 사용 순서를 버리고 문단 경로를 문자열로 정렬하기.
+#[test]
+fn minimum_spacing_warnings_follow_document_order_in_cells() {
+    use hwpforge_core::{Table, TableCell, TableRow};
+    use hwpforge_smithy_hwpx::{ParagraphPath, PathSeg};
+    let (mut d, s) = minimum_fixture("Cambria", 1100, 2200., "first\nsecond");
+    let p = d.sections()[0].paragraphs[0].clone();
+    let body = p.runs[0].char_shape_id;
+    let mut paragraphs = vec![p.clone(); 12];
+    let cells =
+        (0..12).map(|_| TableCell::new(vec![p.clone(); 12], HwpUnit::new(1000).unwrap())).collect();
+    paragraphs[2] = Paragraph::with_runs(
+        vec![Run::table(Table::new(vec![TableRow::new(cells)]), body)],
+        p.para_shape_id,
+    );
+    d.sections_mut()[0].paragraphs = paragraphs;
+    d.add_section(Section::with_paragraphs(vec![p; 12], PageSettings::a4()));
+    let out = encode(d, &s);
+    let mut expected = Vec::new();
+    for section in 0..2 {
+        let part = format!("Contents/section{section}.xml");
+        for paragraph in 0..12 {
+            if section == 0 && paragraph == 2 {
+                for cell in 0..12 {
+                    for nested in 0..12 {
+                        expected.push((
+                            part.clone(),
+                            ParagraphPath(vec![
+                                PathSeg::Section(section),
+                                PathSeg::BodyParagraph(paragraph),
+                                PathSeg::Run(0),
+                                PathSeg::TableCell { row: 0, cell },
+                                PathSeg::NestedParagraph(nested),
+                            ])
+                            .to_string(),
+                        ));
+                    }
+                }
+            } else {
+                expected.push((
+                    part.clone(),
+                    ParagraphPath(vec![
+                        PathSeg::Section(section),
+                        PathSeg::BodyParagraph(paragraph),
+                    ])
+                    .to_string(),
+                ));
+            }
+        }
+    }
+    let actual: Vec<_> =
+        minimum_loss(&out).into_iter().map(|(part, path)| (part.to_owned(), path)).collect();
+    assert_eq!(actual, expected);
 }

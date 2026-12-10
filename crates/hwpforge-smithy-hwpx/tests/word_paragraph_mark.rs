@@ -948,3 +948,58 @@ fn hangul_markers_keep_latin_body_paragraph_marks() {
         assert!(!out.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ContentLost {kind, ..} if kind == "list_marker_base_width")));
     }
 }
+
+// 이것을 실패시키는 것: 유효 끝 표시 대신 원본 사용, 작은 끝 표시 허용, 끝 표시만 바뀐 문단에도 최소 손실 경고.
+#[test]
+fn minimum_spacing_uses_effective_end_marks() {
+    use hwpforge_foundation::LineSpacingType;
+    for (mark, incompatible, raw, expected, replaced) in [
+        (1100, false, 2200., "87", false),
+        (900, false, 2200., "1100", false),
+        (2000, false, 2200., "87", true),
+        (2000, true, 2200., "1100", false),
+        (2000, false, 3200., "1600", true),
+    ] {
+        let mut r: StyleRegistry=serde_json::from_value(serde_json::json!({"fonts":["Cambria"],"char_shapes":[],"para_shapes":[],"style_entries":{}})).unwrap();
+        for size in [1100, mark] {
+            let mut c = PartialCharShape::default();
+            c.font = Some("Cambria".into());
+            c.size = Some(unit(size));
+            r.char_shapes.push(c.resolve("body").unwrap());
+        }
+        let mut para = ParaShape::default();
+        para.line_spacing_type = LineSpacingType::AtLeast;
+        para.line_spacing_value = raw;
+        r.para_shapes.push(para);
+        let mut d = Document::new();
+        d.set_layout_profile(LayoutProfile::WordCompatible);
+        d.add_section(Section::with_paragraphs(vec![paragraph("A")], PageSettings::a4()));
+        let bridge =
+            HwpxRegistryBridge::from_registry_for_import(&r, Default::default()).unwrap().value;
+        let d = bridge.rebind_draft_document(d).unwrap();
+        let mut s = bridge.into_style_store();
+        if incompatible {
+            s.char_shape_mut(d.sections()[0].paragraphs[0].end_char_shape.unwrap())
+                .unwrap()
+                .char_offset = 1;
+        }
+        let out = encode(&d, &s);
+        let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+        let sec = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+        let p = sec.child("hp:p");
+        let def = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|x| x.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(
+            def.child("hp:switch").child("hp:case").child("hh:lineSpacing").attr("value"),
+            Some(expected)
+        );
+        assert_eq!(
+            out.warnings.iter().filter(|w| w.code() == "PARAGRAPH_END_MARK_REPLACED").count(),
+            usize::from(replaced)
+        );
+        assert_eq!(out.warnings.iter().filter(|w|matches!(w,hwpforge_smithy_hwpx::EncodeWarning::ContentLost{kind,..} if kind=="atleast_minimum")).count(),usize::from(expected=="87"));
+    }
+}

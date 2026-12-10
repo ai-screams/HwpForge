@@ -453,9 +453,13 @@ fn decide_placed(
     let mut result = if para.heading_type == HeadingType::None {
         let output_end = output_end_char_shape(p, store, profile)?;
         let spacing = if in_body {
-            original.and_then(|value| {
-                crate::word_line_spacing::candidate(p, store, &facts, output_end, value)
-            })
+            original
+                .and_then(|value| {
+                    crate::word_line_spacing::candidate(p, store, &facts, output_end, value)
+                })
+                .or_else(|| {
+                    crate::word_line_spacing::minimum_candidate(p, store, &facts, output_end)
+                })
         } else {
             None
         };
@@ -705,6 +709,7 @@ pub(crate) fn invalid(detail: &str) -> HwpxError {
 struct Record {
     source: ParaShapeIndex,
     original_end: Option<CharShapeIndex>,
+    minimum: Option<i32>,
     decision: Decision,
     final_position: ParaShapeIndex,
 }
@@ -714,6 +719,7 @@ pub(crate) struct Projection {
     marker_requirements: HashMap<Vec<PathSeg>, crate::list_marker_layout::MarkerRequirement>,
     emitted_markers: HashSet<Vec<PathSeg>>,
     emitted: HashSet<Vec<PathSeg>>,
+    emitted_order: Vec<Vec<PathSeg>>,
     first: Option<ParagraphPath>,
     count: u64,
     spacing: crate::word_line_spacing::Projection,
@@ -743,6 +749,8 @@ impl Projection {
         if !self.emitted.insert(path.to_vec()) {
             return Err(invalid("Paragraph projection emitted more than once"));
         }
+        // The encoder enters each paragraph before its descendants in document order.
+        self.emitted_order.push(path.to_vec());
         if record.source != p.para_shape_id {
             return Err(invalid("Paragraph projection source mismatch"));
         }
@@ -835,6 +843,23 @@ impl Projection {
         }
         Ok(())
     }
+    pub(crate) fn minimum_warnings(&self) -> Vec<EncodeWarning> {
+        self.emitted_order.iter().filter_map(|path| {
+            let record = &self.records[path];
+            let raw = record.minimum?;
+            let q = record.decision.spacing?;
+            let section = match path.first()? {
+                PathSeg::Section(section) => *section,
+                _ => return None,
+            };
+            Some(EncodeWarning::ContentLost {
+                part: crate::encoder::package::section_part_name(section),
+                path: ParagraphPath(path.clone()),
+                kind: "atleast_minimum".into(),
+                reason: format!("minimum {}pt replaced with {q}%; shrinking the font also shrinks line spacing and does not retain the original minimum", f64::from(raw) / 200.0),
+            })
+        }).collect()
+    }
     pub(crate) fn warning(&self) -> Option<EncodeWarning> {
         self.first
             .clone()
@@ -873,7 +898,9 @@ pub(crate) fn prepare_placed<'a>(
         }
     }
     if document.layout_profile() != LayoutProfile::WordCompatible
-        || (!store.imported_paragraph_marks && store.imported_percentages.is_empty())
+        || (!store.imported_paragraph_marks
+            && store.imported_percentages.is_empty()
+            && store.imported_atleast.is_empty())
     {
         return Ok((Cow::Borrowed(store), result));
     }
@@ -937,6 +964,9 @@ pub(crate) fn prepare_placed<'a>(
                     Record {
                         source: p.para_shape_id,
                         original_end: p.end_char_shape,
+                        minimum: (para.line_spacing_type
+                            == hwpforge_foundation::LineSpacingType::AtLeast)
+                            .then_some(para.line_spacing),
                         decision,
                         final_position: p.para_shape_id,
                     },
@@ -1658,6 +1688,7 @@ mod tests {
                 Record {
                     source: ParaShapeIndex::new(0),
                     original_end: Some(CharShapeIndex::new(1)),
+                    minimum: None,
                     decision: Decision {
                         output_end: Some(CharShapeIndex::new(0)),
                         spacing: None,
@@ -1997,6 +2028,33 @@ mod tests {
                 .count(),
             0
         );
+    }
+    // 이것을 실패시키는 것: atLeast를 번호용 percentage로 허용하거나 비번호 한정 분기를 제거.
+    #[test]
+    fn minimum_spacing_keeps_number_markers_and_margins() {
+        for kind in [HeadingType::Number, HeadingType::Bullet, HeadingType::Outline] {
+            for format in [NumberFormatType::Digit, NumberFormatType::RomanCapital] {
+                let (mut p, mut s) = numbered_store(1);
+                s.replace_font("Malgun Gothic", "Cambria");
+                p.end_char_shape = Some(CharShapeIndex::new(0));
+                let shape = s.para_shape_mut(p.para_shape_id).unwrap();
+                shape.heading_type = kind;
+                shape.line_spacing_type = hwpforge_foundation::LineSpacingType::AtLeast;
+                shape.line_spacing = 2200;
+                s.imported_atleast.insert(p.para_shape_id.get() as u32, 2200);
+                s.imported_percentages.insert(p.para_shape_id.get() as u32, 2200.0);
+                let mut def = s.numbering_at(0).unwrap().clone();
+                def.levels[0].num_format = format;
+                s.push_numbering(def);
+                s.para_shape_mut(p.para_shape_id).unwrap().heading_id_ref = 2;
+                let original = s.clone();
+                let result =
+                    decide(&p, &s, LayoutProfile::WordCompatible, true, Admission::default())
+                        .unwrap();
+                assert_eq!(result, Decision::identity(&p));
+                assert_eq!(s, original);
+            }
+        }
     }
     fn numbered_store(start: u32) -> (Paragraph, HwpxStyleStore) {
         use hwpforge_blueprint::{ListMarkerAlign, ListMarkerLayout, ListTextStart};

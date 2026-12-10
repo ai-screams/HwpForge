@@ -234,15 +234,17 @@ fn minimum_spacing_preserves_source_in_referenced_xml_shapes() {
     }
 }
 
-// 이것을 실패시키는 것: 쪽/단 fragment 경계 전달 누락, 칸 밖 atLeast 진단 삭제, 원본 간격 선투영.
+// 이것을 실패시키는 것: 쪽/단 경계 전달 누락, 원본 간격 선투영, 조각의 백분율 투영 또는 최소값 손실 경고 삭제, 다른 CONTENT_LOST까지 세도록 손실 이름 필터 제거.
 #[test]
-fn fragment_diagnostics_keep_source_minimum_in_xml() {
-    for (separator, mixed, paragraphs) in
-        [("", 1, 1), ("<w:br w:type='page'/>", 0, 3), ("<w:br w:type='column'/>", 0, 3)]
-    {
+fn split_fragments_approximate_minimum_while_mixed_sizes_keep_source() {
+    for (separator, mixed, paragraphs, kind, case_value, default_value, losses) in [
+        ("", 1, 1, "AT_LEAST", "800", "1600", 0),
+        ("<w:br w:type='page'/>", 0, 3, "PERCENT", "87", "87", 3),
+        ("<w:br w:type='column'/>", 0, 3, "PERCENT", "87", "87", 3),
+    ] {
         let runs: String = [(22, "A"), (32, "B"), (40, "C")].into_iter().enumerate().map(|(i, (size, text))| format!("<w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='{size}'/></w:rPr>{}<w:t>{text}</w:t></w:r>", if i == 0 { "" } else { separator })).collect();
         let bytes = docx::package(&format!(
-            "<w:p><w:pPr><w:spacing w:line='160' w:lineRule='atLeast'/></w:pPr>{runs}</w:p>"
+            "<w:p><w:pPr><w:spacing w:line='160' w:lineRule='atLeast'/></w:pPr>{runs}</w:p><w:p><w:r><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Calibri'/><w:sz w:val='22'/></w:rPr><w:t>Aé</w:t></w:r></w:p>"
         ));
         let source = hwpforge::docx::decode_docx(&bytes).unwrap();
         assert_eq!(
@@ -255,7 +257,7 @@ fn fragment_diagnostics_keep_source_minimum_in_xml() {
             mixed
         );
         for section in source.document.sections() {
-            for p in &section.paragraphs {
+            for p in section.paragraphs.iter().take(paragraphs) {
                 assert_eq!(
                     source.registry.para_shapes[p.para_shape_id.get()].line_spacing_value,
                     1600.0
@@ -263,19 +265,33 @@ fn fragment_diagnostics_keep_source_minimum_in_xml() {
             }
         }
         let result = convert_docx(&bytes).unwrap();
+        assert!(result.meta().warnings.iter().any(
+            |w| w.code == "CONTENT_LOST" && w.message.starts_with("font_split_unsafe lost at ")
+        ));
+        // 최소값 전용 ops context가 없어도 손실 kind를 보존하는 메시지는 사용할 수 있다.
+        assert_eq!(
+            result
+                .meta()
+                .warnings
+                .iter()
+                .filter(|w| w.code == "CONTENT_LOST"
+                    && w.message.starts_with("atleast_minimum lost at "))
+                .count(),
+            losses
+        );
         let header = tree(&result.bytes, "Contents/header.xml");
         let section = tree(&result.bytes, "Contents/section0.xml");
         let ps: Vec<_> = section.children.iter().filter(|p| p.name == "hp:p").collect();
-        assert_eq!(ps.len(), paragraphs);
-        for p in ps {
+        assert_eq!(ps.len(), paragraphs + 1);
+        for p in ps.into_iter().take(paragraphs) {
             let shape = header
                 .descendants("hh:paraPr")
                 .into_iter()
                 .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
                 .unwrap();
-            for (branch, expected) in [("hp:case", "800"), ("hp:default", "1600")] {
+            for (branch, expected) in [("hp:case", case_value), ("hp:default", default_value)] {
                 let spacing = shape.child("hp:switch").child(branch).child("hh:lineSpacing");
-                assert_eq!(spacing.attr("type"), Some("AT_LEAST"));
+                assert_eq!(spacing.attr("type"), Some(kind));
                 assert_eq!(spacing.attr("value"), Some(expected));
             }
         }
