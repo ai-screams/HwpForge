@@ -2320,6 +2320,18 @@ mod tests {
     use hwpforge_core::PageSettings;
     use hwpforge_foundation::{BulletIndex, NumberingIndex};
 
+    // 이것을 실패시키는 것: 정의 수집 중의 정의 시작 이벤트를 무시하기.
+    #[test]
+    fn definition_capture_rejects_another_definition_start() {
+        let (mapping, mut registry) = resolve_mapping(&default_template()).unwrap();
+        let mut state = DecoderState::new(&mapping, &mut registry);
+        state.start_footnote_definition("a").unwrap();
+        let error =
+            state.handle_event(Event::Start(Tag::FootnoteDefinition("b".into()))).unwrap_err();
+        assert_eq!(error.code() as u32, 6003);
+        assert_eq!(state.definition_capture.as_ref().unwrap().label, "a");
+    }
+
     // 이것을 실패시키는 것: 생략 결과의 문단을 빈 문단 하나로 정규화하기.
     #[test]
     fn discarded_comments_keep_empty_paragraph_costs() {
