@@ -189,6 +189,80 @@ markdown_mapping:
 
 마지막 규칙은 상속에도 적용됩니다. 자식 템플릿이 `bullet_levels` 를 적지 않으면 부모의 값을 물려받고(빈 배열로 끌 수 없습니다), 자식의 값은 배열 전체를 바꿉니다. 그래서 `default` 를 상속하면서 `list_item` 을 글머리표 목록이 없는 스타일로 바꾸면, 물려받은 `bullet_levels` 때문에 템플릿이 거절됩니다. 그 스타일에 `list: { kind: bullet, … }` 를 더하세요.
 
+## Markdown 주석 스타일 선택
+
+각주와 미주의 본문 스타일은 각각 다음 순서로 고릅니다.
+
+1. `markdown_mapping.footnote`·`endnote`에 지정한 스타일
+2. 공개 이름 `footnote`·`endnote`의 선언
+3. 이전 예약 이름 `__hwpforge_md_footnote`·`__hwpforge_md_endnote`의 선언
+4. 앞의 후보가 없을 때 자동 기본형
+
+없는 스타일을 명시하면 Blueprint 오류 `E3010`입니다. 빈 문자열도 명시값이며 대체 선택을 하지 않습니다. 매핑을 상속할 때 자식의 명시값이 우선하고, 생략·`null`은 부모 매핑을 유지합니다.
+
+자동 각주는 선택한 본문의 실제 모양을 이어받아 크기 9pt, 첫 줄 −6.55pt, 줄 간격 130%로 만들고 목록 의미를 제거합니다. 자동 미주는 선택한 각주 기본형의 모양을 이어받고 목록 의미를 제거합니다. 사용자 선언에는 이 자동 값을 강제하지 않습니다. 각주만 11pt로 선언하고 미주를 생략하면 자동 미주도 11pt입니다. 일반 `based_on`의 목록 상속은 그대로이며 `list: null`은 부모 목록을 지우는 문법이 아닙니다.
+
+`resolve_template`과 `StyleRegistry::from_template`만 호출하면 자동 주석 스타일을 등록하지 않습니다. MD 변환은 기존 제목·목록 스타일 뒤에서 필요한 기본형을 보충합니다. `resolve_markdown_style_names`의 각주·미주는 자동 보충이 필요하면 `None`입니다. 본문·제목·코드·인용·일반 목록의 대체 선택은 유지하며, 번호·체크 목록과 `bullet_levels`는 여전히 선택적입니다.
+
+기존에 다른 용도로 선언한 `footnote`·`endnote`도 이제 주석 기본형으로 선택됩니다. 그 이름을 그대로 두고 다른 주석 스타일을 쓰려면 다음처럼 명시 매핑을 추가하세요. 이 예시의 각주는 Arial 11pt, 미주는 Arial 12pt입니다.
+
+```yaml
+meta:
+  name: note_styles
+styles:
+  body:
+    char_shape: {font: Arial, size: 10pt}
+  footnote:
+    char_shape: {font: Arial, size: 17pt}
+  endnote:
+    char_shape: {font: Arial, size: 18pt}
+  note_text:
+    based_on: body
+    char_shape: {size: 11pt}
+  end_text:
+    based_on: body
+    char_shape: {size: 12pt}
+markdown_mapping:
+  footnote: note_text
+  endnote: end_text
+```
+
+자동 이름은 이전 예약 이름에서 `footnote`·`endnote`로 바뀌며, 주석이 없는 MD 변환 결과의 HWPX 머리글에도 이 이름이 들어갑니다. 기본 입력의 기존 스타일 등록 순서와 기본 두 슬롯은 유지합니다. 예약 이름을 직접 선언한 입력에는 공개 이름 별칭을 추가하지 않습니다. 각주만 선언한 입력의 자동 미주는 그 각주 모양을 재사용하므로 이후에 등록하는 모양 ID는 달라질 수 있습니다.
+
+자동 이름과 한컴 내장 `각주`/`Footnote`·`미주`/`Endnote` 이름이 함께 있어도 한컴은 경고 없이 열고, 스타일 목록에 둘을 따로 보이며, 다시 저장한 문서에도 네 스타일의 이름과 번호를 그대로 둡니다(macOS 한컴오피스에서 확인). 주석 안 제목·목록·인용·코드·표의 수용 범위는 확대되지 않습니다.
+
+### Rust 호출 이전
+
+`MarkdownMapping`은 `#[non_exhaustive]`이므로 외부 크레이트에서는 구조체 리터럴 대신 `default()` 뒤 필드를 대입합니다. 연속 이름 함수 네 개는 담는 곳 인자를 받습니다. 본문은 `None`, 각주·미주는 각각 `Some("footnote")`·`Some("endnote")`입니다. 생산 함수는 이제 `BlueprintResult<String>`을 반환하므로 `?` 등으로 오류를 처리하세요. 수준 0–9 밖이나 다른 역할은 `E3006`이며, 해석 함수는 다른 문맥의 이름과 `07`·`+1` 같은 비정규 수준을 `None`으로 돌려줍니다.
+
+```rust
+use hwpforge_blueprint::error::BlueprintError;
+use hwpforge_blueprint::markdown::{
+    code_continuation_style_name, list_continuation_style_name,
+    parse_code_continuation_style_name, parse_list_continuation_style_name,
+};
+use hwpforge_blueprint::template::MarkdownMapping;
+
+let mut mapping = MarkdownMapping::default();
+mapping.footnote = Some("note_text".into());
+mapping.endnote = Some("end_text".into());
+assert_eq!(mapping.footnote.as_deref(), Some("note_text"));
+assert_eq!(mapping.endnote.as_deref(), Some("end_text"));
+
+let list = list_continuation_style_name(1, None)?;
+let code = code_continuation_style_name(1, None)?;
+let foot_code = code_continuation_style_name(1, Some("footnote"))?;
+assert_eq!(list, "__hwpforge_md_list_continuation_level_1");
+assert_eq!(code, "__hwpforge_md_code_continuation_level_1");
+assert_eq!(foot_code, "__hwpforge_md_footnote_code_continuation_level_1");
+assert_eq!(parse_list_continuation_style_name(&list, None), Some(1));
+assert_eq!(parse_code_continuation_style_name(&code, None), Some(1));
+assert_eq!(parse_code_continuation_style_name(&foot_code, Some("footnote")), Some(1));
+# Ok::<(), BlueprintError>(())
+```
+
+`derive_markdown_note_style`은 이미 선택한 실제 `StyleEntry`의 글자·문단 모양을 주석 기본형에 결합합니다. 제목 적용에서 받은 문단 ID나 번호 재시작에서 받은 목록 참조를 그대로 전달하세요. 일반 역할은 주석의 크기·정체를 유지하고, 목록 연속 스타일은 해당 문맥·수준의 이름으로 필요할 때 등록합니다. 이 Rust API가 있다는 사실은 Markdown 주석 정의 안에서 해당 블록을 읽을 수 있다는 뜻이 아닙니다. 미주 목록, 깊은 수준의 주석 목록, 연속 문단 정렬과 제목·인용·코드의 화면 외형은 한컴에서 **확인하지 않았습니다**.
+
 ## StyleRegistry: from_template() 사용법
 
 `resolve_template`은 다른 템플릿의 선언을 `extends`로 합친 뒤 스타일 모양을 해석합니다. `StyleRegistry::from_template`을 직접 호출하면 입력 안의 로컬 `based_on`을 해석하며, `meta.extends`를 조회할 provider는 사용하지 않습니다. 다른 템플릿의 선언이 필요하면 먼저 `resolve_template`을 호출하세요. 두 진입점 모두 호출자의 템플릿을 바꾸지 않습니다. `resolve_template`의 반환 템플릿에서는 `based_on`이 제거되며 다시 해석해도 결과가 같습니다.

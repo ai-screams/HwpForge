@@ -1528,3 +1528,54 @@ fn selected_note_styles_reach_note_paragraphs_without_public_aliases() {
         }
     }
 }
+
+// 이것을 실패시키는 것: 명시 주석 매핑보다 공개 이름을 먼저 선택.
+// 안내서의 완결된 YAML 예시를 복사하며, 문서 파일은 읽지 않는다.
+#[test]
+fn documented_note_mapping_selects_the_named_user_shapes() {
+    let yaml = r#"
+meta:
+  name: note_styles
+styles:
+  body:
+    char_shape: {font: Arial, size: 10pt}
+  footnote:
+    char_shape: {font: Arial, size: 17pt}
+  endnote:
+    char_shape: {font: Arial, size: 18pt}
+  note_text:
+    based_on: body
+    char_shape: {size: 11pt}
+  end_text:
+    based_on: body
+    char_shape: {size: 12pt}
+markdown_mapping:
+  footnote: note_text
+  endnote: end_text
+"#;
+    let input = Template::from_yaml(yaml).unwrap();
+    let decoded =
+        MdDecoder::decode("body[^1] and[^e1]\n\n[^1]: note text\n\n[^e1]: end text\n", &input)
+            .unwrap();
+    let mut actual = Vec::new();
+    decoded.document.for_each_paragraph(|paragraph| {
+        if ["note text", "end text"].contains(&paragraph.text_content().as_str()) {
+            let name = decoded
+                .style_registry
+                .style_entries()
+                .iter()
+                .find(|(_, entry)| Some(entry.style_ref()) == paragraph.style_ref)
+                .unwrap()
+                .0
+                .as_str();
+            let height = decoded
+                .style_registry
+                .char_shape(paragraph.runs[0].char_shape_id)
+                .unwrap()
+                .size
+                .as_i32();
+            actual.push((name, height));
+        }
+    });
+    assert_eq!(actual, [("note_text", 1100), ("end_text", 1200)]);
+}

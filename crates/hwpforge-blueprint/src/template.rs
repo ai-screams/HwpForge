@@ -251,6 +251,14 @@ impl PageStyle {
 ///   heading1: h1_style
 ///   code: code_style
 /// ```
+///
+/// Create external mappings with `Default` and assign fields. Struct literals
+/// are unavailable so future optional roles can be added without another break.
+///
+/// ```compile_fail
+/// use hwpforge_blueprint::template::MarkdownMapping;
+/// let mapping = MarkdownMapping { ..Default::default() };
+/// ```
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct MarkdownMapping {

@@ -121,6 +121,37 @@ fn note_base(
 /// retain the note identity and size; continuation styles are registered lazily.
 /// This API does not change which blocks Markdown note definitions accept.
 ///
+/// # Examples
+///
+/// Preserve the actual paragraph shape returned by heading role application.
+///
+/// ```
+/// use hwpforge_blueprint::error::BlueprintError;
+/// use hwpforge_blueprint::markdown::{
+///     apply_markdown_heading_levels, derive_markdown_note_style, resolve_markdown_style_names,
+/// };
+/// use hwpforge_blueprint::registry::StyleRegistry;
+/// use hwpforge_blueprint::template::Template;
+/// use hwpforge_core::ParagraphListRef;
+///
+/// let template = Template::from_yaml(
+///     "meta: {name: notes}\nstyles:\n  body: {char_shape: {font: Arial, size: 12pt}}\n  heading1: {char_shape: {font: Arial, size: 16pt, bold: true}}\n",
+/// )?;
+/// let names = resolve_markdown_style_names(&template)?;
+/// let mut registry = StyleRegistry::from_template(&template)?;
+/// let (headings, _) = apply_markdown_heading_levels(&mut registry, &names)?;
+/// let mut actual = *registry.get_style("heading1").unwrap();
+/// actual.para_shape_id = headings[0];
+/// let note = derive_markdown_note_style(&mut registry, &names, "footnote", "heading", actual)?;
+/// assert_eq!(registry.char_shape(note.char_shape_id).unwrap().size.as_i32(), 900);
+/// assert!(registry.char_shape(note.char_shape_id).unwrap().bold);
+/// assert_eq!(
+///     registry.para_shape(note.para_shape_id).unwrap().list,
+///     Some(ParagraphListRef::Outline { level: 0 }),
+/// );
+/// # Ok::<(), BlueprintError>(())
+/// ```
+///
 /// # Errors
 /// Returns E3010 for an unknown explicit note mapping and E3006 for invalid roles,
 /// identity, shape references or continuation identity/list semantics.

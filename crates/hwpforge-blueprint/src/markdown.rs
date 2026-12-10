@@ -229,6 +229,36 @@ pub fn apply_markdown_heading_levels(
 /// The style name of a Markdown list item's continuation paragraph at `level`.
 /// `note_role` is `None` for body text, or `footnote` or `endnote`.
 ///
+/// # Examples
+///
+/// External mappings use `Default`; continuation names carry an explicit scope.
+///
+/// ```
+/// use hwpforge_blueprint::error::BlueprintError;
+/// use hwpforge_blueprint::markdown::{
+///     code_continuation_style_name, list_continuation_style_name,
+///     parse_code_continuation_style_name, parse_list_continuation_style_name,
+/// };
+/// use hwpforge_blueprint::template::MarkdownMapping;
+///
+/// let mut mapping = MarkdownMapping::default();
+/// mapping.footnote = Some("note_text".into());
+/// mapping.endnote = Some("end_text".into());
+/// assert_eq!(mapping.footnote.as_deref(), Some("note_text"));
+/// assert_eq!(mapping.endnote.as_deref(), Some("end_text"));
+///
+/// let list = list_continuation_style_name(1, None)?;
+/// let code = code_continuation_style_name(1, None)?;
+/// let foot_code = code_continuation_style_name(1, Some("footnote"))?;
+/// assert_eq!(list, "__hwpforge_md_list_continuation_level_1");
+/// assert_eq!(code, "__hwpforge_md_code_continuation_level_1");
+/// assert_eq!(foot_code, "__hwpforge_md_footnote_code_continuation_level_1");
+/// assert_eq!(parse_list_continuation_style_name(&list, None), Some(1));
+/// assert_eq!(parse_code_continuation_style_name(&code, None), Some(1));
+/// assert_eq!(parse_code_continuation_style_name(&foot_code, Some("footnote")), Some(1));
+/// # Ok::<(), BlueprintError>(())
+/// ```
+///
 /// # Errors
 /// Returns E3006 for a level outside 0..=9 or another note role.
 pub fn list_continuation_style_name(level: u8, note_role: Option<&str>) -> BlueprintResult<String> {
