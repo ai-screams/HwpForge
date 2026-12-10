@@ -47,7 +47,7 @@ let MdDocument { document, style_registry, .. } = MdDecoder::decode_with_default
 println!("섹션 수: {}", document.sections().len());
 ```
 
-`MdDocument`에는 `document: Document<Draft>`, `style_registry: StyleRegistry`, `warnings: Vec<MdWarning>`이 포함됩니다. `warnings`에는 대상이 빈 이미지(`![x]()`)처럼 문서에 넣지 않은 것과 Markdown·HTML 링크에서 버린 허용하지 않는 URL이 남습니다. URL 손실은 `REPRESENTATION_LOST`(`hyperlink` / `url_not_allowed`)이며 원문 전체의 UTF-8 바이트 범위를 메시지에 담습니다. 필드가 늘 수 있으므로 구조 분해에는 `..`을 붙입니다.
+`MdDocument`에는 `document: Document<Draft>`, `style_registry: StyleRegistry`, `warnings: Vec<MdWarning>`이 포함됩니다. `warnings`에는 대상이 빈 이미지(`![x]()`)처럼 문서에 넣지 않은 것과 Markdown·HTML 링크에서 버린 허용하지 않는 URL이 남습니다. 일반 HTML 주석의 생략도 경고로 남습니다. URL 손실은 `REPRESENTATION_LOST`(`hyperlink` / `url_not_allowed`)이며 원문 전체의 UTF-8 바이트 범위를 메시지에 담습니다. 필드가 늘 수 있으므로 구조 분해에는 `..`을 붙입니다.
 
 ## YAML Frontmatter
 
@@ -162,20 +162,21 @@ GFM 표 문법을 지원합니다.
 
 ## Markdown 안의 HTML
 
-디코더는 `to-md` 의 styled·lossy 보기가 쓰는 HTML 만 읽습니다(읽기 보기가 쓰는 HTML 의 목록은 아래 "읽기 보기(styled·lossy)가 escape 하는 것과 쓰는 HTML" 절). 그 밖의 HTML, 대문자 태그, 표에 없는 속성은 `MD_DECODE_FAILED` 오류입니다.
+디코더는 `to-md` 의 styled·lossy 보기가 쓰는 HTML을 읽고, 완결된 일반 HTML 주석은 아래 허용 자리에서 경고와 함께 생략합니다(읽기 보기가 쓰는 HTML 의 목록은 아래 "읽기 보기(styled·lossy)가 escape 하는 것과 쓰는 HTML" 절). 그 밖의 HTML, 대문자 태그, 표에 없는 속성은 `MD_DECODE_FAILED` 오류입니다.
 
 아래 표의 태그 이름은 문법 개요입니다. 실제 입력은 보기가 쓰는 모양 그대로여야 합니다. 태그 이름은 소문자로 쓰고, 속성 값은 큰따옴표로 감싸며, `<br>` 는 닫지 않고, `<img>` 는 `/>` 로 끝냅니다. 예: `<a href="https://example.com">링크</a>`, `<img src="images/a.png" alt="a"/>`, `<td colspan="2">칸</td>`.
 
 | HTML                                              | 읽는 방식                                                                                                                                                                                                                              |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<strong>`·`<em>`·`<del>`·`<u>`·`<sup>`·`<sub>`   | 글자 모양(굵게·기울임·취소선·밑줄·위첨자·아래첨자). 열고 닫는 순서가 맞아야 하고, 문단·셀 안에서 닫혀야 합니다. 위첨자와 아래첨자를 함께 쓰면 오류입니다                                                                               |
-| `<a href>`·`<img src alt>`                        | Markdown 링크·그림과 같습니다(같은 URL 규칙, 같은 그림 파일 규칙)                                                                                                                                                                      |
+| `<a href>`·`<img src alt>`                        | Markdown 링크·그림과 같습니다. 거부한 링크 URL은 `REPRESENTATION_LOST`와 여는 토큰의 원문 바이트 범위로 보고합니다(그림 파일 규칙은 동일)                                                                                              |
 | `<br>`                                            | 본문·각주에서는 줄바꿈, 표 셀에서는 셀 문단 경계, 링크 안에서는 링크 글의 줄바꿈                                                                                                                                                       |
 | `<table>`·`<tbody>`·`<tr>`·`<td colspan rowspan>` | 표. `<table><tbody>` 안에 `<tr>` 행과 `<td>` 셀이 오는 순서를 지켜야 합니다. 셀 안에는 글·서식·링크·그림·`<br>`·주석과 표(32단계까지)가 옵니다. span 은 1–65535 입니다. 행과 셀은 쓴 그대로 읽고, 표가 맞는지는 문서 검증이 판정합니다 |
 | `<!-- hwpforge:section -->`                       | 구역 경계(본문에서만)                                                                                                                                                                                                                  |
 | `<!-- chart -->`·`<!-- memo: … -->`               | 읽지 않고 건너뜁니다. 주석마다 경고 `CONTENT_LOST`(`MdWarning::ContentLost`)가 하나씩 나옵니다                                                                                                                                         |
+| `<!-- 일반 주석 -->`                              | 본문 블록·인라인, 정의 안, HTML 칸 안에서 생략하며 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`)와 원문 바이트 범위를 보고합니다. 표 구조 사이의 칸 밖에서는 오류입니다                                                  |
 
-각주·미주 정의 안에서는 서식, `<br>`, chart·memo 주석만 읽습니다. 링크·그림·표는 같은 자리의 Markdown 링크·그림·표처럼 오류이고, 구역 표지도 오류입니다. chart·memo 주석을 건너뛰어 정의에 글이 남지 않아도 오류가 아닙니다. 각주는 남은 문단 그대로(빈 서식 문단도 그대로, 문단이 없으면 빈 문단 하나) 남고 `CONTENT_LOST` 가 나옵니다.
+각주·미주 정의 안에서는 서식, `<br>`, chart·memo 주석을 읽고 일반 HTML 주석도 경고와 함께 생략합니다. 링크·그림·표는 같은 자리의 Markdown 링크·그림·표처럼 오류이고, 구역 표지도 오류입니다. chart·memo 주석을 건너뛰어 정의에 글이 남지 않아도 오류가 아닙니다. 각주는 남은 문단 그대로(빈 서식 문단도 그대로, 문단이 없으면 빈 문단 하나) 남고 `CONTENT_LOST` 가 나옵니다. 일반 주석만 든 정의도 같은 방식으로 각주를 남기며 `REPRESENTATION_LOST`가 나옵니다. 원래 빈 정의·공백뿐인 정의·`<br>`뿐인 정의는 계속 `EmptyNoteDefinition` 오류입니다.
 
 HTML 표 안의 글은 HTML 글로 한 번만 읽습니다. `**굵게**` 같은 Markdown 은 셀 안에서 글자 그대로 남습니다. 예외는 각주·미주 참조 하나입니다. styled 보기는 셀 글의 `[` 를 `&#91;` 로 쓰므로, 셀 안의 날 `[^1]` 은 보기가 쓴 참조이고 문서 끝 정의와 이어집니다. `&#91;^1]` 은 글자 `[^1]` 입니다.
 

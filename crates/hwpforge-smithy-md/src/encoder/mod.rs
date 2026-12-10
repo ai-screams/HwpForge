@@ -34,8 +34,8 @@ pub use styled::MdOutput;
 /// Markdown encoder entrypoint.
 pub struct MdEncoder;
 
-/// Warning emitted by the markdown bridge in **either direction** — lossy
-/// markdown encoders (HWPX→MD) and the MD→HWPX image embed loader
+/// Warning emitted by the Markdown bridge in **either direction**: readable
+/// encoders (Core→Markdown), the Markdown decoder, and the image embed loader
 /// ([`crate::embed`]). Warning-first: what the output can no longer
 /// represent is reported, not silently dropped.
 #[derive(Debug, Clone, PartialEq, Eq)]

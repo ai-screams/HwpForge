@@ -432,7 +432,7 @@ mod known_differences {
             "R[^a]\n\n[^a]: A\n\n    <!-- chart -->\n",
             &["A"],
             1,
-            "chart",
+            hwpforge::md::MdWarning::ContentLost { kind: "chart" },
             "second paragraph",
         );
     }
@@ -652,18 +652,10 @@ mod known_differences {
         }
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 일반 주석 또는 그림 정의를 평문으로 바꾸기.
+    // 일반 HTML 주석의 생략 성공은 별도로 검사하며, 그림·빈 줄 정의의 거부는 유지한다.
+    // 이것을 실패시키는 것: 그림 정의 또는 빈 줄 정의를 평문으로 바꾸기.
     #[test]
     fn comment_picture_and_line_break_definitions_are_rejected() {
-        const RAW_HTML_ERROR: &str =
-            "UnsupportedStructure { detail: \"unsupported markdown feature: raw HTML\" }";
-
-        assert_read_error(
-            "R[^a]\n\n[^a]: <!-- ordinary -->\n",
-            hwpforge::md::MdErrorCode::UnsupportedStructure,
-            RAW_HTML_ERROR,
-            "comment",
-        );
         assert_unsupported(
             MdDecoder::decode_with_default("R[^a]\n\n[^a]: ![image](image.png)\n").unwrap_err(),
             "unsupported markdown feature: Start(Image",
@@ -998,12 +990,15 @@ mod known_differences {
     }
 }
 
-fn assert_definition(input: &str, paragraphs: &[&str], references: usize, kind: &str, name: &str) {
+fn assert_definition(
+    input: &str,
+    paragraphs: &[&str],
+    references: usize,
+    warning: hwpforge::md::MdWarning,
+    name: &str,
+) {
     let decoded = MdDecoder::decode_with_default(input).unwrap();
-    assert_eq!(
-        decoded.warnings.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(),
-        [format!("ContentLost {{ kind: {kind:?} }}")]
-    );
+    assert_eq!(decoded.warnings, vec![warning]);
     let bridge =
         HwpxRegistryBridge::from_registry_with(&decoded.style_registry, HancomStyleSet::Modern)
             .unwrap();
@@ -1065,8 +1060,26 @@ fn omitted_note_comments_keep_empty_paragraph_counts() {
         ),
         ("three_repeated", MARKDOWN, vec!["\n", "\n", "\n"], 2, "chart"),
     ] {
-        assert_definition(input, &paragraphs, references, kind, name);
+        assert_definition(
+            input,
+            &paragraphs,
+            references,
+            hwpforge::md::MdWarning::ContentLost { kind },
+            name,
+        );
     }
+    assert_definition(
+        "R[^a]\n\n[^a]: <!-- ordinary -->\n\n    <br>\n\n    <br>\n\n    <br>\n",
+        &["\n", "\n", "\n"],
+        1,
+        hwpforge::md::MdWarning::RepresentationLost {
+            kind: "html_comment",
+            reason: "comment_discarded",
+            paths: vec![],
+            range: Some(13..30),
+        },
+        "ordinary_three",
+    );
 }
 // 이것을 실패시키는 것: 빈 정의에 비어 있지 않은 평문을 넣기.
 #[test]
@@ -3069,5 +3082,27 @@ fn whitespace_only_html_cells_keep_underline_at_the_edges() {
             assert_eq!(r["content"]["Text"], "       ");
             assert_eq!(r["char_shape_id"]["underline"], "Bottom");
         }
+    }
+}
+
+// 이것을 실패시키는 것: 일반 주석의 left_out 기록을 빼거나 반복 참조마다 경고를 복제하기.
+#[test]
+fn ordinary_comment_definitions_keep_empty_notes_and_report_once() {
+    for (input, references, range) in [
+        ("R[^a]\n\n[^a]: <!-- ordinary -->\n", 1, 13..30),
+        ("R[^a] S[^a]\n\n[^a]: <!-- ordinary -->\n", 2, 19..36),
+    ] {
+        assert_definition(
+            input,
+            &[""],
+            references,
+            hwpforge::md::MdWarning::RepresentationLost {
+                kind: "html_comment",
+                reason: "comment_discarded",
+                paths: vec![],
+                range: Some(range),
+            },
+            "ordinary",
+        );
     }
 }

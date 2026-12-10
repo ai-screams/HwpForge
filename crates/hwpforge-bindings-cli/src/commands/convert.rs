@@ -212,13 +212,6 @@ mod tests {
     use super::*;
     use hwpforge_smithy_hwpx::{ParagraphPath, PathSeg};
 
-    /// Legacy fidelity lock: the pre-`ops` CLI's
-    /// `[convert]` stderr lines and `--json` `warnings` array entries for an
-    /// encode warning were machine-parsable code-prefixed strings
-    /// (`LAYOUT_CACHE_DROPPED at …: …`), not `OpsWarning::info()`'s
-    /// natural-language `Display` (`layout cache dropped at …: …`). This
-    /// locks the byte-identical legacy shape for the `OpsWarning::Encode`
-    /// arm in `run`.
     // 이것을 실패시키는 것: 새 경고를 코드 없는 Markdown 갈래로 보내기.
     #[test]
     fn located_markdown_warning_lines_keep_codes() {
@@ -230,6 +223,13 @@ mod tests {
         })), "PLACEMENT_INCOMPATIBLE Hancom placement incompatible: construct=nested_note, location=bytes 4..8; content retained");
     }
 
+    /// Legacy fidelity lock: the pre-`ops` CLI's
+    /// `[convert]` stderr lines and `--json` `warnings` array entries for an
+    /// encode warning were machine-parsable code-prefixed strings
+    /// (`LAYOUT_CACHE_DROPPED at …: …`), not `OpsWarning::info()`'s
+    /// natural-language `Display` (`layout cache dropped at …: …`). This
+    /// locks the byte-identical legacy shape for the `OpsWarning::Encode`
+    /// arm in `run`.
     #[test]
     fn encode_warning_line_matches_the_legacy_format() {
         let path = ParagraphPath(vec![PathSeg::Section(0), PathSeg::BodyParagraph(1)]);

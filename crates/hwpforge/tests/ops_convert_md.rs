@@ -759,3 +759,11 @@ fn rejected_link_ranges_reach_the_final_convert_report() {
     assert_eq!(codes(&output.warnings), vec!["REPRESENTATION_LOST"]);
     assert_eq!(output.warnings[0].info().message,"Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]");
 }
+
+// 이것을 실패시키는 것: 일반 주석 경고를 최종 변환 report에서 빼기.
+#[test]
+fn discarded_comments_reach_the_final_convert_report() {
+    let output = convert_md("A<!-- ordinary -->B", None, &ConvertMdOptions::default()).unwrap();
+    assert_eq!(codes(&output.warnings), vec!["REPRESENTATION_LOST"]);
+    assert_eq!(output.warnings[0].info().message,"Markdown read representation lost: kind=html_comment, reason=comment_discarded, locations=[bytes 1..18]");
+}

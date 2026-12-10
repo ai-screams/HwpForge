@@ -612,8 +612,8 @@ struct DefinitionCapture {
     current: Option<ParagraphBuilder>,
     /// 본문 문단 스타일 (builtin "각주"/"미주" — 없으면 body 폴백).
     style: MdStyleRef,
-    /// A chart or memo comment in the body was left out
-    /// ([`MdWarning::ContentLost`]): an empty body is then what is left,
+    /// A chart, memo or ordinary comment in this definition was left out:
+    /// an empty body is then what is left,
     /// not a definition written empty.
     left_out: bool,
 }
@@ -1033,8 +1033,8 @@ impl<'a> DecoderState<'a> {
         Ok(())
     }
 
-    /// Reads HTML as the encoder writes it ([`guard::tokens`]): formats,
-    /// `<br>`, `<a href>`, `<img src alt>`, its comments and tables
+    /// Reads the encoder's HTML schema plus discarded ordinary comments: formats,
+    /// `<br>`, `<a href>`, `<img src alt>`, comments and tables
     /// ([`Self::html_table_tag`]). Anything else is raw HTML and
     /// fails. In a note definition links, pictures and tables fail as their
     /// Markdown does. In a table cell `<br>` ends the cell's paragraph (in a
@@ -1150,6 +1150,17 @@ impl<'a> DecoderState<'a> {
                     self.push_html_text(&guard::unescape(core))?;
                     space.push_str(&text[text.trim_end_matches(layout).len()..]);
                     started = true;
+                }
+                guard::Token::Comment(guard::Comment::Ordinary) => {
+                    self.warnings.push(MdWarning::RepresentationLost {
+                        kind: "html_comment",
+                        reason: "comment_discarded",
+                        paths: vec![],
+                        range: Some(source.original(&relative)),
+                    });
+                    if let Some(capture) = self.definition_capture.as_mut() {
+                        capture.left_out = true;
+                    }
                 }
                 guard::Token::Comment(guard::Comment::Section) => {
                     if in_note || self.is_in_table_cell() || !self.html_open.is_empty() {
@@ -1508,7 +1519,7 @@ impl<'a> DecoderState<'a> {
                 .filter_map(|r| r.content.plain_text())
                 .any(|text| text.chars().any(|c| !c.is_whitespace()))
         });
-        // A body with no text left after leaving out a chart or memo is kept
+        // A body with no text left after discarding comments is kept
         // as it is (the paragraphs it has, empty ones too; one empty
         // paragraph if it has none): the note stays, its loss reported. A
         // body written empty is still an error.
@@ -2301,6 +2312,39 @@ mod tests {
     use hwpforge_blueprint::builtins::builtin_default;
     use hwpforge_core::PageSettings;
     use hwpforge_foundation::{BulletIndex, NumberingIndex};
+
+    // 이것을 실패시키는 것: 생략 결과의 문단을 빈 문단 하나로 정규화하기.
+    #[test]
+    fn discarded_comments_keep_empty_paragraph_costs() {
+        for (input, texts, cost) in [
+            ("R[^a]\n\n[^a]: <!-- ordinary -->\n", vec![""], 128),
+            (
+                "R[^a]\n\n[^a]: <!-- ordinary -->\n\n    <br>\n\n    <br>\n\n    <br>\n",
+                vec!["\n", "\n", "\n"],
+                387,
+            ),
+        ] {
+            let template = default_template();
+            let (mapping, mut registry) = resolve_mapping(&template).unwrap();
+            let mut state = DecoderState::new(&mapping, &mut registry);
+            state.decode_markdown(input, 0).unwrap();
+            let definition = &state.note_definitions[&UniCase::new("a".to_string())];
+            assert_eq!(
+                definition.paragraphs.iter().map(|p| p.text_content()).collect::<Vec<_>>(),
+                texts
+            );
+            assert_eq!(definition.cost, cost);
+            assert_eq!(
+                state.warnings,
+                vec![MdWarning::RepresentationLost {
+                    kind: "html_comment",
+                    reason: "comment_discarded",
+                    paths: vec![],
+                    range: Some(13..30)
+                }]
+            );
+        }
+    }
 
     #[test]
     fn a_table_keeps_room_below_it() {
@@ -3473,6 +3517,8 @@ text
             table("<tr>\n  <td><td>a</td></td>\n</tr>"),
             table("x<tr>\n</tr>"),
             table("<tr>\n  <!-- chart -->\n</tr>"),
+            // 이것을 실패시키는 것: 칸 밖 일반 주석을 먼저 생략하기.
+            table("<tr><!-- ordinary --><td>A</td></tr>"),
             table("<br>\n<tr>\n  <td>x</td>\n</tr>"),
             table("<tr>\n  <td><u>a</td>\n  <td>b</u></td>\n</tr>"),
             "<table>\n<tbody>\n<tr>\n  <td>a\n\nb\n\n</td>\n</tr>\n</tbody>\n</table>".to_string(),

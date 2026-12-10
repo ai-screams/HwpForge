@@ -167,6 +167,8 @@ Markdown views report rejected link destinations as `REPRESENTATION_LOST`, retai
 
 `convert_md` also reports rejected link destinations as `REPRESENTATION_LOST`, with their UTF-8 byte ranges in the complete input, a BOM and front matter included.
 
+Ordinary HTML comments in body text, note definitions and HTML table cells are dropped with a `REPRESENTATION_LOST` warning (`html_comment` / `comment_discarded`) that carries their source byte range. Comments between the cells of an HTML table are errors.
+
 Every report but `templates()` and `schema()` carries a `warnings` key, which is always
 present and worth reading before saving the result.
 

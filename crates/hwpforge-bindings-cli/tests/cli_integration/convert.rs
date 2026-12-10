@@ -298,3 +298,16 @@ fn convert_keeps_rejected_link_codes_and_ranges() {
     assert_eq!(exit, 0);
     assert_eq!(stderr,"[convert] REPRESENTATION_LOST Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]\n");
 }
+
+// 이것을 실패시키는 것: 일반 주석 경고를 코드 없는 MD 갈래로 보내기.
+#[test]
+fn convert_reports_discarded_comment_ranges() {
+    let tmp = test_tmp();
+    let input = create_test_md(&tmp, "A<!-- ordinary -->B");
+    let out = tmp.join("output.hwpx");
+    let (_, value, stderr, exit) =
+        run_json_with_stdout(&["convert", input.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(value["warnings"],serde_json::json!(["REPRESENTATION_LOST Markdown read representation lost: kind=html_comment, reason=comment_discarded, locations=[bytes 1..18]"]));
+    assert_eq!(stderr,"[convert] REPRESENTATION_LOST Markdown read representation lost: kind=html_comment, reason=comment_discarded, locations=[bytes 1..18]\n");
+}

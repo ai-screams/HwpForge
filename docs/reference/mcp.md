@@ -75,6 +75,8 @@ Markdown 보기에서 허용하지 않는 링크 주소를 버리면 다른 경�
 
 `hwpforge_convert`가 Markdown을 읽으면서 허용하지 않는 링크 주소를 버리면 같은 경고 객체에 `REPRESENTATION_LOST`와 원문 UTF-8 바이트 범위가 남습니다.
 
+일반 HTML 주석은 본문, 각주 정의, HTML 표 칸 안에서는 버리고 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`) 경고에 원문 바이트 범위를 남깁니다. HTML 표의 칸 사이에 놓인 주석은 오류입니다.
+
 `hwpforge_to_json`의 인라인 응답은 직렬화된 응답이 1 MB 미만일 때만 가능하며, 더 큰 내보내기는 `OUTPUT_TOO_LARGE`로 거부되므로 `output_path`를 주세요. 전체 문서 내보내기는 `hwpforge_from_json`이, `section`을 준 내보내기는 `hwpforge_patch`가 읽습니다.
 
 MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 패키지의 서명·암호화 상태는 승계되지 않습니다.

@@ -1093,6 +1093,133 @@ fn body_origin_keeps_bom_only_and_unrecognized_frontmatter() {
     }
 }
 
+fn read_comment_loss(range: std::ops::Range<usize>) -> hwpforge::md::MdWarning {
+    hwpforge::md::MdWarning::RepresentationLost {
+        kind: "html_comment",
+        reason: "comment_discarded",
+        paths: vec![],
+        range: Some(range),
+    }
+}
+
+// 이것을 실패시키는 것: 일반 주석 진단을 빼거나 HTML 칸에서도 주석을 거부하기.
+#[test]
+fn ordinary_comments_report_their_own_ranges_in_body_and_cells() {
+    for (input, range, texts) in [
+        ("A<!-- ordinary -->B", 1..18, vec!["AB"]),
+        (
+            "<table>\n<tbody>\n<tr><td>A<!-- ordinary -->B</td></tr>\n</tbody>\n</table>",
+            25..42,
+            vec!["", "AB"],
+        ),
+    ] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![read_comment_loss(range)]);
+        let mut actual = vec![];
+        decoded.document.for_each_paragraph(|p| actual.push(p.text_content()));
+        assert_eq!(actual, texts);
+        if let Some(table) = decoded.document.sections()[0].paragraphs[0].runs[0].content.as_table()
+        {
+            assert_eq!(table.rows.len(), 1);
+            assert_eq!(table.rows[0].cells.len(), 1);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 일반 주석 생략을 칸 밖 거부보다 먼저 수행하기.
+#[test]
+fn comments_between_html_cells_remain_unsupported() {
+    let input = "<table>\n<tbody>\n<tr><!-- ordinary --><td>A</td></tr>\n</tbody>\n</table>";
+    let error = hwpforge::md::MdDecoder::decode_with_default(input).unwrap_err();
+    assert_eq!(error.code(), hwpforge::md::MdErrorCode::UnsupportedStructure);
+    assert_eq!(
+        format!("{error:?}"),
+        "UnsupportedStructure { detail: \"unsupported markdown feature: raw HTML\" }"
+    );
+}
+
+// 이것을 실패시키는 것: 본문 생략 이력을 다음 정의의 left_out 초기값으로 쓰기.
+#[test]
+fn body_comment_loss_does_not_admit_an_empty_definition() {
+    let error =
+        hwpforge::md::MdDecoder::decode_with_default("<!-- ordinary -->\n\nR[^a]\n\n[^a]:\n")
+            .unwrap_err();
+    assert_eq!(error.code(), hwpforge::md::MdErrorCode::EmptyNoteDefinition);
+    assert_eq!(format!("{error:?}"), "EmptyNoteDefinition { label: \"a\" }");
+}
+
+// 이것을 실패시키는 것: 앞 정의의 생략 기록을 다음 빈 정의에 재사용하기.
+#[test]
+fn comment_loss_does_not_leak_to_the_next_definition() {
+    let error = hwpforge::md::MdDecoder::decode_with_default(
+        "R[^a] S[^b]\n\n[^a]: <!-- ordinary -->\n\n[^b]:\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), hwpforge::md::MdErrorCode::EmptyNoteDefinition);
+    assert_eq!(format!("{error:?}"), "EmptyNoteDefinition { label: \"b\" }");
+}
+
+// 이것을 실패시키는 것: chart·memo·section을 일반 주석으로 분류하기.
+#[test]
+fn recognized_comments_keep_their_existing_meaning() {
+    use hwpforge::md::{MdDecoder, MdWarning};
+    let decoded = MdDecoder::decode_with_default("A<!-- chart -->B<!-- memo: X -->C").unwrap();
+    assert_eq!(
+        decoded.warnings,
+        vec![MdWarning::ContentLost { kind: "chart" }, MdWarning::ContentLost { kind: "memo" }]
+    );
+    assert_eq!(decoded.document.sections()[0].paragraphs[0].text_content(), "ABC");
+    let decoded = MdDecoder::decode_with_default("A\n\n<!-- hwpforge:section -->\n\nB").unwrap();
+    assert_eq!(decoded.warnings, vec![]);
+    assert_eq!(decoded.document.sections().len(), 2);
+    assert_eq!(decoded.document.sections()[0].paragraphs[0].text_content(), "A");
+    assert_eq!(decoded.document.sections()[1].paragraphs[0].text_content(), "B");
+}
+
+// 이것을 실패시키는 것: 구역 표지의 접두사만 비교해 오타도 구역으로 나누기.
+#[test]
+fn near_section_markers_are_discarded_without_splitting() {
+    let decoded =
+        hwpforge::md::MdDecoder::decode_with_default("A\n\n<!-- hwpforge:sectio -->\n\nB").unwrap();
+    assert_eq!(decoded.warnings, vec![read_comment_loss(3..27)]);
+    assert_eq!(decoded.document.sections().len(), 1);
+    assert_eq!(
+        decoded.document.sections()[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.text_content())
+            .collect::<Vec<_>>(),
+        vec!["A", "B"]
+    );
+}
+
+// 이것을 실패시키는 것: parser 이벤트 대신 원문에서 주석 문자열을 찾아 진단하기.
+#[test]
+fn escaped_and_code_comments_do_not_create_loss_warnings() {
+    for input in ["&lt;!-- ordinary --&gt;", "`<!-- ordinary -->`", "```\n<!-- ordinary -->\n```\n"]
+    {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![]);
+    }
+}
+
+// 이것을 실패시키는 것: 여러 HTML 이벤트를 가로지른 주석의 끝을 첫 조각에서 계산하기.
+#[test]
+fn multiline_comment_ranges_keep_crlf_and_indentation() {
+    for (input, range, texts) in [
+        ("A<!-- first\r\nsecond -->B", 1..23, vec!["AB"]),
+        ("- X\n\n  <!-- first\r\n  second -->\r\n", 7..31, vec!["X"]),
+        ("R[^a]\n\n[^a]: <!-- first\r\n    second -->\n", 13..39, vec!["R", ""]),
+        ("<!-- A\n\nB -->", 0..13, vec![""]),
+    ] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![read_comment_loss(range)]);
+        let mut actual = vec![];
+        decoded.document.for_each_paragraph(|p| actual.push(p.text_content()));
+        assert_eq!(actual, texts);
+    }
+}
+
 fn boundary_paragraphs(base: &hwpforge::core::Paragraph) -> Vec<hwpforge::core::Paragraph> {
     use hwpforge::core::{
         control::{FieldBoundary, FieldStart},

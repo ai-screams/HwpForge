@@ -953,7 +953,6 @@ mod tests {
         )
     }
 
-    /// 이것을 실패시키는 것: 격자 팽창률 제한 삭제 또는 파싱 전 셀 내용 손실.
     // 이것을 실패시키는 것: 복제 수명이 끝날 때 해당 별칭 키를 지우지 않기.
     #[test]
     fn memo_copy_aliases_end_with_each_paragraph() {
@@ -1013,6 +1012,7 @@ mod tests {
         );
     }
 
+    /// 이것을 실패시키는 것: 격자 팽창률 제한 삭제 또는 파싱 전 셀 내용 손실.
     #[test]
     fn sparse_tables_keep_gfm_cells_with_linear_output() {
         let mut lengths = Vec::new();

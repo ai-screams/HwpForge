@@ -15,7 +15,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 /// What a view may write besides text.
 pub(crate) struct Allowed<'a> {
     /// HTML tag names, from [`STYLED_TAGS`] or [`LOSSY_TAGS`]; the
-    /// attributes are [`ATTRIBUTES`], the comments [`Comment`].
+    /// attributes are [`ATTRIBUTES`], the comments from [`comment_kind`].
     pub(crate) tags: &'static [&'static str],
     /// Link and image destinations the encoder wrote (`a href`, `img src`).
     pub(crate) destinations: &'a HashSet<String>,
@@ -52,9 +52,11 @@ pub(crate) const MEMO_OPEN: &str = "<!-- memo: ";
 /// See [`MEMO_OPEN`].
 pub(crate) const MEMO_CLOSE: &str = " -->";
 
-/// The comments the encoder writes; any other comment is foreign.
+/// Comment kinds; ordinary comments are available only to the decoder scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Comment {
+    /// A complete ordinary comment, accepted only when decoding.
+    Ordinary,
     /// [`SECTION_MARKER`].
     Section,
     /// [`CHART_COMMENT`].
@@ -95,7 +97,7 @@ pub(crate) enum Token<'a> {
     },
     /// A closing tag.
     Close(&'a str),
-    /// One of the encoder's comments.
+    /// A comment classified for the scanning entrypoint.
     Comment(Comment),
 }
 
@@ -103,15 +105,19 @@ pub(crate) enum Token<'a> {
 /// it: a tag of [`STYLED_TAGS`] or [`LOSSY_TAGS`] in lower case, its
 /// attributes from [`ATTRIBUTES`] each once and double-quoted, a closing
 /// tag bare, `<br>` and `<img …/>` with no closing tag, comments of
-/// [`Comment`]. `None` (unsupported HTML) for anything else. Whether tags
+/// [`comment_kind`]. `None` (unsupported HTML) for anything else. Whether tags
 /// nest or close in order is the caller's.
 /// 이것을 실패시키는 것: 각 거부 조건 하나씩 삭제(`scanner_takes_only_the_schema`).
 pub(crate) fn tokens(html: &str) -> Option<Vec<Token<'_>>> {
-    read_tokens(html).map(|tokens| tokens.into_iter().map(|(token, _)| token).collect())
+    scan_tokens(html, false).map(|tokens| tokens.into_iter().map(|(token, _)| token).collect())
 }
 
 /// Decoder tokens with byte ranges relative to the HTML fragment.
 pub(crate) fn read_tokens(html: &str) -> Option<Vec<(Token<'_>, std::ops::Range<usize>)>> {
+    scan_tokens(html, true)
+}
+
+fn scan_tokens(html: &str, ordinary: bool) -> Option<Vec<(Token<'_>, std::ops::Range<usize>)>> {
     let mut out = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
@@ -127,7 +133,9 @@ pub(crate) fn read_tokens(html: &str) -> Option<Vec<(Token<'_>, std::ops::Range<
         let offset = html.len() - rest.len();
         if rest.starts_with("<!--") {
             let end = rest[4..].find("-->")? + 7;
-            out.push((Token::Comment(comment_kind(&rest[..end])?), offset..offset + end));
+            let kind =
+                comment_kind(&rest[..end]).or_else(|| ordinary.then_some(Comment::Ordinary))?;
+            out.push((Token::Comment(kind), offset..offset + end));
             rest = &rest[end..];
             continue;
         }
@@ -871,6 +879,21 @@ pub(crate) fn body_structure(markdown: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 인코더 스캔에서도 일반 주석을 받기.
+    #[test]
+    fn decoder_comments_do_not_expand_encoder_schema() {
+        assert_eq!(tokens("<!-- ordinary -->"), None);
+        assert_eq!(
+            read_tokens("<!-- ordinary -->"),
+            Some(vec![(Token::Comment(Comment::Ordinary), 0..17)])
+        );
+        let destinations = HashSet::new();
+        let allowed =
+            Allowed { tags: STYLED_TAGS, destinations: &destinations, decoder_structure: true };
+        assert!(foreign_markup("<!-- ordinary -->", &allowed));
+        assert_eq!(read_tokens("<!-- ordinary"), None);
+    }
 
     /// Each structure Body text must not make is found; a paragraph, a
     /// table, an HTML block, a whole comment and inline markup are not.
