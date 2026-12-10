@@ -5266,6 +5266,8 @@ mod tests {
             &styles,
         );
         assert_eq!(n2.markdown, "a[^1]\n\n[^1]: bc(주: d)");
+        // 이것을 실패시키는 것: 인라인으로 투영한 중첩 주석에 배치 경고를 내기.
+        assert!(!n2.warnings.iter().any(|w| matches!(w, MdWarning::PlacementIncompatible { .. })));
         assert!(crate::MdDecoder::decode_with_default(&n2.markdown).is_ok());
         let memo = Control::Memo {
             content: vec![para(vec![t("m"), note(vec![t("f")])])],

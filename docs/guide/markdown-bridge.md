@@ -4,6 +4,8 @@ HwpForge는 Markdown을 HWPX로 변환하는 완전한 파이프라인을 제공
 
 ## MD → Core → HWPX 파이프라인
 
+Markdown 경고의 `REPRESENTATION_LOST`는 버린 표현과 원래 위치를 전달합니다. 쓰기 위치는 입력 Core의 구역·경로 목록, 읽기 위치는 API에 전달한 원문 전체의 UTF-8 바이트 범위이며 메시지는 모든 위치를 담습니다. `PLACEMENT_INCOMPATIBLE`은 내용이 유지된 배치 비호환을 나타내는 API 코드입니다. 현재 변환은 이 경고를 생산하지 않습니다.
+
 ```text
 Markdown 문자열
     |

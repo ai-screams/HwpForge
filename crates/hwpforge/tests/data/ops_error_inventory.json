@@ -1331,6 +1331,18 @@
       "wrapped": true,
       "variants": [
         {
+          "name": "RepresentationLost",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
+          "name": "PlacementIncompatible",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
           "name": "HeadingListConflict",
           "shape": "struct",
           "cfg": [],

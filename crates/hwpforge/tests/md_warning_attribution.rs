@@ -39,12 +39,14 @@ fn warning_attribution_keeps_kind_and_reason() {
         Attribution {
             direction: "write",
             location: Some((0, "paragraphs[0]".into())),
+            range: None,
             kind: "Bullet { bullet_id: Index<BulletMarker>(0), level: 0 }".into(),
             reason: "projection".into(),
         },
         Attribution {
             direction: "write",
             location: Some((0, "paragraphs[0]".into())),
+            range: None,
             kind: "Number { numbering_id: Index<NumberingMarker>(0), level: 0 }".into(),
             reason: "container_projection".into(),
         },
@@ -81,11 +83,135 @@ fn lists_in_separate_cells_keep_both_warning_locations() {
     .map(|path| Attribution {
         direction: "write",
         location: Some((0, path.into())),
+        range: None,
         kind: "Bullet { bullet_id: Index<BulletMarker>(0), level: 0 }".into(),
         reason: "container_projection".into(),
     })
     .collect();
     assert_eq!(multiset(&actual), multiset(&expected));
+}
+
+// 이것을 실패시키는 것: 묶음의 첫 경로만 펼치거나 읽기 범위를 버리기.
+#[test]
+fn located_attributions_keep_each_occurrence() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    let actual = list_attributions(&[
+        MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![
+                CorePath::new(0, "paragraphs[0].runs[0]"),
+                CorePath::new(0, "paragraphs[0].runs[2]"),
+            ],
+            range: None,
+        },
+        MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths: vec![],
+            range: Some(0..7),
+        },
+        MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: Some(CorePath::new(0, "paragraphs[1].runs[0]")),
+            range: None,
+        },
+        MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: None,
+            range: Some(4..8),
+        },
+    ]);
+    assert_eq!(
+        actual,
+        vec![
+            Attribution {
+                direction: "write",
+                location: Some((0, "paragraphs[0].runs[0]".into())),
+                range: None,
+                kind: "hyperlink".into(),
+                reason: "url_not_allowed".into()
+            },
+            Attribution {
+                direction: "write",
+                location: Some((0, "paragraphs[0].runs[2]".into())),
+                range: None,
+                kind: "hyperlink".into(),
+                reason: "url_not_allowed".into()
+            },
+            Attribution {
+                direction: "read",
+                location: None,
+                range: Some((0, 7)),
+                kind: "hyperlink".into(),
+                reason: "url_not_allowed".into()
+            },
+            Attribution {
+                direction: "write",
+                location: Some((0, "paragraphs[1].runs[0]".into())),
+                range: None,
+                kind: "nested_note".into(),
+                reason: "placement_incompatible".into()
+            },
+            Attribution {
+                direction: "read",
+                location: None,
+                range: Some((4, 8)),
+                kind: "nested_note".into(),
+                reason: "placement_incompatible".into()
+            },
+        ]
+    );
+}
+
+// 이것을 실패시키는 것: 손실 경고 위치 조합의 단언을 삭제하기.
+#[test]
+fn loss_attribution_rejects_invalid_location_combinations() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    for (paths, range) in [(vec![], None), (vec![CorePath::new(0, "paragraphs[0]")], Some(0..7))] {
+        assert!(std::panic::catch_unwind(|| list_attributions(&[MdWarning::RepresentationLost {
+            kind: "hyperlink",
+            reason: "url_not_allowed",
+            paths,
+            range
+        }]))
+        .is_err());
+    }
+}
+
+// 이것을 실패시키는 것: 배치 경고 위치 조합의 단언을 삭제하기.
+#[test]
+fn placement_attribution_rejects_invalid_location_combinations() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    for (path, range) in [(None, None), (Some(CorePath::new(0, "paragraphs[0]")), Some(0..7))] {
+        assert!(std::panic::catch_unwind(|| list_attributions(&[
+            MdWarning::PlacementIncompatible { construct: "nested_note", path, range }
+        ]))
+        .is_err());
+    }
+}
+
+// 이것을 실패시키는 것: 공통 경고 메시지를 처음 100자로 자르기.
+#[test]
+fn ops_keeps_the_complete_located_warning_message() {
+    use hwpforge::core::node_path::CorePath;
+    use hwpforge::md::MdWarning;
+    let warning = MdWarning::RepresentationLost {
+        kind: "hyperlink",
+        reason: "url_not_allowed",
+        paths: (0..1000).map(|i| CorePath::new(0, format!("paragraphs[0].runs[{i}]"))).collect(),
+        range: None,
+    };
+    let locations = (0..1000)
+        .map(|i| format!("section 0: paragraphs[0].runs[{i}]"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let info = hwpforge::ops::OpsWarning::Md(warning).info();
+    assert_eq!(info.code, "REPRESENTATION_LOST");
+    assert_eq!(info.message, format!("Markdown write representation lost: kind=hyperlink, reason=url_not_allowed, locations=[{locations}]"));
 }
 
 mod known_differences {

@@ -122,20 +122,7 @@ pub fn run(input: &str, output: &PathBuf, preset: &str, json_mode: bool) {
         .warnings
         .iter()
         .map(|w| {
-            let line = match w {
-                OpsWarning::Encode(inner) => encode_warning_line(inner),
-                // Content left out is a new warning with no legacy line: it
-                // takes the `"{code} {message}"` form below, so `--json`
-                // carries `CONTENT_LOST`.
-                // 이것을 실패시키는 것: 이 갈래를 Display 로(`convert_json_reports_content_lost`).
-                OpsWarning::Md(inner) if !matches!(inner, MdWarning::ContentLost { .. }) => {
-                    inner.to_string()
-                }
-                other => {
-                    let info = other.info();
-                    format!("{} {}", info.code, info.message)
-                }
-            };
+            let line = warning_line(w);
             eprintln!("[convert] {line}");
             line
         })
@@ -200,6 +187,26 @@ fn encode_warning_line(w: &EncodeWarning) -> String {
     }
 }
 
+fn warning_line(warning: &OpsWarning) -> String {
+    match warning {
+        OpsWarning::Encode(inner) => encode_warning_line(inner),
+        OpsWarning::Md(inner)
+            if !matches!(
+                inner,
+                MdWarning::ContentLost { .. }
+                    | MdWarning::RepresentationLost { .. }
+                    | MdWarning::PlacementIncompatible { .. }
+            ) =>
+        {
+            inner.to_string()
+        }
+        other => {
+            let info = other.info();
+            format!("{} {}", info.code, info.message)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +219,17 @@ mod tests {
     /// natural-language `Display` (`layout cache dropped at …: …`). This
     /// locks the byte-identical legacy shape for the `OpsWarning::Encode`
     /// arm in `run`.
+    // 이것을 실패시키는 것: 새 경고를 코드 없는 Markdown 갈래로 보내기.
+    #[test]
+    fn located_markdown_warning_lines_keep_codes() {
+        assert_eq!(warning_line(&OpsWarning::Md(MdWarning::RepresentationLost {
+            kind: "hyperlink", reason: "url_not_allowed", paths: vec![], range: Some(0..7),
+        })), "REPRESENTATION_LOST Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]");
+        assert_eq!(warning_line(&OpsWarning::Md(MdWarning::PlacementIncompatible {
+            construct: "nested_note", path: None, range: Some(4..8),
+        })), "PLACEMENT_INCOMPATIBLE Hancom placement incompatible: construct=nested_note, location=bytes 4..8; content retained");
+    }
+
     #[test]
     fn encode_warning_line_matches_the_legacy_format() {
         let path = ParagraphPath(vec![PathSeg::Section(0), PathSeg::BodyParagraph(1)]);

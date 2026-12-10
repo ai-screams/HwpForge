@@ -334,6 +334,8 @@ const WARNING_MAPPING: Table = &[
     (
         "MdWarning",
         &[
+            ("RepresentationLost", "REPRESENTATION_LOST"),
+            ("PlacementIncompatible", "PLACEMENT_INCOMPATIBLE"),
             ("HeadingListConflict", "HEADING_LIST_CONFLICT"),
             ("ParagraphMeasureLost", "PARAGRAPH_MEASURE_LOST"),
             ("MergedCellsFlattened", "TABLE_MERGE_FLATTENED"),
@@ -991,6 +993,24 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
     all.insert(
         "MdWarning",
         vec![
+            // 이것을 실패시키는 것: 각 경고의 코드 매핑을 OTHER로 바꾸기.
+            (
+                "RepresentationLost",
+                OpsWarning::Md(MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(0..7),
+                }),
+            ),
+            (
+                "PlacementIncompatible",
+                OpsWarning::Md(MdWarning::PlacementIncompatible {
+                    construct: "nested_note",
+                    path: None,
+                    range: Some(4..8),
+                }),
+            ),
             (
                 "HeadingListConflict",
                 OpsWarning::Md(MdWarning::HeadingListConflict {

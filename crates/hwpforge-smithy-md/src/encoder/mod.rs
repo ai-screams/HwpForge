@@ -4,6 +4,8 @@ pub(crate) mod guard;
 #[cfg(test)]
 mod guarded_tests;
 mod list_format;
+#[cfg(test)]
+mod located_warning_tests;
 
 /// [`MdWarning::ListSemanticsLost`] reason when reading Markdown: a heading
 /// or rule a list item held is a paragraph outside the item.
@@ -39,6 +41,29 @@ pub struct MdEncoder;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MdWarning {
+    /// A representation was discarded while converting Markdown.
+    RepresentationLost {
+        /// The kind of representation discarded.
+        kind: &'static str,
+        /// Why the representation could not be retained.
+        reason: &'static str,
+        /// Writing: original Core locations grouped within one top-level paragraph,
+        /// in first-rendered order. Empty when reading.
+        paths: Vec<hwpforge_core::node_path::CorePath>,
+        /// Reading: one half-open UTF-8 byte range in the complete API input.
+        /// Absent when writing.
+        range: Option<std::ops::Range<usize>>,
+    },
+    /// Content was retained in a placement Hancom cannot represent.
+    PlacementIncompatible {
+        /// The construct whose placement is incompatible.
+        construct: &'static str,
+        /// Writing: the original Core location. Absent when reading.
+        path: Option<hwpforge_core::node_path::CorePath>,
+        /// Reading: one half-open UTF-8 byte range in the complete API input.
+        /// Absent when writing.
+        range: Option<std::ops::Range<usize>>,
+    },
     /// A heading uses a separate paragraph shape to preserve an explicit list definition.
     HeadingListConflict {
         /// Markdown heading level.
@@ -188,6 +213,17 @@ pub enum MdWarning {
 impl core::fmt::Display for MdWarning {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            Self::RepresentationLost { kind, reason, paths, range } => {
+                let direction = if paths.is_empty() { "read" } else { "write" };
+                let mut locations: Vec<_> = paths.iter().map(core_location).collect();
+                if let Some(range) = range { locations.push(byte_location(range)); }
+                write!(f, "Markdown {direction} representation lost: kind={kind}, reason={reason}, locations=[{}]", locations.join("; "))
+            }
+            Self::PlacementIncompatible { construct, path, range } => {
+                let location = path.as_ref().map(core_location)
+                    .or_else(|| range.as_ref().map(byte_location)).unwrap_or_default();
+                write!(f, "Hancom placement incompatible: construct={construct}, location={location}; content retained")
+            }
             Self::HeadingListConflict { level, style_name } => write!(f, "heading {level} conflicts with explicit list in style {style_name}; preserving entry definition"),
             Self::ParagraphMeasureLost { definition, field, measure } => write!(
                 f, "paragraph definition {definition} {field} {measure:?} cannot be represented in Markdown"
@@ -257,6 +293,14 @@ impl core::fmt::Display for MdWarning {
             ),
         }
     }
+}
+
+fn core_location(path: &hwpforge_core::node_path::CorePath) -> String {
+    format!("section {}: {}", path.section(), path.relative())
+}
+
+fn byte_location(range: &std::ops::Range<usize>) -> String {
+    format!("bytes {}..{}", range.start, range.end)
 }
 
 impl MdEncoder {
