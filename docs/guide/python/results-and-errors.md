@@ -51,7 +51,7 @@ for warning in rebuilt.report["warnings"]:
 # LAYOUT_CACHE_DROPPED - ...
 ```
 
-`REPRESENTATION_LOST`는 Markdown 보기가 허용하지 않는 링크 주소를 버리고 표시 글만 남겼다는 성공 경고입니다. 현재 쓰기 진단의 종류·이유는 `hyperlink` / `url_not_allowed`이며, `message`는 원래 Core 위치 전체를 담습니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.
+`REPRESENTATION_LOST`는 Markdown 보기가 허용하지 않는 링크 주소를 버리고 표시 글만 남겼다는 성공 경고입니다. 현재 URL 진단의 종류·이유는 `hyperlink` / `url_not_allowed`입니다. 쓰기 `message`는 원래 Core 위치 전체를, 읽기는 API에 전달한 원문 전체의 UTF-8 바이트 범위를 담습니다. Markdown 링크는 사용처 전체 구문, HTML 링크는 여는 `<a …>` 토큰을 가리킵니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.
 
 자주 보게 되는 코드:
 

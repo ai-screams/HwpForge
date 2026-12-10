@@ -154,6 +154,8 @@ hwpforge convert [OPTIONS] --output <OUTPUT> <INPUT>
 
 사용 가능한 프리셋은 `templates list`로 확인합니다.
 
+Markdown 링크의 주소가 허용되지 않으면 표시 글만 읽고 `REPRESENTATION_LOST` 경고를 냅니다. 경고는 JSON 결과의 `warnings`와 stderr의 `[convert]` 줄에 코드와 원문 바이트 범위를 함께 담습니다.
+
 ### to-json
 
 HWPX 또는 HWP5를 편집 가능한 JSON으로 내보냅니다.

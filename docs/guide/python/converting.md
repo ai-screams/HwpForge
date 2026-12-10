@@ -36,6 +36,8 @@ print([w["code"] for w in result.report["warnings"]])              # ['IMAGE_EMB
 
 `assets`의 각 항목은 `kind`로 구분됩니다: `embedded`(`key`·`format` 포함), `dropped`(`reason` 포함), `remote`(URL은 내려받지 않습니다).
 
+`convert_md`가 허용하지 않는 링크 주소를 버리면 report의 `warnings`에 `REPRESENTATION_LOST`와 원문 UTF-8 바이트 범위가 남습니다.
+
 ## `to_md` — 문서를 Markdown으로
 
 허용하지 않는 링크 주소를 버리면 report의 `warnings`에 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 전체 메시지가 남습니다. [경고 코드 안내](results-and-errors.md)를 참고하세요. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.

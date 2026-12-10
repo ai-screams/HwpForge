@@ -209,42 +209,12 @@ fn ops_keeps_the_complete_located_warning_message() {
         .map(|i| format!("section 0: paragraphs[0].runs[{i}]"))
         .collect::<Vec<_>>()
         .join("; ");
-    let info = hwpforge::ops::OpsWarning::Md(warning).info();
+    let bytes = hwpforge::ops::convert_md("A", None, &Default::default()).unwrap().bytes;
+    let mut output = hwpforge::ops::to_md(&bytes, &Default::default()).unwrap();
+    output.warnings = vec![hwpforge::ops::OpsWarning::Md(warning)];
+    let info = output.meta().warnings.remove(0);
     assert_eq!(info.code, "REPRESENTATION_LOST");
     assert_eq!(info.message, format!("Markdown write representation lost: kind=hyperlink, reason=url_not_allowed, locations=[{locations}]"));
-}
-
-mod known_differences {
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 한 링크의 표시 글 A를 C로 바꾸기.
-    #[test]
-    fn anchor_urls_are_lost_in_each_read_context() {
-        const HTML_LINK_INPUT: &str = "<table>\n<tbody>\n<tr>\n  <td><a href=\"#x\">A</a> <a href=\"#y\">B</a></td>\n</tr>\n</tbody>\n</table>";
-
-        for (name, input, expected_texts, title) in [
-            ("body", "[A](#x) [B](#y)", vec!["A B"], None),
-            ("html", HTML_LINK_INPUT, vec!["", "A B"], None),
-            ("front", "---\ntitle: 한글\n---\n\n[A](#x) [B](#y)", vec!["A B"], Some("한글")),
-        ] {
-            let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
-            assert!(decoded.warnings.is_empty(), "{name}");
-            assert_eq!(decoded.document.metadata().title.as_deref(), title);
-            let mut texts = vec![];
-            let mut urls = vec![];
-            decoded.document.for_each_paragraph(|p| {
-                texts.push(p.text_content());
-                for run in &p.runs {
-                    if let Some(hwpforge::core::Control::Hyperlink { url, .. }) =
-                        run.content.as_control()
-                    {
-                        urls.push(url.clone());
-                    }
-                }
-            });
-            assert_eq!(texts, expected_texts, "{name}");
-            assert_eq!(urls, Vec::<String>::new(), "{name}");
-        }
-    }
 }
 
 // 이것을 실패시키는 것: 두 칸의 경로를 같은 부모 경로로 바꾸기.
@@ -1005,6 +975,122 @@ fn lossy_endnotes_keep_original_rejected_link_paths() {
         inventory.fields().iter().find(|f| f.kind() == "HYPERLINK").unwrap().start(),
         "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
     );
+}
+
+fn read_url_loss(range: std::ops::Range<usize>) -> hwpforge::md::MdWarning {
+    hwpforge::md::MdWarning::RepresentationLost {
+        kind: "hyperlink",
+        reason: "url_not_allowed",
+        paths: vec![],
+        range: Some(range),
+    }
+}
+
+// 이것을 실패시키는 것: 같은 문단 또는 HTML 블록의 모든 링크에 같은 범위를 쓰기.
+#[test]
+fn rejected_urls_report_each_source_range() {
+    const HTML:&str="<table>\n<tbody>\n<tr>\n  <td><a href=\"#x\">A</a> <a href=\"#y\">B</a></td>\n</tr>\n</tbody>\n</table>";
+    for (input, texts, title, ranges) in [
+        ("[A](#x) [B](#y)", vec!["A B"], None, vec![0..7, 8..15]),
+        (HTML, vec!["", "A B"], None, vec![27..40, 46..59]),
+        (
+            "---\ntitle: 한글\n---\n\n[A](#x) [B](#y)",
+            vec!["A B"],
+            Some("한글"),
+            vec![23..30, 31..38],
+        ),
+    ] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, ranges.into_iter().map(read_url_loss).collect::<Vec<_>>());
+        assert_eq!(decoded.document.metadata().title.as_deref(), title);
+        let mut actual = vec![];
+        let mut urls = vec![];
+        decoded.document.for_each_paragraph(|p| {
+            actual.push(p.text_content());
+            for run in &p.runs {
+                if let Some(hwpforge::core::Control::Hyperlink { url, .. }) =
+                    run.content.as_control()
+                {
+                    urls.push(url.clone());
+                }
+            }
+        });
+        assert_eq!(actual, texts);
+        assert_eq!(urls, Vec::<String>::new());
+    }
+}
+
+// 이것을 실패시키는 것: BOM·front matter 바이트를 원점에서 빼거나 참조 정의 위치를 쓰기.
+#[test]
+fn link_ranges_use_the_complete_utf8_input() {
+    for (input, text, title, range) in [
+        ("\u{feff}---\r\ntitle: 한글\r\n---\r\n\r\n[A](#x)\r\n", "A", Some("한글"), 30..37),
+        ("[A][r]\n\n[r]: #x\n", "A", None, 0..6),
+        ("<a href=\"#x\">A</a>", "A", None, 0..13),
+        ("<a\r\n href=\"#x\">A</a>", "A", None, 0..15),
+        ("<a href=\"#x?a=1&amp;b=2\">A</a>", "A", None, 0..25),
+        ("[](#x)", "", None, 0..6),
+    ] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![read_url_loss(range)]);
+        assert_eq!(decoded.document.metadata().title.as_deref(), title);
+        assert_eq!(decoded.document.sections()[0].paragraphs[0].text_content(), text);
+    }
+}
+
+// 이것을 실패시키는 것: HTML 조각 대응 대신 첫 이벤트 원점에 상대 위치를 더하기.
+#[test]
+fn html_link_ranges_keep_crlf_and_container_indentation() {
+    let input="- X\n\n  <table>\r\n  <tbody>\r\n  <tr><td><a href=\"#x\">A</a>\r\n  <a href=\"#y\">B</a></td></tr>\r\n  </tbody>\r\n  </table>\r\n";
+    let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+    assert_eq!(decoded.warnings, vec![read_url_loss(37..50), read_url_loss(59..72)]);
+    let ps = &decoded.document.sections()[0].paragraphs;
+    assert_eq!(ps.len(), 2);
+    assert_eq!(ps[0].text_content(), "X");
+    let table = ps[1].runs[0].content.as_table().unwrap();
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0].cells.len(), 1);
+    assert_eq!(table.rows[0].cells[0].paragraphs[0].text_content(), "A B");
+    assert!(table.rows[0].cells[0].paragraphs[0].runs.iter().all(|r| r.content.is_text()));
+    let style =
+        decoded.style_registry.get_style("__hwpforge_md_list_continuation_level_0").unwrap();
+    assert_eq!(ps[1].para_shape_id, style.para_shape_id);
+    assert!(decoded.style_registry.para_shape(ps[0].para_shape_id).unwrap().list.is_some());
+}
+
+// 이것을 실패시키는 것: 특정 Markdown 문맥의 링크 사용처 범위를 버리기.
+#[test]
+fn rejected_link_ranges_follow_each_read_context() {
+    for input in ["# [A](#x)", "- [A](#x)", "> [A](#x)", "| [A](#x) |\n| --- |"] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![read_url_loss(2..9)]);
+    }
+}
+
+// 이것을 실패시키는 것: 읽기 허용 URL에도 손실 진단을 생산하기.
+#[test]
+fn allowed_read_links_keep_the_existing_url_policy() {
+    for (input, url) in [
+        ("[A](https://e.invalid)", "https://e.invalid"),
+        ("[A](<https://e.invalid/a b>)", "https://e.invalid/a b"),
+    ] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![]);
+        assert_eq!(
+            decoded.document.sections()[0].paragraphs[0].runs[0].content.as_control(),
+            Some(&hwpforge::core::Control::hyperlink("A", url))
+        );
+    }
+}
+
+// 이것을 실패시키는 것: front matter가 아닌 구분선까지 본문 원점에서 빼기.
+#[test]
+fn body_origin_keeps_bom_only_and_unrecognized_frontmatter() {
+    for (input, range) in [("\u{feff}[A](#x)", 3..10), ("---\n\n[A](#x)", 5..12)] {
+        let decoded = hwpforge::md::MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(decoded.warnings, vec![read_url_loss(range)]);
+        assert_eq!(decoded.document.metadata().title, None);
+    }
 }
 
 fn boundary_paragraphs(base: &hwpforge::core::Paragraph) -> Vec<hwpforge::core::Paragraph> {

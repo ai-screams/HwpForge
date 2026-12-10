@@ -239,3 +239,5 @@ HWPX에서는 공백 한 칸으로 이어진 하나의 문단이 됩니다.
 ## 링크 주소 손실 경고
 
 styled·lossy 보기는 허용하지 않는 URL을 표시 글만으로 쓰고 `REPRESENTATION_LOST`를 보고합니다. 종류·이유는 `hyperlink` / `url_not_allowed`이며 메시지는 입력 Core의 원래 위치를 모두 담습니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.
+
+Markdown·HTML 링크를 읽을 때도 거부한 URL은 `REPRESENTATION_LOST`로 보고하며, 메시지는 BOM·front matter·CRLF를 포함한 원문 전체의 UTF-8 바이트 범위를 가리킵니다. Markdown 링크는 사용처 전체, HTML 링크는 여는 `<a …>` 토큰 범위입니다.

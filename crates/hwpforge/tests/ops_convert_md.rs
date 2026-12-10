@@ -751,3 +751,11 @@ fn builtin_text_styles_take_each_presets_font() {
         }
     }
 }
+
+// 이것을 실패시키는 것: 최종 convert report에서 decode 경고를 빼기.
+#[test]
+fn rejected_link_ranges_reach_the_final_convert_report() {
+    let output = convert_md("[A](#x)", None, &ConvertMdOptions::default()).unwrap();
+    assert_eq!(codes(&output.warnings), vec!["REPRESENTATION_LOST"]);
+    assert_eq!(output.warnings[0].info().message,"Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]");
+}

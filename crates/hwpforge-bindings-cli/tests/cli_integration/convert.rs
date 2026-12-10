@@ -282,3 +282,19 @@ fn warning_channel_keeps_chart_and_memo_loss() {
         }
     }
 }
+
+// 이것을 실패시키는 것: 새 손실 경고를 코드 없는 MD 갈래로 보내기.
+#[test]
+fn convert_keeps_rejected_link_codes_and_ranges() {
+    let tmp = test_tmp();
+    let input = create_test_md(&tmp, "[A](#x)");
+    let out = tmp.join("output.hwpx");
+    let (_, value, stderr, exit) =
+        run_json_with_stdout(&["convert", input.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(value["warnings"],serde_json::json!(["REPRESENTATION_LOST Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]"]));
+    assert_eq!(stderr,"[convert] REPRESENTATION_LOST Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]\n");
+    let (_, stderr, exit) = run(&["convert", input.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert_eq!(exit, 0);
+    assert_eq!(stderr,"[convert] REPRESENTATION_LOST Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 0..7]\n");
+}

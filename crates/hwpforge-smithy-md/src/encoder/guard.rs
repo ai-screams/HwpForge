@@ -107,27 +107,34 @@ pub(crate) enum Token<'a> {
 /// nest or close in order is the caller's.
 /// 이것을 실패시키는 것: 각 거부 조건 하나씩 삭제(`scanner_takes_only_the_schema`).
 pub(crate) fn tokens(html: &str) -> Option<Vec<Token<'_>>> {
+    read_tokens(html).map(|tokens| tokens.into_iter().map(|(token, _)| token).collect())
+}
+
+/// Decoder tokens with byte ranges relative to the HTML fragment.
+pub(crate) fn read_tokens(html: &str) -> Option<Vec<(Token<'_>, std::ops::Range<usize>)>> {
     let mut out = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
+        let offset = html.len() - rest.len();
         let start = rest.find('<').unwrap_or(rest.len());
         if start > 0 {
-            out.push(Token::Text(&rest[..start]));
+            out.push((Token::Text(&rest[..start]), offset..offset + start));
         }
         rest = &rest[start..];
         if rest.is_empty() {
             break;
         }
+        let offset = html.len() - rest.len();
         if rest.starts_with("<!--") {
             let end = rest[4..].find("-->")? + 7;
-            out.push(Token::Comment(comment_kind(&rest[..end])?));
+            out.push((Token::Comment(comment_kind(&rest[..end])?), offset..offset + end));
             rest = &rest[end..];
             continue;
         }
         let end = tag_end(rest)?;
         let inner = &rest[1..end];
         rest = &rest[end + 1..];
-        out.push(tag(inner)?);
+        out.push((tag(inner)?, offset..offset + end + 1));
     }
     Some(out)
 }

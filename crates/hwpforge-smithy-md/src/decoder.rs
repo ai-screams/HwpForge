@@ -121,7 +121,7 @@ impl MdDecoder {
         }
 
         let mut state = DecoderState::new(&mapping, &mut style_registry);
-        state.decode_markdown(extracted.content)?;
+        state.decode_markdown(extracted.content, markdown.len() - extracted.content.len())?;
         let decoded = state.finish()?;
         let mut warnings = mapping.warnings.clone();
         warnings.extend(decoded.warnings);
@@ -242,6 +242,47 @@ struct PendingItem {
 struct PendingLink {
     dest_url: String,
     text: String,
+    range: std::ops::Range<usize>,
+}
+
+#[derive(Debug, Default)]
+struct HtmlBlock {
+    text: String,
+    fragments: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+}
+
+impl HtmlBlock {
+    fn push(&mut self, html: &str, original: std::ops::Range<usize>) {
+        let start = self.text.len();
+        self.text.push_str(html);
+        self.fragments.push((start..self.text.len(), original));
+    }
+}
+
+/// Inline tokens carry their complete event range; blocks map each event separately.
+enum HtmlSource<'a> {
+    Inline(std::ops::Range<usize>),
+    Block(&'a [(std::ops::Range<usize>, std::ops::Range<usize>)]),
+}
+
+impl HtmlSource<'_> {
+    fn original(&self, relative: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        match self {
+            Self::Inline(range) => range.clone(),
+            Self::Block(fragments) => {
+                let (start, source_start) = fragments
+                    .iter()
+                    .find(|(joined, _)| joined.contains(&relative.start))
+                    .expect("token starts inside an HTML event");
+                let (end, source_end) = fragments
+                    .iter()
+                    .find(|(joined, _)| relative.end <= joined.end)
+                    .expect("token ends inside an HTML event");
+                source_start.start + relative.start - start.start
+                    ..source_end.start + relative.end - end.start
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -596,7 +637,8 @@ struct DecoderState<'a> {
     /// HTML formats and links opened and not yet closed, innermost last.
     html_open: Vec<String>,
     /// The lines of the HTML block being read, read whole at its end.
-    html_block: Option<String>,
+    html_block: Option<HtmlBlock>,
+    event_range: std::ops::Range<usize>,
     /// Cache of derived char shapes: (base shape index, format flags) → index.
     derived_shapes: std::collections::HashMap<(usize, u8), CharShapeIndex>,
     /// 각주/미주 정의 — 키는 파서(UniCase)와 동일한 case-fold canonical.
@@ -679,6 +721,7 @@ impl<'a> DecoderState<'a> {
             fmt_sub: 0,
             html_open: Vec::new(),
             html_block: None,
+            event_range: 0..0,
             derived_shapes: std::collections::HashMap::new(),
             paragraphs: Vec::new(),
             current: None,
@@ -701,9 +744,10 @@ impl<'a> DecoderState<'a> {
         }
     }
 
-    fn decode_markdown(&mut self, content: &str) -> MdResult<()> {
+    fn decode_markdown(&mut self, content: &str, origin: usize) -> MdResult<()> {
         let parser = Parser::new_ext(content, crate::encoder::md_options());
-        for event in parser {
+        for (event, range) in parser.into_offset_iter() {
+            self.event_range = origin + range.start..origin + range.end;
             self.handle_event(event)?;
             if let Some(failure) = self.failure.take() {
                 return Err(failure);
@@ -840,13 +884,17 @@ impl<'a> DecoderState<'a> {
         // 이것을 실패시키는 것: 정의 수집 앞에서 HTML 을 가로채지 않기
         // (`note_definition_reads_a_leading_comment_block`).
         let event = match event {
-            Event::InlineHtml(html) => return self.read_html(&html),
+            Event::InlineHtml(html) => {
+                return self.read_html(&html, HtmlSource::Inline(self.event_range.clone()))
+            }
             Event::Start(Tag::HtmlBlock) => {
-                self.html_block = Some(String::new());
+                self.html_block = Some(HtmlBlock::default());
                 return Ok(());
             }
             Event::Html(html) => {
-                self.html_block.get_or_insert_with(String::new).push_str(&html);
+                self.html_block
+                    .get_or_insert_with(HtmlBlock::default)
+                    .push(&html, self.event_range.clone());
                 return Ok(());
             }
             Event::End(TagEnd::HtmlBlock) => return self.end_html_block(),
@@ -888,7 +936,9 @@ impl<'a> DecoderState<'a> {
             Tag::TableHead => self.start_table_row_tag(),
             Tag::TableRow => self.start_table_row_tag(),
             Tag::TableCell => self.start_table_cell_tag(),
-            Tag::Link { dest_url, .. } => self.start_link_tag(&dest_url)?,
+            Tag::Link { dest_url, .. } => {
+                self.start_link_tag(&dest_url, self.event_range.clone())?
+            }
             Tag::Image { dest_url, .. } => self.start_image_tag(&dest_url),
             Tag::Strong => self.fmt_bold += 1,
             Tag::Emphasis => self.fmt_italic += 1,
@@ -968,7 +1018,7 @@ impl<'a> DecoderState<'a> {
     /// note definition being read or in the body.
     fn end_html_block(&mut self) -> MdResult<()> {
         let block = self.html_block.take().unwrap_or_default();
-        self.read_html(&block)?;
+        self.read_html(&block.text, HtmlSource::Block(&block.fragments))?;
         self.html_closed()?;
         match self.definition_capture.as_mut() {
             Some(capture) => {
@@ -999,20 +1049,20 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 표 태그 받기 · 정의 안 `<a>` 받기 · 셀 안 `<br>` 받기 ·
     /// 앞 공백 넣기 · 내용 사이 공백 버리기 · 줄 끝을 글로 넣기 · `&#10;` 를 줄 끝으로 읽기
     /// (`html_*` 시험들).
-    fn read_html(&mut self, html: &str) -> MdResult<()> {
+    fn read_html(&mut self, html: &str, source: HtmlSource<'_>) -> MdResult<()> {
         let raw_html = || unsupported_markdown_feature("raw HTML");
-        let tokens = guard::tokens(html.trim_end_matches(layout)).ok_or_else(raw_html)?;
+        let tokens = guard::read_tokens(html.trim_end_matches(layout)).ok_or_else(raw_html)?;
         let in_note = self.definition_capture.is_some();
         let tables = self.tables.len();
         // Where the last content is: whitespace after it is left out.
-        let last = tokens.iter().rposition(|t| match t {
+        let last = tokens.iter().rposition(|(t, _)| match t {
             guard::Token::Text(raw) => !raw.trim_matches(layout).is_empty(),
             guard::Token::Open { name, .. } => matches!(*name, "br" | "img"),
             _ => false,
         });
         let mut started = false;
         let mut space = String::new();
-        for (i, token) in tokens.into_iter().enumerate() {
+        for (i, (token, relative)) in tokens.into_iter().enumerate() {
             let structure = matches!(
                 token,
                 guard::Token::Open { name: "table" | "tbody" | "tr" | "td", .. }
@@ -1126,7 +1176,7 @@ impl<'a> DecoderState<'a> {
                 guard::Token::Open { name: "a", attributes } => {
                     let href = attributes.iter().find(|(n, _)| *n == "href");
                     let Some((_, href)) = href.filter(|_| !in_note) else { return Err(raw_html()) };
-                    self.start_link_tag(href)?;
+                    self.start_link_tag(href, source.original(&relative))?;
                     self.html_open.push("a".into());
                 }
                 guard::Token::Open { name: "img", attributes } => {
@@ -1582,15 +1632,18 @@ impl<'a> DecoderState<'a> {
 
     /// A link inside a link (HTML `<a>` and Markdown either way) fails.
     /// 이것을 실패시키는 것: 이 검사 삭제(`html_link_and_picture_take_the_markdown_paths`).
-    fn start_link_tag(&mut self, dest_url: &str) -> MdResult<()> {
+    fn start_link_tag(&mut self, dest_url: &str, range: std::ops::Range<usize>) -> MdResult<()> {
         if self.pending_link.is_some() {
             return Err(MdError::UnsupportedStructure { detail: "link inside a link".to_string() });
         }
         if !self.is_in_table_cell() {
             self.ensure_paragraph();
         }
-        self.pending_link =
-            Some(PendingLink { dest_url: encode_pending_link_url(dest_url), text: String::new() });
+        self.pending_link = Some(PendingLink {
+            dest_url: encode_pending_link_url(dest_url),
+            text: String::new(),
+            range,
+        });
         Ok(())
     }
 
@@ -1668,6 +1721,12 @@ impl<'a> DecoderState<'a> {
         if let Some(link) = self.pending_link.take() {
             let char_shape_id = self.current_char_shape_id();
             if link.dest_url.starts_with('\x00') {
+                self.warnings.push(MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(link.range),
+                });
                 if !link.text.is_empty() {
                     self.push_run_to_active_context(Run::text(link.text, char_shape_id));
                 }
@@ -2343,7 +2402,18 @@ mod tests {
         let template = default_template();
         // javascript: URL must NOT produce a Control::Hyperlink
         let markdown = "[click me](javascript:alert(1))";
-        let doc = MdDecoder::decode(markdown, &template).unwrap().document;
+        // 이것을 실패시키는 것: 거부 URL 경고의 범위를 0..0으로 바꾸기.
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        assert_eq!(
+            decoded.warnings,
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![],
+                range: Some(0..31)
+            }]
+        );
+        let doc = decoded.document;
         let paragraph = &doc.sections()[0].paragraphs[0];
 
         // No hyperlink control should be present
@@ -2363,7 +2433,18 @@ mod tests {
     fn unsafe_data_url_emitted_as_plain_text() {
         let template = default_template();
         let markdown = "[xss](data:text/html,<script>alert(1)</script>)";
-        let doc = MdDecoder::decode(markdown, &template).unwrap().document;
+        // 이것을 실패시키는 것: 거부 URL 경고의 범위를 0..0으로 바꾸기.
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        assert_eq!(
+            decoded.warnings,
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![],
+                range: Some(0..47)
+            }]
+        );
+        let doc = decoded.document;
         let paragraph = &doc.sections()[0].paragraphs[0];
 
         assert!(!paragraph.runs.iter().any(|run| matches!(
@@ -2376,7 +2457,18 @@ mod tests {
     fn unsafe_file_url_emitted_as_plain_text() {
         let template = default_template();
         let markdown = "[secret](file:///etc/passwd)";
-        let doc = MdDecoder::decode(markdown, &template).unwrap().document;
+        // 이것을 실패시키는 것: 거부 URL 경고의 범위를 0..0으로 바꾸기.
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        assert_eq!(
+            decoded.warnings,
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![],
+                range: Some(0..28)
+            }]
+        );
+        let doc = decoded.document;
         let paragraph = &doc.sections()[0].paragraphs[0];
 
         // Should NOT produce a Hyperlink control
@@ -3248,6 +3340,20 @@ text
             first("[t](javascript:x)"),
             "an unsafe URL is text, as in Markdown"
         );
+        // 이것을 실패시키는 것: HTML과 Markdown 링크의 서로 다른 구문 범위를 지우기.
+        for (input, range) in
+            [("<a href=\"javascript:x\">t</a>", 0..23), ("[t](javascript:x)", 0..17)]
+        {
+            assert_eq!(
+                MdDecoder::decode_with_default(input).unwrap().warnings,
+                vec![MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(range)
+                }]
+            );
+        }
         assert_eq!(first("<img src=\"images/a.png\" alt=\"x\"/>"), first("![x](images/a.png)"));
         for markdown in [
             "<a href=\"https://a.invalid\"><a href=\"https://b.invalid\">t</a></a>",

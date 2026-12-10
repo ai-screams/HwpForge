@@ -132,4 +132,4 @@ Conversion failures precede the existing operation's argument checks. They may r
 
 ## Markdown representation warnings
 
-`REPRESENTATION_LOST` reports a successful Markdown conversion that discarded a representation. Writing currently reports `hyperlink` / `url_not_allowed`, keeping the label and the original Core locations in the complete message. It does not mean the edit refusal `ENCODE_SEMANTIC_LOSS` or `HWP5_CONVERSION_LOSS`. See [Markdown conversion](../../../docs/guide/markdown-bridge.md).
+`REPRESENTATION_LOST` reports a successful Markdown conversion that discarded a representation. URL reading and writing report `hyperlink` / `url_not_allowed`, keeping the label. The complete message carries original Core locations when writing, or a UTF-8 byte range in the complete Markdown input when reading. It does not mean the edit refusal `ENCODE_SEMANTIC_LOSS` or `HWP5_CONVERSION_LOSS`. See [Markdown conversion](../../../docs/guide/markdown-bridge.md). Links in memo bodies are excluded from this warning.

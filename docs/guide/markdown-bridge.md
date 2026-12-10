@@ -47,7 +47,7 @@ let MdDocument { document, style_registry, .. } = MdDecoder::decode_with_default
 println!("섹션 수: {}", document.sections().len());
 ```
 
-`MdDocument`에는 `document: Document<Draft>`, `style_registry: StyleRegistry`, `warnings: Vec<MdWarning>`이 포함됩니다. `warnings`에는 대상이 빈 이미지(`![x]()`)처럼 문서에 넣지 않은 것이 남습니다. 필드가 늘 수 있으므로 구조 분해에는 `..`을 붙입니다.
+`MdDocument`에는 `document: Document<Draft>`, `style_registry: StyleRegistry`, `warnings: Vec<MdWarning>`이 포함됩니다. `warnings`에는 대상이 빈 이미지(`![x]()`)처럼 문서에 넣지 않은 것과 Markdown·HTML 링크에서 버린 허용하지 않는 URL이 남습니다. URL 손실은 `REPRESENTATION_LOST`(`hyperlink` / `url_not_allowed`)이며 원문 전체의 UTF-8 바이트 범위를 메시지에 담습니다. 필드가 늘 수 있으므로 구조 분해에는 `..`을 붙입니다.
 
 ## YAML Frontmatter
 

@@ -73,6 +73,8 @@ crates.io 패키지 이름은 `hwpforge-bindings-mcp`이고 설치되는 바이�
 
 Markdown 보기에서 허용하지 않는 링크 주소를 버리면 다른 경고와 같은 경고 객체에 `REPRESENTATION_LOST`와 원래 위치를 담은 메시지가 남습니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다. 위치 형식은 [Markdown 경고 안내](../guide/markdown-bridge.md)를 참고하세요.
 
+`hwpforge_convert`가 Markdown을 읽으면서 허용하지 않는 링크 주소를 버리면 같은 경고 객체에 `REPRESENTATION_LOST`와 원문 UTF-8 바이트 범위가 남습니다.
+
 `hwpforge_to_json`의 인라인 응답은 직렬화된 응답이 1 MB 미만일 때만 가능하며, 더 큰 내보내기는 `OUTPUT_TOO_LARGE`로 거부되므로 `output_path`를 주세요. 전체 문서 내보내기는 `hwpforge_from_json`이, `section`을 준 내보내기는 `hwpforge_patch`가 읽습니다.
 
 MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 패키지의 서명·암호화 상태는 승계되지 않습니다.
