@@ -200,3 +200,22 @@ fn single_font_extrema_do_not_claim_mixed_metrics() {
         }
     }
 }
+
+// 이것을 실패시키는 것: Word 행 하한에 출력 백분율을 다시 적용하거나 한컴 자연 높이를 합산.
+#[test]
+fn minimum_spacing_keeps_cell_minima() {
+    let styles="<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults>";
+    for (line, height) in [(220, 3870), (280, 4200), (320, 4800)] {
+        let paragraph=format!("<w:p><w:pPr><w:spacing w:line='{line}' w:lineRule='atLeast'/></w:pPr><w:r><w:t>first</w:t><w:br/><w:t>second</w:t><w:br/><w:t>third</w:t></w:r></w:p>");
+        let body=format!("<w:tbl><w:tblPr><w:tblCellMar><w:top w:w='0'/><w:bottom w:w='0'/></w:tblCellMar></w:tblPr><w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>");
+        let d = read(styles, &body);
+        let table = table_run(&d.document.sections()[0].paragraphs[0].runs[0]);
+        assert_eq!(table.rows[0].height.unwrap().as_i32(), height);
+        let p = &table.rows[0].cells[0].paragraphs[0];
+        let shape = &d.registry.para_shapes[p.para_shape_id.get()];
+        assert_eq!(
+            (shape.line_spacing_type, shape.line_spacing_value),
+            (LineSpacingType::AtLeast, f64::from(line * 10))
+        );
+    }
+}

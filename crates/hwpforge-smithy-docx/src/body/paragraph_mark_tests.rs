@@ -530,3 +530,24 @@ fn omitted_middle_line_does_not_change_adjacent_empty_lines() {
     assert_eq!(metric_height("<w:r><w:drawing/></w:r>", 22, "<w:spacing w:line='276'/>"), 2187);
     assert_eq!(metric_height("<w:r/>", 22, "<w:spacing w:line='276'/>"), 1483);
 }
+
+// 이것을 실패시키는 것: 글자가 있는 최소 간격 줄에 큰 끝 표시를 합산하거나 원본 끝 표시를 삭제.
+#[test]
+fn minimum_spacing_keeps_source_marks_and_logical_line_budget() {
+    for (line, height) in [(220, 3870), (280, 4200), (320, 4800)] {
+        let p = marked_paragraph(
+            "</w:t><w:br/><w:t>B</w:t><w:br/><w:t>C",
+            40,
+            &format!("<w:spacing w:line='{line}' w:lineRule='atLeast'/>"),
+        );
+        let d = cell_height(&p, &mark_styles("Cambria"), "");
+        let t = first_table(&d);
+        assert_eq!(t.rows[0].height.unwrap().as_i32(), height);
+        let p = &t.rows[0].cells[0].paragraphs[0];
+        let mark = &d.registry.char_shapes[p.end_char_shape.unwrap().get()];
+        assert_eq!(mark.size.as_i32(), 2000);
+        let shape = &d.registry.para_shapes[p.para_shape_id.get()];
+        assert_eq!(shape.line_spacing_type, hwpforge_foundation::LineSpacingType::AtLeast);
+        assert_eq!(shape.line_spacing_value, f64::from(line * 10));
+    }
+}

@@ -593,3 +593,43 @@ fn minimum_spacing_preserves_source_values_in_styles_and_paragraphs() {
         }
     }
 }
+
+// 이것을 실패시키는 것: atLeast를 Percentage로 바꾸거나 inherited 최소값으로 직접 override를 덮어쓰기, 혼합 경고 삭제.
+#[test]
+fn minimum_spacing_preserves_imported_semantics() {
+    let styles=format!("{}<w:style w:type='paragraph' w:styleId='minimum'><w:pPr><w:spacing w:line='220' w:lineRule='atLeast'/></w:pPr></w:style><w:style w:type='paragraph' w:styleId='child'><w:basedOn w:val='minimum'/></w:style>",defaults("Cambria",22));
+    for (direct, raw) in [("", 2200.0), ("<w:spacing w:line='280' w:lineRule='atLeast'/>", 2800.0)]
+    {
+        let body = format!(
+            "<w:p><w:pPr><w:pStyle w:val='child'/>{direct}</w:pPr><w:r><w:t>A</w:t></w:r></w:p>"
+        );
+        let d = read(&styles, &body);
+        assert_eq!(
+            (shapes(&d)[0].line_spacing_type, shapes(&d)[0].line_spacing_value),
+            (LineSpacingType::AtLeast, raw)
+        );
+        for entry in d.registry.style_entries().values() {
+            let shape = &d.registry.para_shapes[entry.para_shape_id.get()];
+            assert_eq!(
+                (shape.line_spacing_type, shape.line_spacing_value),
+                (LineSpacingType::AtLeast, 2200.0)
+            );
+        }
+    }
+    for reversed in [false, true] {
+        let mut runs =
+            ["<w:r><w:t>A</w:t></w:r>", "<w:r><w:rPr><w:sz w:val='40'/></w:rPr><w:t>B</w:t></w:r>"];
+        if reversed {
+            runs.reverse();
+        }
+        let d = read(
+            &styles,
+            &format!("<w:p><w:pPr><w:pStyle w:val='child'/></w:pPr>{}</w:p>", runs.join("")),
+        );
+        assert_eq!(loss(&d, "mixed_font_line_height"), 1);
+        assert_eq!(
+            (shapes(&d)[0].line_spacing_type, shapes(&d)[0].line_spacing_value),
+            (LineSpacingType::AtLeast, 2200.0)
+        );
+    }
+}
