@@ -289,12 +289,63 @@ fn assert_written_paths(
         paths: paths.iter().map(|path| CorePath::new(0, *path)).collect(),
         range: None,
     }];
+    let mut before = vec![];
+    let mut after = vec![];
+    let mut lossy_before = vec![];
+    match paths {
+        ["paragraphs[0].runs[1].control.endnote.paragraphs[0].runs[0]"] => lossy_before
+            .push(representation("endnote", "container_flattened", "paragraphs[0].runs[1]")),
+        ["paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]"] => lossy_before
+            .push(representation("footnote", "container_flattened", "paragraphs[0].runs[1]")),
+        ["paragraphs[0].runs[1].control.textbox.paragraphs[0].runs[0]"] => {
+            after.push(representation("text_box", "container_flattened", "paragraphs[0].runs[1]"))
+        }
+        ["paragraphs[0].runs[1].control.group.children[0].textbox.paragraphs[0].runs[0]"] => {
+            before.push(representation("group", "container_flattened", "paragraphs[0].runs[1]"));
+            after.push(representation(
+                "text_box",
+                "container_flattened",
+                "paragraphs[0].runs[1].control.group.children[0]",
+            ));
+        }
+        ["paragraphs[0].runs[0].image.caption.paragraphs[0].runs[0]"] => {
+            before.push(representation(
+                "image_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].image.caption",
+            ))
+        }
+        ["paragraphs[0].runs[0].control.memo.anchor[0].runs[0]"] => {
+            lossy_before.push(representation("memo", "omitted", "paragraphs[0].runs[0]"))
+        }
+        ["paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]", "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[0]", "paragraphs[0].runs[1]"] => {
+            after.push(representation(
+                "table_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].table.caption",
+            ))
+        }
+        _ => {}
+    }
+    if styled.starts_with("<!-- memo: M -->")
+        && paths != ["paragraphs[0].runs[0].control.memo.anchor[0].runs[0]"]
+    {
+        lossy_before.push(representation("memo", "omitted", "paragraphs[0].runs[0]"));
+    }
+    let styled_expected: Vec<_> = before
+        .iter()
+        .cloned()
+        .chain(expected.iter().cloned())
+        .chain(after.iter().cloned())
+        .collect();
+    let lossy_expected: Vec<_> =
+        lossy_before.into_iter().chain(before).chain(expected).chain(after).collect();
     let output = MdEncoder::encode_styled(document, lookup);
     assert_eq!(output.markdown, styled);
-    assert_eq!(output.warnings, expected);
+    assert_eq!(output.warnings, styled_expected);
     let (markdown, warnings) = MdEncoder::encode_lossy_with_styles(document, lookup).unwrap();
     assert_eq!(markdown, lossy);
-    assert_eq!(warnings, expected);
+    assert_eq!(warnings, lossy_expected);
     let inventory = FieldInventory::from_sections(document.sections());
     for path in paths {
         assert!(
@@ -752,17 +803,28 @@ fn headings_and_captions_keep_original_link_locations() {
     assert_eq!(output.markdown, "A");
     assert_eq!(
         output.warnings,
-        vec![hwpforge::md::MdWarning::RepresentationLost {
-            kind: "hyperlink",
-            reason: "url_not_allowed",
-            paths: vec![hwpforge::core::node_path::CorePath::new(
-                0,
-                "paragraphs[0].runs[0].control.rect.caption.paragraphs[0].runs[0]"
-            )],
-            range: None
-        }]
+        vec![
+            representation("rect", "omitted", "paragraphs[0].runs[0]"),
+            representation(
+                "shape_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].control.rect.caption"
+            ),
+            hwpforge::md::MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![hwpforge::core::node_path::CorePath::new(
+                    0,
+                    "paragraphs[0].runs[0].control.rect.caption.paragraphs[0].runs[0]"
+                )],
+                range: None
+            }
+        ]
     );
-    assert_eq!(MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap(), ("".into(), vec![]));
+    assert_eq!(
+        MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap(),
+        ("".into(), vec![representation("rect", "omitted", "paragraphs[0].runs[0]")])
+    );
     let inventory = hwpforge::core::field_inventory::FieldInventory::from_sections(doc.sections());
     assert_eq!(
         inventory.fields().iter().find(|f| f.kind() == "HYPERLINK").unwrap().start(),
@@ -880,6 +942,7 @@ fn links_at_render_limits_keep_original_locations() {
                         section: 0,
                         paragraph: 0
                     },
+                    representation("memo", "omitted", &format!("{prefix}.runs[0]")),
                     loss
                 ]
             );
@@ -901,10 +964,10 @@ fn hidden_headers_do_not_report_rejected_links() {
     let lookup = HwpxStyleLookup::new(&store, &images);
     let out = MdEncoder::encode_styled(&doc, &lookup);
     assert_eq!(out.markdown, "BODY");
-    assert_eq!(out.warnings, vec![]);
+    assert_eq!(out.warnings, vec![representation("header", "container_omitted", "header")]);
     assert_eq!(
         MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap(),
-        ("BODY".into(), vec![])
+        ("BODY".into(), vec![representation("header", "container_omitted", "header")])
     );
 }
 
@@ -939,7 +1002,16 @@ fn nested_memo_cleanup_keeps_outer_copy_aliases() {
         CorePath::new(0,"paragraphs[0].runs[1].table.rows[0].cells[0].paragraphs[0].runs[1]"),
         CorePath::new(0,"paragraphs[0].runs[2]"),
     ],range:None}];
-    assert_eq!(MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap().1, expected);
+    let mut memo = representation("memo", "omitted", "paragraphs[0].runs[0]");
+    if let MdWarning::RepresentationLost { paths, .. } = &mut memo {
+        paths.push(CorePath::new(
+            0,
+            "paragraphs[0].runs[1].table.rows[0].cells[0].paragraphs[0].runs[0]",
+        ));
+    }
+    let mut lossy_expected = vec![memo];
+    lossy_expected.extend(expected.clone());
+    assert_eq!(MdEncoder::encode_lossy_with_styles(&doc, &lookup).unwrap().1, lossy_expected);
     assert_eq!(MdEncoder::encode_styled(&doc, &lookup).warnings, expected);
 }
 
@@ -959,15 +1031,18 @@ fn lossy_endnotes_keep_original_rejected_link_paths() {
         MdEncoder::encode_lossy_with_styles(&doc, &HwpxStyleLookup::new(&store, &images)).unwrap(),
         (
             "(endnote: A)".into(),
-            vec![MdWarning::RepresentationLost {
-                kind: "hyperlink",
-                reason: "url_not_allowed",
-                paths: vec![CorePath::new(
-                    0,
-                    "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
-                )],
-                range: None
-            }]
+            vec![
+                representation("endnote", "container_flattened", "paragraphs[0].runs[0]"),
+                MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![CorePath::new(
+                        0,
+                        "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
+                    )],
+                    range: None
+                }
+            ]
         )
     );
     let inventory = hwpforge::core::field_inventory::FieldInventory::from_sections(doc.sections());
@@ -1320,12 +1395,16 @@ fn assert_boundary_links(styled: bool) {
     assert_eq!(markdown, "B\n\nA\n\nC");
     assert_eq!(
         warnings,
-        vec![MdWarning::RepresentationLost {
-            kind: "hyperlink",
-            reason: "url_not_allowed",
-            paths: vec![CorePath::new(0, "paragraphs[1].runs[0]")],
-            range: None,
-        }]
+        vec![
+            representation("field_boundary", "kind_projected_to_text", "paragraphs[0].runs[0]"),
+            MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![CorePath::new(0, "paragraphs[1].runs[0]")],
+                range: None,
+            },
+            representation("field_boundary", "kind_projected_to_text", "paragraphs[2].runs[1]")
+        ]
     );
 }
 
@@ -1339,4 +1418,13 @@ fn hyperlink_boundaries_keep_styled_output_and_only_folded_link_losses() {
 #[test]
 fn hyperlink_boundaries_keep_lossy_output_and_only_folded_link_losses() {
     assert_boundary_links(false);
+}
+
+fn representation(kind: &'static str, reason: &'static str, path: &str) -> hwpforge::md::MdWarning {
+    hwpforge::md::MdWarning::RepresentationLost {
+        kind,
+        reason,
+        paths: vec![hwpforge::core::node_path::CorePath::new(0, path)],
+        range: None,
+    }
 }

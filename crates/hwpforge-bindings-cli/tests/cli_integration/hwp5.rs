@@ -245,8 +245,12 @@ mod input_editing {
             .output()
             .unwrap();
         let wire = if out.status.success() { &out.stdout } else { &out.stderr };
-        let value = serde_json::from_slice(wire)
-            .unwrap_or_else(|_| json!({"raw":String::from_utf8_lossy(wire)}));
+        let value = if out.status.success() {
+            serde_json::from_slice(wire)
+                .unwrap_or_else(|_| json!({"raw":String::from_utf8_lossy(wire)}))
+        } else {
+            crate::warnings::failure(&String::from_utf8_lossy(wire)).unwrap()
+        };
         (out.status.code().unwrap(), value)
     }
     fn path(path: &Path) -> &str {

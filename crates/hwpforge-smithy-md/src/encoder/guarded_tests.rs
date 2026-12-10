@@ -18,6 +18,7 @@ use pulldown_cmark::{Event, Parser, Tag};
 
 use super::guard::{checked, Allowed, Block, Source};
 use super::markup::Md;
+use super::representation_loss_tests::loss;
 use super::styled::encode_styled;
 use super::{md_options, MdWarning};
 use cases::*;
@@ -1622,7 +1623,7 @@ const N_FALLBACKS: usize = 250_000;
 /// The slowest linear case times five is 2.0 s, the fastest quadratic one
 /// over three 3.5 s. CI once took six times the local time (a 2 s bound,
 /// 3.51 s for 0.57 s).
-const LINEAR_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const LINEAR_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Backslashes of the document's text, then many controls that draw
 /// nothing: each is left out once, the text's tail is not scanned again.
@@ -1928,12 +1929,24 @@ fn fallback_keeps_only_what_was_drawn() {
     let doc_cut = doc(vec![body([cross(), vec![table(cut), note("kept")]].concat())]);
     let out = encode_styled(&doc_cut, &Styles);
     assert_eq!(out.markdown, "1\\. xabc h v cut[^1]\n\n[^1]: kept");
-    assert_eq!(out.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+    assert_eq!(
+        out.warnings,
+        [
+            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]")
+        ]
+    );
     assert!(out.images.is_empty(), "{:?}", out.images.keys());
     let pictures = || vec![image("A/one.png", None), t(" "), image("B/one.png", None)];
     let fell = encode_styled(&doc(vec![body([cross(), pictures()].concat())]), &Styles);
     assert_eq!(fell.markdown, "1\\. xabc![one](images/one.png) ![one](images/one-2.png)");
-    assert_eq!(fell.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+    assert_eq!(
+        fell.warnings,
+        [
+            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]")
+        ]
+    );
     let drawn = encode_styled(&doc(vec![body(pictures())]), &Styles);
     let keys = |o: &crate::MdOutput| {
         let mut k: Vec<_> = o.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -3052,10 +3065,21 @@ fn emphasis_checks_follow_paragraph_layout() {
             "| CELL |\n| --- |\n\n**BOLD**<!-- chart -->",
         ),
     ];
-    for (input, expected) in cases {
+    for (index, (input, expected)) in cases.into_iter().enumerate() {
         let output = encode_styled(&input, &Styles);
         assert_eq!(output.markdown, expected);
-        assert!(output.warnings.is_empty());
+        assert_eq!(
+            output.warnings,
+            if index == 3 {
+                vec![loss(
+                    "table_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].table.caption",
+                )]
+            } else {
+                vec![]
+            }
+        );
     }
 }
 
@@ -3087,7 +3111,7 @@ fn emphasis_checks_keep_generated_tables_in_place() {
 // 이것을 실패시키는 것: 검사에 성공한 문단까지 태그로 강제.
 #[test]
 fn safe_emphasis_keeps_existing_markdown() {
-    for (input, expected) in [
+    for (index, (input, expected)) in [
         (
             doc(vec![cases::p(
                 HEADING,
@@ -3111,10 +3135,24 @@ fn safe_emphasis_keeps_existing_markdown() {
             )])]),
             "| CELL |\n| --- |\n\n**BOLD** plain",
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let output = encode_styled(&input, &Styles);
         assert_eq!(output.markdown, expected);
-        assert!(output.warnings.is_empty());
+        assert_eq!(
+            output.warnings,
+            if index == 3 {
+                vec![loss(
+                    "table_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].table.caption",
+                )]
+            } else {
+                vec![]
+            }
+        );
     }
 }
 
@@ -3124,7 +3162,7 @@ fn multiline_captions_keep_each_paragraphs_existing_bytes() {
     for raw in ["a\n\nb", "a\r\rb", "a\r\n\r\nb"] {
         let paragraphs =
             vec![body(vec![styled_t(raw, BOLD)]), body(vec![styled_t("“혁신”", BOLD), t("을")])];
-        for (object, expected) in [
+        for (index, (object, expected)) in [
             (
                 captioned(one_cell(body(vec![t("CELL")])), paragraphs.clone()),
                 "| CELL |\n| --- |\n\n**a\n\nb**\n\n<strong>“혁신”</strong>을",
@@ -3133,10 +3171,28 @@ fn multiline_captions_keep_each_paragraphs_existing_bytes() {
                 image("images/image.png", Some(paragraphs.clone())),
                 "![image](images/image.png)\n\n**a\n\nb**\n\n<strong>“혁신”</strong>을",
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let output = encode_styled(&doc(vec![body(vec![object])]), &Styles);
             assert_eq!(output.markdown, expected);
-            assert!(output.warnings.is_empty());
+            assert_eq!(
+                output.warnings,
+                if index == 0 {
+                    vec![loss(
+                        "table_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].table.caption",
+                    )]
+                } else {
+                    vec![loss(
+                        "image_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].image.caption",
+                    )]
+                }
+            );
             let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
             assert!(decoded.warnings.is_empty());
             assert_eq!(decoded.document.sections()[0].paragraphs[1].text_content(), "**a");
@@ -3185,7 +3241,14 @@ fn caption_list_prefixes_keep_emphasis_markers() {
             &Styles,
         );
         assert_eq!(output.markdown, expected);
-        assert!(output.warnings.is_empty());
+        assert_eq!(
+            output.warnings,
+            vec![loss(
+                "table_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].table.caption"
+            )]
+        );
         assert!(crate::MdDecoder::decode_with_default(&output.markdown)
             .unwrap()
             .warnings
@@ -3221,16 +3284,30 @@ fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
         ),
     ] {
         let paragraph = body(vec![styled_t("BOLD", BOLD), t(plain)]);
-        for (host, expected) in [
+        for (index, (host, expected)) in [
             (body(vec![t("a"), footnote(vec![paragraph.clone()])]), note_expected),
             (
                 body(vec![captioned(one_cell(body(vec![t("CELL")])), vec![paragraph])]),
                 caption_expected,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let output = encode_styled(&doc(vec![host]), &Styles);
             assert_eq!(output.markdown, expected);
-            assert!(output.warnings.is_empty());
+            assert_eq!(
+                output.warnings,
+                if index == 0 {
+                    vec![]
+                } else {
+                    vec![loss(
+                        "table_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].table.caption",
+                    )]
+                }
+            );
             assert!(crate::MdDecoder::decode_with_default(&output.markdown)
                 .unwrap()
                 .warnings
@@ -3365,7 +3442,18 @@ fn successful_shape_emphasis_keeps_existing_bytes() {
     ])]);
     let output = encode_styled(&source, &Styles);
     assert_eq!(output.markdown, "**abc**");
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![MdWarning::RepresentationLost {
+            kind: "text_box",
+            reason: "container_flattened",
+            paths: vec![
+                hwpforge_core::node_path::CorePath::new(0, "paragraphs[0].runs[1]"),
+                hwpforge_core::node_path::CorePath::new(0, "paragraphs[0].runs[2]")
+            ],
+            range: None
+        }]
+    );
     assert_eq!(
         decoded_emphasis(&output.markdown),
         [('a', true, false, false), ('b', true, false, false), ('c', true, false, false)]
@@ -3383,7 +3471,10 @@ fn later_shape_tables_keep_their_leading_line_break() {
         &Styles,
     );
     assert_eq!(output.markdown, "A \n| c |\n| --- |");
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![loss("text_box", "container_flattened", "paragraphs[0].runs[0]")]
+    );
     assert_eq!(count(&output.markdown, |t| matches!(t, Tag::Table(_))), 1);
 }
 
@@ -3398,7 +3489,10 @@ fn later_shape_pictures_keep_their_leading_space() {
         &Styles,
     );
     assert_eq!(output.markdown, "A  ![one](images/one.png)");
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![loss("text_box", "container_flattened", "paragraphs[0].runs[0]")]
+    );
     assert_eq!(output.images["images/one.png"], b"1");
 }
 
@@ -3418,7 +3512,10 @@ fn tagged_shape_objects_keep_generated_separators() {
             &Styles,
         );
         assert_eq!(output.markdown, markdown);
-        assert!(output.warnings.is_empty());
+        assert_eq!(
+            output.warnings,
+            vec![loss("text_box", "container_flattened", "paragraphs[0].runs[2]")]
+        );
         assert!(super::super::MdDecoder::decode_with_default(&output.markdown).is_ok());
     }
 }

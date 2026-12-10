@@ -12,6 +12,15 @@ use hwpforge::md::{MdDecoder, MdEncoder};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+fn write_loss(kind: &'static str, reason: &'static str, path: &str) -> hwpforge::md::MdWarning {
+    hwpforge::md::MdWarning::RepresentationLost {
+        kind,
+        reason,
+        paths: vec![hwpforge::core::node_path::CorePath::new(0, path)],
+        range: None,
+    }
+}
+
 fn observed(
     document: &Document<Draft>,
     store: &HwpxStyleStore,
@@ -385,45 +394,7 @@ mod known_differences {
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 글상자 안 표의 CELL을 CELX로 바꾸기.
-    #[test]
-    fn a_table_in_a_textbox_moves_to_body_without_its_container() {
-        let (mut doc, store, images) = cases::styled_seed();
-        let body = doc.sections()[0].paragraphs[4].clone();
-        let mut inside = cases::text(&body, "");
-        inside.runs = vec![cases::table(&body, "CELL")];
-        let mut host = cases::text(&body, "");
-        let size = hwpforge::foundation::HwpUnit::new(8000).unwrap();
-        host.runs = vec![Run::control(
-            Control::text_box(vec![inside], size, size),
-            body.runs[0].char_shape_id,
-        )];
-        doc.sections_mut()[0].paragraphs = vec![host];
-        let output = encode(doc, &store, &images);
-        assert_eq!(output.markdown, "| CELL |\n| --- |");
-        assert!(output.warnings.is_empty());
-        let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
-        assert!(decoded.warnings.is_empty());
-        let paragraphs = &decoded.document.sections()[0].paragraphs;
-        let table = paragraphs[0].runs[0].content.as_table().unwrap();
-        let cells = table
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .map(|cell| cell.paragraphs[0].text_content())
-            .collect::<Vec<_>>();
-        let mut textboxes = 0;
-        decoded.document.for_each_paragraph(|p| {
-            for run in &p.runs {
-                if matches!(run.content.as_control(), Some(Control::TextBox { .. })) {
-                    textboxes += 1;
-                }
-            }
-        });
-        assert_eq!(
-            (paragraphs.len(), table.rows.len(), cells, textboxes),
-            (1, 1, vec!["CELL".to_owned()], 0)
-        );
-    }
+
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 둘째 문단의 chart 주석을 평문으로 바꾸기.
     #[test]
@@ -566,21 +537,6 @@ mod known_differences {
         let id = p.runs[1].char_shape_id;
         p.runs = vec![Run::text(" A ", id)];
         assert_eq!(encode(doc, &store, &images).markdown, "<u>A</u> ");
-    }
-
-    // 종류·운반체 손실 경고가 생기면 이 시험이 실패한다.
-    // 그때 이 시험을 모듈 밖 일반 시험으로 옮긴다.
-    #[test]
-    fn display_text_projections_have_no_loss_warnings() {
-        for kind in ["TextArt", "PathField", "UnknownSummary", "DateCodeField"] {
-            assert_display(kind, "DISPLAY", "body", "DISPLAY", "DISPLAY");
-        }
-        for kind in ["TextBox", "Ellipse", "Polygon"] {
-            assert_display(kind, "CAPTION", "body", "SHAPE CAPTION", "SHAPE CAPTION");
-        }
-        for kind in ["Line", "Rect", "Arc", "Curve", "ConnectLine"] {
-            assert_display(kind, "CAPTION", "body", "CAPTION", "CAPTION");
-        }
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
@@ -749,17 +705,7 @@ mod known_differences {
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 정규화 전 운반체 손실 위치 수집을 생략하기.
-    #[test]
-    fn page_furniture_is_removed_without_warnings() {
-        for (name, key) in
-            [("header", "headers"), ("footer", "footers"), ("master", "master_pages")]
-        {
-            let doc = behavior_case(name).doc;
-            let source = serde_json::to_value(&doc).unwrap();
-            assert_eq!(semantics::required_losses(&source), [format!("/sections/0/{key}")]);
-            assert_behavior(name, "BODY", &[&format!("/sections/0/{key}")], &[]);
-        }
-    }
+
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 밑줄 모양을 bool로 축약하기.
     #[test]
@@ -1633,7 +1579,22 @@ fn assert_caption(kind: &str, prefix: &str, escaped: &str, read_text: &str) {
         _ => panic!(),
     };
     assert_eq!(output.markdown, markdown);
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        if kind == "table" {
+            vec![write_loss(
+                "table_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].table.caption",
+            )]
+        } else {
+            vec![write_loss(
+                "image_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].image.caption",
+            )]
+        }
+    );
     let (actual, warnings) = read(&output, &format!("caption_{kind}")).unwrap();
     assert!(warnings.is_empty());
     assert_eq!(actual, expected);
@@ -1843,7 +1804,22 @@ fn assert_emphasis_context(context: &str, split: bool) {
     };
     assert_eq!(source.pointer(path).unwrap()["runs"][0]["char_shape_id"]["bold"], true);
     let output = encode(doc, &store, &images);
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        match context {
+            "table_caption" => vec![write_loss(
+                "table_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].table.caption"
+            )],
+            "picture_caption" => vec![write_loss(
+                "image_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].image.caption"
+            )],
+            _ => vec![],
+        }
+    );
     let markdown = match context {
         "heading" => "# BOLD",
         "table_caption" => "| CELL |\n| --- |\n\n**BOLD**",
@@ -1985,7 +1961,20 @@ fn assert_other_line_break(context: &str, markdown: &str, paths: &[&str]) {
     let source = observed(&doc, &store, &images);
     let output = encode(doc, &store, &images);
     assert_eq!(output.markdown, markdown);
-    let expected_warnings = if context == "quote" { vec![QUOTE_MARGIN_WARNING] } else { vec![] };
+    let extra = match context {
+        "caption" => Some(write_loss(
+            "table_caption",
+            "container_flattened",
+            "paragraphs[0].runs[0].table.caption",
+        )),
+        "textbox" => Some(write_loss("text_box", "container_flattened", "paragraphs[0].runs[0]")),
+        _ => None,
+    };
+    let expected_warnings = if context == "quote" {
+        vec![QUOTE_MARGIN_WARNING.to_owned()]
+    } else {
+        extra.iter().map(|w| format!("{w:?}")).collect()
+    };
     assert_eq!(
         output.warnings.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(),
         expected_warnings
@@ -2160,7 +2149,22 @@ fn assert_markup(
         }
         let output = encode(doc, &store, &images);
         assert_eq!(output.markdown, markdown, "{context}, split={split}");
-        assert!(output.warnings.is_empty(), "{context}");
+        assert_eq!(
+            output.warnings,
+            match context {
+                "table_caption" => vec![write_loss(
+                    "table_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].table.caption"
+                )],
+                "picture_caption" => vec![write_loss(
+                    "image_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].image.caption"
+                )],
+                _ => vec![],
+            }
+        );
         let (actual, warnings) =
             read(&output, &format!("markup_{context}_{quoted}_{split}")).unwrap();
         assert!(warnings.is_empty(), "{context}");
@@ -2189,7 +2193,10 @@ fn a_date_field_keeps_its_display_text() {
     doc.sections_mut()[0].paragraphs = vec![body];
     let output = encode(doc, &store, &images);
     assert_eq!(output.markdown, "DATE\\_DISPLAY");
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![write_loss("field", "kind_projected_to_text", "paragraphs[0].runs[0]")]
+    );
     let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
     assert!(decoded.warnings.is_empty());
     assert_eq!(decoded.document.sections()[0].paragraphs[0].text_content(), "DATE_DISPLAY");
@@ -2485,7 +2492,25 @@ fn table_caption_prefixes_remain_text() {
         }
         let output = encode(doc, &store, &images);
         assert_eq!(output.markdown, expected);
-        assert!(output.warnings.is_empty());
+        assert_eq!(
+            output.warnings,
+            if number {
+                vec![
+                    write_loss("page_number", "omitted", "paragraphs[0].runs[0]"),
+                    write_loss(
+                        "table_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[1].table.caption",
+                    ),
+                ]
+            } else {
+                vec![write_loss(
+                    "table_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].table.caption",
+                )]
+            }
+        );
         let (actual, warnings) = read(&output, "split_caption").unwrap();
         assert!(warnings.is_empty());
         let p = &actual["sections"][0]["paragraphs"][1];
@@ -2594,7 +2619,73 @@ fn assert_display(kind: &str, value: &str, context: &str, markdown: &str, plain:
     let (doc, store, images) = display_source(kind, value, context);
     let output = encode(doc, &store, &images);
     assert_eq!(output.markdown, markdown, "{kind} {context}");
-    assert!(output.warnings.is_empty());
+    let run_path = match context {
+        "cell" | "html" => "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]",
+        "note" => "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]",
+        "endnote" => "paragraphs[0].runs[1].control.endnote.paragraphs[0].runs[0]",
+        "caption" => "paragraphs[0].runs[0].table.caption.paragraphs[0].runs[0]",
+        "textbox" => "paragraphs[0].runs[0].control.textbox.paragraphs[0].runs[0]",
+        _ => "paragraphs[0].runs[0]",
+    };
+    let (loss_kind, tag, shape) = match kind {
+        "TextArt" => ("text_art", "", false),
+        "PathField" => ("path_field", "", false),
+        "UnknownSummary" => ("unknown_summary", "", false),
+        "DateCodeField" => ("date_code_field", "", false),
+        "TextBox" => ("text_box", "textbox", true),
+        "Ellipse" => ("ellipse", "ellipse", true),
+        "Polygon" => ("polygon", "polygon", true),
+        "Line" => ("line", "line", false),
+        "Rect" => ("rect", "rect", false),
+        "Arc" => ("arc", "arc", false),
+        "Curve" => ("curve", "curve", false),
+        "ConnectLine" => ("connect_line", "connect_line", false),
+        _ => panic!("{kind}"),
+    };
+    let mut expected = vec![];
+    if context == "caption" {
+        expected.push(write_loss(
+            "table_caption",
+            "container_flattened",
+            "paragraphs[0].runs[0].table.caption",
+        ));
+    }
+    if !tag.is_empty() && shape {
+        expected.push(write_loss(
+            "shape_caption",
+            "container_flattened",
+            &format!("{run_path}.control.{tag}.caption"),
+        ));
+    }
+    expected.push(write_loss(
+        loss_kind,
+        if tag.is_empty() {
+            "kind_projected_to_text"
+        } else if shape {
+            "container_flattened"
+        } else {
+            "omitted"
+        },
+        run_path,
+    ));
+    if !tag.is_empty() && !shape {
+        expected.push(write_loss(
+            "shape_caption",
+            "container_flattened",
+            &format!("{run_path}.control.{tag}.caption"),
+        ));
+    }
+    if context == "textbox" {
+        if loss_kind == "text_box" {
+            let hwpforge::md::MdWarning::RepresentationLost { paths, .. } = &mut expected[1] else {
+                panic!()
+            };
+            paths.push(hwpforge::core::node_path::CorePath::new(0, "paragraphs[0].runs[0]"));
+        } else {
+            expected.push(write_loss("text_box", "container_flattened", "paragraphs[0].runs[0]"));
+        }
+    }
+    assert_eq!(output.warnings, expected, "{kind} {context}");
     let (actual, warnings) = read(&output, "display_projection").unwrap();
     assert!(warnings.is_empty());
     let p = display_paragraph(&actual, context);
@@ -2686,7 +2777,18 @@ fn text_art_notes_keep_display_text() {
         }
         let output = encode(doc, &store, &images);
         assert_eq!(output.markdown, markdown);
-        assert!(output.warnings.is_empty());
+        assert_eq!(
+            output.warnings,
+            vec![write_loss(
+                "text_art",
+                "kind_projected_to_text",
+                if kind == "footnote" {
+                    "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]"
+                } else {
+                    "paragraphs[0].runs[1].control.endnote.paragraphs[0].runs[0]"
+                }
+            )]
+        );
         let (actual, warnings) = read(&output, "art_note").unwrap();
         assert!(warnings.is_empty());
         let p = &actual["sections"][0]["paragraphs"][0];
@@ -2719,7 +2821,21 @@ fn display_text_survives_plain_text_fallback() {
         assert_eq!(output.markdown, "1\\. x DISPLAY");
         assert_eq!(
             output.warnings,
-            [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+            [
+                hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+                write_loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]"),
+                write_loss(
+                    match kind {
+                        "TextArt" => "text_art",
+                        "PathField" => "path_field",
+                        "UnknownSummary" => "unknown_summary",
+                        "DateCodeField" => "date_code_field",
+                        _ => panic!(),
+                    },
+                    "kind_projected_to_text",
+                    "paragraphs[0].runs[2]"
+                )
+            ]
         );
         let (actual, warnings) = read(&output, "display_fallback").unwrap();
         assert!(warnings.is_empty());
@@ -2741,7 +2857,16 @@ fn shape_caption_survives_plain_text_fallback() {
     assert_eq!(output.markdown, "1\\. x SHAPE CAPTION");
     assert_eq!(
         output.warnings,
-        [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+        [
+            hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            write_loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]"),
+            write_loss(
+                "shape_caption",
+                "container_flattened",
+                "paragraphs[0].runs[2].control.textbox.caption"
+            ),
+            write_loss("text_box", "container_flattened", "paragraphs[0].runs[2]")
+        ]
     );
     let (actual, warnings) = read(&output, "shape_fallback").unwrap();
     assert!(warnings.is_empty());
@@ -2765,7 +2890,16 @@ fn shape_caption_survives_plain_text_fallback() {
     assert_eq!(output.markdown, "1\\. x SHAPE CAPTION[^1] \n\n[^1]: NOTE");
     assert_eq!(
         output.warnings,
-        [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+        [
+            hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            write_loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]"),
+            write_loss(
+                "shape_caption",
+                "container_flattened",
+                "paragraphs[0].runs[2].control.textbox.caption"
+            ),
+            write_loss("text_box", "container_flattened", "paragraphs[0].runs[2]")
+        ]
     );
     let (actual, warnings) = read(&output, "caption_note_occurrence").unwrap();
     assert!(warnings.is_empty());
@@ -2817,7 +2951,19 @@ fn assert_spaces(context: &str, spaces: &str, markdown: &str) {
     let (doc, store, images) = spaces_source(context, spaces, "underline", false);
     let output = encode(doc, &store, &images);
     assert_eq!(output.markdown, markdown, "{context} {spaces:?}");
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        match context {
+            "caption" => vec![write_loss(
+                "table_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].table.caption"
+            )],
+            "textbox" =>
+                vec![write_loss("text_box", "container_flattened", "paragraphs[0].runs[0]")],
+            _ => vec![],
+        }
+    );
     let (actual, warnings) = read(&output, "underlined_spaces").unwrap();
     assert!(warnings.is_empty());
     let p = display_paragraph(&actual, context);
@@ -2921,7 +3067,10 @@ fn invisible_controls_do_not_make_spaces_interior() {
     );
     let output = encode(doc, &store, &images);
     assert_eq!(output.markdown, "B");
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![write_loss("page_number", "omitted", "paragraphs[0].runs[0]")]
+    );
     let (actual, warnings) = read(&output, "space_invisible").unwrap();
     assert!(warnings.is_empty());
     assert_eq!(actual["sections"][0]["paragraphs"][0]["runs"][0]["content"]["Text"], "B");
@@ -2982,7 +3131,18 @@ fn tagged_shapes_keep_generated_separators() {
         output.markdown,
         "![image](images/image.png) <strong>A</strong>  <strong>“B”</strong>C"
     );
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![hwpforge::md::MdWarning::RepresentationLost {
+            kind: "text_box",
+            reason: "container_flattened",
+            paths: vec![
+                hwpforge::core::node_path::CorePath::new(0, "paragraphs[0].runs[1]"),
+                hwpforge::core::node_path::CorePath::new(0, "paragraphs[0].runs[2]")
+            ],
+            range: None
+        }]
+    );
     assert_eq!(output.images.len(), 1);
     assert_eq!(output.images["images/image.png"], cases::PNG);
     let (actual, warnings) = read(&output, "shape_tag_spaces").unwrap();
@@ -3031,7 +3191,13 @@ fn tagged_items_keep_controls_math_and_assets() {
         output.markdown,
         "<strong>“A”</strong>BC$x$R[^1] ![image](images/image.png)\n\n[^1]: NOTE"
     );
-    assert!(output.warnings.is_empty());
+    assert_eq!(
+        output.warnings,
+        vec![
+            write_loss("compose", "kind_projected_to_text", "paragraphs[0].runs[2]"),
+            write_loss("equation", "kind_projected_to_text", "paragraphs[0].runs[3]")
+        ]
+    );
     assert_eq!(output.images.len(), 1);
     assert_eq!(output.images["images/image.png"], cases::PNG);
     let (actual, warnings) = read(&output, "mixed_tags").unwrap();
@@ -3104,5 +3270,74 @@ fn ordinary_comment_definitions_keep_empty_notes_and_report_once() {
             },
             "ordinary",
         );
+    }
+}
+
+#[test]
+fn textbox_flattening_reports_its_source() {
+    let (mut doc, store, images) = cases::styled_seed();
+    let body = doc.sections()[0].paragraphs[4].clone();
+    let mut inside = cases::text(&body, "");
+    inside.runs = vec![cases::table(&body, "CELL")];
+    let mut host = cases::text(&body, "");
+    let size = hwpforge::foundation::HwpUnit::new(8000).unwrap();
+    host.runs =
+        vec![Run::control(Control::text_box(vec![inside], size, size), body.runs[0].char_shape_id)];
+    doc.sections_mut()[0].paragraphs = vec![host];
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "| CELL |\n| --- |");
+    assert_eq!(
+        output.warnings,
+        vec![write_loss("text_box", "container_flattened", "paragraphs[0].runs[0]")]
+    );
+    let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert!(decoded.warnings.is_empty());
+    let paragraphs = &decoded.document.sections()[0].paragraphs;
+    let table = paragraphs[0].runs[0].content.as_table().unwrap();
+    let cells = table
+        .rows
+        .iter()
+        .flat_map(|row| &row.cells)
+        .map(|cell| cell.paragraphs[0].text_content())
+        .collect::<Vec<_>>();
+    let mut textboxes = 0;
+    decoded.document.for_each_paragraph(|p| {
+        for run in &p.runs {
+            if matches!(run.content.as_control(), Some(Control::TextBox { .. })) {
+                textboxes += 1;
+            }
+        }
+    });
+    assert_eq!(
+        (paragraphs.len(), table.rows.len(), cells, textboxes),
+        (1, 1, vec!["CELL".to_owned()], 0)
+    );
+}
+
+#[test]
+fn display_projections_report_their_sources() {
+    for kind in ["TextArt", "PathField", "UnknownSummary", "DateCodeField"] {
+        assert_display(kind, "DISPLAY", "body", "DISPLAY", "DISPLAY");
+    }
+    for kind in ["TextBox", "Ellipse", "Polygon"] {
+        assert_display(kind, "CAPTION", "body", "SHAPE CAPTION", "SHAPE CAPTION");
+    }
+    for kind in ["Line", "Rect", "Arc", "Curve", "ConnectLine"] {
+        assert_display(kind, "CAPTION", "body", "CAPTION", "CAPTION");
+    }
+}
+
+#[test]
+fn page_furniture_omission_reports_each_source() {
+    for (name, key) in [("header", "headers"), ("footer", "footers"), ("master", "master_pages")] {
+        let doc = behavior_case(name).doc;
+        let source = serde_json::to_value(&doc).unwrap();
+        assert_eq!(semantics::required_losses(&source), [format!("/sections/0/{key}")]);
+        let warning = match name {
+            "header" => write_loss("header", "container_omitted", "header"),
+            "footer" => write_loss("footer", "container_omitted", "footer"),
+            _ => write_loss("master_page", "container_omitted", "master_pages[0]"),
+        };
+        assert_behavior(name, "BODY", &[&format!("/sections/0/{key}")], &[&format!("{warning:?}")]);
     }
 }

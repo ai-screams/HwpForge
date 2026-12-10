@@ -413,10 +413,15 @@ pub(super) fn code_continuation_level(
 pub(super) fn container_list_losses(
     sections: &[Section],
     styles: &dyn StyleLookup,
+    lossy: bool,
     warnings: &mut Vec<MdWarning>,
 ) {
     FieldInventory::visit_flows(sections, |section, paragraphs, path| {
-        if path == "paragraphs" {
+        let first = path.split('.').next().unwrap_or("").split('[').next().unwrap_or("");
+        let furniture =
+            matches!(first, "header" | "headers" | "footer" | "footers" | "master_pages");
+        let memo = path.split('.').any(|part| matches!(part, "memo" | "annotation"));
+        if path == "paragraphs" || furniture || (lossy && memo) {
             return;
         }
         for (index, paragraph) in paragraphs.iter().enumerate() {

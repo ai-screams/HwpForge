@@ -6,6 +6,8 @@ mod guarded_tests;
 mod list_format;
 #[cfg(test)]
 mod located_warning_tests;
+#[cfg(test)]
+mod representation_loss_tests;
 
 /// [`MdWarning::ListSemanticsLost`] reason when reading Markdown: a heading
 /// or rule a list item held is a paragraph outside the item.
@@ -305,12 +307,20 @@ fn byte_location(range: &std::ops::Range<usize>) -> String {
 
 /// Original loss occurrences and the live copies that render them.
 /// Paths come only from the shared field inventory, never from copied runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SourceId {
+    Control(usize),
+    Paragraph(usize),
+    Caption(usize),
+}
+
 #[derive(Default)]
 struct SourceLosses<'a> {
     sections: &'a [hwpforge_core::Section],
-    originals: Option<std::collections::HashMap<usize, hwpforge_core::node_path::CorePath>>,
-    aliases: std::collections::HashMap<usize, usize>,
+    originals: Option<std::collections::HashMap<SourceId, hwpforge_core::node_path::CorePath>>,
+    aliases: std::collections::HashMap<SourceId, SourceId>,
     groups: std::collections::BTreeMap<(usize, usize), Vec<LossGroup>>,
+    omitted: std::collections::HashSet<hwpforge_core::node_path::CorePath>,
 }
 
 struct LossGroup {
@@ -325,7 +335,7 @@ impl<'a> SourceLosses<'a> {
         Self { sections, ..Self::default() }
     }
 
-    fn original(&self, id: usize) -> usize {
+    fn original(&self, id: SourceId) -> SourceId {
         self.aliases.get(&id).copied().unwrap_or(id)
     }
 
@@ -333,43 +343,28 @@ impl<'a> SourceLosses<'a> {
         &mut self,
         original: &[hwpforge_core::Run],
         copy: &[hwpforge_core::Run],
-    ) -> Vec<usize> {
-        self.pair(&guard::link_order(original), &guard::link_order(copy))
+    ) -> Vec<SourceId> {
+        self.pair(&guard::loss_order(original), &guard::loss_order(copy))
     }
 
-    fn pair(&mut self, original: &[usize], copy: &[usize]) -> Vec<usize> {
-        if original.len() != copy.len() {
-            debug_assert!(original.len() == copy.len(), "hyperlink copy occurrence counts differ");
+    fn pair(
+        &mut self,
+        original: &[(SourceId, &'static str)],
+        copy: &[(SourceId, &'static str)],
+    ) -> Vec<SourceId> {
+        if original.len() != copy.len() || original.iter().zip(copy).any(|(a, b)| a.1 != b.1) {
+            debug_assert!(false, "loss copy occurrence counts or kinds differ");
             return Vec::new();
         }
-        for (&from, &to) in original.iter().zip(copy) {
+        for (&(from, _), &(to, _)) in original.iter().zip(copy) {
             self.aliases.insert(to, self.original(from));
         }
-        copy.to_vec()
+        copy.iter().map(|(id, _)| *id).collect()
     }
 
-    fn path(&mut self, id: usize, at: (usize, usize)) -> hwpforge_core::node_path::CorePath {
+    fn path(&mut self, id: SourceId, at: (usize, usize)) -> hwpforge_core::node_path::CorePath {
         let id = self.original(id);
-        let originals = self.originals.get_or_insert_with(|| {
-            let inventory =
-                hwpforge_core::field_inventory::FieldInventory::from_sections(self.sections);
-            inventory
-                .fields()
-                .iter()
-                .filter_map(|field| {
-                    let body = field.body().first()?;
-                    let Some(control @ hwpforge_core::Control::Hyperlink { .. }) =
-                        body.content().as_control()
-                    else {
-                        return None;
-                    };
-                    Some((
-                        control as *const hwpforge_core::Control as usize,
-                        body.address().clone(),
-                    ))
-                })
-                .collect()
-        });
+        let originals = self.originals.get_or_insert_with(|| source_paths(self.sections));
         originals.get(&id).cloned().unwrap_or_else(|| {
             hwpforge_core::node_path::CorePath::new(at.0, format!("paragraphs[{}]", at.1))
         })
@@ -382,7 +377,18 @@ impl<'a> SourceLosses<'a> {
         kind: &'static str,
         reason: &'static str,
     ) {
-        let path = self.path(control as *const hwpforge_core::Control as usize, at);
+        let path =
+            self.path(SourceId::Control(control as *const hwpforge_core::Control as usize), at);
+        self.record_path(path, at, kind, reason);
+    }
+
+    fn record_path(
+        &mut self,
+        path: hwpforge_core::node_path::CorePath,
+        at: (usize, usize),
+        kind: &'static str,
+        reason: &'static str,
+    ) {
         let groups = self.groups.entry(at).or_default();
         // 이것을 실패시키는 것: 묶음 비교에서 종류 또는 이유를 제외하기.
         if let Some(group) =
@@ -401,14 +407,360 @@ impl<'a> SourceLosses<'a> {
         }
     }
 
+    fn caption(
+        &mut self,
+        caption: &hwpforge_core::caption::Caption,
+        at: (usize, usize),
+        kind: &'static str,
+        reason: &'static str,
+    ) {
+        if caption.paragraphs.is_empty() {
+            return;
+        }
+        let path = self.path(SourceId::Caption(caption as *const _ as usize), at);
+        self.record_path(path, at, kind, reason);
+    }
+
+    fn note_breaks(&mut self, paragraphs: &[hwpforge_core::Paragraph], at: (usize, usize)) {
+        for paragraph in paragraphs.iter().filter(|p| p.page_break) {
+            let path = self.path(SourceId::Paragraph(paragraph as *const _ as usize), at);
+            let path = hwpforge_core::node_path::CorePath::new(
+                path.section(),
+                format!("{}.page_break", path.relative()),
+            );
+            self.record_path(path, at, "page_break", "omitted");
+        }
+    }
+
+    fn groups(&mut self, runs: &[hwpforge_core::Run], at: (usize, usize)) {
+        use hwpforge_core::{control::GroupChild, Control};
+        let mut stack: Vec<_> = runs.iter().rev().filter_map(|r| r.content.as_control()).collect();
+        while let Some(control) = stack.pop() {
+            if let Control::Group { children, .. } = control {
+                self.record(
+                    control,
+                    at,
+                    "group",
+                    if children.is_empty() { "omitted" } else { "container_flattened" },
+                );
+                stack.extend(children.iter().rev().filter_map(|c| match c {
+                    GroupChild::Shape(c) => Some(c),
+                    _ => None,
+                }));
+            }
+        }
+    }
+
+    fn shape(&mut self, control: &hwpforge_core::Control, at: (usize, usize), written: bool) {
+        self.record(
+            control,
+            at,
+            control.kind_name(),
+            if written { "container_flattened" } else { "omitted" },
+        );
+        if !written {
+            let id = self.original(SourceId::Control(control as *const _ as usize));
+            let originals = self.originals.get_or_insert_with(|| source_paths(self.sections));
+            if let Some(path) = originals.get(&id) {
+                self.omitted.insert(path.clone());
+            }
+        }
+    }
+
+    fn furniture(&mut self, section: usize, input: &hwpforge_core::Section) {
+        use hwpforge_core::{field_inventory::FieldInventory, node_path::CorePath};
+        FieldInventory::visit_flows(std::slice::from_ref(input), |_, _, flow| {
+            let si = section;
+            let Some(path) = flow.strip_suffix(".paragraphs").filter(|p| !p.contains('.')) else {
+                return;
+            };
+            let kind = match path.split('[').next() {
+                Some("header" | "headers") => "header",
+                Some("footer" | "footers") => "footer",
+                Some("master_pages") => "master_page",
+                _ => return,
+            };
+            let path = CorePath::new(si, path);
+            self.groups.entry((si, usize::MAX)).or_default().push(LossGroup {
+                kind,
+                reason: "container_omitted",
+                paths: vec![path.clone()],
+                seen: std::iter::once(path).collect(),
+            });
+        });
+    }
+
     fn warnings(self) -> impl Iterator<Item = MdWarning> {
-        self.groups.into_values().flatten().map(|group| MdWarning::RepresentationLost {
-            kind: group.kind,
-            reason: group.reason,
-            paths: group.paths,
-            range: None,
+        let omitted = self.omitted;
+        self.groups.into_values().flatten().filter_map(move |mut group| {
+            group.paths.retain(|path| {
+                !path.relative().match_indices('.').any(|(i, _)| {
+                    omitted.contains(&hwpforge_core::node_path::CorePath::new(
+                        path.section(),
+                        &path.relative()[..i],
+                    ))
+                })
+            });
+            (!group.paths.is_empty()).then_some(MdWarning::RepresentationLost {
+                kind: group.kind,
+                reason: group.reason,
+                paths: group.paths,
+                range: None,
+            })
         })
     }
+}
+
+/// Original flow addresses supply paragraph and caption paths. Only groups and
+/// memo anchors need the same structural suffixes as the Core inventory.
+fn source_paths(
+    sections: &[hwpforge_core::Section],
+) -> std::collections::HashMap<SourceId, hwpforge_core::node_path::CorePath> {
+    use hwpforge_core::{field_inventory::FieldInventory, node_path::CorePath, Control};
+    let mut paths = std::collections::HashMap::new();
+    let mut flows = std::collections::HashMap::new();
+    FieldInventory::visit_flows(sections, |si, ps, flow| {
+        if let Some(owner) = flow.strip_suffix(".paragraphs") {
+            if !ps.is_empty() {
+                flows.insert((ps.as_ptr() as usize, ps.len()), CorePath::new(si, owner));
+            }
+        }
+    });
+    FieldInventory::visit_flows(sections, |si, ps, flow| {
+        index_paragraphs(ps, si, flow, false, &flows, &mut paths);
+    });
+    let inventory = FieldInventory::from_sections(sections);
+    for field in inventory.fields() {
+        let Some(body) = field.body().first() else { continue };
+        if let Some(control @ Control::Hyperlink { .. }) = body.content().as_control() {
+            paths.insert(SourceId::Control(control as *const _ as usize), body.address().clone());
+        }
+    }
+    paths
+}
+
+type SourcePaths = std::collections::HashMap<SourceId, hwpforge_core::node_path::CorePath>;
+type FlowPaths = std::collections::HashMap<(usize, usize), hwpforge_core::node_path::CorePath>;
+
+fn index_paragraphs(
+    ps: &[hwpforge_core::Paragraph],
+    si: usize,
+    flow: &str,
+    descend: bool,
+    flows: &FlowPaths,
+    paths: &mut SourcePaths,
+) {
+    for (pi, p) in ps.iter().enumerate() {
+        let path = format!("{flow}[{pi}]");
+        paths.insert(
+            SourceId::Paragraph(p as *const _ as usize),
+            hwpforge_core::node_path::CorePath::new(si, &path),
+        );
+        index_runs(&p.runs, si, &path, descend, flows, paths);
+    }
+}
+
+fn index_caption(
+    c: Option<&hwpforge_core::caption::Caption>,
+    si: usize,
+    fallback: &str,
+    descend: bool,
+    flows: &FlowPaths,
+    paths: &mut SourcePaths,
+) {
+    let Some(c) = c else { return };
+    if c.paragraphs.is_empty() {
+        return;
+    }
+    let path = match flows.get(&(c.paragraphs.as_ptr() as usize, c.paragraphs.len())) {
+        Some(path) => path.clone(),
+        None if descend => hwpforge_core::node_path::CorePath::new(si, fallback),
+        None => {
+            debug_assert!(false, "caption flow address missing");
+            return;
+        }
+    };
+    if descend {
+        index_paragraphs(
+            &c.paragraphs,
+            si,
+            &format!("{}.paragraphs", path.relative()),
+            true,
+            flows,
+            paths,
+        );
+    }
+    paths.insert(SourceId::Caption(c as *const _ as usize), path);
+}
+
+fn index_runs(
+    runs: &[hwpforge_core::Run],
+    si: usize,
+    paragraph: &str,
+    descend: bool,
+    flows: &FlowPaths,
+    paths: &mut SourcePaths,
+) {
+    use hwpforge_core::RunContent;
+    for (ri, r) in runs.iter().enumerate() {
+        let path = format!("{paragraph}.runs[{ri}]");
+        match &r.content {
+            RunContent::Control(c) => {
+                index_control(c, si, &path, &format!("{path}.control"), descend, flows, paths)
+            }
+            RunContent::Table(t) => {
+                index_caption(
+                    t.caption.as_ref(),
+                    si,
+                    &format!("{path}.table.caption"),
+                    descend,
+                    flows,
+                    paths,
+                );
+                if descend {
+                    for (row, tr) in t.rows.iter().enumerate() {
+                        for (cell, tc) in tr.cells.iter().enumerate() {
+                            index_paragraphs(
+                                &tc.paragraphs,
+                                si,
+                                &format!("{path}.table.rows[{row}].cells[{cell}].paragraphs"),
+                                true,
+                                flows,
+                                paths,
+                            );
+                        }
+                    }
+                }
+            }
+            RunContent::Image(i) => index_caption(
+                i.caption.as_ref(),
+                si,
+                &format!("{path}.image.caption"),
+                descend,
+                flows,
+                paths,
+            ),
+            _ => {}
+        }
+    }
+}
+
+fn index_control(
+    c: &hwpforge_core::Control,
+    si: usize,
+    path: &str,
+    prefix: &str,
+    descend: bool,
+    flows: &FlowPaths,
+    paths: &mut SourcePaths,
+) {
+    use hwpforge_core::{
+        control::{FieldBoundary, GroupChild},
+        node_path::CorePath,
+        Control,
+    };
+    paths.insert(SourceId::Control(c as *const _ as usize), CorePath::new(si, path));
+    let (tag, ps, caption) = match c {
+        Control::Group { children, .. } => {
+            for (i, child) in children.iter().enumerate() {
+                let child_path = format!("{prefix}.group.children[{i}]");
+                match child {
+                    GroupChild::Shape(shape) => {
+                        index_control(shape, si, &child_path, &child_path, descend, flows, paths)
+                    }
+                    GroupChild::Picture(image) => index_caption(
+                        image.caption.as_ref(),
+                        si,
+                        &format!("{child_path}.caption"),
+                        descend,
+                        flows,
+                        paths,
+                    ),
+                    _ => {}
+                }
+            }
+            return;
+        }
+        Control::Memo { anchor_runs, content, .. } => {
+            index_runs(anchor_runs, si, &format!("{prefix}.memo.anchor[0]"), true, flows, paths);
+            ("memo", Some(content), None)
+        }
+        Control::TextBox { paragraphs, caption, .. } => {
+            ("textbox", Some(paragraphs), caption.as_ref())
+        }
+        Control::Ellipse { paragraphs, caption, .. } => {
+            ("ellipse", Some(paragraphs), caption.as_ref())
+        }
+        Control::Polygon { paragraphs, caption, .. } => {
+            ("polygon", Some(paragraphs), caption.as_ref())
+        }
+        Control::Footnote { paragraphs, .. } => ("footnote", Some(paragraphs), None),
+        Control::Endnote { paragraphs, .. } => ("endnote", Some(paragraphs), None),
+        Control::FieldBoundary { boundary: FieldBoundary::Start(start) } => {
+            ("annotation", start.annotation.as_ref(), None)
+        }
+        Control::Line { caption, .. } => ("line", None, caption.as_ref()),
+        Control::Rect { caption, .. } => ("rect", None, caption.as_ref()),
+        Control::Arc { caption, .. } => ("arc", None, caption.as_ref()),
+        Control::Curve { caption, .. } => ("curve", None, caption.as_ref()),
+        Control::ConnectLine { caption, .. } => ("connect_line", None, caption.as_ref()),
+        _ => return,
+    };
+    index_caption(caption, si, &format!("{prefix}.{tag}.caption"), descend, flows, paths);
+    if descend {
+        if let Some(ps) = ps {
+            index_paragraphs(ps, si, &format!("{prefix}.{tag}.paragraphs"), true, flows, paths);
+        }
+    }
+}
+
+/// Loss selected by a scalar rendering branch; container output is decided
+/// only after its existing child buffer has been rendered.
+fn control_loss(
+    control: &hwpforge_core::Control,
+    styled: bool,
+) -> Option<(&'static str, &'static str)> {
+    use hwpforge_core::{control::FieldBoundary, Control};
+    let projected = "kind_projected_to_text";
+    let omitted = "omitted";
+    Some(match control {
+        Control::Equation { .. } => ("equation", if styled { projected } else { omitted }),
+        Control::Unknown { .. } => ("unknown_control", projected),
+        Control::Dutmal { .. } => ("dutmal", projected),
+        Control::Compose { .. } => ("compose", projected),
+        Control::CrossRef { .. } => ("cross_ref", projected),
+        Control::Field { .. } => ("field", projected),
+        Control::PathField { .. } => ("path_field", projected),
+        Control::UnknownSummary { .. } => ("unknown_summary", projected),
+        Control::DateCodeField { .. } => ("date_code_field", projected),
+        Control::TextArt { .. } => ("text_art", if styled { projected } else { omitted }),
+        Control::AutoNumber { .. } => ("auto_number", projected),
+        Control::Line { .. } => ("line", omitted),
+        Control::Rect { .. } => ("rect", omitted),
+        Control::Arc { .. } => ("arc", omitted),
+        Control::Curve { .. } => ("curve", omitted),
+        Control::ConnectLine { .. } => ("connect_line", omitted),
+        Control::Bookmark { .. } => ("bookmark", omitted),
+        Control::IndexMark { .. } => ("index_mark", omitted),
+        Control::PageNumber { .. } => ("page_number", omitted),
+        Control::InlinePageNumber { .. } => ("inline_page_number", omitted),
+        Control::NewNumber { .. } => ("new_number", omitted),
+        Control::PageHiding { .. } => ("page_hiding", omitted),
+        Control::EmbeddedChart { .. } => ("embedded_chart", omitted),
+        Control::Chart { .. } if !styled => ("chart", omitted),
+        Control::Memo { .. } if !styled => ("memo", omitted),
+        Control::FieldBoundary { boundary: FieldBoundary::Start(start) } => {
+            if start.annotation.is_some() {
+                if styled {
+                    return None;
+                }
+                ("memo", omitted)
+            } else {
+                ("field_boundary", projected)
+            }
+        }
+        _ => return None,
+    })
 }
 
 impl MdEncoder {

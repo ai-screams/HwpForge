@@ -475,3 +475,42 @@ fn rejected_link_reports_keep_original_paths_in_export_meta() {
         assert_eq!(warnings[0].message,"Markdown write representation lost: kind=hyperlink, reason=url_not_allowed, locations=[section 0: paragraphs[0].runs[0]]");
     }
 }
+
+// 이것을 실패시키는 것: 수식 종류 손실 기록을 제거하기.
+#[test]
+fn equation_representation_reports_reach_export_meta() {
+    const EXPECTED_STYLED_MESSAGE: &str = "Markdown write representation lost: kind=equation, reason=kind_projected_to_text, locations=[section 0: paragraphs[0].runs[0]]";
+    const EXPECTED_LOSSY_MESSAGE: &str = "Markdown write representation lost: kind=equation, reason=omitted, locations=[section 0: paragraphs[0].runs[0]]";
+
+    use hwpforge::ops::{
+        convert_md, from_json, to_json, ConvertMdOptions, FromJsonOptions, ToJsonOptions,
+    };
+    let base = convert_md("A", None, &ConvertMdOptions::default()).unwrap().bytes;
+    let mut value =
+        serde_json::to_value(to_json(&base, &ToJsonOptions::default()).unwrap().exported).unwrap();
+    value["document"]["sections"][0]["paragraphs"][0]["runs"][0]["content"] = serde_json::json!({
+        "Control": {
+            "Equation": {
+                "script": "x",
+                "width": 1000,
+                "height": 1000,
+                "base_line": 70,
+                "text_color": 0,
+                "font": "HancomEQN"
+            }
+        }
+    });
+
+    let bytes = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap().bytes;
+    for (mode, text, message) in [
+        (MdMode::Styled, "$x$", EXPECTED_STYLED_MESSAGE),
+        (MdMode::Lossy, "", EXPECTED_LOSSY_MESSAGE),
+    ] {
+        let out = to_md(&bytes, &MdExportOptions::default().with_mode(mode)).unwrap();
+        assert_eq!(out.markdown, text);
+        let warnings = out.meta().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "REPRESENTATION_LOST");
+        assert_eq!(warnings[0].message, message);
+    }
+}

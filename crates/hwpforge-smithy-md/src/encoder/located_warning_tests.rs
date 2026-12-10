@@ -73,15 +73,21 @@ fn representation_display_keeps_all_locations() {
 // 이것을 실패시키는 것: 짝짓기 개수 단언을 지우고 공통 길이만 등록하기.
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "hyperlink copy occurrence counts differ")]
+#[should_panic(expected = "loss copy occurrence counts or kinds differ")]
 fn hyperlink_alias_count_mismatch_is_rejected() {
-    super::SourceLosses::default().pair(&[1, 2], &[3]);
+    super::SourceLosses::default().pair(
+        &[(super::SourceId::Control(1), "hyperlink"), (super::SourceId::Control(2), "hyperlink")],
+        &[(super::SourceId::Control(3), "hyperlink")],
+    );
 }
 
 // 이것을 실패시키는 것: 알 수 없는 식별에 빈 위치를 돌려주기.
 #[test]
 fn unknown_hyperlink_keeps_the_top_paragraph_location() {
-    assert_eq!(super::SourceLosses::default().path(1, (0, 0)), CorePath::new(0, "paragraphs[0]"));
+    assert_eq!(
+        super::SourceLosses::default().path(super::SourceId::Control(1), (0, 0)),
+        CorePath::new(0, "paragraphs[0]")
+    );
 }
 
 // 이것을 실패시키는 것: 이미 방문한 원래 링크를 다시 기록하기.
@@ -142,16 +148,17 @@ fn hyperlink_identity_walk_is_not_render_depth_limited() {
     assert_eq!(super::guard::link_order(&runs).len(), 2);
     let copy = runs.clone();
     let mut links = super::SourceLosses::default();
-    assert_eq!(links.alias_copy(&runs, &copy).len(), 2);
+    assert_eq!(links.alias_copy(&runs, &copy).len(), 69);
 }
 
 // 이것을 실패시키는 것: 별칭에서 복제할 때 최종 입력 식별로 풀지 않기.
 #[test]
 fn hyperlink_aliases_resolve_copies_of_copies() {
     let mut links = super::SourceLosses::default();
-    assert_eq!(links.pair(&[1], &[2]), vec![2]);
-    assert_eq!(links.pair(&[2], &[3]), vec![3]);
-    assert_eq!(links.original(3), 1);
+    let id = super::SourceId::Control;
+    assert_eq!(links.pair(&[(id(1), "hyperlink")], &[(id(2), "hyperlink")]), vec![id(2)]);
+    assert_eq!(links.pair(&[(id(2), "hyperlink")], &[(id(3), "hyperlink")]), vec![id(3)]);
+    assert_eq!(links.original(id(3)), id(1));
 }
 
 // 이것을 실패시키는 것: 원본 색인에 없는 식별도 seen에 넣기 · 같은 문단의 대체 경로 중복 제거 생략.
@@ -218,6 +225,42 @@ fn loss_groups_keep_kind_reason_and_first_record_order() {
                 reason: "kind_projected_to_text",
                 paths: vec![CorePath::new(0, "paragraphs[0]")],
                 range: None
+            },
+        ]
+    );
+}
+
+// 이것을 실패시키는 것: 생략 억제 경로를 넣기 전 원본 색인 확인을 제거하기.
+#[test]
+fn unindexed_omitted_shape_keeps_other_paragraph_losses() {
+    use hwpforge_core::{Control, PageSettings, Paragraph, Run, Section};
+    use hwpforge_foundation::{CharShapeIndex, HwpUnit, ParaShapeIndex};
+    let sections = vec![Section::with_paragraphs(
+        vec![Paragraph::with_runs(
+            vec![Run::control(Control::equation("x"), CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        )],
+        PageSettings::a4(),
+    )];
+    let shape = Control::text_box(vec![], HwpUnit::new(1000).unwrap(), HwpUnit::new(1000).unwrap());
+    let equation = sections[0].paragraphs[0].runs[0].content.as_control().unwrap();
+    let mut losses = super::SourceLosses::new(&sections);
+    losses.shape(&shape, (0, 0), false);
+    losses.record(equation, (0, 0), "equation", "kind_projected_to_text");
+    assert_eq!(
+        losses.warnings().collect::<Vec<_>>(),
+        vec![
+            MdWarning::RepresentationLost {
+                kind: "text_box",
+                reason: "omitted",
+                paths: vec![CorePath::new(0, "paragraphs[0]")],
+                range: None,
+            },
+            MdWarning::RepresentationLost {
+                kind: "equation",
+                reason: "kind_projected_to_text",
+                paths: vec![CorePath::new(0, "paragraphs[0].runs[0]")],
+                range: None,
             },
         ]
     );

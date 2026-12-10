@@ -64,7 +64,7 @@ pub(crate) fn encode_with_styles_report(
     styles: &dyn StyleLookup,
 ) -> MdResult<(String, Vec<super::MdWarning>)> {
     let mut warnings = Vec::new();
-    list_format::container_list_losses(document.sections(), styles, &mut warnings);
+    list_format::container_list_losses(document.sections(), styles, true, &mut warnings);
     let body = encode_body(document, None, Some(styles), true, &mut warnings);
     Ok((body, warnings))
 }
@@ -117,6 +117,7 @@ fn encode_body(
     let mut measures = ListMeasures::default();
 
     for (section_index, section) in document.sections().iter().enumerate() {
+        state.links.furniture(section_index, section);
         if section_index > 0 {
             blocks.push(Block {
                 markdown: super::guard::SECTION_MARKER.to_string(),
@@ -617,6 +618,7 @@ fn paragraph_pieces_at<S: Sink>(
     } else {
         Vec::new()
     };
+    state.links.groups(&paragraph.runs, state.at);
     let mut pieces: Vec<Piece<S>> = Vec::new();
     let text = |pieces: &mut Vec<Piece<S>>, t: &str| match pieces.last_mut() {
         Some(Piece::Text(last)) => last.push_str(t),
@@ -658,69 +660,105 @@ fn paragraph_pieces_at<S: Sink>(
                 }
                 pieces.push(Piece::Block(lossy_caption(
                     image.caption.as_ref(),
+                    "image_caption",
                     warnings,
                     state,
                     depth,
                 )));
             }
-            Part::Control(control) => match control {
-                // Only an allowed URL is written as a link (the text otherwise).
-                // Its label escapes `\`, `[` and `]`, so it cannot close the
-                // link early and start another (`a](javascript:…)[b`), and its
-                // destination reads back as the URL.
-                Control::Hyperlink { text: label, url } => {
-                    if super::link_url_allowed(url) {
-                        let link = Md::link(Md::lossy_label(label), url, &mut state.values);
-                        pieces.push(Piece::Markup(S::from_md(link)));
-                    } else {
-                        state.links.record(control, state.at, "hyperlink", "url_not_allowed");
-                        text(&mut pieces, label);
+            Part::Control(control) => {
+                if let Some((kind, reason)) = super::control_loss(control, false) {
+                    state.links.record(control, state.at, kind, reason);
+                }
+                match control {
+                    // Only an allowed URL is written as a link (the text otherwise).
+                    // Its label escapes `\`, `[` and `]`, so it cannot close the
+                    // link early and start another (`a](javascript:…)[b`), and its
+                    // destination reads back as the URL.
+                    Control::Hyperlink { text: label, url } => {
+                        if super::link_url_allowed(url) {
+                            let link = Md::link(Md::lossy_label(label), url, &mut state.values);
+                            pieces.push(Piece::Markup(S::from_md(link)));
+                        } else {
+                            state.links.record(control, state.at, "hyperlink", "url_not_allowed");
+                            text(&mut pieces, label);
+                        }
+                    }
+                    Control::Footnote { paragraphs, .. }
+                    | Control::Endnote { paragraphs, .. }
+                    | Control::TextBox { paragraphs, .. }
+                    | Control::Ellipse { paragraphs, .. }
+                    | Control::Polygon { paragraphs, .. } => {
+                        let prefix = match control {
+                            Control::Footnote { .. } => Some("(footnote: "),
+                            Control::Endnote { .. } => Some("(endnote: "),
+                            _ => None,
+                        };
+                        if let Some(prefix) = prefix {
+                            text(&mut pieces, prefix);
+                        }
+                        if prefix.is_some() {
+                            state.links.record(
+                                control,
+                                state.at,
+                                control.kind_name(),
+                                "container_flattened",
+                            );
+                            state.links.note_breaks(paragraphs, state.at);
+                        }
+                        let children = container_pieces_at(paragraphs, warnings, state, depth);
+                        if prefix.is_none() {
+                            let rendered = written(&children);
+                            if rendered {
+                                let caption = match control {
+                                    Control::TextBox { caption, .. }
+                                    | Control::Ellipse { caption, .. }
+                                    | Control::Polygon { caption, .. } => caption.as_ref(),
+                                    _ => None,
+                                };
+                                if let Some(caption) = caption {
+                                    state.links.caption(
+                                        caption,
+                                        state.at,
+                                        "shape_caption",
+                                        "omitted",
+                                    );
+                                }
+                            }
+                            state.links.shape(control, state.at, rendered);
+                        }
+                        pieces.extend(children);
+                        if prefix.is_some() {
+                            text(&mut pieces, ")");
+                        }
+                    }
+                    Control::Unknown { tag, .. } => {
+                        let code = Md::code_span(&format!("[{tag}]"));
+                        pieces.push(Piece::Markup(S::from_md(code)));
+                    }
+                    Control::Line { .. } => {
+                        // Lines have no text content to render in lossy mode
+                    }
+                    Control::Dutmal { main_text, sub_text, .. } => {
+                        text(&mut pieces, &format!("{main_text}({sub_text})"));
+                    }
+                    Control::Compose { compose_text, .. } => {
+                        text(&mut pieces, compose_text);
+                    }
+                    Control::NewNumber { .. } | Control::PageHiding { .. } => {
+                        // 번호 재시작·감추기 지시 — 본문 텍스트 없음, 명시적
+                        // no-op.
+                    }
+                    Control::AutoNumber { num, format, .. } => {
+                        text(&mut pieces, &super::auto_number_text(*num, format));
+                    }
+                    other => {
+                        if let Some(value) = hwpforge_core::field_view::scalar_text(other) {
+                            text(&mut pieces, value);
+                        }
                     }
                 }
-                Control::Footnote { paragraphs, .. }
-                | Control::Endnote { paragraphs, .. }
-                | Control::TextBox { paragraphs, .. }
-                | Control::Ellipse { paragraphs, .. }
-                | Control::Polygon { paragraphs, .. } => {
-                    let prefix = match control {
-                        Control::Footnote { .. } => Some("(footnote: "),
-                        Control::Endnote { .. } => Some("(endnote: "),
-                        _ => None,
-                    };
-                    if let Some(prefix) = prefix {
-                        text(&mut pieces, prefix);
-                    }
-                    pieces.extend(container_pieces_at(paragraphs, warnings, state, depth));
-                    if prefix.is_some() {
-                        text(&mut pieces, ")");
-                    }
-                }
-                Control::Unknown { tag, .. } => {
-                    let code = Md::code_span(&format!("[{tag}]"));
-                    pieces.push(Piece::Markup(S::from_md(code)));
-                }
-                Control::Line { .. } => {
-                    // Lines have no text content to render in lossy mode
-                }
-                Control::Dutmal { main_text, sub_text, .. } => {
-                    text(&mut pieces, &format!("{main_text}({sub_text})"));
-                }
-                Control::Compose { compose_text, .. } => {
-                    text(&mut pieces, compose_text);
-                }
-                Control::NewNumber { .. } | Control::PageHiding { .. } => {
-                    // 번호 재시작·감추기 지시 — 본문 텍스트 없음, 명시적
-                    // no-op.
-                }
-                Control::AutoNumber { num, format, .. } => {
-                    text(&mut pieces, &super::auto_number_text(*num, format));
-                }
-                other => {
-                    if let Some(value) = hwpforge_core::field_view::scalar_text(other) {
-                        text(&mut pieces, value);
-                    }
-                }
-            },
+            }
             Part::Table(table) => {
                 // The common piece writer owns Markdown block boundaries.
                 // Cells retain their existing inline nested-table separator.
@@ -732,6 +770,7 @@ fn paragraph_pieces_at<S: Sink>(
                 pieces.push(Piece::Block(block));
                 pieces.push(Piece::Block(lossy_caption(
                     table.caption.as_ref(),
+                    "table_caption",
                     warnings,
                     state,
                     depth,
@@ -793,12 +832,14 @@ fn container_pieces_at<S: Sink>(
 /// 이것을 실패시키는 것: 캡션 출력을 지우기.
 fn lossy_caption<S: Sink>(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     warnings: &mut Vec<super::MdWarning>,
     state: &mut RenderState<'_>,
     depth: usize,
 ) -> S {
     let mut pieces = Vec::new();
     let Some(caption) = caption else { return S::default() };
+    state.links.caption(caption, state.at, kind, "container_flattened");
     for p in &caption.paragraphs {
         let text: S = paragraph_text_at(p, warnings, state, depth);
         if !text.as_str().trim().is_empty() {
@@ -990,6 +1031,11 @@ mod tests {
         assert_eq!(
             state.links.warnings().collect::<Vec<_>>(),
             vec![
+                super::super::representation_loss_tests::loss(
+                    "memo",
+                    "omitted",
+                    "paragraphs[0].runs[0]"
+                ),
                 super::super::MdWarning::RepresentationLost {
                     kind: "hyperlink",
                     reason: "url_not_allowed",
@@ -999,6 +1045,11 @@ mod tests {
                     )],
                     range: None
                 },
+                super::super::representation_loss_tests::loss(
+                    "memo",
+                    "omitted",
+                    "paragraphs[1].runs[0]"
+                ),
                 super::super::MdWarning::RepresentationLost {
                     kind: "hyperlink",
                     reason: "url_not_allowed",
@@ -1084,7 +1135,18 @@ mod tests {
             .unwrap();
             assert!(md.len() < 25_000, "{}", md.len());
             assert_eq!(md.matches("KEEP").count(), 2049);
-            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(
+                warnings,
+                if host == 1 {
+                    vec![super::super::representation_loss_tests::loss(
+                        "text_box",
+                        "container_flattened",
+                        "paragraphs[1].runs[0]",
+                    )]
+                } else {
+                    vec![]
+                }
+            );
             assert!(md.contains("격자 1050625칸, 실제 셀 2049개"), "{md}");
             let text: String =
                 pulldown_cmark::Parser::new_ext(&md, pulldown_cmark::Options::ENABLE_TABLES)
@@ -1255,7 +1317,18 @@ mod tests {
                         p(vec![t("END")]),
                     ]))
                     .unwrap();
-                    assert!(warnings.is_empty(), "{warnings:?}");
+                    assert_eq!(
+                        warnings,
+                        if host == 1 {
+                            vec![super::super::representation_loss_tests::loss(
+                                "text_box",
+                                "container_flattened",
+                                "paragraphs[1].runs[0]",
+                            )]
+                        } else {
+                            vec![]
+                        }
+                    );
                     assert_eq!(md.contains("표 출력 한도 초과"), n == 32, "{md}");
                     let mut text = String::new();
                     let mut images = Vec::new();
@@ -1424,7 +1497,7 @@ mod tests {
                 vec![Run::table(table, CharShapeIndex::new(0))],
             )]))
             .unwrap();
-            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(warnings,vec![super::super::representation_loss_tests::loss("image_caption","container_flattened","paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0].image.caption")]);
             let mut text = String::new();
             let mut images = Vec::new();
             let mut links = Vec::new();

@@ -482,13 +482,14 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     let mut st = State::new();
     st.links = super::SourceLosses::new(document.sections());
     let mut measures = ListMeasures::default();
-    list_format::container_list_losses(document.sections(), styles, &mut st.warnings);
+    list_format::container_list_losses(document.sections(), styles, false, &mut st.warnings);
     // The plain-text fallback of a block: its paragraphs' raw text.
     let source = |texts: Vec<String>, at: Vec<(usize, usize)>| {
         Some(Source { prefix: String::new(), texts, at })
     };
 
     for (section_index, section) in document.sections().iter().enumerate() {
+        st.links.furniture(section_index, section);
         if section_index > 0 {
             blocks.push(Block {
                 markdown: super::guard::SECTION_MARKER.to_string(),
@@ -719,12 +720,12 @@ fn encode_paragraph_styled(
             RunContent::Table(table) => {
                 let table_ctx = Ctx { guarded: !continuation, ..ctx };
                 let mut md = table_to_styled_markdown(table, styles, false, st, table_ctx);
-                md.push(styled_caption(table.caption.as_ref(), styles, st, ctx));
+                md.push(styled_caption(table.caption.as_ref(), "table_caption", styles, st, ctx));
                 Some(md.into_string())
             }
             RunContent::Image(image) => {
                 let mut md = emit_picture(image, styles, st, ctx);
-                md.push(styled_caption(image.caption.as_ref(), styles, st, ctx));
+                md.push(styled_caption(image.caption.as_ref(), "image_caption", styles, st, ctx));
                 Some(md.into_string())
             }
             _ => None,
@@ -941,6 +942,9 @@ fn paragraph_text_styled_in_view(
     }
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
+    if !ctx.in_comment {
+        st.links.groups(&paragraph.runs, st.at);
+    }
     let base = style_base(paragraph, styles);
     let mut output = Writer::default();
     let mut items = Vec::new();
@@ -990,7 +994,7 @@ fn paragraph_text_styled_in_view(
                 let md = emit_picture(image, styles, st, ctx);
                 output.place(md.clone());
                 items.push(Item::Raw(md));
-                let md = styled_caption(image.caption.as_ref(), styles, st, ctx);
+                let md = styled_caption(image.caption.as_ref(), "image_caption", styles, st, ctx);
                 output.place(md.clone());
                 items.push(Item::Raw(md));
             }
@@ -1002,7 +1006,7 @@ fn paragraph_text_styled_in_view(
                 let md = table_to_styled_markdown(table, styles, false, st, ctx);
                 output.place(md.clone());
                 items.push(Item::Raw(md));
-                let md = styled_caption(table.caption.as_ref(), styles, st, ctx);
+                let md = styled_caption(table.caption.as_ref(), "table_caption", styles, st, ctx);
                 output.place(md.clone());
                 items.push(Item::Raw(md));
             }
@@ -1122,6 +1126,9 @@ fn guarded_runs(
 ) {
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
+    if !ctx.in_comment {
+        st.links.groups(&paragraph.runs, st.at);
+    }
     let base = style_base(paragraph, styles);
     for (part, cs) in super::spread_groups(&paragraph.runs) {
         match part {
@@ -1133,7 +1140,13 @@ fn guarded_runs(
             Part::Image(image) => {
                 let mut picture = Line::default();
                 picture.raw(emit_picture(image, styles, st, ctx));
-                picture.joined(guarded_caption(image.caption.as_ref(), styles, st, ctx));
+                picture.joined(guarded_caption(
+                    image.caption.as_ref(),
+                    "image_caption",
+                    styles,
+                    st,
+                    ctx,
+                ));
                 if !image.path.is_empty() && (started || !line.is_empty()) {
                     line.raw(Md::syntax(" "));
                 }
@@ -1149,20 +1162,39 @@ fn guarded_runs(
                 // 이것을 실패시키는 것: 표시 삭제 · 범위 밖에도 표시
                 // (`body_check_and_table_end_close_the_rest`, `out_of_scope_is_base_output`).
                 line.raw(table_to_styled_markdown(table, styles, false, st, ctx).ending_block());
-                line.joined(guarded_caption(table.caption.as_ref(), styles, st, ctx));
+                line.joined(guarded_caption(
+                    table.caption.as_ref(),
+                    "table_caption",
+                    styles,
+                    st,
+                    ctx,
+                ));
             }
             Part::Control(
-                Control::TextBox { paragraphs, caption, .. }
+                control @ (Control::TextBox { paragraphs, caption, .. }
                 | Control::Ellipse { paragraphs, caption, .. }
-                | Control::Polygon { paragraphs, caption, .. },
-            ) => guarded_shape(paragraphs, caption.as_ref(), styles, st, ctx, line),
+                | Control::Polygon { paragraphs, caption, .. }),
+            ) => {
+                let start = line.items.len();
+                guarded_shape(paragraphs, caption.as_ref(), styles, st, ctx, line);
+                if !ctx.in_comment {
+                    st.links.shape(control, st.at, !line.items[start..].iter().all(Item::is_blank));
+                }
+            }
             Part::Control(
-                Control::Line { caption, .. }
+                control @ (Control::Line { caption, .. }
                 | Control::Rect { caption, .. }
                 | Control::Arc { caption, .. }
                 | Control::Curve { caption, .. }
-                | Control::ConnectLine { caption, .. },
-            ) if caption.is_some() => guarded_shape(&[], caption.as_ref(), styles, st, ctx, line),
+                | Control::ConnectLine { caption, .. }),
+            ) if caption.is_some() => {
+                if !ctx.in_comment {
+                    if let Some((kind, reason)) = super::control_loss(control, true) {
+                        st.links.record(control, st.at, kind, reason);
+                    }
+                }
+                guarded_shape(&[], caption.as_ref(), styles, st, ctx, line);
+            }
             Part::Control(Control::Memo { content, anchor_runs, .. }) => {
                 let Some(inner) = ctx.enter() else {
                     line.raw(Md::syntax(TOO_DEEP));
@@ -1218,6 +1250,11 @@ fn guarded_shape(
     ctx: Ctx,
     line: &mut Line,
 ) {
+    if !ctx.in_comment {
+        if let Some(caption) = caption {
+            st.links.caption(caption, st.at, "shape_caption", "container_flattened");
+        }
+    }
     let Some(inner) = ctx.enter() else {
         line.raw(Md::syntax(TOO_DEEP));
         return;
@@ -1972,6 +2009,11 @@ impl super::guard::Keeper for Kept<'_, '_> {
 
 /// Encodes a single control element into styled markdown.
 fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
+    if !ctx.in_comment {
+        if let Some((kind, reason)) = super::control_loss(control, true) {
+            st.links.record(control, st.at, kind, reason);
+        }
+    }
     match control {
         // Only an allowed URL (`link_url_allowed`) is written as a link; its
         // text is Markdown text either way.
@@ -1992,6 +2034,9 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
         // a memo is written inline. 이것을 실패시키는 것: 깊이 조건 삭제 · 메모
         // 조건 삭제(`notes_follow_depth_and_memo`).
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+            if ctx.note_depth > 0 && !ctx.in_comment {
+                st.links.record(control, st.at, control.kind_name(), "container_flattened");
+            }
             let body = extract_note_body(paragraphs, styles, st, ctx);
             if ctx.note_depth > 0 || ctx.in_comment {
                 let mut md = Md::syntax("(주: ");
@@ -2005,7 +2050,11 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
         Control::TextBox { paragraphs, caption, .. }
         | Control::Ellipse { paragraphs, caption, .. }
         | Control::Polygon { paragraphs, caption, .. } => {
-            shape_text(paragraphs, caption.as_ref(), styles, st, ctx)
+            let result = shape_text(paragraphs, caption.as_ref(), styles, st, ctx);
+            if !ctx.in_comment {
+                st.links.shape(control, st.at, !result.as_str().trim().is_empty());
+            }
+            result
         }
         Control::Line { caption, .. }
         | Control::Rect { caption, .. }
@@ -2099,6 +2148,11 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
 /// (`link_text_cannot_inject_markup`) · HTML 칸 인라인 각주를 Markdown 으로 그린
 /// 뒤 HTML escape 하기.
 fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Html {
+    if !ctx.in_comment {
+        if let Some((kind, reason)) = super::control_loss(control, true) {
+            st.links.record(control, st.at, kind, reason);
+        }
+    }
     match control {
         Control::Hyperlink { text, url } => {
             if super::link_url_allowed(url) {
@@ -2111,6 +2165,9 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
             }
         }
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+            if ctx.note_depth > 0 && !ctx.in_comment {
+                st.links.record(control, st.at, control.kind_name(), "container_flattened");
+            }
             if ctx.note_depth > 0 || ctx.in_comment {
                 let mut html = Html::syntax("(주: ");
                 html.push(Html::join(extract_note_body_html(paragraphs, styles, st, ctx), " "));
@@ -2125,7 +2182,11 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
         Control::TextBox { paragraphs, caption, .. }
         | Control::Ellipse { paragraphs, caption, .. }
         | Control::Polygon { paragraphs, caption, .. } => {
-            shape_text_html(paragraphs, caption.as_ref(), styles, st, ctx)
+            let result = shape_text_html(paragraphs, caption.as_ref(), styles, st, ctx);
+            if !ctx.in_comment {
+                st.links.shape(control, st.at, !result.as_str().trim().is_empty());
+            }
+            result
         }
         Control::Line { caption, .. }
         | Control::Rect { caption, .. }
@@ -2255,6 +2316,9 @@ fn extract_note_body(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Md> {
+    if !ctx.in_comment {
+        st.links.note_breaks(paragraphs, st.at);
+    }
     let Some(inner) = ctx.enter() else { return vec![Md::syntax(TOO_DEEP)] };
     let view = (ctx.note_depth == 0 && !ctx.in_comment).then_some(EmphasisView::Note);
     let inner = Ctx {
@@ -2282,6 +2346,9 @@ fn extract_note_body_html(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Html> {
+    if !ctx.in_comment {
+        st.links.note_breaks(paragraphs, st.at);
+    }
     let Some(inner) = ctx.enter() else { return vec![Html::syntax(TOO_DEEP)] };
     let inner =
         Ctx { note_depth: ctx.note_depth + 1, guarded: false, caption_text: false, ..inner };
@@ -2301,6 +2368,11 @@ fn shape_text(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
+    if !ctx.in_comment {
+        if let Some(caption) = caption {
+            st.links.caption(caption, st.at, "shape_caption", "container_flattened");
+        }
+    }
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
     let parts: Vec<Md> = paragraphs
         .iter()
@@ -2319,6 +2391,11 @@ fn shape_text_html(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
+    if !ctx.in_comment {
+        if let Some(caption) = caption {
+            st.links.caption(caption, st.at, "shape_caption", "container_flattened");
+        }
+    }
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
     let parts: Vec<Html> = paragraphs
         .iter()
@@ -2698,6 +2775,9 @@ fn extract_paragraph_text_html(
 ) -> Html {
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
+    if !ctx.in_comment {
+        st.links.groups(&paragraph.runs, st.at);
+    }
     let base = style_base(paragraph, styles);
     let mut output = Html::new();
     let mut current_format = InlineFormat::default();
@@ -2730,11 +2810,11 @@ fn extract_paragraph_text_html(
             Part::Control(control) => output.push(control_html(control, styles, st, ctx)),
             Part::Image(image) => {
                 output.push(emit_picture_html(image, styles, st, ctx));
-                output.push(html_caption(image.caption.as_ref(), styles, st, ctx));
+                output.push(html_caption(image.caption.as_ref(), "image_caption", styles, st, ctx));
             }
             Part::Table(table) => {
                 output.push(table_to_html(table, styles, st, ctx));
-                output.push(html_caption(table.caption.as_ref(), styles, st, ctx));
+                output.push(html_caption(table.caption.as_ref(), "table_caption", styles, st, ctx));
             }
         }
     }
@@ -2757,12 +2837,16 @@ fn extract_paragraph_text_html(
 /// (`captions_are_checked_in_the_final_body`).
 fn guarded_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     styles: &dyn StyleLookup,
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Line {
     let mut line = Line::default();
     let Some(caption) = caption else { return line };
+    if !ctx.in_comment {
+        st.links.caption(caption, st.at, kind, "container_flattened");
+    }
     let Some(ctx) = ctx.enter() else {
         line.raw(Md::syntax(TOO_DEEP));
         return line;
@@ -2808,11 +2892,15 @@ fn image_rel_path(path: &str, styles: &dyn StyleLookup) -> String {
 /// 버리기(`caption_pictures_and_html_table_captions_are_kept`).
 fn styled_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     styles: &dyn StyleLookup,
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     let Some(caption) = caption else { return Md::new() };
+    if !ctx.in_comment {
+        st.links.caption(caption, st.at, kind, "container_flattened");
+    }
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
     let ctx = Ctx { caption_text: !ctx.in_comment && ctx.note_depth == 0, ..ctx };
     let view =
@@ -2835,11 +2923,15 @@ fn styled_caption(
 /// (`caption_pictures_and_html_table_captions_are_kept`).
 fn html_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     styles: &dyn StyleLookup,
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     let Some(caption) = caption else { return Html::new() };
+    if !ctx.in_comment {
+        st.links.caption(caption, st.at, kind, "container_flattened");
+    }
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
     let mut out = Html::new();
     for p in &caption.paragraphs {
@@ -3051,7 +3143,7 @@ mod tests {
         ];
         assert_eq!(super::super::guard::link_order(&runs).len(), 8);
         let mut links = super::super::SourceLosses::default();
-        assert_eq!(links.alias_copy(&runs, &runs.clone()).len(), 8);
+        assert_eq!(links.alias_copy(&runs, &runs.clone()).len(), 25);
     }
 
     #[test]
@@ -3094,7 +3186,7 @@ mod tests {
 
     // 이것을 실패시키는 것: 깊이로 생략해야 할 하위 트리까지 그리기.
     #[test]
-    fn cut_subtrees_do_not_report_link_losses() {
+    fn cut_subtrees_report_only_their_carrier() {
         let p = para(vec![Run::control(
             text_box(vec![para(vec![Run::control(
                 Control::hyperlink("A", "#x"),
@@ -3108,7 +3200,14 @@ mod tests {
         let ctx = Ctx { depth: 32, ..Ctx::default() };
         let p = &document.sections()[0].paragraphs[0];
         assert_eq!(paragraph_text_styled(p, &MockStyles::new(), &mut st, ctx), TOO_DEEP);
-        assert_eq!(st.links.warnings().collect::<Vec<_>>(), vec![]);
+        assert_eq!(
+            st.links.warnings().collect::<Vec<_>>(),
+            vec![super::super::representation_loss_tests::loss(
+                "text_box",
+                "container_flattened",
+                "paragraphs[0].runs[0]"
+            )]
+        );
     }
 
     #[test]
@@ -5879,7 +5978,64 @@ mod tests {
         };
         let out = encode_styled(&validated_document(vec![para(vec![nest(16)])]), &styles);
         assert_eq!(out.markdown, "core");
-        assert!(out.warnings.is_empty());
+        let group_paths = [
+            "paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+        ]
+        .map(|path| hwpforge_core::node_path::CorePath::new(0, path))
+        .to_vec();
+        let text_box_paths = [
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0]",
+        ]
+        .map(|path| hwpforge_core::node_path::CorePath::new(0, path))
+        .to_vec();
+        assert_eq!(
+            out.warnings,
+            vec![
+                MdWarning::RepresentationLost {
+                    kind: "group",
+                    reason: "container_flattened",
+                    paths: group_paths,
+                    range: None
+                },
+                MdWarning::RepresentationLost {
+                    kind: "text_box",
+                    reason: "container_flattened",
+                    paths: text_box_paths,
+                    range: None
+                }
+            ]
+        );
+
         for run in [
             nest(17),
             Run::control(Control::memo(vec![para(vec![nest(16)])]), CharShapeIndex::new(0)),
@@ -5923,19 +6079,47 @@ mod tests {
         };
         let out = draw("{a+b} over {c+d}");
         assert_eq!(out.markdown, "x\n\n$\\frac{a+b}{c+d}$");
-        assert!(out.warnings.is_empty());
+        assert_eq!(
+            out.warnings,
+            vec![super::super::representation_loss_tests::loss(
+                "equation",
+                "kind_projected_to_text",
+                "paragraphs[1].runs[0]"
+            )]
+        );
         let out = draw("<img src=x onerror=y>");
         assert!(!out.markdown.contains(['<', '>']), "{}", out.markdown);
         assert!(out.markdown.contains("\\lt ") && out.markdown.contains("\\gt "));
-        assert!(out.warnings.is_empty());
+        assert_eq!(
+            out.warnings,
+            vec![super::super::representation_loss_tests::loss(
+                "equation",
+                "kind_projected_to_text",
+                "paragraphs[1].runs[0]"
+            )]
+        );
         let out = draw("a`b");
         assert_eq!(out.markdown, "x\n\n$a`b$");
-        assert!(out.warnings.is_empty());
+        assert_eq!(
+            out.warnings,
+            vec![super::super::representation_loss_tests::loss(
+                "equation",
+                "kind_projected_to_text",
+                "paragraphs[1].runs[0]"
+            )]
+        );
         for script in ["a $ b", "[a](b)", "a \\"] {
             let out = draw(script);
             assert_eq!(
                 out.warnings,
-                vec![super::super::MdWarning::EquationAsText { section: 0, paragraph: 1 }],
+                vec![
+                    super::super::MdWarning::EquationAsText { section: 0, paragraph: 1 },
+                    super::super::representation_loss_tests::loss(
+                        "equation",
+                        "kind_projected_to_text",
+                        "paragraphs[1].runs[0]"
+                    )
+                ],
                 "{script}: {}",
                 out.markdown
             );
@@ -6040,7 +6224,10 @@ mod tests {
             Ctx { note_depth: 1, ..Ctx::default() },
         ] {
             let mut st = State::new();
-            assert_eq!(styled_caption(Some(&caption), &styles, &mut st, ctx), "\n\n**“혁신”**을");
+            assert_eq!(
+                styled_caption(Some(&caption), "image_caption", &styles, &mut st, ctx),
+                "\n\n**“혁신”**을"
+            );
             assert!(st.warnings.is_empty());
         }
     }

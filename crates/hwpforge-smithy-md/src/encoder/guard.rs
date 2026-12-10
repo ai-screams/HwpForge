@@ -440,32 +440,117 @@ pub(crate) fn note_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
 #[derive(Clone, Copy)]
 enum WalkMode {
     Draw(bool),
-    Links,
 }
 
-/// Link identity is independent of rendering depth and ignores memo bodies.
-pub(super) fn link_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
-    struct Order(Vec<usize>);
-    impl Keeper for Order {
-        fn picture(&mut self, _: &hwpforge_core::image::Image) -> Option<super::markup::Md> {
-            None
-        }
-        fn link(
-            &mut self,
-            control: &hwpforge_core::Control,
-            _: &str,
-            _: &str,
-        ) -> Option<super::markup::Md> {
-            self.0.push(control as *const hwpforge_core::Control as usize);
-            None
-        }
-        fn note(&mut self, _: &hwpforge_core::Control) -> Option<super::markup::Md> {
-            None
+/// Occurrence identity ignores rendering depth and memo bodies. Memo expansion
+/// substitutes an annotation start and places the anchor runs after it.
+pub(super) fn loss_order(runs: &[hwpforge_core::Run]) -> Vec<(super::SourceId, &'static str)> {
+    use super::SourceId;
+    use hwpforge_core::{
+        control::{FieldBoundary, GroupChild},
+        Control, RunContent,
+    };
+    enum Node<'a> {
+        Runs(&'a [hwpforge_core::Run]),
+        Paragraph(&'a hwpforge_core::Paragraph),
+        Caption(&'a hwpforge_core::caption::Caption),
+        Control(&'a Control),
+        Content(&'a RunContent),
+    }
+    let mut stack = vec![Node::Runs(runs)];
+    let mut order = Vec::new();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Runs(runs) => stack.extend(runs.iter().rev().map(|r| Node::Content(&r.content))),
+            Node::Paragraph(p) => {
+                order.push((SourceId::Paragraph(p as *const _ as usize), "paragraph"));
+                stack.push(Node::Runs(&p.runs));
+            }
+            Node::Caption(c) => {
+                order.push((SourceId::Caption(c as *const _ as usize), "caption"));
+                stack.extend(c.paragraphs.iter().rev().map(Node::Paragraph));
+            }
+            Node::Content(content) => match content {
+                RunContent::Control(c) => stack.push(Node::Control(c)),
+                RunContent::Table(t) => {
+                    if let Some(c) = &t.caption {
+                        stack.push(Node::Caption(c));
+                    }
+                    for cell in t.rows.iter().flat_map(|r| &r.cells).rev() {
+                        stack.extend(cell.paragraphs.iter().rev().map(Node::Paragraph));
+                    }
+                }
+                RunContent::Image(i) => {
+                    if let Some(c) = &i.caption {
+                        stack.push(Node::Caption(c));
+                    }
+                }
+                _ => {}
+            },
+            Node::Control(c) => {
+                let kind = match c {
+                    Control::Memo { .. } => "memo",
+                    Control::FieldBoundary { boundary: FieldBoundary::Start(s) }
+                        if s.annotation.is_some() =>
+                    {
+                        "memo"
+                    }
+                    Control::FieldBoundary { boundary: FieldBoundary::End { .. } } => continue,
+                    _ => c.kind_name(),
+                };
+                order.push((SourceId::Control(c as *const _ as usize), kind));
+                match c {
+                    Control::Memo { anchor_runs, .. } => stack.push(Node::Runs(anchor_runs)),
+                    Control::TextBox { paragraphs, caption, .. }
+                    | Control::Ellipse { paragraphs, caption, .. }
+                    | Control::Polygon { paragraphs, caption, .. } => {
+                        if let Some(c) = caption {
+                            stack.push(Node::Caption(c));
+                        }
+                        stack.extend(paragraphs.iter().rev().map(Node::Paragraph));
+                    }
+                    Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                        stack.extend(paragraphs.iter().rev().map(Node::Paragraph))
+                    }
+                    Control::Line { caption, .. }
+                    | Control::Rect { caption, .. }
+                    | Control::Arc { caption, .. }
+                    | Control::Curve { caption, .. }
+                    | Control::ConnectLine { caption, .. } => {
+                        if let Some(c) = caption {
+                            stack.push(Node::Caption(c));
+                        }
+                    }
+                    Control::Group { children, .. } => {
+                        for child in children.iter().rev() {
+                            match child {
+                                GroupChild::Shape(c) => stack.push(Node::Control(c)),
+                                GroupChild::Picture(i) => {
+                                    if let Some(c) = &i.caption {
+                                        stack.push(Node::Caption(c));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
-    let mut order = Order(Vec::new());
-    walk(runs, 0, WalkMode::Links, &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
-    order.0
+    order
+}
+
+#[cfg(test)]
+pub(super) fn link_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
+    loss_order(runs)
+        .into_iter()
+        .filter_map(|(id, kind)| match id {
+            super::SourceId::Control(id) if kind == "hyperlink" => Some(id),
+            _ => None,
+        })
+        .collect()
 }
 
 fn push_text(out: &mut Vec<Fallback>, text: &str) {
@@ -497,15 +582,12 @@ fn walk(
                      ps: &mut dyn Iterator<Item = &[hwpforge_core::Run]>,
                      memo: bool,
                      keeper: &mut Option<&mut dyn Keeper>| {
-        let inner = match mode {
-            WalkMode::Links => depth,
-            WalkMode::Draw(_) => match enter_depth(depth) {
-                Some(inner) => inner,
-                None => {
-                    push_text(out, TOO_DEEP);
-                    return;
-                }
-            },
+        let inner = match enter_depth(depth) {
+            Some(inner) => inner,
+            None => {
+                push_text(out, TOO_DEEP);
+                return;
+            }
         };
         for p in ps {
             // Each paragraph walked on its own, as a separate string before.
@@ -526,58 +608,6 @@ fn walk(
         ps.iter().map(|p| p.runs.as_slice())
     }
     for (part, _) in super::spread_groups(runs) {
-        if matches!(mode, WalkMode::Links) {
-            match part {
-                super::Part::Image(image) => {
-                    if let Some(caption) = &image.caption {
-                        paras(out, &mut runs_of(&caption.paragraphs), false, keeper);
-                    }
-                }
-                super::Part::Table(table) => {
-                    for cell in table.rows.iter().flat_map(|row| &row.cells) {
-                        paras(out, &mut runs_of(&cell.paragraphs), false, keeper);
-                    }
-                    if let Some(caption) = &table.caption {
-                        paras(out, &mut runs_of(&caption.paragraphs), false, keeper);
-                    }
-                }
-                super::Part::Control(control) => match control {
-                    Control::Hyperlink { text, url } => {
-                        if let Some(keeper) = keeper.as_mut() {
-                            keeper.link(control, text, url);
-                        }
-                    }
-                    Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
-                        paras(out, &mut runs_of(paragraphs), false, keeper);
-                    }
-                    Control::TextBox { paragraphs, caption, .. }
-                    | Control::Ellipse { paragraphs, caption, .. }
-                    | Control::Polygon { paragraphs, caption, .. } => {
-                        let mut ps = runs_of(paragraphs)
-                            .chain(caption.iter().flat_map(|c| runs_of(&c.paragraphs)));
-                        paras(out, &mut ps, false, keeper);
-                    }
-                    Control::Line { caption, .. }
-                    | Control::Rect { caption, .. }
-                    | Control::Arc { caption, .. }
-                    | Control::Curve { caption, .. }
-                    | Control::ConnectLine { caption, .. } => {
-                        paras(
-                            out,
-                            &mut caption.iter().flat_map(|c| runs_of(&c.paragraphs)),
-                            false,
-                            keeper,
-                        );
-                    }
-                    Control::Memo { anchor_runs, .. } => {
-                        paras(out, &mut std::iter::once(anchor_runs.as_slice()), false, keeper);
-                    }
-                    _ => {}
-                },
-                super::Part::Text(_) => {}
-            }
-            continue;
-        }
         match part {
             super::Part::Text(content) => {
                 if let Some(t) = content.plain_text() {
