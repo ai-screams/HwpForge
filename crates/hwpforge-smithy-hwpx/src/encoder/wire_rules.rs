@@ -189,6 +189,7 @@ fn nominal_half_cells(definition: &NumberingDef, head: &ParaHead) -> Option<i64>
             | NumberFormatType::LatinCapital
             | NumberFormatType::LatinSmall => 1,
             NumberFormatType::HangulSyllable
+            | NumberFormatType::HangulJamo
             | NumberFormatType::RomanCapital
             | NumberFormatType::RomanSmall
             | NumberFormatType::CircledDigit
@@ -420,6 +421,32 @@ mod nominal_tests {
                 "{formats:?} {text}"
             );
         }
+    }
+    // 이것을 실패시키는 것: 자모의 두 반 칸 대응 제거.
+    #[test]
+    fn hangul_jamo_nominal_widths() {
+        for format in [HangulJamo, HangulSyllable] {
+            for (text, at_eleven, odd, small, large) in [
+                ("^1.", 1650, 1502, 1500, 3000),
+                ("^1)", 1650, 1502, 1500, 3000),
+                ("(^1)", 2200, 2002, 2000, 4000),
+            ] {
+                let def = definition(&[format], text);
+                assert_eq!(width(&def, 1, 1100), (at_eleven, false));
+                assert_eq!(width(&def, 1, 1001), (odd, false));
+                assert_eq!(width(&def, 1, 1000), (small, false));
+                assert_eq!(width(&def, 1, 2000), (large, false));
+            }
+        }
+        let def = definition(&[Digit, HangulJamo], "^1.^2");
+        assert_eq!(width(&def, 2, 1100), (2200, false));
+        let def = definition(&[Digit, HangulJamo], "^2)");
+        assert_eq!(width(&def, 2, 1100), (1650, false));
+        let def = definition(&[HangulJamo], "제^1");
+        assert_eq!(width(&def, 1, 1100), (1100, true));
+        let mut def = definition(&[Digit, HangulJamo], "^1.^2");
+        def.levels.remove(0);
+        assert_eq!(width(&def, 2, 1100), (1100, true));
     }
     // 이것을 실패시키는 것: 시작값의 자릿수를 명목 폭에 곱함.
     #[test]

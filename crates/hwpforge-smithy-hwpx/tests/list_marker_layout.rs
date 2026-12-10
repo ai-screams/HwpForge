@@ -1825,3 +1825,54 @@ fn continuation_equality_requires_exact_coordinates() {
         );
     }
 }
+
+// 이것을 실패시키는 것: 자모의 두 반 칸 대응 제거.
+#[test]
+fn hangul_jamo_fixed_slot_keeps_signed_adjustment() {
+    for format in ["HangulJamo", "HangulSyllable"] {
+        for (text, adjustment) in [("^1.", "150"), ("^1)", "150"), ("(^1)", "-400")] {
+            let (d, s) = fixture(&[(1800, Some(fixed(1800)))], None, false);
+            let mut value = serde_json::to_value(s).unwrap();
+            value["numberings"][1]["levels"][0]["num_format"] = format.into();
+            value["numberings"][1]["levels"][0]["text"] = text.into();
+            let s = serde_json::from_value(value).unwrap();
+            let out = encode(&d, &s);
+            assert_eq!(losses(&out, "list_marker_base_width"), 0);
+            metrics(&header(&out), false, ["LEFT", "0", "1", adjustment, "PERCENT", "0", "7"]);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 자모의 두 반 칸 대응 제거 또는 음수 widthAdjust 절삭.
+#[test]
+fn hangul_jamo_slot_alignment_keeps_existing_geometry() {
+    for (align, wire, adjustment, offset, narrow) in [
+        (ListMarkerAlign::Left, "LEFT", "-400", "0", 0),
+        (ListMarkerAlign::Right, "RIGHT", "0", "1800", 1),
+        (ListMarkerAlign::Center, "CENTER", "1400", "0", 0),
+    ] {
+        let m = layout(align, ListTextStart::FromAnchor(u(1800)), Some(0));
+        let (d, s) = fixture(&[(1800, Some(m))], None, false);
+        let mut value = serde_json::to_value(s).unwrap();
+        value["numberings"][1]["levels"][0]["num_format"] = "HangulJamo".into();
+        value["numberings"][1]["levels"][0]["text"] = "(^1)".into();
+        let s = serde_json::from_value(value).unwrap();
+        let out = encode(&d, &s);
+        let h = header(&out);
+        let n = head(&h, false);
+        assert_eq!(n.attr("align"), Some(wire));
+        assert_eq!(n.attr("widthAdjust"), Some(adjustment));
+        assert_eq!(n.attr("textOffset"), Some(offset));
+        assert_eq!(losses(&out, "list_marker_alignment"), narrow);
+        assert_eq!(losses(&out, "list_marker_base_width"), 0);
+    }
+    let m = layout(ListMarkerAlign::Right, ListTextStart::AfterMarker(u(306)), Some(0));
+    let (d, s) = fixture(&[(1800, Some(m))], None, false);
+    let mut value = serde_json::to_value(s).unwrap();
+    value["numberings"][1]["levels"][0]["num_format"] = "HangulJamo".into();
+    let s = serde_json::from_value(value).unwrap();
+    let out = encode(&d, &s);
+    metrics(&header(&out), false, ["LEFT", "1", "0", "0", "HWPUNIT", "306", "7"]);
+    assert_eq!(losses(&out, "list_marker_alignment"), 1);
+    assert_eq!(losses(&out, "list_marker_base_width"), 0);
+}

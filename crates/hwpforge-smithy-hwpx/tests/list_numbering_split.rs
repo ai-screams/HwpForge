@@ -1110,3 +1110,18 @@ fn deep_style_splits_keep_nonunit_counter_seeds() {
     assert_eq!(assignments(&out).0, [1, 1, 1, 2]);
     diagnostics(&out, 1, 0);
 }
+
+// 이것을 실패시키는 것: 자모의 두 반 칸 대응 제거.
+#[test]
+fn hangul_jamo_split_heads_keep_nominal_width() {
+    let (d, s) = fixture(&[(0, 0, Some(0)), (1, 0, Some(1))], &["^1."], &[1]);
+    let s = edit_store(&s, |v| v["numberings"][0]["levels"][0]["num_format"] = "HangulJamo".into());
+    let out = encode(&d, &s);
+    assert_eq!(assignments(&out).0, [1, 2]);
+    assert_eq!(starts(&out), [1, 2]);
+    diagnostics(&out, 1, 0);
+    for n in header(&out).descendants("hh:numbering") {
+        assert_eq!(n.child("hh:paraHead").attr("widthAdjust"), Some("150"));
+        assert_eq!(n.child("hh:paraHead").attr("numFormat"), Some("HANGUL_JAMO"));
+    }
+}

@@ -718,11 +718,28 @@ fn numbered_fixture(
     percent: f64,
     before: i32,
 ) -> (Document<Draft>, HwpxStyleStore) {
+    numbered_format_fixture(
+        family,
+        mark,
+        marker,
+        percent,
+        before,
+        hwpforge_foundation::NumberFormatType::Digit,
+    )
+}
+fn numbered_format_fixture(
+    family: &str,
+    mark: i32,
+    marker: i32,
+    percent: f64,
+    before: i32,
+    format: hwpforge_foundation::NumberFormatType,
+) -> (Document<Draft>, HwpxStyleStore) {
     use hwpforge_blueprint::{
         EastAsianAutoSpacing, ListMarkerAlign, ListMarkerLayout, ListTextStart,
     };
     use hwpforge_core::{NumberingDef, ParaHead, ParagraphListRef};
-    use hwpforge_foundation::{NumberFormatType, NumberingIndex};
+    use hwpforge_foundation::NumberingIndex;
     let mut r: StyleRegistry = serde_json::from_value(
         serde_json::json!({"fonts":[family],"char_shapes":[],"para_shapes":[],"style_entries":{}}),
     )
@@ -739,7 +756,7 @@ fn numbered_fixture(
         levels: vec![ParaHead {
             level: 1,
             start: 1,
-            num_format: NumberFormatType::Digit,
+            num_format: format,
             text: "^1.".into(),
             checkable: false,
         }],
@@ -911,4 +928,23 @@ fn numbered_header_marks_stay_original_and_body_warning_counts_all_replacements(
     assert!(
         matches!(warning, hwpforge_smithy_hwpx::EncodeWarning::ParagraphEndMarkReplaced { path, count: 3 } if path.0 == vec![hwpforge_smithy_hwpx::PathSeg::Section(0), hwpforge_smithy_hwpx::PathSeg::BodyParagraph(0)])
     );
+}
+
+// 이것을 실패시키는 것: 자모의 두 반 칸 대응 제거; 한글 표지를 Digit 높이 보정에 포함.
+#[test]
+fn hangul_markers_keep_latin_body_paragraph_marks() {
+    for format in [
+        hwpforge_foundation::NumberFormatType::HangulJamo,
+        hwpforge_foundation::NumberFormatType::HangulSyllable,
+    ] {
+        let (d, s) = numbered_format_fixture("Cambria", 1600, 1600, 100., 0, format);
+        let out = encode(&d, &s);
+        assert_eq!(count(&out), 0);
+        assert_eq!(previous(&out), [[0, 0]]);
+        let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+        let n =
+            h.descendants("hh:numbering").into_iter().find(|n| n.attr("id") == Some("2")).unwrap();
+        assert_eq!(n.child("hh:paraHead").attr("widthAdjust"), Some("-600"));
+        assert!(!out.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ContentLost {kind, ..} if kind == "list_marker_base_width")));
+    }
 }
