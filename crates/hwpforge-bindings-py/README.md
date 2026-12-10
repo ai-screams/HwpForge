@@ -118,6 +118,8 @@ An operation that edits an HWPX document also raises `DECODE_FAILED` when the pa
 | `stamp(request, *, manifest=True)`                                | `DocumentResult[StampReport]`      | `INPUT_ENTRIES_NOT_CARRIED`, `ENCODE_SEMANTIC_LOSS`                                                                 |
 | `restyle(*, preset)`                                              | `DocumentResult[RestyleReport]`    | `PRESET_NOT_FOUND`, `ENCODE_SEMANTIC_LOSS`                                                                          |
 
+`Document.to_md()` returns Markdown in `.text`. For styled and lossy output, `.report["warnings"]` reports losses of object kind, container membership, and omitted content as `REPRESENTATION_LOST`, with full messages containing the original Core locations. Styled output omits originally empty ordinary footnotes and endnotes without references or definitions and does not consume numbers. See [Markdown write loss warnings](https://ai-scream.ai/HwpForge/guide/markdown-bridge.html#markdown-쓰기-손실-경고) for the exact conditions.
+
 `to_md(mode="lossless")` keeps what the preservation scope lists, raises `ENCODE_FAILED` for
 an object the scope lists as refused, and may leave out anything else (paragraph styles,
 headers and footers …) without an error — the scope is the "Lossless 보존 범위" section of the
@@ -162,8 +164,6 @@ An unverifiable deletion returns the original admission error and no bytes.
 | `convert_hwp5(data, *, carry_layout_cache=True)`       | `DocumentResult[ConvertHwp5Report]` | `HWP5_DECODE_FAILED`    |
 | `templates()`                                          | `TemplatesReport`                   | —                       |
 | `schema(*, kind="document")`                           | `SchemaReport`                      | —                       |
-
-Markdown views report rejected link destinations as `REPRESENTATION_LOST`, retaining the label and all original Core locations in the message. See [Markdown warnings](../../docs/guide/markdown-bridge.md). Links in memo bodies are excluded from this warning.
 
 `convert_md` also reports rejected link destinations as `REPRESENTATION_LOST`, with their UTF-8 byte ranges in the complete input, a BOM and front matter included.
 

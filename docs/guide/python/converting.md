@@ -42,13 +42,14 @@ print([w["code"] for w in result.report["warnings"]])              # ['IMAGE_EMB
 
 ## `to_md` — 문서를 Markdown으로
 
-허용하지 않는 링크 주소를 버리면 report의 `warnings`에 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 전체 메시지가 남습니다. [경고 코드 안내](results-and-errors.md)를 참고하세요. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.
+`doc.to_md()`의 `.text`는 Markdown, `.report["warnings"]`는 경고 목록입니다. styled·lossy는 종류·소속·생략 손실을 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 전체 메시지로 보고합니다. styled는 원래 빈 일반 각주·미주를 참조·정의 없이 생략하고 번호를 소비하지 않으며, lossy는 빈 주석도 인라인으로 씁니다. 자세한 조건은 [Markdown 쓰기 손실 경고](../markdown-bridge.md#markdown-쓰기-손실-경고), 코드 해석은 [경고 안내](results-and-errors.md)를 참고하세요.
 
 ```python
 doc = hwpforge.Document.open("hancom.hwpx")
 styled = doc.to_md()                       # mode="styled": 스타일 frontmatter 유지
 lossy = doc.to_md(mode="lossy")            # Markdown 이 못 담는 것은 버리고 warnings 로 알림
 print(lossy.text[:200])
+print(styled.report["warnings"], lossy.report["warnings"])
 print(lossy.report["mode"], list(lossy.report["images"].keys()))
 ```
 

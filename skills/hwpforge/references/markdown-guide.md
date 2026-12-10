@@ -188,6 +188,8 @@ Markdown 목록은 한컴의 글머리표·번호·체크 문단이 됩니다. `
 
 라벨이 `e` + 숫자(`[^e1]`, `[^e12]`, 대소문자 무관)인 것은 **미주로**, 그 외 라벨은 **각주로** 변환됩니다. 둘 다 HWPX 변환 시 한글 각주/미주 형식으로 자동 변환됩니다.
 
+`to-md`·`to_md`의 styled 역변환은 원래 빈 일반 각주·미주를 참조·정의 없이 생략하고 뒤 번호를 당깁니다. 빈 주석만 사이에 둔 결과는 `BEFOREAFTER`이며 뒤의 각주·미주는 각각 `[^1]`·`[^e1]`부터 셉니다. 문단이 있고 쪽·단 나누기와 비텍스트 개체가 없으며 글이 빈 문자열·ASCII 공백·탭뿐일 때만 적용합니다. LF·CR·중첩 인라인·메모 내부 주석과 lossy는 제외됩니다. [쓰기 손실 경고](../../../docs/guide/markdown-bridge.md#markdown-쓰기-손실-경고)를 참고하세요.
+
 styled 에서 글맵시의 표시 글은 각주·미주의 일반 글자로 읽힙니다.
 
 각주·미주 정의 본문에는 글자와 강조로 된 문단만 쓸 수 있습니다(들여쓴 둘째 문단은 됨). 정의 안에 목록·인용·코드 블록을 넣으면 `MD_DECODE_FAILED`(exit 2)로 변환이 실패합니다.
@@ -236,9 +238,9 @@ HWPX에서는 공백 한 칸으로 이어진 하나의 문단이 됩니다.
 빈 줄이 있어야 새 문단으로 구분됩니다.
 ```
 
-## 링크 주소 손실 경고
+## Markdown 표현 손실 경고
 
-styled·lossy 보기는 허용하지 않는 URL을 표시 글만으로 쓰고 `REPRESENTATION_LOST`를 보고합니다. 종류·이유는 `hyperlink` / `url_not_allowed`이며 메시지는 입력 Core의 원래 위치를 모두 담습니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다.
+styled·lossy 보기는 종류·소속·생략 손실을 `REPRESENTATION_LOST`로 보고하고 메시지에 입력 Core의 원래 위치를 모두 담습니다. 허용하지 않는 URL의 `hyperlink` / `url_not_allowed`도 이 경고의 한 사례입니다. 종류·이유와 생략 운반체의 대표 경고는 [Markdown 쓰기 손실 표](../../../docs/guide/markdown-bridge.md#markdown-쓰기-손실-경고)를 참고하세요.
 
 Markdown·HTML 링크를 읽을 때도 거부한 URL은 `REPRESENTATION_LOST`로 보고하며, 메시지는 BOM·front matter·CRLF를 포함한 원문 전체의 UTF-8 바이트 범위를 가리킵니다. Markdown 링크는 사용처 전체, HTML 링크는 여는 `<a …>` 토큰 범위입니다.
 

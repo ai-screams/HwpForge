@@ -109,6 +109,16 @@ Or, to share it with a project, put the same JSON shape in `.mcp.json` at the pr
 | `hwpforge_templates`   | List available style presets                           |
 | `hwpforge_to_md`       | HWPX → Markdown conversion                             |
 
+### hwpforge_to_md
+
+This tool writes styled Markdown and reports losses of object kind, container membership, and omitted content as `REPRESENTATION_LOST` in `data.warnings`, with messages containing the original Core locations. Originally empty ordinary footnotes and endnotes are omitted without references or definitions and do not consume numbers. See [Markdown write loss warnings](../../docs/guide/markdown-bridge.md#markdown-쓰기-손실-경고) for kinds, reasons, and conditions.
+
+### hwpforge_convert
+
+`hwpforge_convert` also reports rejected link destinations in Markdown input as `REPRESENTATION_LOST`, with their UTF-8 byte ranges in the complete input, a BOM and front matter included.
+
+Ordinary HTML comments in body text, note definitions and HTML table cells are dropped with a `REPRESENTATION_LOST` warning (`html_comment` / `comment_discarded`) that carries their source byte range. Comments between the cells of an HTML table are errors.
+
 ## Workflow Examples
 
 ### Create a document
@@ -147,9 +157,3 @@ Tool errors use `OpsCode` strings directly: `DECODE_FAILED`, `ENCODE_FAILED`, `V
 ### 0.18 warnings
 
 Every tool but `hwpforge_templates` reports non-fatal warnings in `data.warnings` as `{code, message, hint?}` objects, in the order the operation produced them; the key is omitted when there are none. `hint` is omitted when absent. Migrating from 0.17: read `message` where you read the string; `hwpforge_insert_para`/`hwpforge_delete_para` no longer prefix the code (for example `"LAYOUT_CACHE_DROPPED: "`) to decode and encode messages, so read it from `code` (see the `[Unreleased]` entry in [CHANGELOG.md](CHANGELOG.md)).
-
-Markdown views report rejected link destinations as `REPRESENTATION_LOST` in the same warning objects, with the full message and original Core locations. See [Markdown warnings](../../docs/guide/markdown-bridge.md). Links in memo bodies are excluded from this warning.
-
-`hwpforge_convert` also reports rejected link destinations in Markdown input as `REPRESENTATION_LOST`, with their UTF-8 byte ranges in the complete input, a BOM and front matter included.
-
-Ordinary HTML comments in body text, note definitions and HTML table cells are dropped with a `REPRESENTATION_LOST` warning (`html_comment` / `comment_discarded`) that carries their source byte range. Comments between the cells of an HTML table are errors.

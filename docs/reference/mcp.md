@@ -71,11 +71,17 @@ crates.io 패키지 이름은 `hwpforge-bindings-mcp`이고 설치되는 바이�
 | `hwpforge_restyle`   | 기존 HWPX에 다른 스타일 프리셋을 적용합니다              | `file_path`, `preset`, `output_path`(.hwpx)                                                                             |
 | `hwpforge_templates` | 스타일 프리셋 목록을 돌려줍니다                          | `name`(선택, 프리셋 이름 필터)                                                                                          |
 
-Markdown 보기에서 허용하지 않는 링크 주소를 버리면 다른 경고와 같은 경고 객체에 `REPRESENTATION_LOST`와 원래 위치를 담은 메시지가 남습니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다. 위치 형식은 [Markdown 경고 안내](../guide/markdown-bridge.md)를 참고하세요.
+#### hwpforge_to_md
+
+이 도구는 styled Markdown을 씁니다. 종류·소속·생략 손실은 `data.warnings`의 `{code,message,hint?}` 객체에서 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 메시지로 받습니다. 원래 빈 일반 각주·미주는 참조·정의 없이 생략하고 번호를 소비하지 않습니다. 종류·이유와 적용 조건은 [Markdown 쓰기 손실 경고](../guide/markdown-bridge.md#markdown-쓰기-손실-경고)를 참고하세요.
+
+#### hwpforge_convert
 
 `hwpforge_convert`가 Markdown을 읽으면서 허용하지 않는 링크 주소를 버리면 같은 경고 객체에 `REPRESENTATION_LOST`와 원문 UTF-8 바이트 범위가 남습니다.
 
 일반 HTML 주석은 본문, 각주 정의, HTML 표 칸 안에서는 버리고 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`) 경고에 원문 바이트 범위를 남깁니다. HTML 표의 칸 사이에 놓인 주석은 오류입니다.
+
+#### hwpforge_to_json
 
 `hwpforge_to_json`의 인라인 응답은 직렬화된 응답이 1 MB 미만일 때만 가능하며, 더 큰 내보내기는 `OUTPUT_TOO_LARGE`로 거부되므로 `output_path`를 주세요. 전체 문서 내보내기는 `hwpforge_from_json`이, `section`을 준 내보내기는 `hwpforge_patch`가 읽습니다.
 

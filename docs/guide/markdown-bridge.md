@@ -4,7 +4,7 @@ HwpForge는 Markdown을 HWPX로 변환하는 완전한 파이프라인을 제공
 
 ## MD → Core → HWPX 파이프라인
 
-Markdown 경고의 `REPRESENTATION_LOST`는 버린 표현과 원래 위치를 전달합니다. 쓰기 위치는 입력 Core의 구역·경로 목록, 읽기 위치는 API에 전달한 원문 전체의 UTF-8 바이트 범위이며 메시지는 모든 위치를 담습니다. `PLACEMENT_INCOMPATIBLE`은 내용이 유지된 배치 비호환을 나타내는 API 코드입니다. 현재 변환은 이 경고를 생산하지 않습니다.
+Markdown 경고의 `REPRESENTATION_LOST`는 버린 표현과 원래 위치를 전달합니다. 쓰기 결과와 위치·묶음 규칙은 [Markdown 쓰기 손실 경고](#markdown-쓰기-손실-경고)를 참고하세요. 읽기 위치는 API에 전달한 원문 전체의 UTF-8 바이트 범위이며 메시지는 모든 위치를 담습니다. `PLACEMENT_INCOMPATIBLE`은 내용이 유지된 배치 비호환을 나타내는 API 코드입니다. 현재 변환은 이 경고를 생산하지 않습니다.
 
 ```text
 Markdown 문자열
@@ -145,7 +145,7 @@ GFM 각주 문법으로 각주와 미주를 표현합니다.
     두 번째 문단 (4-space 들여쓰기).
 ```
 
-`hwpforge to-md`(기본 `styled` 모드)로 HWPX → Markdown 역방향 변환할 때도 각주는 `[^N]`, 미주는 `[^eN]`으로 방출되어 왕복이 보존됩니다. `lossy` 모드는 대신 `(footnote: ...)`/`(endnote: ...)` 형태의 인라인 텍스트로 펼쳐서 출력하므로 이 왕복 규약의 대상이 아닙니다.
+`hwpforge to-md`의 기본 `styled` 모드는 일반 각주·미주를 각각 `[^N]`·`[^eN]` 참조와 정의로 씁니다. 원래 문단이 빈 글·ASCII 공백·탭뿐인 일반 주석은 참조·정의 없이 생략하고 번호를 소비하지 않습니다. 빈 각주를 사이에 둔 글은 `BEFOREAFTER`가 되며, 뒤의 일반 각주는 `[^1]`, 미주는 `[^e1]`부터 시작합니다. 정확한 적용·제외 조건은 [Markdown 쓰기 손실 경고](#markdown-쓰기-손실-경고)를 참고하세요. `lossy`는 빈 주석도 `(footnote: ...)`·`(endnote: ...)` 인라인 텍스트로 펼치고 소속 손실을 보고합니다. 현재 중첩 주석의 인라인 출력과 메모 본문 안 주석은 일반 빈 주석 생략의 대상에서 제외됩니다.
 
 ## 표 (Table)
 
@@ -230,7 +230,7 @@ Markdown 목록은 한컴의 글머리표·번호·체크 문단으로 바뀝니
 - **상위 수준 번호를 쓰는 서식**: 템플릿의 번호 서식이 더 얕은 수준의 번호를 가리키면(`^1.^2`), 하위 목록은 자기 번호 정의 안의 그 수준을 세므로 바깥 목록의 번호가 보이지 않습니다. 그 정의에 `NUMBERING_PRESENTATION_LOST` 를 한 번 냅니다. 자기 수준만 쓰는 서식(`(^2)`)은 그대로 됩니다.
 - **목록 정의가 없는 템플릿**: 템플릿에 그 종류의 목록 역할이 없으면([스타일 템플릿](./style-templates.md#markdown-목록-역할)) 그 항목은 목록이 아닌 문단으로 글과 순서만 남고, 종류마다 `LIST_DEFINITION_MISSING` 을 한 번 냅니다.
 
-반대로 HWPX 를 Markdown 으로 읽을 때(styled·lossy)는 한컴의 글머리표·번호·체크 문단을 `-`, `1.`, `- [x]` 항목으로 씁니다. 번호는 늘 `1.` 로 시작합니다(한컴이 계산한 번호를 다시 세지 않습니다). 나란히 놓인 서로 다른 번호 정의의 목록은 `1.` 와 `1)` 를 번갈아 써서 따로 읽히게 합니다. 항목의 코드 문단에 한컴에서 표·그림·컨트롤을 넣으면 그 문단은 코드 블록으로 쓸 수 없어 항목의 일반 이어지는 문단으로 쓰고, 코드의 공백 보존은 적용되지 않습니다. 한컴 문서에서 같은 번호 정의가 다른 블록 뒤에서 이어지면 Markdown 은 다시 1 부터 쓰므로 `NUMBERING_PRESENTATION_LOST` 를 냅니다. 표 칸·글상자·각주·캡션 안의 목록 문단은 그 보기가 글로 쓰므로 목록 의미가 빠지고, 문단마다 `LIST_SEMANTICS_LOST` 를 냅니다. lossy 보기가 원본 목록을 읽으려면 원본 스타일이 필요합니다. CLI 의 `to-md`, Python 의 `to_md`, MCP 의 `hwpforge_to_md`(styled 만)는 늘 원본 스타일로 읽습니다. Rust 에서 lossy 로 읽을 때는 `MdEncoder::encode_lossy_with_styles` 가 그 경로이고, 스타일을 받지 않는 `encode_lossy` 는 목록을 알지 못합니다.
+반대로 HWPX 를 Markdown 으로 읽을 때(styled·lossy)는 한컴의 글머리표·번호·체크 문단을 `-`, `1.`, `- [x]` 항목으로 씁니다. 번호는 늘 `1.` 로 시작합니다(한컴이 계산한 번호를 다시 세지 않습니다). 나란히 놓인 서로 다른 번호 정의의 목록은 `1.` 와 `1)` 를 번갈아 써서 따로 읽히게 합니다. 항목의 코드 문단에 한컴에서 표·그림·컨트롤을 넣으면 그 문단은 코드 블록으로 쓸 수 없어 항목의 일반 이어지는 문단으로 쓰고, 코드의 공백 보존은 적용되지 않습니다. 한컴 문서에서 같은 번호 정의가 다른 블록 뒤에서 이어지면 Markdown 은 다시 1 부터 쓰므로 `NUMBERING_PRESENTATION_LOST` 를 냅니다. 표 칸·글상자·각주·캡션 안의 목록 문단은 그 보기가 글로 쓰므로 목록 의미가 빠지고, 문단마다 `LIST_SEMANTICS_LOST` 를 냅니다. lossy 보기가 원본 목록을 읽으려면 원본 스타일이 필요합니다. CLI 의 `to-md`, Python 의 `to_md`, MCP 의 `hwpforge_to_md`(styled 만)는 늘 원본 스타일로 읽습니다. Rust 에서 lossy 로 읽을 때는 `MdEncoder::encode_lossy_with_styles` 가 그 경로이고, 스타일을 받지 않는 `encode_lossy` 는 목록을 알지 못합니다. 머리말·꼬리말·바탕쪽 내부와 lossy 메모 본문의 목록은 전체 생략 경고로 대표하고 `container_projection`을 따로 보고하지 않습니다. [쓰기 손실 표](#markdown-쓰기-손실-경고)를 참고하세요.
 
 styled 는 본문·목록 항목·목록의 이어지는 문단에서 표 바로 뒤의 공백·탭(Unicode 공백 포함)을 쓰지 않습니다. 이 공백 때문에 표의 마지막 행이 일반 글로 읽히는 일을 막습니다. 줄바꿈이 섞인 공백은 그대로 쓰며, 표·그림 등 개체 사이를 나누는 공백과 빈 줄은 유지합니다. 각주·미주 정의 안의 표에는 이 규칙을 적용하지 않습니다.
 
@@ -238,7 +238,7 @@ lossy 보기는 본문 글자 `1. 항목` 을 escape 하지 않습니다(아래 
 
 ## MdEncoder — Core → Markdown
 
-반대 방향(HWPX → Markdown) 변환도 지원합니다. 두 가지 모드가 있습니다.
+반대 방향(HWPX → Markdown) 변환도 지원합니다. styled·lossy·lossless 보기를 제공합니다.
 
 ```rust,no_run
 use hwpforge::md::MdEncoder;
@@ -256,8 +256,56 @@ let lossless = MdEncoder::encode_lossless(&validated).unwrap();
 
 | 모드              | 특징                                       | 용도                        |
 | ----------------- | ------------------------------------------ | --------------------------- |
+| `encode_styled`   | 스타일을 반영한 Markdown과 이미지·경고     | 문서 읽기와 손실 확인       |
 | `encode_lossy`    | 읽기 좋은 GFM                              | 사람이 읽는 문서 미리보기   |
 | `encode_lossless` | 아래 보존 범위 안에서 보존, 못 담으면 거부 | 보존 범위 확인(기계용 보기) |
+
+### Markdown 쓰기 손실 경고
+
+styled·lossy는 표시 글이 남더라도 원래 개체 종류·소속이 사라지거나 개체를 생략하면 `REPRESENTATION_LOST`를 보고합니다. Rust의 styled 결과는 `MdOutput::warnings`, lossy 결과는 `encode_lossy_with_report`·`encode_lossy_with_styles`·`encode_with_report`가 돌려주는 경고 목록에서 확인합니다. `encode_lossy`·`encode`는 문자열만 반환하므로 경고가 필요하면 해당 보고서 반환 함수를 사용하세요.
+
+| 대상·kind                                                                         | styled의 reason                      | lossy의 reason                       | 발생 조건                                                                                                     |
+| --------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| 링크 `hyperlink`                                                                  | `url_not_allowed`                    | `url_not_allowed`                    | 허용하지 않는 목적지를 버리고 표시 글만 씀. 메모 본문 내부는 제외                                             |
+| 원래 빈 일반 각주·미주 `footnote`·`endnote`                                       | `empty_note`                         | `container_flattened`                | styled는 아래 조건의 일반 참조·정의를 생략. lossy는 빈 주석도 인라인 출력                                     |
+| 그 밖의 일반 각주·미주 `footnote`·`endnote`                                       | 없음                                 | `container_flattened`                | styled 일반 참조·정의는 유지하고 lossy는 인라인으로 펼침                                                      |
+| 메모 밖 중첩 각주·미주 `footnote`·`endnote`                                       | `container_flattened`                | `container_flattened`                | 현재 인라인 주석으로 출력되는 중첩 주석. 빈 주석도 포함                                                       |
+| 주석 문단의 쪽 나누기 `page_break`                                                | `omitted`                            | `omitted`                            | 각주·미주 소유 문단의 쪽 속성. 다른 컨테이너 문단의 쪽 속성까지 진단하지 않음                                 |
+| 수식 `equation`                                                                   | `kind_projected_to_text`             | `omitted`                            | styled의 LaTeX·안전 표시·깊은 수식의 글자 표시 모두 수식 종류를 잃음                                          |
+| 알 수 없는 컨트롤 `unknown_control`                                               | `kind_projected_to_text`             | `kind_projected_to_text`             | 태그·표시 글이 비어 있어도 종류 손실                                                                          |
+| 덧말·겹치기·상호 참조 `dutmal`·`compose`·`cross_ref`                              | `kind_projected_to_text`             | `kind_projected_to_text`             | 표시 글을 씀. 표시 글이 비어도 진단                                                                           |
+| 단일·경로·요약·날짜 필드 `field`·`path_field`·`unknown_summary`·`date_code_field` | `kind_projected_to_text`             | `kind_projected_to_text`             | 표시 글을 쓰며 원래 필드 기능은 남지 않음. 빈 표시 글도 포함                                                  |
+| 일반 범위 필드 `field_boundary`                                                   | `kind_projected_to_text`             | `kind_projected_to_text`             | annotation 없는 시작 경계에 한 번 보고. 끝 경계에는 추가하지 않음                                             |
+| 글맵시 `text_art`                                                                 | `kind_projected_to_text`             | `omitted`                            | styled는 표시 글만 쓰고 lossy는 생략                                                                          |
+| 글상자·타원·다각형 `text_box`·`ellipse`·`polygon`                                 | `container_flattened` 또는 `omitted` | `container_flattened` 또는 `omitted` | 실제 본문·캡션 출력이 있으면 styled 평탄화. lossy는 본문 출력 여부로 결정하고 캡션만 있으면 전체 생략         |
+| 묶음 `group`                                                                      | `container_flattened` 또는 `omitted` | `container_flattened` 또는 `omitted` | 자식이 있으면 펼침, 자식이 없으면 생략. 자식의 출력 유무와 구별                                               |
+| 표·그림 캡션 `table_caption`·`image_caption`                                      | `container_flattened`                | `container_flattened`                | 문단이 있는 캡션을 출력하며 원래 소속이 빠짐. 문단 0개 캡션은 제외                                            |
+| 도형 캡션 `shape_caption`                                                         | `container_flattened`                | `omitted`                            | styled는 캡션을 출력. lossy는 도형 본문을 출력할 때 캡션 생략을 보고하고, 도형 전체 생략이면 도형 경고로 대표 |
+| 선·사각형·호·곡선·연결선 `line`·`rect`·`arc`·`curve`·`connect_line`               | `omitted`                            | `omitted`                            | 도형 자체를 생략. styled가 캡션을 쓰면 캡션 소속 손실도 별도로 보고                                           |
+| 책갈피·찾아보기 `bookmark`·`index_mark`                                           | `omitted`                            | `omitted`                            | 원래 개체를 생략                                                                                              |
+| 쪽 번호·인라인 쪽 번호 `page_number`·`inline_page_number`                         | `omitted`                            | `omitted`                            | 원래 번호 개체를 생략                                                                                         |
+| 번호 다시 시작·감추기 `new_number`·`page_hiding`                                  | `omitted`                            | `omitted`                            | 원래 개체를 생략                                                                                              |
+| 자동 번호 `auto_number`                                                           | `kind_projected_to_text`             | `kind_projected_to_text`             | 숫자·접두·접미 표시만 남음                                                                                    |
+| 내장 차트 `embedded_chart`                                                        | `omitted`                            | `omitted`                            | 일반 차트와 구별하여 생략                                                                                     |
+| 일반 차트 `chart`                                                                 | 새 쓰기 경고 없음                    | `omitted`                            | styled는 차트 주석으로 쓰고, 이를 다시 읽을 때 `CONTENT_LOST`를 받음                                          |
+| 메모·annotation `memo`                                                            | 새 쓰기 경고 없음                    | `omitted`                            | styled는 메모 주석을 쓰고, lossy는 내용을 생략. 밖에 출력한 anchor는 별도로 진단                              |
+| 머리말·꼬리말·바탕쪽 `header`·`footer`·`master_page`                              | `container_omitted`                  | `container_omitted`                  | 내용이 비어도 존재하는 운반체 하나마다 전체 생략을 보고                                                       |
+
+메시지는 `kind`·`reason`과 입력 Core의 원래 구역·경로를 모두 담습니다. 같은 구역·최상위 문단·종류·이유의 손실은 위치 목록 하나로 묶이며, 위치는 실제 출력에서 처음 기록한 순서로 남습니다. 서로 다른 문단·구역은 합치지 않고, 같은 구역의 본문 묶음 뒤에 머리말·꼬리말·바탕쪽을 원래 순서로 보고합니다. 경고 객체 수와 손실 발생처 수는 다를 수 있습니다.
+
+전체 생략한 운반체·도형의 내부 세부 손실은 대표 경고로 묶습니다. 머리말·꼬리말·바탕쪽 내부와 lossy 메모·annotation 본문의 목록에는 `LIST_SEMANTICS_LOST`의 `container_projection`을 따로 보고하지 않습니다. 평탄화 뒤 실제 출력되는 자식의 손실은 별도로 보고합니다. styled 메모 주석 내부에는 새 세부 쓰기 손실을 더하지 않습니다. 차트·메모 주석을 읽을 때의 `CONTENT_LOST`는 읽기 경고입니다.
+
+`EQUATION_AS_TEXT`는 수식을 Markdown에 안전한 글자로 표시한 사실을, `equation/kind_projected_to_text`는 원래 수식 종류가 사라진 사실을 알리므로 두 경고를 함께 받을 수 있습니다. HTML 칸이나 깊은 수식에 `EQUATION_AS_TEXT`가 추가되는 것은 아닙니다.
+
+styled는 원래 주석 문단이 하나 이상 있고, 모든 문단에 쪽·단 나누기가 없으며, 모든 run이 `Text`·`InlineText`이고 글이 빈 문자열·ASCII 공백·탭뿐인 일반 각주·미주를 참조·정의 없이 생략합니다. 빈 run 문단과 서식만 있는 빈 문단도 포함하며 번호를 소비하지 않습니다. 예를 들어 빈 각주 뒤에 `NOTE` 각주가 있는 결과는 다음과 같습니다.
+
+```markdown
+BEFORE[^1]AFTER
+
+[^1]: NOTE
+```
+
+미주만 있다면 같은 자리에 `[^e1]`·`[^e1]: NOTE`가 나오며, 각주·미주는 독립적으로 셉니다. 빈 주석만 사이에 있다면 결과는 `BEFOREAFTER`입니다. LF·CR·비분리 공백, 표·그림·Control이 있는 주석은 출력이 비게 되더라도 이 규칙으로 생략하지 않습니다. lossy 인라인 주석, 메모 본문 안 주석, 현재 중첩 인라인 주석도 적용 대상이 아닙니다. 문단 없는 주석의 Core 오류와 읽기의 `EmptyNoteDefinition` 거부는 별개입니다. 일반 HTML 주석만 든 정의를 읽으면 빈 Core 주석이 남고, 이를 다음 쓰기 호출에 넘겨 위 조건을 만족하면 생략됩니다.
 
 Markdown으로 HWPX를 재생성할 때 원본 패키지의 서명·암호화 상태는 승계되지 않습니다.
 
@@ -360,7 +408,7 @@ Lossless 모드는 표 칸·행의 제목 속성(아래 문법)과 아래 "보�
 
 컨테이너(표·묶음·그림·캡션·도형·각주)는 32 겹까지 중첩할 수 있습니다. 더 깊은 문서는 인코드가, 더 깊은 Markdown 은 디코드가 오류로 거부합니다.
 
-필드 경계는 본문 run 사이의 `<field-start>`·`<field-end/>`로 보존합니다. 시작·끝 ID, 종류, 이름, 플래그의 원문 문자열, 파라미터의 종류·순서·이름·값·공백 속성은 정확히 되읽습니다. 주석 문단은 시작 요소의 `<field-annotation>` 안에 담으며, 그 안의 문단·표에는 위의 투영 범위가 적용됩니다. `None`과 빈 주석 목록, 파라미터 그룹 이름 없음과 빈 이름은 구별합니다. 원문에 끝이 없는 시작은 `data-unclosed="true"`로 명시합니다(생략 또는 `false`는 일반 범위이며, 다른 표기는 거부합니다). 끝 경계를 만들지 않으며, Core 검증은 이를 경고로 허용합니다. 표시 없이 짝이 깨지거나 미종결 표시와 끝 경계가 함께 있으면 오류입니다. 미종결 범위의 시작부터 해당 독립 흐름 끝까지는 편집할 수 없습니다. 기존 접힌 `Control::Field`·`Control::Memo`에는 별도의 lossless 문법이 없습니다. lossy·styled는 경계를 표시하지 않고 일반 본문을 씁니다.
+필드 경계는 본문 run 사이의 `<field-start>`·`<field-end/>`로 보존합니다. 시작·끝 ID, 종류, 이름, 플래그의 원문 문자열, 파라미터의 종류·순서·이름·값·공백 속성은 정확히 되읽습니다. 주석 문단은 시작 요소의 `<field-annotation>` 안에 담으며, 그 안의 문단·표에는 위의 투영 범위가 적용됩니다. `None`과 빈 주석 목록, 파라미터 그룹 이름 없음과 빈 이름은 구별합니다. 원문에 끝이 없는 시작은 `data-unclosed="true"`로 명시합니다(생략 또는 `false`는 일반 범위이며, 다른 표기는 거부합니다). 끝 경계를 만들지 않으며, Core 검증은 이를 경고로 허용합니다. 표시 없이 짝이 깨지거나 미종결 표시와 끝 경계가 함께 있으면 오류입니다. 미종결 범위의 시작부터 해당 독립 흐름 끝까지는 편집할 수 없습니다. 기존 접힌 `Control::Field`·`Control::Memo`에는 별도의 lossless 문법이 없습니다. lossy·styled는 경계를 표시하지 않고 일반 본문을 씁니다. 일반 시작 경계의 종류 손실과 메모 annotation의 처리는 [쓰기 손실 표](#markdown-쓰기-손실-경고)를 참고하세요.
 
 | 요소                 | 허용 속성                                                                                                                                                                                 | 부모·자식·빈 형식                                                                                 |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
@@ -390,7 +438,7 @@ Lossless 모드는 표 칸·행의 제목 속성(아래 문법)과 아래 "보�
 
 묶음 개체는 lossy·styled 모두 자식을 본문과 같은 방식으로 그 자리에 그립니다(그림은 링크, 글상자는 그 글). lossy 는 글상자·도형·각주 글자 안의 그림과 묶음을 그리지 않습니다(그 글은 평문). styled 는 쓴 그림 링크마다 그 그림 파일을 `images` 에 함께 내며, 메모(`<!-- memo: … -->`) 안의 그림은 링크 글자만 씁니다. 병합 칸(HTML 표) 안의 글상자 글은 HTML 서식(`<strong>` 등)으로 씁니다. HTML 표 칸의 메모 내용은 `<!-- memo: … -->` 주석으로 남아 화면에 표시되지 않습니다. 메모가 붙은 글은 그대로 보입니다. 다시 읽으면 메모 내용은 빠지고 메모 하나마다 `CONTENT_LOST` 경고가 나옵니다. 각주 안이나 메모 안의 각주는 `(주: …)` 로 본문에 넣습니다. 중첩 깊이는 보기마다 세는 법이 다릅니다. lossless 와 lossy 는 문서 구조의 깊이를 lossless 디코더와 같은 방식으로 셉니다 — 표·그림(캡션은 한 겹 더)·묶음·도형·각주·메모가 한 겹씩이고, 32 겹을 넘으면 오류를 냅니다. styled 는 그리면서 들어가는 깊이를 셉니다 — 표·캡션·도형 글·각주·메모만 한 겹씩이고 묶음과 그림 자체는 세지 않으므로, 같은 문서라도 lossless·lossy 가 거부하는 깊이를 styled 는 그릴 수 있습니다(예: 묶음 → 글상자 17번 반복은 구조 깊이 34 라 lossy 는 거부, styled 는 글상자 17 겹이라 그림). styled 는 32 겹을 넘는 자리에 오류 대신 `(중첩 깊이 초과로 생략)` 을 씁니다. lossy 는 표 안의 표가 8 단계를 넘으면 그 자리에 `(중첩 표 생략)` 을 씁니다. 생략한 자리는 경고로 알립니다 — Rust 는 `MdOutput::warnings`·`encode_lossy_with_report` 의 `MdWarning::ContainerTooDeep`, CLI·MCP·Python 은 경고 코드 `CONTAINER_TOO_DEEP`. styled 는 수식을 `$…$` LaTeX 로 쓰되 Markdown 글에서는 `<`·`>` 를 `\lt`·`\gt` 로 바꾸고, LaTeX 에 `$`·`](` 가 있거나 `\` 로 끝나면 수식 스크립트를 일반 글자로 쓴 뒤 `MdWarning::EquationAsText`(경고 코드 `EQUATION_AS_TEXT`)로 알립니다.
 
-styled 에서는 글맵시와 경로·요약·날짜 코드 필드의 표시 글이 일반 글자로 보입니다. 도형·글상자 캡션은 도형 글 뒤에 공백으로 이어집니다. 다시 읽으면 글맵시의 외형, 필드 기능과 캡션의 소속은 복원되지 않습니다.
+styled 에서는 글맵시와 경로·요약·날짜 코드 필드의 표시 글이 일반 글자로 보입니다. 도형·글상자 캡션은 도형 글 뒤에 공백으로 이어집니다. 다시 읽으면 글맵시의 외형, 필드 기능과 캡션의 소속은 복원되지 않으며, 이 종류·소속 손실을 `REPRESENTATION_LOST`로 보고합니다. 종류·이유는 [쓰기 손실 표](#markdown-쓰기-손실-경고)를 참고하세요.
 
 styled 는 각주·미주 글의 줄 머리에 `1.`·`1)` 다음 공백이나 줄 끝이 오면 구두점 앞에 `\` 를 넣어 `1\.`·`1\)` 로 씁니다. 다시 읽으면 숫자와 구두점이 글자로 남습니다. 정의 안의 목록·인용·코드 블록은 읽을 수 없습니다.
 
@@ -420,13 +468,13 @@ styled 는 본문·GFM 표 칸·제목·표/그림 캡션·일반 각주·미주
 문서 글자는 그 글자가 놓이는 자리(Markdown 글, GFM 표 칸, HTML 칸, 코드)에 맞게 한 번만 escape 해서 씁니다. 두 보기 모두 다음은 같습니다.
 
 - **줄 끝:** Core 문자열을 Markdown으로 쓸 때 CRLF 쌍, 단독 CR, 단독 LF 는 각각 LF 하나로 정규화합니다. HWPX 본문을 읽을 때는 날 문자·문자 참조·CDATA의 CR과 LF를 각각 LF 하나로 읽습니다. 실제 `to-md` 의 styled·lossy 출력에서 본문 문단의 `a\r\nb` 는 `a\n\nb` 가 되며, Markdown 글에서는 빈 줄로 문단을 나눕니다. styled 제목은 한 줄이라 줄 끝이 공백이 됩니다. GFM 칸과 HTML 칸에서는 각 줄 끝을 `<br>` 로 씁니다. Core·patch·fill 값으로 직접 준 CRLF는 한 글 조각 안에서 줄바꿈 하나로 쓰는 기존 계약을 유지합니다.
-- **링크:** 주소가 `http://`·`https://`·`mailto:`(대소문자 무관)이거나 비어 있고, 공백·제어 문자가 없을 때만 링크로 씁니다. 상대 경로, `#앵커`, 그 밖의 스킴은 표시 글자만 쓰고 `REPRESENTATION_LOST`(`hyperlink` / `url_not_allowed`)를 보고합니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다. 경고 메시지는 입력 Core의 원래 구역·run 경로를 모두 담으며, 같은 최상위 문단의 손실은 실제 렌더링에서 처음 만난 순서로 묶입니다. 이전 버전은 이런 링크도 썼으므로 동작이 바뀐 부분입니다.
+- **링크:** 주소가 `http://`·`https://`·`mailto:`(대소문자 무관)이거나 비어 있고, 공백·제어 문자가 없을 때만 링크로 씁니다. 상대 경로, `#앵커`, 그 밖의 스킴은 표시 글자만 쓰고 `REPRESENTATION_LOST`(`hyperlink` / `url_not_allowed`)를 보고합니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다. 공통 위치·묶음 규칙은 [쓰기 손실 경고](#markdown-쓰기-손실-경고)를 참고하세요.
 - **링크 주소·그림 경로:** 다시 읽었을 때 원래 값과 같도록 씁니다. `\`·`(`·`)`·`<`·`>`, 그리고 엔티티 앞의 `&` 는 앞에 `\` 를 붙입니다. 공백이 있으면 `<…>` 형식으로 씁니다. 줄 끝은 주소 안에 둘 수 없어서 `%0A`·`%0D` 로 씁니다. 링크 글자와 그림 대체 글자 안의 줄 끝은 공백으로 씁니다.
 - **코드:** 코드 블록과 코드 스팬의 울타리는 내용에 있는 가장 긴 백틱 연속보다 깁니다. 그래서 내용이 울타리를 닫지 못합니다.
 
 styled 는 글자에 Markdown escape 를 적용합니다. `*`·`_`·`` ` ``·`[`·`]`·`~`·`\`·`#` 앞에 `\` 를 붙이고, `<`·`>` 는 `&lt;`·`&gt;`, 엔티티 앞의 `&` 는 `\&` 로 씁니다. 서식 태그(`<u>` 등) 안의 글자도 같은 방식으로 escape 합니다. Markdown 렌더러는 인라인 HTML 태그 안의 Markdown 도 해석하기 때문입니다. HTML 칸의 글자는 HTML escape 합니다.
 
-수식은 `$…$` LaTeX 로 씁니다. 이때 보장하는 범위는 실행 가능한 HTML 과 검사하지 않은 링크를 만들지 않는 것까지입니다. `<`·`>` 는 `\lt`·`\gt` 로 바꿉니다. LaTeX 에 `$`·`](` 가 있거나 `\` 로 끝나면 수식 스크립트를 글자로 쓰고 `EQUATION_AS_TEXT` 로 알립니다. `$` 안의 다른 Markdown(`*x*` 등)은 수식 렌더러가 먼저 읽는다고 보고 글자로 바꾸지 않습니다. 중첩이 너무 깊어 변환하지 못한 수식도 글자로 쓰지만, 이 경우에는 경고를 내지 않습니다.
+수식은 `$…$` LaTeX 로 씁니다. 이때 보장하는 범위는 실행 가능한 HTML 과 검사하지 않은 링크를 만들지 않는 것까지입니다. `<`·`>` 는 `\lt`·`\gt` 로 바꿉니다. LaTeX 에 `$`·`](` 가 있거나 `\` 로 끝나면 수식 스크립트를 글자로 쓰고 `EQUATION_AS_TEXT` 로 알립니다. `$` 안의 다른 Markdown(`*x*` 등)은 수식 렌더러가 먼저 읽는다고 보고 글자로 바꾸지 않습니다. 중첩이 너무 깊어 변환하지 못한 수식도 글자로 쓰고 수식 종류 손실을 `REPRESENTATION_LOST`로 보고합니다. 안전한 글자 표시 경고와 종류 손실의 관계는 [쓰기 손실 경고](#markdown-쓰기-손실-경고)를 참고하세요.
 
 lossy 는 문서 글자를 거의 그대로 씁니다. CommonMark 가 글자가 아닌 마크업으로 읽는 자리에만 앞에 `\` 를 붙입니다. 판정은 문단 전체를 한 번에, 인코더가 만든 마크업(링크·그림·표)까지 문맥으로 넣어서 합니다. 그래서 여러 run 에 걸친 시퀀스(`[a]` 다음 run 의 `(…)`), 링크 양옆의 원문이 함께 만드는 태그(`<img title='` · 링크 · `' onerror=…>`), 원문과 마크업이 맞닿아 생기는 문법(원문 `!` 바로 뒤의 링크, 원문 끝의 `\` 바로 뒤의 링크)도 잡습니다.
 
@@ -454,11 +502,15 @@ lossy 는 문서 글자를 거의 그대로 씁니다. CommonMark 가 글자가 
 | `<a href>`·`<img src alt>`                                      | styled HTML 칸 링크·그림(속성은 HTML escape, 줄 끝은 문자 참조)                                                                                                 |
 | `<!-- hwpforge:section -->`·`<!-- chart -->`·`<!-- memo: … -->` | 구역 경계·차트 자리·메모(HTML 칸 포함, 내용은 화면에 숨김; 되읽으면 메모 하나마다 `CONTENT_LOST` 경고와 함께 내용 생략; 메모 내용의 줄바꿈은 공백, `-` 는 `\-`) |
 
-styled 의 결과 `MdOutput` 에는 `markdown`·`images`·`warnings` 세 필드가 있습니다. `#[non_exhaustive]` 구조체라서 크레이트 밖에서는 구조체 리터럴로 만들 수 없고, `MdEncoder::encode_styled` 로만 만듭니다. 필드를 읽거나 `let MdOutput { markdown, images, .. } = out;` 처럼 `..` 를 넣어 분해합니다.
+styled 의 결과 `MdOutput` 에는 `markdown`·`images`·`warnings` 세 필드가 있습니다. `#[non_exhaustive]` 구조체라서 크레이트 밖에서는 구조체 리터럴로 만들 수 없고, `MdEncoder::encode_styled` 로만 만듭니다. `warnings`에서 [종류·소속·생략 손실](#markdown-쓰기-손실-경고)을 확인하세요. 필드를 읽거나 `let MdOutput { markdown, images, .. } = out;` 처럼 `..` 를 넣어 분해합니다.
+
+`encode_lossy`는 문자열만 반환합니다. 손실도 확인하려면 `encode_lossy_with_report`를, 원본 스타일의 목록 의미도 읽으려면 `encode_lossy_with_styles`를 사용하세요.
 
 **RAG 시스템에서는 `encode_lossy`를 권장합니다.** 표준 GFM으로 출력되어 청크 분할기(text splitter)와 호환성이 높고, 불필요한 마크업이 없어 토큰을 절약합니다.
 
 ### 완전한 HWPX → Markdown 예제 (에러 처리 포함)
+
+아래 문자열 반환 예제에서 경고까지 받으려면 `encode_lossy_with_report`가 반환하는 `(markdown, warnings)`를 사용하세요. [쓰기 손실 경고](#markdown-쓰기-손실-경고)에서 각 결과를 확인할 수 있습니다.
 
 ```rust,no_run
 use hwpforge::hwpx::HwpxDecoder;
@@ -506,7 +558,7 @@ fn main() {
 
 ### 대량 파일 변환
 
-여러 HWPX 파일을 Markdown으로 일괄 변환합니다:
+여러 HWPX 파일을 Markdown으로 일괄 변환합니다. 손실을 기록하려면 아래의 문자열 반환 호출을 `encode_lossy_with_report`로 바꾸어 파일별 경고도 확인하세요:
 
 ```rust,no_run
 use hwpforge::hwpx::HwpxDecoder;
@@ -540,6 +592,8 @@ fn batch_convert(input_dir: &str, output_dir: &str) -> Result<usize, Box<dyn std
 ```
 
 ### CLI로 변환
+
+`to-md`는 [CLI 경고 채널](../reference/cli.md#to-md)로 쓰기 손실과 빈 일반 주석 생략을 보고합니다.
 
 ```bash
 # Markdown → HWPX

@@ -214,7 +214,7 @@ hwpforge from-json [OPTIONS] --output <OUTPUT> <INPUT>
 
 HWPX 또는 HWP5를 Markdown으로 변환합니다.
 
-허용하지 않는 링크 주소는 표시 글만 쓰고 `REPRESENTATION_LOST` 경고를 냅니다. 경고는 일반 출력에서 `Warning: {message}` 줄, `--json`에서는 stderr의 `{status,code,message}` 줄로 나옵니다. 메모 본문 안의 링크는 이 경고의 대상이 아닙니다. 위치 형식은 [Markdown 경고 안내](../guide/markdown-bridge.md)를 참고하세요.
+styled·lossy는 종류·소속·생략 손실을 `REPRESENTATION_LOST`로 보고합니다. styled는 원래 빈 일반 각주·미주를 참조·정의 없이 생략하고 번호를 소비하지 않습니다. 경고는 일반 모드에서 stderr의 `Warning: {message}` 줄, `--json`에서는 stderr의 `{status,code,message}` JSON 줄로 나옵니다. 정확한 종류·이유, 위치·묶음과 빈 주석 조건은 [Markdown 쓰기 손실 경고](../guide/markdown-bridge.md#markdown-쓰기-손실-경고)를 참고하세요.
 
 ```console
 hwpforge to-md [OPTIONS] <INPUT>
