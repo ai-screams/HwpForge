@@ -198,4 +198,35 @@ mod tests {
             assert!(!check(bad), "{bad}");
         }
     }
+
+    #[test]
+    fn parent_style_schema_is_optional_described_and_typed() {
+        // 이것을 실패시키는 것: based_on 속성·설명 제거, 필수화 또는 임의 JSON 허용.
+        let root = serde_json::to_value(template_schema()).unwrap();
+        let mut style = &root["$defs"]["PartialStyle"];
+        while let Some(reference) = style.get("$ref").and_then(serde_json::Value::as_str) {
+            style = root.pointer(reference.trim_start_matches('#')).unwrap();
+        }
+        let property = style.get("properties").unwrap().get("based_on").unwrap();
+        assert_eq!(property.get("description").and_then(serde_json::Value::as_str), Some(
+            concat!(
+                "Parent style whose character and paragraph shapes are inherited.\n",
+                "Explicit child fields override the parent; identity and text roles are not inherited."
+            )
+        ));
+        let required = style.get("required").and_then(serde_json::Value::as_array);
+        assert!(!required.into_iter().flatten().any(|key| key == "based_on"));
+        assert!(valid(property, &serde_json::json!("parent"), &root));
+        assert!(valid(property, &serde_json::Value::Null, &root));
+        for value in [
+            serde_json::json!(42),
+            serde_json::json!(true),
+            serde_json::json!({}),
+            serde_json::json!([]),
+        ] {
+            assert!(!valid(property, &value, &root), "{value}");
+        }
+        let json: serde_json::Value = serde_json::from_str(&template_schema_json()).unwrap();
+        assert_eq!(json, root);
+    }
 }

@@ -1415,3 +1415,25 @@ fn notes_do_not_replace_document_body_style() {
         }
     }
 }
+
+#[test]
+fn user_style_links_resolve_after_builtin_template_extension() {
+    // 이것을 실패시키는 것: `extends` 병합 뒤와 registry 생성의 스타일 연결 해석을 모두 건너뛰기.
+    let template = Template::from_yaml(
+        r#"
+meta: {name: custom, extends: default}
+styles:
+  child:
+    based_on: parent
+    char_shape: {font: Arial}
+  parent:
+    char_shape: {font: Arial, size: 17pt, italic: true}
+"#,
+    )
+    .unwrap();
+    let decoded = MdDecoder::decode("본문", &template).unwrap();
+    let entry = decoded.style_registry.get_style("child").unwrap();
+    let chars = decoded.style_registry.char_shape(entry.char_shape_id).unwrap();
+    assert_eq!(chars.size.as_i32(), 1700);
+    assert!(chars.italic);
+}

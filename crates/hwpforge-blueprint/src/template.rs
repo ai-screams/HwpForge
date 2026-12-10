@@ -732,6 +732,7 @@ styles:
         styles.insert(
             "body".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(PartialCharShape {
                     font: Some("한컴바탕".to_string()),
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),

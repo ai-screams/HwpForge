@@ -179,12 +179,15 @@ impl StyleRegistry {
     /// 4. Allocate sequential indices
     /// 5. Record body and heading next styles using Markdown role selection
     ///
-    /// Resolve inheritance before calling this method for an extending template.
+    /// Local `based_on` links are resolved without changing the input. To obtain
+    /// declarations from other templates, call `resolve_template` first.
+    /// This method does not look up `meta.extends`.
     ///
     /// # Errors
     ///
     /// - [`BlueprintError::EmptyStyleMap`] if the template has no styles
-    /// - [`BlueprintError::StyleResolution`] if any style is missing required fields
+    /// - [`BlueprintError::StyleResolution`] if a required field or style parent is missing,
+    ///   or style links contain a cycle
     ///
     /// # Examples
     ///
@@ -226,7 +229,16 @@ impl StyleRegistry {
             font_indices: &mut font_indices,
         };
 
-        for (style_name, partial_style) in &template.styles {
+        // Only the style map needs a local copy; templates without links stay borrowed.
+        let mut resolved_styles;
+        let styles = if template.styles.values().any(|style| style.based_on.is_some()) {
+            resolved_styles = template.styles.clone();
+            crate::inheritance::resolve_style_inheritance(&mut resolved_styles)?;
+            &resolved_styles
+        } else {
+            &template.styles
+        };
+        for (style_name, partial_style) in styles {
             let mut style_entry = build_style_entry(&mut build_ctx, style_name, partial_style)?;
             style_entry.style_ref = StyleRef::new(style_entries.len());
             style_entries.insert(style_name.clone(), style_entry);
@@ -575,6 +587,7 @@ mod tests {
     // Helper: create a minimal PartialStyle with font + size
     fn make_partial_style(font: &str, size_pt: f64) -> PartialStyle {
         PartialStyle {
+            based_on: None,
             char_shape: Some(crate::style::PartialCharShape {
                 font: Some(font.to_string()),
                 size: Some(HwpUnit::from_pt(size_pt).unwrap()),
@@ -797,6 +810,7 @@ mod tests {
         styles.insert(
             "broken".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: None, // Missing!
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -824,6 +838,7 @@ mod tests {
         styles.insert(
             "broken".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: Some("Batang".to_string()),
                     size: None, // Missing!
@@ -1006,6 +1021,7 @@ mod tests {
         styles.insert(
             "body".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: Some("Batang".to_string()),
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -1053,6 +1069,7 @@ mod tests {
         styles.insert(
             "body".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: Some("Batang".to_string()),
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
