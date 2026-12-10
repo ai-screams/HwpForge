@@ -1,0 +1,4 @@
+UnsupportedStructure { detail: "unsupported markdown feature: Start(List(None)) in footnote definition" }
+E6003
+unsupported markdown structure: unsupported markdown feature: Start(List(None)) in footnote definition
+위치 필드: 없음
