@@ -440,6 +440,7 @@ fn header_reencoding_requirements_keep_existing_route() {
     let bytes = test_package::splice_part(&base, "Contents/header.xml", &header, &raw);
     let decoded = HwpxDecoder::decode(&bytes).unwrap();
     assert!(decoded.requires_header_normalization());
+    assert!(decoded.header_blocks_preserving_delete());
     assert!(plan(&decoded, &RawPackage::read(&bytes).unwrap(), &specs()).unwrap().is_none());
     let (mut decoded, package, _) = planned(&base);
     decoded.style_store = crate::HwpxStyleStore::new();
@@ -515,4 +516,122 @@ fn protected_field_refusal_is_a_typed_fallback() {
     assert_eq!(crate::patch::PRESERVING_SPLICES.get(), 0);
     assert!(apply(&base, &decoded, &package, plan).unwrap().is_none());
     assert_eq!(crate::patch::PRESERVING_SPLICES.get(), 0);
+}
+
+// 이것을 실패시키는 것: set-cell 또는 patch만 옛 header 판정 사용, fallback 또는 header 재작성.
+#[test]
+fn legacy_header_set_cell_uses_preserving_plan() {
+    use crate::test_support::{direct_header, edit_header, xml::Element};
+    let base = edit_header(&fixture(), direct_header);
+    let base = test_package::splice(&base, "뒤</hp:t>", "뒤</hp:t><hp:ole/>");
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    let package = RawPackage::read(&base).unwrap();
+    assert!(plan(&decoded, &package, &specs()).unwrap().is_some());
+    reset();
+    crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+    let result = HwpxCellEditor::set_cells_with_diagnostics(&base, &specs()).unwrap();
+    assert_eq!(CELL_REENCODE_CALLS.get(), 0);
+    crate::patch::PRESERVING_BRANCHES.with(|b| assert_eq!(*b.borrow(), ["raw", "raw"]));
+    assert_eq!(result.decode_warnings, decoded.warnings);
+    let output = &result.value.bytes;
+    let after = RawPackage::read(output).unwrap();
+    assert_eq!(
+        after.read_entry("Contents/header.xml").unwrap(),
+        package.read_entry("Contents/header.xml").unwrap()
+    );
+    for section in 0..2 {
+        let path = format!("Contents/section{section}.xml");
+        let tree = Element::parse(&after.read_text_entry(&path).unwrap());
+        let cell = tree.find("hp:tc");
+        assert_eq!(
+            cell.descendants("hp:t").iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
+            ["새값"]
+        );
+        let tail = tree.children.last().unwrap().child("hp:run");
+        assert_eq!(
+            tail.child_names(),
+            if section == 0 { vec!["hp:t", "hp:ole"] } else { vec!["hp:t"] }
+        );
+        assert_eq!(tail.child("hp:t").text, "뒤");
+        assert_eq!(tree.descendants("hp:ole").len(), usize::from(section == 0));
+    }
+    let (_, _, plan) = planned(&base);
+    let mut expected = base.clone();
+    for edit in plan.sections {
+        let current = HwpxDecoder::decode(&expected).unwrap();
+        let preservation = HwpxPatcher::export_section_preservation(
+            &expected,
+            edit.section,
+            &current.document.sections()[edit.section],
+        )
+        .unwrap();
+        expected = HwpxPatcher::patch_section_preserving(
+            &expected,
+            edit.section,
+            &edit.replacement,
+            None,
+            Some(&preservation),
+        )
+        .unwrap();
+    }
+    assert_eq!(*output, expected);
+}
+
+// 이것을 실패시키는 것: 스타일0 검사 제거 또는 source basis 부재 허용.
+#[test]
+fn header_gate_rejects_missing_style_zero_and_source_basis() {
+    use crate::test_support::{direct_header, edit_header};
+    // 실제 ZIP 입력의 decode가 아닌 내부 header 관문을 검사한다.
+    for base in [fixture(), edit_header(&fixture(), direct_header)] {
+        let mut decoded = HwpxDecoder::decode(&base).unwrap();
+        let package = RawPackage::read(&base).unwrap();
+        assert!(!crate::patch::needs_header_reencoding(&decoded).unwrap());
+        decoded.style_store = crate::HwpxStyleStore::new();
+        let refs = crate::header_references::HeaderReferences::build(&decoded.style_store).unwrap();
+        assert!(refs.style_index(0).is_err());
+        assert!(crate::patch::needs_header_reencoding(&decoded).unwrap());
+        assert!(plan(&decoded, &package, &specs()).unwrap().is_none());
+    }
+    let base = fixture();
+    let mut decoded = HwpxDecoder::decode(&base).unwrap();
+    decoded.source_basis = None;
+    assert!(crate::patch::needs_header_reencoding(&decoded).unwrap());
+    assert!(plan(&decoded, &RawPackage::read(&base).unwrap(), &specs()).unwrap().is_none());
+}
+
+// 이것을 실패시키는 것: SemanticLoss 매핑 삭제 또는 warnings/others 값·순서 변경.
+#[test]
+fn patch_semantic_loss_remains_a_cell_semantic_loss() {
+    use crate::decoder::{ParagraphPath, PathSeg};
+    let warnings = vec![
+        EncodeWarning::ContentLost {
+            part: "Contents/section0.xml".into(),
+            path: ParagraphPath(vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]),
+            kind: "ole".into(),
+            reason: "first loss".into(),
+        },
+        EncodeWarning::ContentLost {
+            part: "Contents/section1.xml".into(),
+            path: ParagraphPath(vec![PathSeg::Section(1), PathSeg::BodyParagraph(0)]),
+            kind: "unknown_element".into(),
+            reason: "second loss".into(),
+        },
+    ];
+    let others = vec![
+        EncodeWarning::XmlForbiddenCharsRemoved {
+            part: "Contents/section0.xml".into(),
+            location: "hp:t".into(),
+            count: 1,
+        },
+        EncodeWarning::PreviewRemoved { parts: vec!["Preview/PrvText.txt".into()] },
+    ];
+    let result = patch_error(PatchError::SemanticLoss {
+        warnings: warnings.clone(),
+        others: others.clone(),
+    });
+    let CellEditError::SemanticLoss { warnings: actual, others: actual_others } = result else {
+        panic!("expected semantic loss: {result:?}")
+    };
+    assert_eq!(actual, warnings);
+    assert_eq!(actual_others, others);
 }

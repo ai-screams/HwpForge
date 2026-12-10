@@ -301,7 +301,7 @@ enum Commands {
 
     /// Fill named click-here fields (누름틀); changed text removes the Hancom preview.
     #[command(
-        long_about = format!("Fill named click-here fields (누름틀). {}\n\nAll values are validated before writing. Use `fields` to discover names.", crate::PREVIEW_EDIT_NOTICE)
+        long_about = format!("Fill named click-here fields (누름틀). {} 원문 보존 patch·fill과 원문 보존 경로로 처리되는 set-cell은, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지 않고 header를 바이트 그대로 둡니다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만 출력에서 그 내용이 빠진다는 뜻은 아닙니다. 정의 번호를 다시 매겨야 하거나 그 밖의 header 차이가 있어 문서 전체를 다시 써야 하는 patch·fill은, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 patch도 이 경우 거부됩니다.\n\nAll values are validated before writing. Use `fields` to discover names.", crate::PREVIEW_EDIT_NOTICE)
     )]
     Fill {
         /// Allow semantic loss from HWP5 conversion; editing admission still applies.
@@ -324,7 +324,7 @@ enum Commands {
     /// Edit table cells by logical grid address.
     #[command(
         name = "set-cell",
-        long_about = "Edit table cells by logical grid address, all-or-nothing. If every requested cell is in a direct body table with one paragraph and one Text run (including an empty run), and its source location and header can be preserved, only its text slot is changed; paragraph/table properties and source outside the slot are preserved. Changed values remove existing Preview and its connections with PREVIEW_REMOVED; unchanged values return the original bytes. If any cell is outside this subset or its text cannot be spliced, the whole batch uses re-encoding with the existing round-trip and package-preservation admission checks, which can refuse Hancom-saved documents. Address errors and verification failures return errors.\n\nAddress a cell with --table N (to-json export order) plus one of --at \"r,c\" (covered positions resolve to their merge anchor), --right-of LABEL, or --below LABEL (normalized exact match). --text \"\" clears the cell. Batch edits go through --map (JSON array of CellSpec)."
+        long_about = "Edit table cells by logical grid address, all-or-nothing. If every requested cell is in a direct body table with one paragraph and one Text run (including an empty run), and its source location and header can be preserved, only its text slot is changed; paragraph/table properties and source outside the slot are preserved. Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a header that differs only by older Hancom direct paragraph-measure or tab definitions byte-for-byte instead of rewriting the whole document; decoding may still report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. Changed values remove existing Preview and its connections with PREVIEW_REMOVED; unchanged values return the original bytes. If any cell is outside this subset or its text cannot be spliced, the whole batch uses re-encoding with the existing round-trip and package-preservation admission checks, which can refuse Hancom-saved documents. Address errors and verification failures return errors.\n\nAddress a cell with --table N (to-json export order) plus one of --at \"r,c\" (covered positions resolve to their merge anchor), --right-of LABEL, or --below LABEL (normalized exact match). --text \"\" clears the cell. Batch edits go through --map (JSON array of CellSpec)."
     )]
     SetCell {
         /// Allow semantic loss from HWP5 conversion; editing admission still applies.
@@ -401,6 +401,9 @@ enum Commands {
     },
 
     /// Patch a section in an existing HWPX file.
+    #[command(
+        long_about = "Patch text in a section exported with to-json --section. Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a header that differs only by older Hancom direct paragraph-measure or tab definitions byte-for-byte instead of rewriting the whole document; decoding may still report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. When definition renumbering or another header difference forces a whole-document rewrite that would lose unread content, patch and fill refuse with ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is refused in this case too. A patch from older JSON without format_version rewrites the whole document; if the input holds content the reader could not carry (such as CONTENT_LOST), it is refused with ENCODE_SEMANTIC_LOSS and produces no output. Re-export the section and patch again."
+    )]
     Patch {
         /// Base HWPX file.
         base: PathBuf,

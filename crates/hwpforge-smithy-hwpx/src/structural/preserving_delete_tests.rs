@@ -1060,38 +1060,7 @@ fn equal_cell_margins_delete_preserves_source_bytes() {
 #[path = "delete_layout_tests.rs"]
 mod layout;
 
-fn edit_header(base: &[u8], edit: impl FnOnce(&mut crate::schema::header::HxHead)) -> Vec<u8> {
-    let mut package = RawPackage::read(base).unwrap();
-    let source = package.read_text_entry("Contents/header.xml").unwrap();
-    let mut head = crate::decoder::xml_from_str(&source).unwrap();
-    edit(&mut head);
-    #[allow(clippy::disallowed_methods)] // Attribute whitespace is normalized below.
-    let source = quick_xml::se::to_string(&head).unwrap();
-    // The schema serializer omits namespace declarations; retain a bound root.
-    let source = source
-        .replacen("<head ", &format!("<hh:head{} ", crate::encoder::package::XMLNS_DECLS), 1)
-        .replace("</head>", "</hh:head>");
-    package.replace_text_entry(
-        "Contents/header.xml",
-        crate::wire_xml::normalize_attr_control_whitespace(&source).into_owned(),
-    );
-    package.write().unwrap()
-}
-fn direct_header(head: &mut crate::schema::header::HxHead) {
-    let refs = head.ref_list.as_mut().unwrap();
-    for para in &mut refs.para_properties.as_mut().unwrap().items {
-        let default = para.switches[0].default.take().unwrap();
-        para.margin = default.margin;
-        para.line_spacing = default.line_spacing;
-        para.switches.clear();
-    }
-    for tab in &mut refs.tab_properties.as_mut().unwrap().items {
-        if let Some(sw) = tab.switches.first_mut() {
-            tab.items = sw.default.take().unwrap().items;
-            tab.switches.clear();
-        }
-    }
-}
+use crate::test_support::{direct_header, edit_header};
 
 // 이것을 실패시키는 것: 차단 항상 true, SourceBasis에 true 전달, Preserve에서 header 정규화.
 #[test]
@@ -1218,11 +1187,6 @@ fn legacy_header_other_consumers_still_normalize() {
         &decoded.image_store
     )
     .unwrap());
-    let section = &decoded.document.sections()[0];
-    let preservation = crate::HwpxPatcher::export_section_preservation(&base, 0, section).unwrap();
-    let patched =
-        crate::HwpxPatcher::patch_section_preserving(&base, 0, section, None, Some(&preservation))
-            .unwrap();
     let reindexed = delete_admitted(
         &base,
         &[TARGET],
@@ -1241,7 +1205,7 @@ fn legacy_header_other_consumers_still_normalize() {
     .unwrap();
     let original_package = RawPackage::read(&base).unwrap();
     let original_header = original_package.read_entry("Contents/header.xml").unwrap();
-    for output in [patched, reindexed, inserted] {
+    for output in [reindexed, inserted] {
         let package = RawPackage::read(&output).unwrap();
         assert_ne!(package.read_entry("Contents/header.xml").unwrap(), original_header);
         let header = package.read_text_entry("Contents/header.xml").unwrap();
@@ -1263,4 +1227,33 @@ fn legacy_header_other_consumers_still_normalize() {
         }
         assert!(!HwpxDecoder::decode(&output).unwrap().requires_header_normalization());
     }
+}
+
+// 이것을 실패시키는 것: 직접 꼴 재인코드 또는 무변경 patch의 raw 분기 기록.
+// 같은 writer로 만든 입력의 바이트 비교만으로는 ZIP 재작성을 구별하지 못하므로 분기 기록도 검사한다.
+#[test]
+fn legacy_header_unchanged_patch_preserves_bytes() {
+    let base = edit_header(&generated(), direct_header);
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    let section = &decoded.document.sections()[0];
+    let preservation = crate::HwpxPatcher::export_section_preservation(&base, 0, section).unwrap();
+    crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+    let patched = crate::HwpxPatcher::patch_section_preserving_with_codec_diagnostics(
+        &base,
+        0,
+        section,
+        None,
+        Some(&preservation),
+    )
+    .unwrap();
+    assert_eq!(patched.value, base);
+    assert_eq!(patched.decode_warnings, decoded.warnings);
+    let after = HwpxDecoder::decode(&patched.value).unwrap();
+    assert!(after.requires_header_normalization());
+    assert!(!after.header_blocks_preserving_delete());
+    crate::patch::PRESERVING_BRANCHES.with(|b| assert!(b.borrow().is_empty()));
+    assert_eq!(
+        RawPackage::read(&patched.value).unwrap().read_entry("Contents/header.xml").unwrap(),
+        RawPackage::read(&base).unwrap().read_entry("Contents/header.xml").unwrap()
+    );
 }

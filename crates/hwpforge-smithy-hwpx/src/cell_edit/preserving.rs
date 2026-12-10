@@ -45,6 +45,9 @@ fn patch_error(error: PatchError) -> CellEditError {
     match error {
         PatchError::Codec(failure) => CellEditError::Codec(failure),
         PatchError::Invariant { detail } => invariant(detail),
+        PatchError::SemanticLoss { warnings, others } => {
+            CellEditError::SemanticLoss { warnings, others }
+        }
         other => invariant(other.to_string()),
     }
 }
@@ -150,13 +153,7 @@ pub(super) fn plan(
         .unzip();
     let edits = resolve_edits(&decoded.document, &cleaned)?;
     // A header reference construction failure belongs to the existing admission contract.
-    if !matches!(
-        crate::patch::needs_header_reencoding(
-            decoded.requires_header_normalization(),
-            &decoded.style_store
-        ),
-        Ok(false)
-    ) {
+    if !matches!(crate::patch::needs_header_reencoding(decoded), Ok(false)) {
         return Ok(None);
     }
     let entries = tables_in_document(&decoded.document);

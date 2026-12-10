@@ -225,6 +225,12 @@
           "discriminant": null
         },
         {
+          "name": "SemanticLoss",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
           "name": "Invariant",
           "shape": "struct",
           "cfg": [],

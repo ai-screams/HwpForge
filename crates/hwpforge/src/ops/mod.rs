@@ -189,9 +189,10 @@ pub enum OpsError {
     #[error("style rebind error: {0}")]
     StyleRebind(HwpxError),
 
-    /// Click-here field fill failure.
+    /// Click-here field fill failure. A `PatchError::SemanticLoss` never
+    /// arrives here: `From<FillError>` turns it into [`OpsError::EncodeSemanticLoss`].
     #[error(transparent)]
-    Fill(#[from] FillError),
+    Fill(FillError),
 
     /// Table cell edit failure. A `CellEditError::SemanticLoss` never
     /// arrives here: `From<CellEditError>` turns it into
@@ -219,9 +220,10 @@ pub enum OpsError {
     #[error(transparent)]
     GridAddrProjection(GridAddrError),
 
-    /// Section export/patch workflow failure.
+    /// Section export/patch workflow failure. A `PatchError::SemanticLoss` never
+    /// arrives here: `From<SectionWorkflowError>` turns it into [`OpsError::EncodeSemanticLoss`].
     #[error(transparent)]
-    SectionWorkflow(#[from] SectionWorkflowError),
+    SectionWorkflow(SectionWorkflowError),
 
     /// Template stamping failure. A `StamperError::SemanticLoss` never
     /// arrives here (see [`OpsError::CellEdit`]).
@@ -278,13 +280,15 @@ pub enum OpsError {
     #[error("document has no fonts to restyle")]
     NoFonts,
 
-    /// A regenerating edit refused to emit bytes because encoding reported
-    /// semantic-loss warnings (fail-closed — see [`take_bytes_fail_closed`]).
+    /// A regenerating edit refused to emit bytes because the rewrite would lose
+    /// content: either encoding reported semantic-loss warnings, or the input
+    /// it must rewrite holds content the reader could not carry (fail-closed —
+    /// see [`take_bytes_fail_closed`]).
     #[error("encode produced semantic-loss warnings (fail-closed)")]
     EncodeSemanticLoss {
         /// The semantic-loss warnings that caused the refusal.
         warnings: Vec<WarningInfo>,
-        /// The remaining, non-semantic warnings of the same encode.
+        /// The other, non-semantic output warnings the edit had already produced.
         others: Vec<WarningInfo>,
     },
 
@@ -419,6 +423,29 @@ impl OpsError {
         Self::EncodeSemanticLoss {
             warnings: warnings.into_iter().map(info).collect(),
             others: others.into_iter().map(info).collect(),
+        }
+    }
+}
+
+impl From<SectionWorkflowError> for OpsError {
+    fn from(error: SectionWorkflowError) -> Self {
+        match error {
+            SectionWorkflowError::PreservingPatch(PatchError::SemanticLoss {
+                warnings,
+                others,
+            }) => Self::semantic_loss(warnings, others),
+            other => Self::SectionWorkflow(other),
+        }
+    }
+}
+
+impl From<FillError> for OpsError {
+    fn from(error: FillError) -> Self {
+        match error {
+            FillError::Patch(PatchError::SemanticLoss { warnings, others }) => {
+                Self::semantic_loss(warnings, others)
+            }
+            other => Self::Fill(other),
         }
     }
 }
@@ -647,6 +674,7 @@ fn patch_code(error: &PatchError) -> OpsCode {
         PatchError::Rejected(_) => OpsCode::PatchFailed,
         PatchError::SectionOutOfRange { .. } => OpsCode::SectionOutOfRange,
         PatchError::ProtectedFieldRange { .. } => OpsCode::ProtectedFieldRange,
+        PatchError::SemanticLoss { .. } => OpsCode::EncodeSemanticLoss,
         PatchError::Invariant { .. } => OpsCode::InternalInvariant,
         _ => OpsCode::UpstreamUnmapped,
     }

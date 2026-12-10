@@ -605,6 +605,11 @@ impl HwpxCellEditor {
     /// round-trip admission, regeneration and layout-cache carry checks.
     /// Address and verification errors produce no output.
     ///
+    /// Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+    /// keep a header that differs only by older Hancom direct paragraph-measure or tab definitions
+    /// byte-for-byte instead of rewriting the whole document; decoding may still report
+    /// PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content.
+    ///
     /// The text patch determines which affected layout caches to invalidate.
     /// A proven one-line edit can retain its cache and the later flow caches.
     ///
@@ -632,6 +637,7 @@ impl HwpxCellEditor {
     /// Preserved input warnings can describe unmodeled source that survives
     /// unchanged. A header-repair diagnostic does not mean a preserved header
     /// was rewritten. Repeated internal reads do not add duplicate warnings.
+    /// PARAGRAPH_MEASURE_NORMALIZED may remain even when the original header bytes are retained.
     ///
     /// # What the encode warnings mean
     ///

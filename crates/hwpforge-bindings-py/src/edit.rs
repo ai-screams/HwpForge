@@ -5,7 +5,8 @@
 //! `delete_para`) apply a delta and retain unrelated content. When content
 //! changes in a document with existing Hancom previews, they remove Preview
 //! and report PREVIEW_REMOVED; saving again in Hancom rebuilds it. Document
-//! re-encoding, such as header normalization, is outside this guarantee.
+//! re-encoding, such as definition renumbering, is outside this guarantee.
+//!
 //! `set_cell` preserves source for supported direct body-table cells with one
 //! paragraph and one Text run; changed values remove existing Preview with
 //! PREVIEW_REMOVED. If any target cannot be preserved, the whole batch uses
@@ -30,6 +31,15 @@ use crate::input;
 use crate::results::bytes_and_meta;
 
 /// Fills click-here fields by name.
+///
+/// Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a
+/// header that differs only by older Hancom direct paragraph-measure or tab definitions
+/// byte-for-byte instead of rewriting the whole document; decoding may still report
+/// PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content.
+///
+/// When definition renumbering or another header difference forces a whole-document rewrite that
+/// would lose unread content, patch and fill refuse with ENCODE_SEMANTIC_LOSS and produce no
+/// output. A patch that leaves the text unchanged is refused in this case too.
 ///
 /// Args:
 ///     data: The HWPX package or HWP5 (.hwp) bytes.
@@ -68,6 +78,11 @@ pub(crate) fn fill<'py>(
 /// preserved, the whole file uses existing admission and regeneration checks.
 /// Changed values remove existing Preview; equal values return original bytes.
 /// Input warnings appear once. Address and verification errors return errors.
+///
+/// Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a
+/// header that differs only by older Hancom direct paragraph-measure or tab definitions
+/// byte-for-byte instead of rewriting the whole document; decoding may still report
+/// PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content.
 ///
 /// Args:
 ///     data: The HWPX package or HWP5 (.hwp) bytes.

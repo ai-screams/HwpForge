@@ -3935,6 +3935,26 @@
       }
     },
     {
+      "id": "patch.semantic_loss",
+      "expected_code": "ENCODE_SEMANTIC_LOSS",
+      "surfaces": {
+        "rust": {
+          "mode": "injected",
+          "operation": "patch.semantic_loss"
+        },
+        "mcp": {
+          "mode": "injected",
+          "operation": "patch"
+        }
+      },
+      "inventory": [
+        {
+          "enum": "PatchError",
+          "variant": "SemanticLoss"
+        }
+      ]
+    },
+    {
       "id": "patch.invariant",
       "sites": [
         {
@@ -4301,6 +4321,20 @@
           "mode": "injected",
           "operation": "fill",
           "exit": 2
+        },
+        "mcp": {
+          "mode": "injected",
+          "operation": "fill"
+        }
+      }
+    },
+    {
+      "id": "fill.patch.semantic_loss",
+      "expected_code": "ENCODE_SEMANTIC_LOSS",
+      "surfaces": {
+        "rust": {
+          "mode": "injected",
+          "operation": "fill.patch.semantic_loss"
         },
         "mcp": {
           "mode": "injected",

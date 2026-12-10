@@ -7,9 +7,13 @@
 mod cell_encoding;
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 mod cell_package;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml;
 
 #[path = "support/document.rs"]
 mod document;
+#[path = "support/json.rs"]
+mod json;
 use document::text_para as para;
 #[path = "support/stamping.rs"]
 mod stamping;
@@ -595,6 +599,304 @@ fn fill_and_patch_keep_the_unread_content() {
         let patched = patch(&bytes, &PatchOptions::default().with_patch(json))
             .unwrap_or_else(|e| panic!("{marker} patch: {e}"));
         assert!(part(&patched.bytes, part_of(marker)).contains(&snippet), "{marker} patch");
+    }
+}
+
+fn with_old_header(bytes: &[u8]) -> Vec<u8> {
+    let header = part(bytes, "Contents/header.xml");
+    assert_eq!(header.matches("<hh:charPr id=\"0\"").count(), 1);
+    with_part(
+        bytes,
+        "Contents/header.xml",
+        Some(&header.replace("<hh:charPr id=\"0\"", "<hh:charPr id=\"7\"")),
+    )
+}
+
+fn changed_body_json(bytes: &[u8]) -> String {
+    let mut exported =
+        export_section(bytes, &ExportSectionOptions::default().with_section(0)).expect("export");
+    assert_eq!(exported.exported.section.paragraphs[BODY_PARA].text_content(), "BODY");
+    exported.exported.section.paragraphs[BODY_PARA].runs[0].content =
+        RunContent::Text("EDITED".into());
+    serde_json::to_string(&exported.exported).expect("json")
+}
+
+// 이것을 실패시키는 것: 재인코드 손실 거부 삭제, patch·fill ops 봉투 변환 삭제,
+// 또는 거부 값의 비손상 경고 비우기.
+#[test]
+fn patch_and_fill_refuse_a_header_rewrite_that_would_drop_unread_content() {
+    let bytes = with_old_header(&replace_marker(
+        &with_cache(&base(false), "BODY", true),
+        "BODY",
+        "<hp:t>BODY</hp:t><hp:ole/>",
+    ));
+    assert_eq!(lost(&bytes).len(), 1);
+    assert_eq!(lost(&bytes)[0].1, "ole");
+    for error in [
+        patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes))).unwrap_err(),
+        fill(&bytes, &[("이름".into(), "쇠부리".into())], &FillOptions::default()).unwrap_err(),
+    ] {
+        assert_eq!(error.code(), OpsCode::EncodeSemanticLoss);
+        let hwpforge::ops::OpsError::EncodeSemanticLoss { warnings, others } = error else {
+            panic!("expected semantic-loss envelope: {error:?}");
+        };
+        assert!(!warnings.is_empty());
+        assert!(warnings[0].message.contains("ole"));
+        assert!(others.iter().any(|warning| warning.code == "LAYOUT_CACHE_DROPPED"), "{others:?}");
+    }
+}
+
+// 이것을 실패시키는 것: header 재인코드 전에 무변경 patch의 원본 바이트를 반환하기.
+#[test]
+fn an_unchanged_patch_refuses_a_header_rewrite_that_would_drop_unread_content() {
+    let bytes =
+        with_old_header(&replace_marker(&base(false), "BODY", "<hp:t>BODY</hp:t><hp:ole/>"));
+    assert_eq!(kinds(&bytes), ["ole"]);
+    let exported =
+        export_section(&bytes, &ExportSectionOptions::default().with_section(0)).expect("export");
+    let json = serde_json::to_string(&exported.exported).expect("json");
+    let error = patch(&bytes, &PatchOptions::default().with_patch(json)).unwrap_err();
+    assert_eq!(error.code(), OpsCode::EncodeSemanticLoss);
+    let hwpforge::ops::OpsError::EncodeSemanticLoss { warnings, .. } = error else {
+        panic!("expected semantic-loss envelope: {error:?}");
+    };
+    assert!(warnings.iter().any(|warning| warning.message.contains("ole")), "{warnings:?}");
+}
+
+// 이것을 실패시키는 것: 재인코드 손실 거부를 첫째 구역을 편집할 때로 한정하기.
+#[test]
+fn filling_only_the_second_section_refuses_unread_content_in_the_first() {
+    let decoded = decode(&base(false));
+    let mut document = Document::new();
+    document.add_section(Section::with_paragraphs(vec![para("BODY")], PageSettings::a4()));
+    document.add_section(decoded.document.sections()[0].clone());
+    let bytes = HwpxEncoder::encode(
+        &document.validate().expect("validate"),
+        &decoded.style_store,
+        &decoded.image_store,
+    )
+    .expect("encode");
+    let bytes = with_old_header(&replace_marker(&bytes, "BODY", "<hp:t>BODY</hp:t><hp:ole/>"));
+    let decoded = decode(&bytes);
+    assert_eq!(decoded.document.sections().len(), 2);
+    let inventory =
+        hwpforge::core::field_inventory::FieldInventory::from_sections(decoded.document.sections());
+    assert_eq!(inventory.fields().len(), 1);
+    assert_eq!(inventory.fields()[0].section(), 1);
+    assert_eq!(inventory.fields()[0].name().as_deref(), Some("이름"));
+    assert_eq!(lost(&bytes), [("section[0].para[0].run[0]".into(), "ole".into())]);
+    let error =
+        fill(&bytes, &[("이름".into(), "쇠부리".into())], &FillOptions::default()).unwrap_err();
+    assert_eq!(error.code(), OpsCode::EncodeSemanticLoss);
+    let hwpforge::ops::OpsError::EncodeSemanticLoss { warnings, .. } = error else {
+        panic!("expected semantic-loss envelope: {error:?}");
+    };
+    assert!(warnings.iter().any(|warning| warning.message.contains("ole")), "{warnings:?}");
+}
+
+// 이것을 실패시키는 것: 재인코드 거부 조건에 비손상 경고를 포함하거나 성공 경고 전달 삭제.
+#[test]
+fn patch_and_fill_still_rewrite_an_old_header_without_unread_content() {
+    let bytes = with_old_header(&with_cache(&base(false), "BODY", true));
+    let patched =
+        patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes))).unwrap();
+    let filled =
+        fill(&bytes, &[("이름".into(), "쇠부리".into())], &FillOptions::default()).unwrap();
+    for warnings in [&patched.warnings, &filled.warnings] {
+        assert!(
+            warnings.iter().any(|warning| warning.info().code == "LAYOUT_CACHE_DROPPED"),
+            "{warnings:?}"
+        );
+    }
+    for output in [&patched.bytes, &filled.bytes] {
+        let header = xml::Element::parse(&part(output, "Contents/header.xml"));
+        assert_eq!(header.find("hh:charPr").attr("id"), Some("0"));
+    }
+    let section = xml::Element::parse(&part(&patched.bytes, SECTION));
+    assert_eq!(section.children[BODY_PARA].child("hp:run").child("hp:t").text, "EDITED");
+}
+
+// 이것을 실패시키는 것: 손실 거부를 header 재인코드 분기 밖 raw 편집 앞까지 확대.
+#[test]
+fn a_text_patch_keeps_unread_content_when_the_header_is_untouched() {
+    let bytes = replace_marker(&base(false), "BODY", "<hp:t>BODY</hp:t><hp:ole/>");
+    assert_eq!(lost(&bytes).len(), 1);
+    let patched =
+        patch(&bytes, &PatchOptions::default().with_patch(changed_body_json(&bytes))).unwrap();
+    assert_eq!(part(&patched.bytes, "Contents/header.xml"), part(&bytes, "Contents/header.xml"));
+    let section = xml::Element::parse(&part(&patched.bytes, SECTION));
+    let run = section.children[BODY_PARA].child("hp:run");
+    assert_eq!(run.child_names(), ["hp:t", "hp:ole"]);
+    assert_eq!(run.child("hp:t").text, "EDITED");
+}
+
+fn with_direct_header(bytes: &[u8]) -> Vec<u8> {
+    let header = part(bytes, "Contents/header.xml");
+    let tree = xml::Element::parse(&header);
+    let paras = tree.descendants("hh:paraPr");
+    assert_eq!(paras.len(), 1);
+    let para = paras[0];
+    assert_eq!(para.descendants("hp:switch").len(), 1);
+    let default = para.child("hp:switch").child("hp:default");
+    assert_eq!(default.child_names(), ["hh:margin", "hh:lineSpacing"]);
+    let start = header.find("<hp:switch>").unwrap();
+    let end = start + header[start..].find("</hp:switch>").unwrap() + "</hp:switch>".len();
+    let payload_start =
+        start + header[start..].find("<hp:default>").unwrap() + "<hp:default>".len();
+    let payload_end = payload_start + header[payload_start..].find("</hp:default>").unwrap();
+    let direct =
+        format!("{}{}{}", &header[..start], &header[payload_start..payload_end], &header[end..]);
+    with_part(bytes, "Contents/header.xml", Some(&direct))
+}
+
+// 이것을 실패시키는 것: 직접 꼴 재인코드, raw CONTENT_LOST 거부, OLE 삭제 또는 header 재작성.
+#[test]
+fn legacy_header_patch_keeps_unread_content() {
+    let bytes =
+        replace_marker(&with_direct_header(&base(false)), "BODY", "<hp:t>BODY</hp:t><hp:ole/>");
+    let mut exported =
+        export_section(&bytes, &ExportSectionOptions::default().with_section(0)).unwrap().exported;
+    exported.section.paragraphs[BODY_PARA].runs[0].content = RunContent::Text("BODY가".into());
+    let result = patch(
+        &bytes,
+        &PatchOptions::default().with_patch(serde_json::to_string(&exported).unwrap()),
+    )
+    .unwrap();
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.info().code == "CONTENT_LOST" && w.info().message.contains("ole")));
+    assert!(result.warnings.iter().any(|w| w.info().code == "PARAGRAPH_MEASURE_NORMALIZED"));
+    assert_eq!(part(&result.bytes, "Contents/header.xml"), part(&bytes, "Contents/header.xml"));
+    let section = xml::Element::parse(&part(&result.bytes, SECTION));
+    let run = section.children[BODY_PARA].child("hp:run");
+    assert_eq!(run.child_names(), ["hp:t", "hp:ole"]);
+    assert_eq!(run.child("hp:t").text, "BODY가");
+    let original = xml::Element::parse(&part(&bytes, SECTION));
+    assert_eq!(section.descendants("hp:ole").len(), original.descendants("hp:ole").len());
+    let header = xml::Element::parse(&part(&result.bytes, "Contents/header.xml"));
+    let para = header.find("hh:paraPr");
+    assert_eq!(para.child("hh:margin").child("hc:left").attr("value"), Some("0"));
+    assert_eq!(para.child("hh:lineSpacing").attr("value"), Some("160"));
+    assert!(para.descendants("hp:switch").is_empty());
+    let mut before = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut after = zip::ZipArchive::new(Cursor::new(&result.bytes)).unwrap();
+    assert_eq!(before.len(), after.len());
+    for i in 0..before.len() {
+        let mut entry = before.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        if name == SECTION {
+            continue;
+        }
+        let mut expected = Vec::new();
+        entry.read_to_end(&mut expected).unwrap();
+        let mut actual = Vec::new();
+        after.by_name(&name).unwrap().read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, expected, "{name}");
+    }
+}
+
+// 이것을 실패시키는 것: 직접 꼴 재인코드 또는 no-op 입력 진단 비우기.
+#[test]
+fn legacy_header_unchanged_patch_keeps_unread_content() {
+    let bytes =
+        replace_marker(&with_direct_header(&base(false)), "BODY", "<hp:t>BODY</hp:t><hp:ole/>");
+    let exported =
+        export_section(&bytes, &ExportSectionOptions::default().with_section(0)).unwrap().exported;
+    let result = patch(
+        &bytes,
+        &PatchOptions::default().with_patch(serde_json::to_string(&exported).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(result.bytes, bytes);
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.info().code == "CONTENT_LOST" && w.info().message.contains("ole")));
+    let tree = xml::Element::parse(&part(&result.bytes, SECTION));
+    assert_eq!(tree.children[BODY_PARA].child("hp:run").child_names(), ["hp:t", "hp:ole"]);
+}
+
+fn body_json(bytes: &[u8], text: Option<&str>) -> String {
+    let mut exported =
+        export_section(bytes, &ExportSectionOptions::default().with_section(0)).unwrap().exported;
+    assert_eq!(exported.section.paragraphs[BODY_PARA].text_content(), "BODY");
+    if let Some(text) = text {
+        exported.section.paragraphs[BODY_PARA].runs[0].content = RunContent::Text(text.into());
+    }
+    serde_json::to_string(&exported).unwrap()
+}
+
+// 이것을 실패시키는 것: 손실 거부 삭제·반전·다른 경고 판정, others 비우기 또는 Decode 경고 포함.
+#[test]
+fn an_unversioned_patch_refuses_to_drop_unread_content() {
+    for (header, source) in [("normal", base(false)), ("direct", with_direct_header(&base(false)))]
+    {
+        let bytes = replace_marker(&source, "BODY", "<hp:t>BODY</hp:t><hp:ole/>");
+        assert_eq!(kinds(&bytes), ["ole"], "{header}");
+        for (kind, text) in [("changed", Some("EDITED\u{1}")), ("unchanged", None)] {
+            let request = json::unversioned(&body_json(&bytes, text));
+            let error = patch(&bytes, &PatchOptions::default().with_patch(request))
+                .map(|_| format!("{header} {kind}: unexpectedly succeeded"))
+                .unwrap_err();
+            assert_eq!(error.code(), OpsCode::EncodeSemanticLoss, "{header} {kind}");
+            let hwpforge::ops::OpsError::EncodeSemanticLoss { warnings, others } = error else {
+                panic!("{header} {kind}: expected semantic-loss envelope: {error:?}");
+            };
+            assert_eq!(warnings.len(), 1, "{header} {kind}: {warnings:?}");
+            assert_eq!(warnings[0].code, "CONTENT_LOST", "{header} {kind}");
+            assert!(warnings[0].message.contains("ole"), "{header} {kind}: {warnings:?}");
+            if text.is_some() {
+                assert!(
+                    others.iter().any(|w| w.code == "XML_FORBIDDEN_CHARS_REMOVED"),
+                    "{header} {kind}: {others:?}"
+                );
+            } else {
+                assert!(others.is_empty(), "{header} {kind}: {others:?}");
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 항상 거부, 모든 decode 경고로 거부 또는 버전 없는 JSON 분기 반전.
+#[test]
+fn an_unversioned_patch_without_unread_content_still_rewrites() {
+    for (header, bytes) in [("normal", base(false)), ("direct", with_direct_header(&base(false)))] {
+        assert!(kinds(&bytes).is_empty(), "{header}");
+        let request = json::unversioned(&body_json(&bytes, Some("EDITED")));
+        let out = patch(&bytes, &PatchOptions::default().with_patch(request))
+            .unwrap_or_else(|error| panic!("{header} changed: {error:?}"));
+        assert_eq!(
+            out.warnings.iter().filter(|w| w.info().code == "LEGACY_PARAGRAPH_MEASURES").count(),
+            1,
+            "{header} changed: {:?}",
+            out.warnings
+        );
+        let section = xml::Element::parse(&part(&out.bytes, SECTION));
+        assert_eq!(
+            section.children[BODY_PARA].child("hp:run").child("hp:t").text,
+            "EDITED",
+            "{header} changed"
+        );
+        if header == "direct" {
+            assert!(
+                out.warnings.iter().any(|w| w.info().code == "PARAGRAPH_MEASURE_NORMALIZED"),
+                "{header} changed: {:?}",
+                out.warnings
+            );
+        }
+        let cached = with_cache(&bytes, "BODY", true);
+        let request = json::unversioned(&body_json(&cached, None));
+        let out = patch(&cached, &PatchOptions::default().with_patch(request))
+            .unwrap_or_else(|error| panic!("{header} unchanged: {error:?}"));
+        assert!(
+            out.warnings.iter().any(|w| {
+                let info = w.info();
+                info.code == "LAYOUT_CACHE_DROPPED" && info.message.contains("legacy JSON")
+            }),
+            "{header} unchanged: {:?}",
+            out.warnings
+        );
     }
 }
 

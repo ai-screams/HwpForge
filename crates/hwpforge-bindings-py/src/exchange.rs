@@ -89,6 +89,17 @@ pub(crate) fn from_json<'py>(
 /// Unrelated content is retained. Changed text removes Preview and its connections
 /// and reports PREVIEW_REMOVED; affected layout caches may also change.
 ///
+/// Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a
+/// header that differs only by older Hancom direct paragraph-measure or tab definitions
+/// byte-for-byte instead of rewriting the whole document; decoding may still report
+/// PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. When
+/// definition renumbering or another header difference forces a whole-document rewrite that would
+/// lose unread content, patch and fill refuse with ENCODE_SEMANTIC_LOSS and produce no output. A
+/// patch that leaves the text unchanged is refused in this case too.
+/// A patch from older JSON without format_version rewrites the whole document; if the input
+/// holds content the reader could not carry (such as CONTENT_LOST), it is refused with
+/// ENCODE_SEMANTIC_LOSS and produces no output. Re-export the section and patch again.
+///
 /// Args:
 ///     data: The HWPX package.
 ///     section: Index of the section to replace.

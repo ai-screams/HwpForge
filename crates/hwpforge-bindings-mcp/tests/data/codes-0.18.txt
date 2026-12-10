@@ -223,6 +223,7 @@ patch	PATCH_FAILED	patch.missing_metadata_first	"Re-export the target section wi
 patch	VALIDATION_FAILED	patch.validation	null
 patch	ENCODE_FAILED	patch.encode	null
 patch	PROTECTED_FIELD_RANGE	patch.protected_field	null
+patch	ENCODE_SEMANTIC_LOSS	patch.semantic_loss	"재인코드가 의미를 잃어 바이트를 내지 않았습니다 (fail-closed) — 경고 목록을 확인하세요"
 patch	INTERNAL_INVARIANT	patch.invariant	null
 fill	DECODE_FAILED	fill.input_decode	"Check that the file is valid HWPX."
 fill	INTERNAL_INVARIANT	fill.invariant	null
@@ -230,6 +231,7 @@ fill	PATCH_FAILED	fill.patch.rejected	null
 fill	VALIDATION_FAILED	fill.patch.validation	null
 fill	ENCODE_FAILED	fill.patch.encode	null
 fill	PROTECTED_FIELD_RANGE	fill.patch.protected_field	null
+fill	ENCODE_SEMANTIC_LOSS	fill.patch.semantic_loss	"재인코드가 의미를 잃어 바이트를 내지 않았습니다 (fail-closed) — 경고 목록을 확인하세요"
 fill	SECTION_OUT_OF_RANGE	fill.patch.section_out_of_range	null
 set-cell	DECODE_FAILED	cell.input_decode	"Check that the file is valid HWPX."
 set-cell	INPUT_NOT_ROUNDTRIP_SAFE	cell.admission	"이 입력은 무손실 재인코드가 증명되지 않아 편집을 거부합니다 (fail-closed). 한컴 저장 문서의 보존 가능한 본문 직속 표의 한 문단·한 Text run 칸은 지원합니다. 텍스트만 바꾸려면 hwpforge_to_json(section) → hwpforge_patch, 누름틀은 hwpforge_fill 을 쓰세요."

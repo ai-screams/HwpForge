@@ -111,6 +111,7 @@ const ERROR_MAPPING: Table = &[
             ("Rejected", "PATCH_FAILED"),
             ("SectionOutOfRange", "SECTION_OUT_OF_RANGE"),
             ("ProtectedFieldRange", "PROTECTED_FIELD_RANGE"),
+            ("SemanticLoss", "ENCODE_SEMANTIC_LOSS"),
             ("Invariant", "INTERNAL_INVARIANT"),
         ],
     ),
@@ -446,6 +447,10 @@ fn patch_errors() -> Vec<(&'static str, PatchError)> {
         ("Rejected", PatchError::Rejected(HwpxError::Zip("z".into()))),
         ("SectionOutOfRange", PatchError::SectionOutOfRange { requested: 2, sections: 1 }),
         ("ProtectedFieldRange", PatchError::ProtectedFieldRange { detail: "range".into() }),
+        (
+            "SemanticLoss",
+            PatchError::SemanticLoss { warnings: vec![semantic_loss()], others: vec![] },
+        ),
         ("Invariant", PatchError::Invariant { detail: "source map".into() }),
     ]
 }
@@ -1226,6 +1231,7 @@ fn every_wrapped_variant_has_a_mapping() {
 #[test]
 // 이것을 실패시키는 것: read 구역 범위를 InvalidInput으로 변경; 기존 inventory 시험으로 검출.
 fn constructed_errors_produce_the_mapped_code() {
+    // 이것을 실패시키는 것: PatchError::SemanticLoss 코드 분류를 PatchFailed로 바꾸기.
     // 이것을 실패시키는 것: 보호 필드·stamp delta·셀 중복 매핑을 InvalidInput으로 변경.
     let samples = wrapped_errors();
 
@@ -1442,7 +1448,29 @@ fn semantic_loss_variants_become_the_uniform_envelope() {
     .into();
     let stamp: OpsError =
         StamperError::SemanticLoss { warnings: vec![semantic_loss()], others: Vec::new() }.into();
-    for (label, error) in [("cell", cell), ("stamp", stamp)] {
+    // 이것을 실패시키는 것: patch 또는 fill From의 의미 손상 봉투 변환 삭제.
+    // 이것을 실패시키는 것: PatchError의 첫 경고 Display 생략 또는 빈 경고에 콜론 추가.
+    assert_eq!(
+        PatchError::SemanticLoss { warnings: vec![], others: vec![] }.to_string(),
+        "re-encoding the document would lose content (fail-closed)"
+    );
+    let expected = "re-encoding the document would lose content (fail-closed): \
+                    note number head skipped at section[0]: titleMark first run";
+    assert_eq!(
+        PatchError::SemanticLoss { warnings: vec![semantic_loss()], others: vec![] }.to_string(),
+        expected
+    );
+    let patch: OpsError = SectionWorkflowError::PreservingPatch(PatchError::SemanticLoss {
+        warnings: vec![semantic_loss()],
+        others: Vec::new(),
+    })
+    .into();
+    let fill: OpsError = FillError::Patch(PatchError::SemanticLoss {
+        warnings: vec![semantic_loss()],
+        others: Vec::new(),
+    })
+    .into();
+    for (label, error) in [("cell", cell), ("stamp", stamp), ("patch", patch), ("fill", fill)] {
         let OpsError::EncodeSemanticLoss { warnings, others } = &error else {
             panic!("{label}: expected EncodeSemanticLoss, got {error:?}");
         };

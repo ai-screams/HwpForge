@@ -164,6 +164,9 @@ pub struct FillMeta {
 ///   `VALIDATION_FAILED`, `ENCODE_FAILED`, …); or a broken internal
 ///   invariant (`INTERNAL_INVARIANT`).
 ///
+/// - [`OpsError::EncodeSemanticLoss`] (`ENCODE_SEMANTIC_LOSS`) when header
+///   re-encoding would lose content; no output bytes are returned.
+///
 /// # Examples
 ///
 /// ```no_run
