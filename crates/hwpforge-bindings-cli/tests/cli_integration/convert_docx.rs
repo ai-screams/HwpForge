@@ -604,3 +604,83 @@ fn clean_import_matches_facade_bytes_and_json() {
     assert_eq!(value, serde_json::to_value(facade.meta()).unwrap());
     assert_eq!(std::fs::read(&output).unwrap(), facade.bytes);
 }
+
+// 이것을 실패시키는 것: 가나다 정규화 제거, chosung 대응 제거, 자모 명목 폭 제거.
+#[test]
+fn korean_numbering_preserves_cli_warnings_and_referenced_heads() {
+    use std::io::Read;
+    let tmp = test_tmp();
+    let input = tmp.join("korean-numbering.docx");
+    let output = tmp.join("korean-numbering.hwpx");
+    let level = |format| {
+        format!("<w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='{format}'/><w:lvlText w:val='%1.'/><w:pPr><w:ind w:left='720' w:hanging='720'/></w:pPr><w:rPr><w:sz w:val='22'/></w:rPr></w:lvl>")
+    };
+    let numbering = format!("<w:abstractNum w:abstractNumId='1'>{}</w:abstractNum><w:abstractNum w:abstractNumId='2'>{}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num><w:num w:numId='2'><w:abstractNumId w:val='2'/></w:num><w:num w:numId='3'><w:abstractNumId w:val='2'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='3'/></w:lvlOverride></w:num>", level("ganada"), level("chosung"));
+    let item = |id| {
+        format!("<w:p><w:pPr><w:numPr><w:numId w:val='{id}'/><w:ilvl w:val='0'/></w:numPr></w:pPr><w:r><w:rPr><w:sz w:val='22'/></w:rPr><w:t>body</w:t></w:r></w:p>")
+    };
+    let body = format!("{}{}{}", item(1).repeat(16), item(2).repeat(16), item(3));
+    std::fs::write(&input, docx::package_with_numbering(&body, &numbering)).unwrap();
+    let (value, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value} {stderr}");
+    assert_eq!(stderr, "");
+    let warnings = value["warnings"].as_array().unwrap();
+    let splits: Vec<_> =
+        warnings.iter().filter(|w| w["context"]["loss"] == "list_numbering_split").collect();
+    assert_eq!(splits.len(), 1);
+    assert_eq!(splits[0]["code"], "DOCX_VALUE_APPROXIMATED");
+    assert_eq!(splits[0]["context"]["action"], "approximate");
+    assert_eq!(splits[0]["context"]["count"], 2);
+    assert!(!warnings.iter().any(|w| w["code"] == "DOCX_LIST_NUMBERING_LOST"
+        || w["context"]["loss"] == "list_numbering_budget"
+        || w["message"].as_str().unwrap().starts_with("list_marker_base_width lost at")));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
+    let mut h = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut h).unwrap();
+    let h = xml::Element::parse(&h);
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let section = xml::Element::parse(&section);
+    let heads: Vec<_> = section
+        .descendants("hp:p")
+        .into_iter()
+        .map(|p| {
+            let shape = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            let heading = shape.child("hh:heading");
+            assert_eq!(heading.attr("type"), Some("NUMBER"));
+            let n = h
+                .descendants("hh:numbering")
+                .into_iter()
+                .find(|n| n.attr("id") == heading.attr("idRef"))
+                .unwrap();
+            (
+                heading.attr("idRef").unwrap(),
+                n.children
+                    .iter()
+                    .find(|h| h.name == "hh:paraHead" && h.attr("level") == Some("1"))
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(heads.len(), 33);
+    assert_ne!(heads[13].0, heads[14].0);
+    assert_eq!(heads[14].0, heads[15].0);
+    assert_eq!(heads[16].0, heads[31].0);
+    assert_ne!(heads[31].0, heads[32].0);
+    for (_, head) in &heads[..16] {
+        assert_eq!(head.attr("numFormat"), Some("HANGUL_SYLLABLE"));
+        assert_eq!(head.attr("start"), Some("1"));
+        assert_eq!(head.attr("widthAdjust"), Some("1950"));
+        assert_eq!(head.text, "^1.");
+    }
+    for (_, head) in &heads[16..] {
+        assert_eq!(head.attr("numFormat"), Some("HANGUL_JAMO"));
+        assert_eq!(head.attr("widthAdjust"), Some("1950"));
+    }
+    assert_eq!(heads[32].1.attr("start"), Some("3"));
+}
