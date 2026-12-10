@@ -3592,7 +3592,8 @@ mod tests {
                 Li::Cont(level) => {
                     styles.para_style_names.insert(
                         id,
-                        hwpforge_blueprint::markdown::list_continuation_style_name(level),
+                        hwpforge_blueprint::markdown::list_continuation_style_name(level, None)
+                            .unwrap(),
                     );
                 }
                 Li::Body => {}

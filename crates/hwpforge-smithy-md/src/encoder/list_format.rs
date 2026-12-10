@@ -362,8 +362,8 @@ pub(super) fn continuation_level(paragraph: &Paragraph, styles: &dyn StyleLookup
         return None;
     }
     let name = styles.para_style_name(id)?;
-    parse_list_continuation_style_name(name).or_else(|| {
-        parse_code_continuation_style_name(name).filter(|_| !holds_only_text(paragraph))
+    parse_list_continuation_style_name(name, None).or_else(|| {
+        parse_code_continuation_style_name(name, None).filter(|_| !holds_only_text(paragraph))
     })
 }
 
@@ -400,7 +400,7 @@ pub(super) fn code_continuation_level(
     }
     styles
         .para_style_name(id)
-        .and_then(parse_code_continuation_style_name)
+        .and_then(|name| parse_code_continuation_style_name(name, None))
         .filter(|_| holds_only_text(paragraph))
 }
 
