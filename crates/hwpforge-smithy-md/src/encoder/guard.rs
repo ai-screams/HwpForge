@@ -910,9 +910,61 @@ pub(crate) fn body_structure(markdown: &str) -> bool {
     false
 }
 
+/// A definition may contain the outer declaration, paragraphs and inline
+/// content. Text must not introduce blocks, including tables, or another
+/// declaration. Comments emitted for discarded objects remain comments.
+pub(crate) fn definition_structure(markdown: &str) -> bool {
+    let mut outer = false;
+    for event in Parser::new_ext(markdown, super::md_options()) {
+        match event {
+            Event::Start(Tag::FootnoteDefinition(_)) if !outer => outer = true,
+            Event::Start(
+                Tag::FootnoteDefinition(_)
+                | Tag::List(_)
+                | Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::BlockQuote(_)
+                | Tag::DefinitionList
+                | Tag::Table(_),
+            )
+            | Event::Rule => return true,
+            Event::Html(html) if html.trim_start().starts_with("<table") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 정의 안 각 블록 종류 또는 중첩 선언을 구조에서 제외하기, 바깥 선언까지 구조로 세기.
+    #[test]
+    fn definition_text_cannot_introduce_blocks() {
+        for body in [
+            "# H",
+            "- A",
+            "> A",
+            "```\n    A\n    ```",
+            "---",
+            "| A |\n    | --- |",
+            "<table><tr><td>A</td></tr></table>",
+            "A\n    [^b]: B",
+            "A\n\n    : B",
+        ] {
+            assert!(definition_structure(&format!("[^a]: {body}\n")), "{body}");
+        }
+        for body in [
+            "A",
+            "A\n\n    B",
+            "<!-- chart -->",
+            "![A](photo.png)",
+            "[A](https://example.invalid/)",
+        ] {
+            assert!(!definition_structure(&format!("[^a]: {body}\n")), "{body}");
+        }
+    }
 
     // 이것을 실패시키는 것: 인코더 스캔에서도 일반 주석을 받기.
     #[test]

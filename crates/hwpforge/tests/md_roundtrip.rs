@@ -456,18 +456,6 @@ mod known_differences {
         );
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 원문 표 구문 안 a를 b로 바꾸기.
-    #[test]
-    fn first_note_table_syntax_creates_body_table() {
-        assert_first_note(
-            "table_text_syntax",
-            "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: A\n\n| a |\n| - |",
-            Some("A"),
-            &[],
-            Some("a"),
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 주석의 LF를 X로 바꾸기.
     #[test]
     fn line_break_only_note_leaves_literal_reference() {
@@ -3342,4 +3330,35 @@ fn empty_notes_disappear_without_literal_references() {
             assert_eq!(actual, expected);
         }
     }
+}
+
+// 이것을 실패시키는 것: 글뿐인 주석 문단의 최종 구조 검사를 건너뛰기.
+#[test]
+fn note_table_syntax_remains_text_inside_the_note() {
+    let (doc, store, images) = first_note("table_text_syntax");
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: A  \\| a \\| \\| \\- \\|");
+    assert_eq!(
+        output.warnings,
+        [hwpforge::md::MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]
+    );
+    let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
+    let ps = &decoded.document.sections()[0].paragraphs;
+    assert_eq!(ps.len(), 1);
+    assert!(ps[0].runs.iter().all(|r| !matches!(r.content, hwpforge::core::RunContent::Table(_))));
+    let note = ps[0]
+        .runs
+        .iter()
+        .find_map(|r| match &r.content {
+            hwpforge::core::RunContent::Control(c) => match c.as_ref() {
+                Control::Footnote { paragraphs, .. } => Some(paragraphs),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(note.len(), 1);
+    assert_eq!(note[0].text_content(), "A  | a | | - |");
+    assert!(note[0].runs.iter().all(|r| matches!(r.content, hwpforge::core::RunContent::Text(_))));
+    assert!(decoded.warnings.is_empty());
 }

@@ -55,7 +55,7 @@ struct FootnoteCollector {
 /// check's plain-text fallback ([`super::guard`]).
 struct Note {
     body: Vec<Md>,
-    raw: String,
+    raw: Vec<Md>,
     at: (usize, usize),
 }
 
@@ -65,13 +65,13 @@ impl FootnoteCollector {
     }
 
     /// Adds a footnote body and returns the inline marker `[^N]`.
-    fn add_footnote(&mut self, body: Vec<Md>, raw: String, at: (usize, usize)) -> Md {
+    fn add_footnote(&mut self, body: Vec<Md>, raw: Vec<Md>, at: (usize, usize)) -> Md {
         self.footnotes.push(Note { body, raw, at });
         note_marker("", self.footnotes.len())
     }
 
     /// Adds an endnote body and returns the inline marker `[^eN]`.
-    fn add_endnote(&mut self, body: Vec<Md>, raw: String, at: (usize, usize)) -> Md {
+    fn add_endnote(&mut self, body: Vec<Md>, raw: Vec<Md>, at: (usize, usize)) -> Md {
         self.endnotes.push(Note { body, raw, at });
         note_marker("e", self.endnotes.len())
     }
@@ -93,7 +93,7 @@ impl FootnoteCollector {
                 markdown: render_definition(&label, &note.body),
                 source: Some(Source {
                     prefix: format!("[^{label}]: "),
-                    texts: vec![note.raw],
+                    texts: vec![render_definition_body(&note.raw)],
                     at: vec![note.at],
                 }),
                 body: false,
@@ -114,11 +114,20 @@ fn note_marker(prefix: &'static str, n: usize) -> Md {
 
 /// Renders one `[^label]:` definition with GFM multi-paragraph continuation.
 fn render_definition(label: &str, paragraphs: &[Md]) -> String {
+    if paragraphs.is_empty() {
+        String::new()
+    } else {
+        format!("[^{label}]: {}", render_definition_body(paragraphs))
+    }
+}
+
+/// Renders the content after the definition marker.
+fn render_definition_body(paragraphs: &[Md]) -> String {
     let mut out = String::new();
     for (i, para) in paragraphs.iter().enumerate() {
         let escaped = escape_footnote_paragraph(&comments_after_text(para.as_str()));
         if i == 0 {
-            out.push_str(&format!("[^{label}]: {escaped}"));
+            out.push_str(&escaped);
         } else {
             out.push_str("\n\n");
             for (j, line) in escaped.split('\n').enumerate() {
@@ -136,8 +145,9 @@ fn render_definition(label: &str, paragraphs: &[Md]) -> String {
 /// Escapes line-start block markers inside a note-definition paragraph.
 ///
 /// A body line beginning with `- ` / `* ` / `+ ` / `1. ` / `#` / `>` would
-/// re-parse as a structural block inside the definition, which this decoder
-/// rejects — the emitter must keep such text literal. A tab after a marker
+/// re-parse as a structural block inside the definition. Escaping keeps
+/// such text literal; the final structure check catches other markers.
+/// A tab after a marker
 /// opens a list too: there the `\` goes before the punctuation (`1\.\t`,
 /// a `\` before a digit would be a character) and only 1–9 digits are a
 /// marker. With a space or at line end the `\` also goes before the
@@ -2271,7 +2281,7 @@ fn omit_empty_note(
 /// check) and returns its marker.
 fn note_definition(
     control: &Control,
-    body: Vec<Md>,
+    mut body: Vec<Md>,
     paragraphs: &[Paragraph],
     st: &mut State<'_>,
     ctx: Ctx,
@@ -2279,13 +2289,43 @@ fn note_definition(
     let raw = match ctx.enter() {
         // Notes in a note body are written inline, not registered: none to
         // keep as references.
-        Some(inner) => fallback(paragraphs, inner.depth, st)
-            .into_iter()
-            .map(Md::into_string)
-            .collect::<Vec<_>>()
-            .join(" "),
-        None => super::guard::plain_text(TOO_DEEP),
+        Some(inner) => fallback(paragraphs, inner.depth, st),
+        None => vec![Md::plain_parts(&[super::guard::Fallback::Text(TOO_DEEP.into())])],
     };
+    // Inspect only inline paragraphs. A table, picture or shape is intentional
+    // block output, even when its Core paragraph also contains text.
+    // 이것을 실패시키는 것: 블록 문단까지 검사하기
+    // (`bold_headings_change_size_and_captions_and_notes_move_styles`).
+    for (i, ((rendered, plain), paragraph)) in body.iter_mut().zip(&raw).zip(paragraphs).enumerate()
+    {
+        let inline = !paragraph.runs.iter().any(|run| match &run.content {
+            RunContent::Table(_) | RunContent::Image(_) => true,
+            RunContent::Control(control) => matches!(
+                control.as_ref(),
+                Control::TextBox { .. }
+                    | Control::Line { .. }
+                    | Control::Ellipse { .. }
+                    | Control::EmbeddedChart { .. }
+                    | Control::Rect { .. }
+                    | Control::Polygon { .. }
+                    | Control::Chart { .. }
+                    | Control::Arc { .. }
+                    | Control::Curve { .. }
+                    | Control::ConnectLine { .. }
+                    | Control::Group { .. }
+            ),
+            _ => false,
+        });
+        let candidate = if i == 0 {
+            render_definition("note", std::slice::from_ref(rendered))
+        } else {
+            render_definition("note", &[Md::text("BEFORE"), rendered.clone()])
+        };
+        if inline && super::guard::definition_structure(&candidate) {
+            *rendered = plain.clone();
+            super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+        }
+    }
     let mark = if matches!(control, Control::Footnote { .. }) {
         st.notes.add_footnote(body, raw, st.at)
     } else {

@@ -180,7 +180,7 @@ fn folded(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// 이것을 실패시키는 것: 주석 문단의 줄머리 표지 escape 호출 한 줄 삭제.
+// 이것을 실패시키는 것: 정의 블록의 최종 구조 검사 건너뛰기.
 #[test]
 fn note_punctuation_keeps_observed_text_and_structure() {
     let mut errors = Vec::new();
@@ -204,18 +204,7 @@ fn note_punctuation_keeps_observed_text_and_structure() {
                         assert_eq!(ns.len(), 1, "{texts:?}");
                         assert!(ns[0].iter().all(|p| p.heading_level.is_none()
                             && p.runs.iter().all(|r| matches!(r.content, RunContent::Text(_)))));
-                        // 현재 쓰기의 구분선과 정의 목록 대체는 글과 문단 경계를 잃는다.
-                        let expected: Vec<_> = if text == "A\n---" && texts.len() == 1 {
-                            vec![if texts[0].starts_with("BEFORE") {
-                                "BEFORE A".into()
-                            } else {
-                                "A".into()
-                            }]
-                        } else if texts.len() == 2 && text.starts_with(':') {
-                            vec![folded(&texts.join(" "))]
-                        } else {
-                            texts.iter().map(|s| folded(s)).collect()
-                        };
+                        let expected: Vec<_> = texts.iter().map(|s| folded(s)).collect();
                         assert_eq!(
                             ns[0].iter().map(|p| folded(&p.text_content())).collect::<Vec<_>>(),
                             expected,
@@ -228,5 +217,42 @@ fn note_punctuation_keeps_observed_text_and_structure() {
         }
     }
     assert_eq!(index, 13_572);
-    assert_eq!(errors, [1, 4, 7, 10, 13, 16, 19, 22, 73, 76, 79, 82]);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+// 이것을 실패시키는 것: 정의 평문 대체의 문단 목록을 공백으로 합치기, 대체 경고 등록 삭제.
+#[test]
+fn structural_note_text_falls_back_once_with_paragraphs() {
+    let styled = encode_note(&["BEFORE".into(), "A\n---".into()]);
+    assert_eq!(styled.markdown, "R[^1]\n\n[^1]: BEFORE\n\n    A \\-\\-\\-");
+    assert_eq!(styled.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+    let md = MdDecoder::decode_with_default(&styled.markdown).unwrap();
+    let ns = notes(&md.document.sections()[0].paragraphs);
+    assert_eq!(ns[0].iter().map(Paragraph::text_content).collect::<Vec<_>>(), ["BEFORE", "A ---"]);
+}
+
+// 이것을 실패시키는 것: 들여쓴 코드처럼 생긴 글 문단의 최종 구조 검사를 생략하기.
+#[test]
+fn indented_note_text_reads_back_without_code_blocks() {
+    for (raw, expected) in [
+        ("- x\n\n\t    [r]: /u", "- x  \t    [r]: /u"),
+        ("- x\n\n\t    [^r]: y", "- x  \t    [^r]: y"),
+        ("- x\n\n\t    [r]\n]: /u", "- x  \t    [r] ]: /u"),
+        ("- x\n\n\t    [^r]\n]: y", "- x  \t    [^r] ]: y"),
+        ("- x\n\n\t    [r]", "- x  \t    [r]"),
+        ("- x\n\n\t    [", "- x  \t    ["),
+    ] {
+        let written = encode_note(&[raw.into()]);
+        assert_eq!(written.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+        let decoded = MdDecoder::decode_with_default(&written.markdown).unwrap();
+        let ps = &decoded.document.sections()[0].paragraphs;
+        assert_eq!(ps.len(), 1);
+        let ns = notes(ps);
+        assert_eq!(ns.len(), 1);
+        assert_eq!(ns[0].len(), 1);
+        assert_eq!(ns[0][0].text_content(), expected);
+        assert!(ns[0][0].runs.iter().all(|r| matches!(r.content, RunContent::Text(_))));
+        assert!(ns[0][0].heading_level.is_none());
+        assert!(decoded.warnings.is_empty());
+    }
 }

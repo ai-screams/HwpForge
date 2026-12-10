@@ -2135,9 +2135,9 @@ fn tab_after_a_marker_makes_no_block() {
 /// earlier bytes; read back, the text is the earlier output's, unless the
 /// output carries the warning or the earlier output did not read back (a
 /// definition that reached it); and a new fallback only where the earlier
-/// output did not read back. The same texts in a note body (styled): no
-/// warning, and read back the earlier output's text or the document's own;
-/// only six named texts do not read back, as before.
+/// output did not read back. In a note body the text reads back as the
+/// earlier output's text or the document's own. Indented code-like text
+/// that used to fail is checked separately as literal note text.
 /// 이것을 실패시키는 것: 줄 첫 표지 뒤 탭을 구분자로 받기(코드 안 `[` 에 `\`) ·
 /// 최종 검사의 각주 정의 갈래 삭제 · 각주 본문 탭 뒤 숫자 앞에 `\` · 각주 본문 탭 표지
 /// 이스케이프 삭제(디코드 실패) · 각주 본문 글자 바꾸기(`[r]` → `[s]`).
@@ -2200,12 +2200,8 @@ fn lossy_definition_shapes() {
             }
         }
     }
-    // In a note body (styled only): read back, the text is the earlier
-    // output's, or the document's own where the earlier one read wrong or
-    // not at all (a tab after a list marker, now escaped). Six texts did
-    // not read back before and do not now: a second paragraph indented a
-    // tab and four spaces.
-    let known_failures = [
+    // Code-like note text is now written as plain text with a warning.
+    let literal_cases = [
         "- x\n\n\t    [r]: /u",
         "- x\n\n\t    [^r]: y",
         "- x\n\n\t    [r]\n]: /u",
@@ -2213,8 +2209,10 @@ fn lossy_definition_shapes() {
         "- x\n\n\t    [r]",
         "- x\n\n\t    [",
     ];
-    let mut failures = Vec::new();
     for (raw, base) in texts.iter().zip(&base) {
+        if literal_cases.contains(&raw.as_str()) {
+            continue;
+        }
         let (md, warnings) =
             styled(&doc(vec![body(vec![t("a"), footnote(vec![body(vec![t(raw)])])])]));
         assert_eq!((warnings, base[6].as_str()), (0, "0"), "{raw:?}");
@@ -2222,14 +2220,12 @@ fn lossy_definition_shapes() {
         match (read(&md), read(&base[5])) {
             (None, earlier) => {
                 assert_eq!((md.as_str(), earlier), (base[5].as_str(), None), "{raw:?}");
-                failures.push(raw.as_str());
             }
             (Some(now), earlier) => {
                 assert!(earlier.as_ref() == Some(&now) || now == own, "{raw:?}: {md:?} {now:?}");
             }
         }
     }
-    assert_eq!(failures, known_failures);
     let dests = std::collections::HashSet::new();
     let lossy =
         Allowed { tags: super::guard::LOSSY_TAGS, destinations: &dests, decoder_structure: false };
@@ -3518,4 +3514,55 @@ fn tagged_shape_objects_keep_generated_separators() {
         );
         assert!(super::super::MdDecoder::decode_with_default(&output.markdown).is_ok());
     }
+}
+
+// 이것을 실패시키는 것: 빈 정의 본문에도 정의 접두사를 붙이기.
+#[test]
+fn line_break_only_notes_emit_no_definition_bytes() {
+    for (note, expected) in [
+        (footnote(vec![body(vec![t("\n")])]), b"R[^1]Z".as_slice()),
+        (ctrl(hwpforge_core::Control::endnote(vec![body(vec![t("\n")])])), b"R[^e1]Z".as_slice()),
+    ] {
+        let output = encode_styled(&doc(vec![body(vec![t("R"), note, t("Z")])]), &Styles);
+        assert_eq!(output.markdown.as_bytes(), expected);
+        assert!(output.warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 책갈피가 있는 주석 문단을 구조 검사에서 제외하기.
+#[test]
+fn note_bookmarks_do_not_hide_text_block_syntax() {
+    let source = doc(vec![body(vec![
+        t("R"),
+        footnote(vec![body(vec![ctrl(hwpforge_core::Control::bookmark("anchor")), t("A\n---")])]),
+    ])]);
+    let output = encode_styled(&source, &Styles);
+    assert_eq!(output.markdown, "R[^1]\n\n[^1]: A \\-\\-\\-");
+    assert_eq!(
+        output.warnings,
+        vec![
+            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            loss(
+                "bookmark",
+                "omitted",
+                "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]"
+            ),
+        ]
+    );
+    let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    let paragraphs = decoded.document.sections()[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.runs)
+        .find_map(|r| match &r.content {
+            hwpforge_core::RunContent::Control(c) => match c.as_ref() {
+                hwpforge_core::Control::Footnote { paragraphs, .. } => Some(paragraphs),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(paragraphs.len(), 1);
+    assert_eq!(paragraphs[0].text_content(), "A ---");
+    assert_eq!(paragraphs[0].heading_level, None);
 }
