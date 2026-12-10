@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- 최소 줄 간격 근사의 `CONTENT_LOST`에 문단 위치와 `atleast_minimum/replace_with_percentage` 편집 손실 context를 전달한다.
+
 - Python `hwpforge.convert_docx(data: bytes)` returns a `DocumentResult[ImportReport]` with the generated HWPX document and ordered conversion warnings.
 
 - MCP `hwpforge_convert_docx` imports DOCX files to HWPX and reports conversion losses with their source context and occurrence counts.

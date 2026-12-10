@@ -77,6 +77,10 @@ print(rebuilt.report["paragraphs"], [w["code"] for w in rebuilt.report["warnings
 
 전체 JSON(`document`/`styles`)과 구역 JSON(`section_index`/`section`/`styles`/`preservation`)은 서로 다른 스키마입니다 — 전자는 `from_json`, 후자는 `patch`가 읽습니다.
 
+## `convert_docx` — Word 최소 줄 간격
+
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: 최소 줄 간격을 백분율로 바꿔 원래 최소 높이를 잃습니다. [최소 줄 간격 안내](../docx-import.md#최소-줄-간격)를 확인합니다.
+
 ## `convert_hwp5` — 옛 `.hwp`를 HWPX로
 
 ```python

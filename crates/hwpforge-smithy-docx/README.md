@@ -53,6 +53,8 @@ Warnings preserve first-occurrence order and aggregate by code, loss and action.
 
 See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples, font placement limits and layout differences.
 
+The decoder preserves Word's original minimum line-spacing rule and value.
+
 ## Public API
 
 `decode_docx(&[u8]) -> DocxResult<DocxDecoded>` returns `document`, `registry`, `image_store` and `warnings`. `DocxDecoded`, `DocxError`, `DocxWarning`, and error/warning variants are non-exhaustive; downstream matches must allow additional variants and fields. The crate defines no optional features. The facade re-exports the decoder as `hwpforge::docx` under `docx`.

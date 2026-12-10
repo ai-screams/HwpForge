@@ -97,6 +97,8 @@ hwpforge --json convert-docx report.docx -o report.hwpx
 
 글자별 글꼴을 HWPX 언어 칸에 반영하며, 같은 칸의 글꼴 충돌은 안전한 경계에서 텍스트를 나눕니다. 교정하지 못하면 `CONTENT_LOST`를 위치마다 기록하며 이 경고에는 `context`가 없습니다. `message`가 `font_split_unsafe lost at …`로 시작하면 안전하게 나누지 못한 것이고, `font_slot_unverified lost at …`로 시작하면 출력 칸을 확인하지 못한 것으로, 원래 글꼴 칸을 유지합니다. 복합 문자용 크기·효과의 차이는 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 확인합니다. 오른쪽에서 왼쪽으로 쓰는 순서와 대체 글꼴의 일치는 지원하지 않습니다.
 
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: 최소 줄 간격을 백분율로 바꿔 원래 최소 높이를 잃습니다. [최소 줄 간격 안내](../guide/docx-import.md#최소-줄-간격)를 확인합니다.
+
 ## HWP5 · PDF
 
 ### convert-hwp5

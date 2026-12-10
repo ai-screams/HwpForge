@@ -163,3 +163,5 @@ The `data` payload contains `output_path`, `size_bytes`, `sections`, `paragraphs
 See [Word import support and losses](https://ai-scream.ai/HwpForge/guide/docx-import.html).
 
 Word's per-character fonts are applied to HWPX language slots, splitting text at safe boundaries when needed. Font-placement `CONTENT_LOST` warnings are recorded per location without `context`. A `message` starting with `font_split_unsafe lost at …` means fonts were retained at an unsafe boundary; `font_slot_unverified lost at …` means unverified slots were retained when correction was needed. `DOCX_SCRIPT_FORMAT_COLLAPSED` reports distinct script fonts, sizes or effects collapsed into available slots; later font placement can still correct supported characters. Right-to-left writing order and matching missing-glyph fallback fonts are unsupported.
+
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: replacing minimum line spacing with a percentage loses the original minimum height; see the [minimum line-spacing guide](https://ai-scream.ai/HwpForge/guide/docx-import.html#최소-줄-간격).
