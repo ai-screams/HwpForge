@@ -846,6 +846,10 @@ pub(crate) struct SectionResult {
     /// 한컴 실측). payload 가 28바이트 미만이면 부분 캡처 대신 `None`
     /// (all-or-none — 읽지 않은 값을 기본값으로 날조하지 않는다).
     pub section_def_start_numbers: Option<Hwp5SectionStartNumbers>,
+    /// `secd` payload `[18..20]`: one-based position of the numbering
+    /// definition the section's outline paragraphs use, 0 for none. `None`
+    /// when the owning `secd` ends before byte 20 or no `secd` was captured.
+    pub section_def_outline_numbering: Option<u16>,
     /// Raw line-number fields `[38..47]`, captured only as a complete tail.
     pub section_def_line_numbers: Option<Hwp5SectionLineNumbers>,
     /// Page border/fill records (`HWPTAG_PAGE_BORDER_FILL`, 0x4B) that

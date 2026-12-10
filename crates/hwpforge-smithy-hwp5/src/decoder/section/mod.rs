@@ -1153,6 +1153,7 @@ struct BodyTextParserState {
     section_def_properties: Option<u32>,
     /// Captured `secd` 시작번호 (`[20..28]`, all-or-none).
     section_def_start_numbers: Option<Hwp5SectionStartNumbers>,
+    section_def_outline_numbering: Option<u16>,
     /// Captured complete `secd` line-number tail (`[38..47]`).
     section_def_line_numbers: Option<Hwp5SectionLineNumbers>,
     /// Page border/fill records collected in document order.
@@ -2216,15 +2217,8 @@ impl BodyTextParserState {
                     record.data[6],
                     record.data[7],
                 ]));
-                if let Some(bytes) = record.data.get(18..20) {
-                    let id = u16::from_le_bytes([bytes[0], bytes[1]]);
-                    if id > 1 {
-                        self.warnings.push(Hwp5Warning::ParserFallback {
-                            subject: Hwp5Warning::OUTLINE_SHAPE_SUBJECT,
-                            reason: format!("original numbering {id}: section outline selection is not carried; HWPX output selects 1"),
-                        });
-                    }
-                }
+                self.section_def_outline_numbering =
+                    record.data.get(18..20).map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]));
                 // 시작번호 `[20..28]` (쪽/그림/표/수식 u16 — 한컴 실측).
                 // all-or-none: 28바이트 미만이면 캡처하지 않는다 (부분값을
                 // 기본값과 섞어 날조 금지).
@@ -2487,6 +2481,7 @@ impl BodyTextParserState {
             page_def: self.page_def,
             section_def_properties: self.section_def_properties,
             section_def_start_numbers: self.section_def_start_numbers,
+            section_def_outline_numbering: self.section_def_outline_numbering,
             section_def_line_numbers: self.section_def_line_numbers,
             page_border_fills: self.page_border_fills,
             column_def: self.column_def,
@@ -3443,19 +3438,126 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn section_outline_selection_loss_is_explicit() {
-        // 이것을 실패시키는 것: 미지원 구역 numbering 선택을 경고 없이 1로 대체.
+    fn short_section_control_does_not_claim_settings() {
+        // 이것을 실패시키는 것: 속성 워드가 없는 짧은 컨트롤에 구역 설정 소유권 부여.
+        let first = secd_ctrl_data(0, None);
+        let mut second = secd_ctrl_data_with_line_numbers(1 << 24, (5, 3, 7, 0), (2, 1, 900, 8));
+        second[18..20].copy_from_slice(&7u16.to_le_bytes());
+        let stream = [
+            make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+            make_record(TagId::CtrlHeader, 1, &first[..7]),
+            make_record(TagId::CtrlHeader, 1, &second[..38]),
+        ]
+        .concat();
+        let result = parse_body_text(&stream, &version()).unwrap();
+        assert_eq!(result.section_def_properties, Some(1 << 24));
+        assert_eq!(result.section_def_outline_numbering, Some(7));
+        assert!(!result.warnings.iter().any(|w| matches!(
+            w,
+            Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", .. }
+        )));
+    }
+
+    #[test]
+    fn nested_section_control_keeps_owner_settings_and_warns() {
+        // 이것을 실패시키는 것: 중첩 구역 속성 캡처를 무경고로 버리거나 소유 구역에 올림.
+        let mut owner = secd_ctrl_data(0, None);
+        owner[18..20].copy_from_slice(&3u16.to_le_bytes());
+        let mut nested = secd_ctrl_data(0, None);
+        nested[18..20].copy_from_slice(&7u16.to_le_bytes());
+        let mut inner = host_paragraph("cell");
+        inner.extend(make_record(TagId::CtrlHeader, 1, &nested));
+        let mut stream = make_record(TagId::ParaHeader, 0, &para_header_data(0, 0));
+        stream.extend(make_record(TagId::CtrlHeader, 1, &owner));
+        stream.extend(host_wrap(CTRL_ID_TABLE, &inner));
+        let result = parse_body_text(&stream, &version()).unwrap();
+        assert_eq!(result.section_def_properties, Some(0));
+        assert_eq!(result.section_def_outline_numbering, Some(3));
+        assert!(!result.warnings.iter().any(|w| matches!(
+            w,
+            Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", .. }
+        )));
+        assert_eq!(
+            result
+                .warnings
+                .iter()
+                .filter(|warning| matches!(
+                    warning,
+                    Hwp5Warning::DroppedControl { control: "nested_section_settings", .. }
+                ))
+                .count(),
+            1
+        );
+
+        // 이것을 실패시키는 것: 소유 선택이 없을 때만 중첩 선택을 소유 구역에 올림.
+        let owner = secd_ctrl_data(1 << 24, None);
+        let mut stream = make_record(TagId::ParaHeader, 0, &para_header_data(0, 0));
+        stream.extend(make_record(TagId::CtrlHeader, 1, &owner[..12]));
+        stream.extend(host_wrap(CTRL_ID_TABLE, &inner));
+        let result = parse_body_text(&stream, &version()).unwrap();
+        assert_eq!(result.section_def_outline_numbering, None);
+        assert_eq!(result.section_def_properties, Some(1 << 24));
+        assert_eq!(
+            result
+                .warnings
+                .iter()
+                .filter(|warning| matches!(
+                    warning,
+                    Hwp5Warning::DroppedControl { control: "nested_section_settings", .. }
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            result
+                .warnings
+                .iter()
+                .filter(|warning| matches!(
+                    warning,
+                    Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", .. }
+                ))
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn section_outline_selection_is_captured_without_a_parser_warning() {
+        // 이것을 실패시키는 것: 시작번호 오프셋 읽기 또는 파서의 개요 선택 경고 유지.
         for id in [0u16, 1, 7, 99] {
-            let mut ctrl = secd_ctrl_data(0, Some((1, 1, 1, 1)));
+            let mut ctrl = secd_ctrl_data(0, Some((5, 6, 7, 8)));
             ctrl[18..20].copy_from_slice(&id.to_le_bytes());
             let stream = [
                 make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
-                make_record(TagId::CtrlHeader, 0, &ctrl),
+                make_record(TagId::CtrlHeader, 1, &ctrl),
             ]
             .concat();
             let result = parse_body_text(&stream, &version()).unwrap();
-            assert_eq!(result.warnings.iter().any(|w| matches!(w,
-                Hwp5Warning::ParserFallback { subject: Hwp5Warning::OUTLINE_SHAPE_SUBJECT, reason } if reason.contains(&id.to_string()))), id > 1);
+            assert_eq!(result.section_def_outline_numbering, Some(id));
+            assert!(!result.warnings.iter().any(|w| matches!(
+                w,
+                Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", .. }
+            )));
+        }
+    }
+
+    #[test]
+    fn first_section_control_owns_selection_even_without_the_field() {
+        // 이것을 실패시키는 것: 소유 조건 삭제 또는 20바이트 이상의 컨트롤만 소유하도록 변경.
+        for length in [8, 19] {
+            let first = secd_ctrl_data(0, None);
+            let mut second =
+                secd_ctrl_data_with_line_numbers(1 << 24, (5, 3, 7, 0), (2, 1, 900, 8));
+            second[18..20].copy_from_slice(&7u16.to_le_bytes());
+            let stream = [
+                make_record(TagId::ParaHeader, 0, &para_header_data(0, 0)),
+                make_record(TagId::CtrlHeader, 1, &first[..length]),
+                make_record(TagId::CtrlHeader, 1, &second[..38]),
+            ]
+            .concat();
+            let result = parse_body_text(&stream, &version()).unwrap();
+            assert_eq!(result.section_def_outline_numbering, None);
+            assert_eq!(result.section_def_properties, Some(0));
         }
     }
 

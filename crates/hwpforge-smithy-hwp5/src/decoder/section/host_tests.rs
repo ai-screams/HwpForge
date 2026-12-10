@@ -720,6 +720,7 @@ fn scope_asset_matrix_nested_only_and_distinct_body_pairs() {
             let (doc, images, projection_warnings) =
                 crate::projection::project_to_core_with_images_and_ole(
                     vec![parsed],
+                    0,
                     &image_plan,
                     &ole_plan,
                     crate::decoder::package::DecompressBudget::new(
