@@ -393,6 +393,12 @@ fn merge_markdown_mappings(
             if c.check_item.is_some() {
                 merged.check_item.clone_from(&c.check_item);
             }
+            if c.footnote.is_some() {
+                merged.footnote.clone_from(&c.footnote);
+            }
+            if c.endnote.is_some() {
+                merged.endnote.clone_from(&c.endnote);
+            }
             // A child's array replaces the parent's whole.
             if c.bullet_levels.is_some() {
                 merged.bullet_levels.clone_from(&c.bullet_levels);
@@ -1054,5 +1060,27 @@ mod tests {
             resolve_style_inheritance(&mut styles).unwrap();
             assert_eq!(styles, template.styles);
         }
+    }
+
+    // 이것을 실패시키는 것: 각주·미주 병합 대입 삭제 또는 자식 None으로 부모 덮기.
+    #[test]
+    fn note_mapping_merge_keeps_parent_and_prefers_explicit_child() {
+        let parent = MarkdownMapping {
+            footnote: Some("parent_note".into()),
+            endnote: Some("parent_end".into()),
+            ..Default::default()
+        };
+        let mut child = MarkdownMapping::default();
+        let merged = merge_markdown_mappings(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.footnote.as_deref(), Some("parent_note"));
+        assert_eq!(merged.endnote.as_deref(), Some("parent_end"));
+        child.endnote = Some("child_end".into());
+        let merged = merge_markdown_mappings(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.footnote.as_deref(), Some("parent_note"));
+        assert_eq!(merged.endnote.as_deref(), Some("child_end"));
+        child.footnote = Some("child_note".into());
+        let merged = merge_markdown_mappings(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.footnote.as_deref(), Some("child_note"));
+        assert_eq!(merged.endnote.as_deref(), Some("child_end"));
     }
 }

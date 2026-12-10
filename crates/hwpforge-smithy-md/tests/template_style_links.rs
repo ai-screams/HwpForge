@@ -284,9 +284,10 @@ fn nearest_declarations_and_first_entry_reach_public_decoder() {
                 parent.styles.insert("root_only".into(), style);
             }
             if mapping {
-                let md = hwpforge_blueprint::template::MarkdownMapping {
-                    body: Some("parent_only".into()),
-                    ..Default::default()
+                let md = {
+                    let mut mapping = hwpforge_blueprint::template::MarkdownMapping::default();
+                    mapping.body = Some("parent_only".into());
+                    mapping
                 };
                 parent.markdown_mapping = Some(md);
             }
@@ -477,9 +478,10 @@ fn builtin_candidates_respect_provider_and_user_declarations() {
         decoded.document.sections()[0].paragraphs[0].style_ref,
         Some(decoded.style_registry.get_style("heading4").unwrap().style_ref())
     );
-    child.markdown_mapping = Some(hwpforge_blueprint::template::MarkdownMapping {
-        heading6: Some("heading6".into()),
-        ..Default::default()
+    child.markdown_mapping = Some({
+        let mut mapping = hwpforge_blueprint::template::MarkdownMapping::default();
+        mapping.heading6 = Some("heading6".into());
+        mapping
     });
     let resolved = resolve_template(&child, &provider).unwrap();
     assert_eq!(resolved.markdown_mapping.unwrap().heading6.as_deref(), Some("heading6"));
@@ -544,9 +546,10 @@ fn same_field_and_mapping_overrides_reach_selected_reference() {
                 leaf.styles.insert("heading3".into(), partial);
             }
             if mapping {
-                leaf.markdown_mapping = Some(hwpforge_blueprint::template::MarkdownMapping {
-                    heading3: Some("leaf_alias".into()),
-                    ..Default::default()
+                leaf.markdown_mapping = Some({
+                    let mut mapping = hwpforge_blueprint::template::MarkdownMapping::default();
+                    mapping.heading3 = Some("leaf_alias".into());
+                    mapping
                 });
             }
             let resolved = resolve_template(&leaf, &vec![root, parent]).unwrap();

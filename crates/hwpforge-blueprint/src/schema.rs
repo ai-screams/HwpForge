@@ -229,4 +229,27 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&template_schema_json()).unwrap();
         assert_eq!(json, root);
     }
+
+    // 이것을 실패시키는 것: 주석 속성 제거·필수화·설명 제거·임의 JSON 허용.
+    #[test]
+    fn note_mapping_schema_has_optional_nullable_strings() {
+        let root = serde_json::to_value(template_schema()).unwrap();
+        let mapping = &root["$defs"]["MarkdownMapping"];
+        for (name, description) in [
+            ("footnote", "Footnote text style; absent roles are selected by convention or supplied on demand."),
+            ("endnote", "Endnote text style; absent roles are selected by convention or supplied on demand."),
+        ] {
+            let property = mapping["properties"].get(name).unwrap();
+            assert_eq!(property["description"], description);
+            let required = mapping.get("required").and_then(serde_json::Value::as_array);
+            assert!(!required.into_iter().flatten().any(|key| key == name));
+            assert!(valid(property, &serde_json::json!("note_text"), &root));
+            assert!(valid(property, &serde_json::Value::Null, &root));
+            for value in [serde_json::json!(42), serde_json::json!(true), serde_json::json!({}), serde_json::json!([])] {
+                assert!(!valid(property, &value, &root), "{name}: {value}");
+            }
+        }
+        let json: serde_json::Value = serde_json::from_str(&template_schema_json()).unwrap();
+        assert_eq!(json, root);
+    }
 }

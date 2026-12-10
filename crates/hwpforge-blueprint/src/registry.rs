@@ -464,6 +464,8 @@ fn validate_mapping_references(
         ("list_item", &md.list_item),
         ("numbered_item", &md.numbered_item),
         ("check_item", &md.check_item),
+        ("footnote", &md.footnote),
+        ("endnote", &md.endnote),
     ];
     for &(field_name, ref_opt) in fields {
         if let Some(style_name) = ref_opt {
@@ -1293,6 +1295,37 @@ mod tests {
                 assert_eq!(style_name, "nonexistent");
             }
             other => panic!("Expected InvalidMappingReference, got: {other:?}"),
+        }
+    }
+
+    // 이것을 실패시키는 것: validate_mapping_references의 해당 역할 검증 한 줄 삭제.
+    #[test]
+    fn note_mapping_registry_validation_is_independent() {
+        for role in ["footnote", "endnote"] {
+            for missing in ["missing", ""] {
+                let mut template = make_template(IndexMap::from([(
+                    "body".into(),
+                    make_partial_style("Arial", 10.0),
+                )]));
+                let mut mapping = crate::template::MarkdownMapping::default();
+                match role {
+                    "footnote" => mapping.footnote = Some(missing.into()),
+                    _ => mapping.endnote = Some(missing.into()),
+                }
+                let entries = IndexMap::new();
+                let error = validate_mapping_references(&mapping, &entries).unwrap_err();
+                assert_eq!(error.blueprint_code().to_string(), "E3010");
+                assert!(
+                    matches!(error, BlueprintError::InvalidMappingReference { mapping_field, style_name }
+                    if mapping_field == role && style_name == missing)
+                );
+                template.markdown_mapping = Some(mapping);
+                let error = StyleRegistry::from_template(&template).unwrap_err();
+                assert!(
+                    matches!(error, BlueprintError::InvalidMappingReference { mapping_field, style_name }
+                    if mapping_field == role && style_name == missing)
+                );
+            }
         }
     }
 }
