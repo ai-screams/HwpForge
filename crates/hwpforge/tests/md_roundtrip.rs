@@ -396,18 +396,6 @@ mod known_differences {
     // 이것을 실패시키는 것: 글상자 안 표의 CELL을 CELX로 바꾸기.
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 둘째 문단의 chart 주석을 평문으로 바꾸기.
-    #[test]
-    fn an_omitted_second_note_paragraph_disappears() {
-        assert_definition(
-            "R[^a]\n\n[^a]: A\n\n    <!-- chart -->\n",
-            &["A"],
-            1,
-            hwpforge::md::MdWarning::ContentLost { kind: "chart" },
-            "second paragraph",
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 표 칸 sentinel 한 글자를 바꾸기.
     #[test]
     fn first_note_table_becomes_text() {
@@ -479,11 +467,13 @@ mod known_differences {
         assert!(output.warnings.is_empty());
         assert_eq!(output.images.len(), 1);
         assert_eq!(output.images["images/image.png"], cases::PNG);
-        let error = read(&output, "table_picture").unwrap_err();
-        assert_eq!(error.code(), hwpforge::md::MdErrorCode::UnsupportedStructure);
-        let hwpforge::md::MdError::UnsupportedStructure { detail } = error else { panic!() };
-        assert!(detail.starts_with("unsupported markdown feature: Start(Image"), "{detail}");
-        assert!(detail.ends_with(" in footnote definition"), "{detail}");
+        let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
+        let note = first_decoded_note(&decoded);
+        assert_eq!(note.len(), 1);
+        assert_eq!(note[0].text_content(), "| CELL | | --- | ");
+        assert_eq!(note[0].runs.iter().filter(|r| r.content.is_table()).count(), 0);
+        assert_eq!(note[0].runs.iter().filter(|r| r.content.is_image()).count(), 1);
+        assert!(decoded.warnings.is_empty());
     }
 
     // 현재 남아 있는 가장자리 밑줄과 공백의 굵기·취소선 손실을 고정한다.
@@ -528,61 +518,12 @@ mod known_differences {
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 그림 각주를 일반 글로 바꾸기.
-    #[test]
-    fn text_art_notes_leave_references_and_picture_notes_are_rejected() {
-        {
-            let name = "picture_only";
-            let (doc, store, images) = first_note(name);
-            let source = observed(&doc, &store, &images);
-            let note = &source["sections"][0]["paragraphs"][0]["runs"][1]["content"]["Control"]
-                ["Footnote"]["paragraphs"][0];
-            assert_eq!(note["runs"][0]["content"]["Image"]["path"]["bytes"], json!(cases::PNG));
-            let output = encode(doc, &store, &images);
-            assert!(output.warnings.is_empty());
-
-            assert_eq!(
-                output.markdown,
-                "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: ![image](images/image.png)"
-            );
-            assert_eq!(output.images.len(), 1);
-            assert_eq!(output.images["images/image.png"], cases::PNG);
-            let error = read(&output, name).unwrap_err();
-            assert_unsupported(
-                error,
-                "unsupported markdown feature: Start(Image",
-                " in footnote definition",
-                name,
-            );
-        }
-    }
-
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 정의 블록 하나를 평문 문단으로 바꾸기.
-    #[test]
-    fn block_definitions_are_rejected() {
-        for (name, block, feature) in [
-            ("table", "| a |\n    | - |", "unsupported markdown feature: Start(Table"),
-            ("list", "- ITEM", "unsupported markdown feature: Start(List"),
-            ("quote", "> QUOTE", "unsupported markdown feature: Start(BlockQuote"),
-            ("code", "```\n    CODE\n    ```", "unsupported markdown feature: Start(CodeBlock"),
-        ] {
-            let input = format!("BEFORE R[^a] AFTER\n\n[^a]:\n    {block}\n");
-            let error = MdDecoder::decode_with_default(&input).unwrap_err();
-            assert_unsupported(error, feature, " in footnote definition", name);
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 일반 HTML 주석의 생략 성공은 별도로 검사하며, 그림·빈 줄 정의의 거부는 유지한다.
     // 이것을 실패시키는 것: 그림 정의 또는 빈 줄 정의를 평문으로 바꾸기.
     #[test]
     fn comment_picture_and_line_break_definitions_are_rejected() {
-        assert_unsupported(
-            MdDecoder::decode_with_default("R[^a]\n\n[^a]: ![image](image.png)\n").unwrap_err(),
-            "unsupported markdown feature: Start(Image",
-            " in footnote definition",
-            "picture",
-        );
+        let md = MdDecoder::decode_with_default("R[^a]\n\n[^a]: ![image](image.png)\n").unwrap();
+        assert!(first_decoded_note(&md)[0].runs.iter().any(|r| r.content.is_image()));
         assert_read_error(
             "R[^a]\n\n[^a]: <br>\n",
             hwpforge::md::MdErrorCode::EmptyNoteDefinition,
@@ -910,12 +851,6 @@ fn assert_definition(
     expected["sections"][0]["paragraphs"] = json!([body]);
     assert_eq!(actual, expected, "{name}");
 }
-fn assert_unsupported(error: hwpforge::md::MdError, prefix: &str, suffix: &str, name: &str) {
-    assert_eq!(error.code(), hwpforge::md::MdErrorCode::UnsupportedStructure, "{name}");
-    let hwpforge::md::MdError::UnsupportedStructure { detail } = error else { panic!("{error:?}") };
-    assert!(detail.starts_with(prefix), "{name}: {detail}");
-    assert!(detail.ends_with(suffix), "{name}: {detail}");
-}
 fn assert_read_error(input: &str, code: hwpforge::md::MdErrorCode, error: &str, name: &str) {
     let actual = MdDecoder::decode_with_default(input).unwrap_err();
     assert_eq!(actual.code(), code, "{name}");
@@ -934,7 +869,7 @@ fn omitted_note_comments_keep_empty_paragraph_counts() {
         (
             "between",
             "R[^a]\n\n[^a]: A\n\n    <!-- chart -->\n\n    B\n",
-            vec!["A", "B"],
+            vec!["A", "", "B"],
             1,
             "chart",
         ),
@@ -1772,13 +1707,19 @@ fn assert_emphasis_context(context: &str, split: bool) {
     };
     assert_eq!(output.markdown, markdown);
     if context == "generated_table" {
-        let error = read(&output, "emphasis_table").unwrap_err();
-        assert_unsupported(
-            error,
-            "unsupported markdown feature: Start(Table",
-            " in footnote definition",
-            context,
+        let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
+        let note = first_decoded_note(&decoded);
+        assert_eq!(note.len(), 2);
+        assert_eq!(note[0].text_content(), "BOLD");
+        assert_eq!(
+            decoded.style_registry.char_shape(note[0].runs[0].char_shape_id).unwrap().size.as_i32(),
+            900
         );
+        let hwpforge::core::RunContent::Table(t) = &note[1].runs[0].content else {
+            panic!("table")
+        };
+        assert_eq!(t.rows[0].cells[0].paragraphs[0].text_content(), "CELL");
+        assert!(decoded.warnings.is_empty());
         return;
     }
     let (seed, seed_store, seed_images) = cases::styled_seed();
@@ -3378,5 +3319,65 @@ fn repeated_nested_notes_expand_and_cycles_fail_safely() {
     assert_eq!(count, 2);
     for input in ["R[^a]\n\n[^a]: A[^a]\n", "R[^a]\n\n[^a]: A[^b]\n\n[^b]: B[^a]\n"] {
         assert_eq!(MdDecoder::decode_with_default(input).unwrap_err().code() as u32, 6003);
+    }
+}
+
+fn first_decoded_note(md: &hwpforge::md::MdDocument) -> &[hwpforge::core::Paragraph] {
+    md.document.sections()[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.runs)
+        .find_map(|r| match &r.content {
+            hwpforge::core::RunContent::Control(c) => match c.as_ref() {
+                Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                    Some(paragraphs.as_slice())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap()
+}
+// 이것을 실패시키는 것: 독립 생략 블록의 둘째 문단 자리를 버리기.
+#[test]
+fn omitted_second_note_blocks_keep_their_place() {
+    let md = MdDecoder::decode_with_default("R[^a]\n\n[^a]: A\n\n    <!-- chart -->\n").unwrap();
+    assert_eq!(
+        first_decoded_note(&md)
+            .iter()
+            .map(hwpforge::core::Paragraph::text_content)
+            .collect::<Vec<_>>(),
+        ["A", ""]
+    );
+    assert_eq!(md.warnings, [hwpforge::md::MdWarning::ContentLost { kind: "chart" }]);
+}
+// 이것을 실패시키는 것: 주석 안 그림을 거부하거나 그림 자산 연결을 잃기.
+#[test]
+fn picture_notes_read_back_with_assets() {
+    let (doc, store, images) = first_note("picture_only");
+    let output = encode(doc, &store, &images);
+    assert_eq!(
+        output.markdown,
+        "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: ![image](images/image.png)"
+    );
+    assert!(output.warnings.is_empty());
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images["images/image.png"], cases::PNG);
+    let (actual, warnings) = read(&output, "picture_only").unwrap();
+    assert!(warnings.is_empty());
+    let note = &actual["sections"][0]["paragraphs"][0]["runs"][1]["content"]["Control"]["Footnote"]
+        ["paragraphs"][0];
+    assert_eq!(note["runs"][0]["content"]["Image"]["path"]["bytes"], json!(cases::PNG));
+}
+// 이것을 실패시키는 것: 본문 블록 처리기를 정의에서 호출하지 않기.
+#[test]
+fn note_definitions_accept_supported_blocks() {
+    for block in ["| a |\n    | - |", "- ITEM", "> QUOTE", "```\n    CODE\n    ```"] {
+        let md =
+            MdDecoder::decode_with_default(&format!("BEFORE R[^a] AFTER\n\n[^a]:\n    {block}\n"))
+                .unwrap();
+        assert_eq!(md.document.sections()[0].paragraphs.len(), 1);
+        assert_eq!(first_decoded_note(&md).len(), 1);
+        md.document.validate().unwrap();
     }
 }

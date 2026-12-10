@@ -48,23 +48,62 @@ fn charge(current: usize, extra: usize) -> MdResult<usize> {
     }
 }
 
+/// Numeric path pieces are rendered only when a detached block is reported.
+#[derive(Clone, Copy)]
+enum PathPart {
+    Paragraph(usize),
+    Cell { run: usize, row: usize, cell: usize },
+    Note { run: usize, endnote: bool },
+}
+
+impl std::fmt::Display for PathPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Paragraph(p) => write!(f, "paragraphs[{p}]"),
+            Self::Cell { run, row, cell } => {
+                write!(f, ".runs[{run}].table.rows[{row}].cells[{cell}].")
+            }
+            Self::Note { run, endnote } => {
+                let kind = if *endnote { "endnote" } else { "footnote" };
+                write!(f, ".runs[{run}].control.{kind}.")
+            }
+        }
+    }
+}
+
 pub(super) struct Resolver<'a> {
     definitions: &'a HashMap<UniCase<String>, NoteDefinition>,
     used: HashSet<&'a UniCase<String>>,
     path: Vec<&'a UniCase<String>>,
     expanded_bytes: usize,
+    pub(super) detached: Vec<(usize, String, hwpforge_core::ParagraphListRef)>,
 }
 impl<'a> Resolver<'a> {
     pub(super) fn new(definitions: &'a HashMap<UniCase<String>, NoteDefinition>) -> Self {
-        Self { definitions, used: HashSet::new(), path: Vec::new(), expanded_bytes: 0 }
+        Self {
+            definitions,
+            used: HashSet::new(),
+            path: Vec::new(),
+            expanded_bytes: 0,
+            detached: Vec::new(),
+        }
     }
     pub(super) fn walk(
         &mut self,
         paragraphs: &mut [Paragraph],
         labels: &'a [UniCase<String>],
     ) -> MdResult<()> {
+        self.walk_at(paragraphs, labels, &mut Vec::new(), None)
+    }
+    fn walk_at(
+        &mut self,
+        paragraphs: &mut [Paragraph],
+        labels: &'a [UniCase<String>],
+        prefix: &mut Vec<PathPart>,
+        root: Option<usize>,
+    ) -> MdResult<()> {
         let mut queue = labels.iter();
-        self.walk_runs(paragraphs, &mut queue)?;
+        self.walk_runs(paragraphs, &mut queue, prefix, root)?;
         if queue.next().is_some() {
             return Err(MdError::UnsupportedStructure {
                 detail: "note resolve invariant broken: pending references left unfilled".into(),
@@ -76,29 +115,44 @@ impl<'a> Resolver<'a> {
         &mut self,
         paragraphs: &mut [Paragraph],
         queue: &mut std::slice::Iter<'a, UniCase<String>>,
+        prefix: &mut Vec<PathPart>,
+        root: Option<usize>,
     ) -> MdResult<()> {
-        for paragraph in paragraphs {
-            for run in &mut paragraph.runs {
+        for (p, paragraph) in paragraphs.iter_mut().enumerate() {
+            let nested = root.is_some();
+            let root = root.unwrap_or(p);
+            if nested {
+                prefix.push(PathPart::Paragraph(p));
+            }
+            for (r, run) in paragraph.runs.iter_mut().enumerate() {
                 match &mut run.content {
                     RunContent::Table(table) => {
-                        for row in &mut table.rows {
-                            for cell in &mut row.cells {
-                                self.walk_runs(&mut cell.paragraphs, queue)?;
+                        for (row, data) in table.rows.iter_mut().enumerate() {
+                            for (cell, data) in data.cells.iter_mut().enumerate() {
+                                prefix.push(PathPart::Cell { run: r, row, cell });
+                                self.walk_runs(&mut data.paragraphs, queue, prefix, Some(root))?;
+                                prefix.pop();
                             }
                         }
                     }
                     RunContent::Control(control) => {
+                        let endnote = matches!(control.as_ref(), Control::Endnote { .. });
                         if let Control::Footnote { paragraphs, .. }
                         | Control::Endnote { paragraphs, .. } = control.as_mut()
                         {
                             if paragraphs.is_empty() {
                                 let canonical = queue.next().ok_or_else(|| MdError::UnsupportedStructure { detail: "note resolve invariant broken: more empty note controls than pending references".into() })?;
-                                self.fill(paragraphs, canonical)?;
+                                prefix.push(PathPart::Note { run: r, endnote });
+                                self.fill(paragraphs, canonical, prefix, root)?;
+                                prefix.pop();
                             }
                         }
                     }
                     _ => {}
                 }
+            }
+            if nested {
+                prefix.pop();
             }
         }
         Ok(())
@@ -107,6 +161,8 @@ impl<'a> Resolver<'a> {
         &mut self,
         target: &mut Vec<Paragraph>,
         canonical: &'a UniCase<String>,
+        prefix: &mut Vec<PathPart>,
+        root: usize,
     ) -> MdResult<()> {
         let def = self.definitions.get(canonical).ok_or_else(|| MdError::UnsupportedStructure {
             detail: format!("note reference '[^{}]' has no definition", canonical.as_ref()),
@@ -128,7 +184,17 @@ impl<'a> Resolver<'a> {
         *target = def.paragraphs.clone();
         self.used.insert(canonical);
         self.path.push(canonical);
-        self.walk(target, &def.pending_notes)?;
+        for &(index, list) in &def.detached {
+            self.detached.push((
+                root,
+                format!(
+                    "{}paragraphs[{index}]",
+                    prefix.iter().map(ToString::to_string).collect::<String>()
+                ),
+                list,
+            ));
+        }
+        self.walk_at(target, &def.pending_notes, prefix, Some(root))?;
         self.path.pop();
         Ok(())
     }
@@ -161,6 +227,7 @@ mod tests {
             cost: cost(&paragraphs),
             paragraphs,
             pending_notes: labels.iter().map(|s| UniCase::new((*s).into())).collect(),
+            detached: Vec::new(),
         }
     }
     // 이것을 실패시키는 것: URL·그림 경로·수식 글·표 칸 또는 Control 구조 비용 중 하나 제외하기.
@@ -194,7 +261,10 @@ mod tests {
         let mut resolver = Resolver::new(&definitions);
         resolver.expanded_bytes = MAX_EXPANDED_NOTE_BYTES - 128;
         let mut target = Vec::new();
-        assert_eq!(resolver.fill(&mut target, &key).unwrap_err().code() as u32, 6016);
+        assert_eq!(
+            resolver.fill(&mut target, &key, &mut Vec::new(), 0).unwrap_err().code() as u32,
+            6016
+        );
         assert!(target.is_empty());
     }
     // 이것을 실패시키는 것: 참조 전개마다 누적 예산을 0으로 되돌리기, 자식을 두 번 차감하기.
@@ -210,10 +280,14 @@ mod tests {
             let mut resolver = Resolver::new(&definitions);
             resolver.expanded_bytes = MAX_EXPANDED_NOTE_BYTES - remaining;
             let mut target = Vec::new();
-            assert_eq!(resolver.fill(&mut target, &key).is_ok(), ok);
+            assert_eq!(resolver.fill(&mut target, &key, &mut Vec::new(), 0).is_ok(), ok);
             if ok {
                 assert_eq!(resolver.expanded_bytes, 8_388_608);
-                assert_eq!(resolver.fill(&mut Vec::new(), &key).unwrap_err().code() as u32, 6016);
+                assert_eq!(
+                    resolver.fill(&mut Vec::new(), &key, &mut Vec::new(), 0).unwrap_err().code()
+                        as u32,
+                    6016
+                );
             }
         }
     }

@@ -450,18 +450,17 @@ fn discarded_then_breaks() {
     );
 }
 
-// 이것을 실패시키는 것: 정의에서 차트 주석을 버릴 때 이미 쓴 정의 문단을 지우기.
+// 이것을 실패시키는 것: 내용 없는 독립 HTML 블록의 문단 자리를 버리기.
 #[test]
 fn discarded_between_paragraphs() {
-    check(
-        "R[^a]\n\n[^a]: A\n\n    <!-- chart -->\n\n    B\n",
-        include_str!("fixtures/decoder_context/discarded_between_paragraphs.txt"),
-        Some(RegistryExpectation {
-            counts: (35, 13, 77),
-            paragraphs: &[(Some(0), 0, &[0, 0]), (Some(33), 76, &[12]), (Some(33), 76, &[12])],
-            derived: &[],
-        }),
-    );
+    let md = MdDecoder::decode_with_default("R[^a]\n\n[^a]: A\n\n    <!-- chart -->\n\n    B\n")
+        .unwrap();
+    let RunContent::Control(c) = &md.document.sections()[0].paragraphs[0].runs[1].content else {
+        panic!()
+    };
+    let Control::Footnote { paragraphs, .. } = c.as_ref() else { panic!() };
+    assert_eq!(paragraphs.iter().map(Paragraph::text_content).collect::<Vec<_>>(), ["A", "", "B"]);
+    assert_eq!(md.warnings, [hwpforge_smithy_md::MdWarning::ContentLost { kind: "chart" }]);
 }
 
 // 이것을 실패시키는 것: 빈 정의 거부를 생략하기.
@@ -532,114 +531,27 @@ fn shared_shapes() {
     check("**본문**[^a][^e1]\n\n[^a]: **각주** *안*\n\n[^e1]: **미주** *안*\n\n**뒤**[^b]\n\n[^b]: **각주 둘**\n", include_str!("fixtures/decoder_context/shared_shapes.txt"), Some(RegistryExpectation { counts: (35, 16, 77), paragraphs: &[(Some(0), 0, &[13, 0, 0]), (Some(33), 76, &[14, 12, 15]), (Some(34), 76, &[14, 12, 15]), (Some(0), 0, &[13, 0]), (Some(33), 76, &[14])], derived: &[(0, true, false, false), (12, true, false, false), (12, false, true, false)] }));
 }
 
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
+// 이것을 실패시키는 것: 정의 안 블록·링크·그림을 거부하기.
 #[test]
-fn reject_heading() {
-    check(
-        "R[^a]\n\n[^a]: # 제목\n",
-        include_str!("fixtures/decoder_context/reject_heading.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_bullet() {
-    check(
-        "R[^a]\n\n[^a]: - 항목\n",
-        include_str!("fixtures/decoder_context/reject_bullet.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_numbered() {
-    check(
-        "R[^a]\n\n[^a]: 1. 항목\n",
-        include_str!("fixtures/decoder_context/reject_numbered.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_quote() {
-    check(
-        "R[^a]\n\n[^a]: > 인용\n",
-        include_str!("fixtures/decoder_context/reject_quote.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_code() {
-    check(
-        "R[^a]\n\n[^a]: ```\n    코드\n    ```\n",
-        include_str!("fixtures/decoder_context/reject_code.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_gfm_table() {
-    check(
-        "R[^a]\n\n[^a]: | 칸 |\n    | --- |\n",
-        include_str!("fixtures/decoder_context/reject_gfm_table.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_markdown_link() {
-    check(
-        "R[^a]\n\n[^a]: [링크](https://example.invalid/)\n",
-        include_str!("fixtures/decoder_context/reject_markdown_link.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 해당 Markdown 입력의 거부 분기를 건너뛰기.
-#[test]
-fn reject_markdown_image() {
-    check(
-        "R[^a]\n\n[^a]: ![그림](photo.png)\n",
-        include_str!("fixtures/decoder_context/reject_markdown_image.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 정의 안 HTML 링크 거부를 건너뛰기.
-#[test]
-fn reject_html_link() {
-    check(
-        "R[^a]\n\n[^a]: <a href=\"https://example.invalid/\">링크</a>\n",
-        include_str!("fixtures/decoder_context/reject_html_link.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 정의 안 HTML 그림 거부를 건너뛰기.
-#[test]
-fn reject_html_image() {
-    check(
-        "R[^a]\n\n[^a]: <img src=\"photo.png\" alt=\"그림\"/>\n",
-        include_str!("fixtures/decoder_context/reject_html_image.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 정의 안 HTML 표 거부를 건너뛰기.
-#[test]
-fn reject_html_table() {
-    check(
-        "R[^a]\n\n[^a]: <table><tbody><tr><td>칸</td></tr></tbody></table>\n",
-        include_str!("fixtures/decoder_context/reject_html_table.txt"),
-        None,
-    );
+fn definitions_accept_the_body_block_handlers() {
+    for block in [
+        "# 제목",
+        "- 항목",
+        "1. 항목",
+        "> 인용",
+        "```\n    코드\n    ```",
+        "| 칸 |\n    | --- |",
+        "[링크](https://example.invalid/)",
+        "![그림](photo.png)",
+        "<a href=\"https://example.invalid/\">링크</a>",
+        "<img src=\"photo.png\" alt=\"그림\"/>",
+        "<table><tbody><tr><td>칸</td></tr></tbody></table>",
+    ] {
+        let md = MdDecoder::decode_with_default(&format!("R[^a]\n\n[^a]: {block}\n")).unwrap();
+        assert_eq!(md.document.sections()[0].paragraphs.len(), 1);
+        assert!(md.warnings.is_empty());
+        md.document.validate().unwrap();
+    }
 }
 
 // 이것을 실패시키는 것: 정의 안 구역 표식 거부를 건너뛰기.

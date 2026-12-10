@@ -139,6 +139,7 @@ pub struct MdMapping {
     pub lists: MdListStyles,
     /// Selected footnote text identity and actual shapes.
     pub(crate) footnote: MdStyleRef,
+    pub(crate) note_mapping: MarkdownMapping,
     /// Selected endnote text identity and actual shapes.
     pub(crate) endnote: MdStyleRef,
     /// Page settings used when creating sections.
@@ -325,6 +326,7 @@ pub fn resolve_mapping(template: &Template) -> MdResult<(MdMapping, StyleRegistr
             list_item,
             lists,
             footnote: note_styles[0],
+            note_mapping: names.clone(),
             endnote: note_styles[1],
             page_settings,
         },
@@ -332,7 +334,7 @@ pub fn resolve_mapping(template: &Template) -> MdResult<(MdMapping, StyleRegistr
     ))
 }
 
-fn derive_note_style(
+pub(crate) fn derive_note_style(
     registry: &mut StyleRegistry,
     names: &MarkdownMapping,
     note_role: &str,

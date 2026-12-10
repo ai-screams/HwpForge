@@ -15,7 +15,7 @@ fn definition_paragraph_checks_open_html() {
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
     state.frame.html_open.push("u".into());
-    open_html_error(state.handle_definition_event(Event::End(TagEnd::Paragraph)));
+    open_html_error(state.handle_event(Event::End(TagEnd::Paragraph)));
 }
 
 // 이것을 실패시키는 것: 정의 끝의 html_closed 호출 한 줄 삭제.
@@ -25,7 +25,7 @@ fn definition_end_checks_open_html() {
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
     state.frame.html_open.push("u".into());
-    open_html_error(state.handle_definition_event(Event::End(TagEnd::FootnoteDefinition)));
+    open_html_error(state.handle_event(Event::End(TagEnd::FootnoteDefinition)));
 }
 
 // 이것을 실패시키는 것: HTML 블록 끝의 html_closed 호출 한 줄 삭제.
@@ -46,10 +46,10 @@ fn definition_paragraph_is_settled_at_markdown_end() {
     let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
-    state.push_definition_text("앞").unwrap();
-    state.handle_definition_event(Event::End(TagEnd::Paragraph)).unwrap();
-    state.handle_definition_event(Event::Start(Tag::Paragraph)).unwrap();
-    state.push_definition_text("뒤").unwrap();
+    state.push_text("앞").unwrap();
+    state.handle_event(Event::End(TagEnd::Paragraph)).unwrap();
+    state.handle_event(Event::Start(Tag::Paragraph)).unwrap();
+    state.push_text("뒤").unwrap();
     state.finish_footnote_definition().unwrap();
     let definition = &state.note_definitions[&UniCase::new("a".to_string())];
     assert_eq!(
@@ -67,8 +67,8 @@ fn definition_paragraph_is_settled_at_html_end() {
     state.start_footnote_definition("a").unwrap();
     state.frame.html_block = Some(HtmlBlock { text: "앞".into(), fragments: vec![(0..3, 0..3)] });
     state.end_html_block().unwrap();
-    state.handle_definition_event(Event::Start(Tag::Paragraph)).unwrap();
-    state.push_definition_text("뒤").unwrap();
+    state.handle_event(Event::Start(Tag::Paragraph)).unwrap();
+    state.push_text("뒤").unwrap();
     state.finish_footnote_definition().unwrap();
     let definition = &state.note_definitions[&UniCase::new("a".to_string())];
     assert_eq!(
@@ -84,7 +84,7 @@ fn definition_end_settles_the_remaining_paragraph() {
     let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
-    state.push_definition_text("남은 글").unwrap();
+    state.push_text("남은 글").unwrap();
     state.finish_footnote_definition().unwrap();
     let definition = &state.note_definitions[&UniCase::new("a".to_string())];
     assert_eq!(
@@ -151,7 +151,7 @@ fn definition_preserves_body_list() {
     assert!(state.frame.list_stack.is_empty());
     assert!(state.frame.pending_items.is_empty());
     assert!(!state.frame.in_item);
-    state.push_definition_text("주석").unwrap();
+    state.push_text("주석").unwrap();
     state.finish_footnote_definition().unwrap();
     assert_eq!(state.frame.list_stack.len(), 1);
     let list = &state.frame.list_stack[0];
@@ -176,7 +176,7 @@ fn definition_preserves_body_quote() {
     state.frame.blockquote_depth = 2;
     state.start_footnote_definition("a").unwrap();
     assert_eq!(state.frame.blockquote_depth, 0);
-    state.push_definition_text("주석").unwrap();
+    state.push_text("주석").unwrap();
     state.finish_footnote_definition().unwrap();
     assert_eq!(state.frame.blockquote_depth, 2);
 }
@@ -194,7 +194,7 @@ fn definition_preserves_body_table() {
     state.frame.tables.push(table);
     state.start_footnote_definition("a").unwrap();
     assert!(state.frame.tables.is_empty());
-    state.push_definition_text("주석").unwrap();
+    state.push_text("주석").unwrap();
     state.finish_footnote_definition().unwrap();
     assert_eq!(state.frame.tables.len(), 1);
     let table = &state.frame.tables[0];
@@ -222,7 +222,7 @@ fn definition_preserves_body_block_builders() {
     assert!(!state.frame.in_code_block);
     assert!(state.frame.pending_image.is_none());
     assert!(state.frame.html_block.is_none());
-    state.push_definition_text("주석").unwrap();
+    state.push_text("주석").unwrap();
     state.finish_footnote_definition().unwrap();
     assert!(state.frame.in_code_block);
     let image = state.frame.pending_image.as_ref().unwrap();
@@ -258,7 +258,7 @@ fn definition_preserves_body_link_and_paragraph() {
     state.start_footnote_definition("a").unwrap();
     assert!(state.frame.pending_link.is_none());
     assert!(state.frame.current.is_none());
-    state.push_definition_text("주석").unwrap();
+    state.push_text("주석").unwrap();
     state.finish_footnote_definition().unwrap();
     let link = state.frame.pending_link.as_ref().unwrap();
     assert_eq!(
@@ -295,7 +295,7 @@ fn definition_preserves_body_inline_formats() {
         [0, 0, 0, 0, 0, 0]
     );
     assert!(state.frame.html_open.is_empty());
-    state.push_definition_text("주석").unwrap();
+    state.push_text("주석").unwrap();
     state.finish_footnote_definition().unwrap();
     assert_eq!(
         [
@@ -309,4 +309,19 @@ fn definition_preserves_body_inline_formats() {
         [1, 2, 3, 4, 5, 6]
     );
     assert_eq!(state.frame.html_open, ["u", "strong"]);
+}
+
+// 공개 입력에서는 원문 토큰과 가공한 칸 글의 참조 개수가 같다.
+// 이것을 실패시키는 것: 두 참조 범위 목록의 길이 검사 삭제하기.
+#[test]
+fn html_cell_reference_range_counts_must_match() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    for (raw, ranges) in [("X[^a]", vec![]), ("X", std::iter::once(0..4).collect::<Vec<_>>())] {
+        let error = state.push_cell_text(raw, &ranges).unwrap_err();
+        assert!(matches!(error, MdError::UnsupportedStructure { ref detail }
+            if detail == "HTML cell note reference ranges do not match text"));
+        assert!(state.frame.pending_notes.is_empty());
+        assert!(state.frame.current.is_none());
+    }
 }
