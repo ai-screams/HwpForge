@@ -61,6 +61,13 @@
 //! conservative layout attributes match the final nonempty text run. Eligible oversized marks
 //! on other paragraphs are replaced only in output and reported through
 //! [`OpsWarning::Encode`]; Core keeps the source mark.
+//! Eligible imported, unnumbered Cambria/Calibri minimum spacing is approximated
+//! with percentages to match line advance immediately after import. Each changed
+//! paragraph reports `CONTENT_LOST` with `loss=atleast_minimum` and
+//! `action=replace_with_percentage`. Its original minimum height is lost in HWPX:
+//! shrinking the font also shrinks spacing. Excluded paragraphs retain their original
+//! spacing rule. Reading and editing the saved HWPX retains its percentage without
+//! repeating the import projection or this loss warning.
 
 const UNCARRIED_ENTRIES_HINT: &str = "재인코드 시 유실될 ZIP 엔트리가 있어 거부합니다 (fail-closed) — 텍스트는 `to-json`(section) → 편집 → `patch`, 누름틀은 `fill` 로 바꾸세요. 기존 한컴 미리보기가 있던 문서에서 patch·fill로 내용을 실제로 바꾸면 미리보기(Preview)를 지우고 PREVIEW_REMOVED 경고를 냅니다. 한컴에서 다시 저장하면 미리보기가 다시 만들어집니다. 머리글 정규화 등 문서 재인코드가 필요한 경우는 이 보장 밖입니다.";
 
@@ -954,6 +961,21 @@ impl OpsWarning {
                 info.context = Some(context);
                 info
             }
+            Self::Encode(w @ EncodeWarning::ContentLost { part, path, kind, .. })
+                if kind == "atleast_minimum" =>
+            {
+                let mut context = WarningContext::new(
+                    "hwpx",
+                    WarningStage::Encode,
+                    "atleast_minimum",
+                    "replace_with_percentage",
+                );
+                context.part = Some(part.clone());
+                context.location = Some(path.to_string());
+                let mut info = WarningInfo::new(w.code(), w.to_string());
+                info.context = Some(context);
+                info
+            }
             Self::Encode(w) => WarningInfo::new(encode_warning_code(w), w.to_string()),
             Self::Decode(w) => WarningInfo::new(decode_warning_code(w), decode_warning_message(w)),
             Self::Structural(w) => WarningInfo::new(structural_warning_code(w), w.to_string()),
@@ -1125,6 +1147,29 @@ mod tests {
         EncodeWarning::NoteHeadSkipped { path: path(), reason: "titleMark".into() }
     }
 
+    // 이것을 실패시키는 것: 최소 간격 전용 arm 제거/범위 확대, part/location/loss/action/count 변형.
+    #[test]
+    fn minimum_spacing_reports_editing_loss_context() {
+        for kind in ["atleast_minimum", "font_split_unsafe", "font_slot_unverified"] {
+            let warning = OpsWarning::Encode(EncodeWarning::ContentLost {
+                part: "Contents/section0.xml".into(),
+                path: path(),
+                kind: kind.into(),
+                reason: "minimum 11pt replaced with 87%; shrinking the font shrinks spacing".into(),
+            });
+            let info = warning.info();
+            assert_eq!(info.code, "CONTENT_LOST");
+            if kind == "atleast_minimum" {
+                let json = serde_json::to_value(info).unwrap();
+                assert_eq!(
+                    json["context"],
+                    serde_json::json!({"format":"hwpx","stage":"encode","loss":"atleast_minimum","action":"replace_with_percentage","part":"Contents/section0.xml","location":path().to_string()})
+                );
+            } else {
+                assert!(info.context.is_none());
+            }
+        }
+    }
     #[test]
     fn ops_owned_variants_carry_their_own_codes() {
         let cases: Vec<(OpsError, OpsCode)> = vec![

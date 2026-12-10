@@ -684,3 +684,54 @@ fn korean_numbering_preserves_cli_warnings_and_referenced_heads() {
     }
     assert_eq!(heads[32].1.attr("start"), Some("3"));
 }
+
+// 이것을 실패시키는 것: ops 최소 간격 context 소실/합산, 제외 문단 경고, 원본 규칙과 출력 참조 혼동.
+#[test]
+fn minimum_spacing_reports_editing_loss_per_output_paragraph() {
+    let tmp = test_tmp();
+    let input = tmp.join("minimum.docx");
+    let output = tmp.join("minimum.hwpx");
+    let font =
+        "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='22'/>";
+    let mut body = String::new();
+    for (text, line) in [("A", 220), ("B", 280), ("C", 290), ("", 220)] {
+        body.push_str(&format!("<w:p><w:pPr><w:spacing w:line='{line}' w:lineRule='atLeast'/><w:rPr>{font}</w:rPr></w:pPr><w:r><w:rPr>{font}</w:rPr><w:t>{text}</w:t></w:r></w:p>"));
+    }
+    std::fs::write(&input, docx::package_with_defaults(&body, "")).unwrap();
+    let mut previous = None;
+    for _ in 0..2 {
+        let (v, stderr, code) =
+            run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        assert_eq!(code, 0, "{v} {stderr}");
+        let ws: Vec<_> = v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["context"]["loss"] == "atleast_minimum")
+            .collect();
+        assert_eq!(ws.len(), 2);
+        for (i, w) in ws.into_iter().enumerate() {
+            assert_eq!(w["code"], "CONTENT_LOST");
+            assert_eq!(
+                w["context"],
+                serde_json::json!({"format":"hwpx","stage":"encode","loss":"atleast_minimum","action":"replace_with_percentage","part":"Contents/section0.xml","location":format!("section[0].para[{i}]")})
+            );
+        }
+        let bytes = std::fs::read(&output).unwrap();
+        let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&bytes).unwrap();
+        for (p, (kind, value)) in decoded.document.sections()[0].paragraphs.iter().zip([
+            (hwpforge_foundation::LineSpacingType::Percentage, 87),
+            (hwpforge_foundation::LineSpacingType::Percentage, 95),
+            (hwpforge_foundation::LineSpacingType::AtLeast, 2900),
+            (hwpforge_foundation::LineSpacingType::AtLeast, 2200),
+        ]) {
+            let s = decoded.style_store.para_shape(p.para_shape_id).unwrap();
+            assert_eq!((s.line_spacing_type, s.line_spacing), (kind, value));
+        }
+        if let Some((old_json, old_bytes)) = &previous {
+            assert_eq!(&v, old_json);
+            assert_eq!(&bytes, old_bytes);
+        }
+        previous = Some((v, bytes));
+    }
+}
