@@ -128,3 +128,118 @@ fn alternating_body_and_definitions_grow_linearly() {
     times.iter_mut().for_each(|times| times.sort());
     assert!(times[1][1].as_secs_f64() < 8.0 * times[0][1].as_secs_f64().max(1e-3), "{times:?}");
 }
+
+// 이것을 실패시키는 것: 정의 진입 전에 본문 목록 또는 항목을 비우거나 항목 플래그를 버리기.
+#[test]
+fn definition_preserves_body_list() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    state.frame.list_stack.push(ListState {
+        kind: ListItemKind::Number,
+        level: 2,
+        start: Some(7),
+        group: None,
+    });
+    state.frame.pending_items.push(PendingItem {
+        kind: ListItemKind::Number,
+        level: 2,
+        checked: Some(true),
+        emitted_paragraph: true,
+    });
+    state.frame.in_item = true;
+    state.start_footnote_definition("a").unwrap();
+    assert!(state.frame.list_stack.is_empty());
+    assert!(state.frame.pending_items.is_empty());
+    assert!(!state.frame.in_item);
+    state.push_definition_text("주석").unwrap();
+    state.finish_footnote_definition().unwrap();
+    assert_eq!(state.frame.list_stack.len(), 1);
+    let list = &state.frame.list_stack[0];
+    assert_eq!(
+        (list.kind, list.level, list.start, list.group),
+        (ListItemKind::Number, 2, Some(7), None)
+    );
+    assert_eq!(state.frame.pending_items.len(), 1);
+    let item = &state.frame.pending_items[0];
+    assert_eq!(
+        (item.kind, item.level, item.checked, item.emitted_paragraph),
+        (ListItemKind::Number, 2, Some(true), true)
+    );
+    assert!(state.frame.in_item);
+}
+
+// 이것을 실패시키는 것: 본문의 인용 깊이를 정의에 넘기거나 복귀 때 버리기.
+#[test]
+fn definition_preserves_body_quote() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    state.frame.blockquote_depth = 2;
+    state.start_footnote_definition("a").unwrap();
+    assert_eq!(state.frame.blockquote_depth, 0);
+    state.push_definition_text("주석").unwrap();
+    state.finish_footnote_definition().unwrap();
+    assert_eq!(state.frame.blockquote_depth, 2);
+}
+
+// 이것을 실패시키는 것: 본문 표를 정의에 넘기거나 보관된 칸 또는 행 상태를 버리기.
+#[test]
+fn definition_preserves_body_table() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    let mut table = TableBuilder::new();
+    table.start_row();
+    table.start_spanned_cell(2, 1);
+    table.push_text_with_style("칸 앞", mapping.body.char_shape_id);
+    table.html = Some((HtmlTableAt::Cell, 2));
+    state.frame.tables.push(table);
+    state.start_footnote_definition("a").unwrap();
+    assert!(state.frame.tables.is_empty());
+    state.push_definition_text("주석").unwrap();
+    state.finish_footnote_definition().unwrap();
+    assert_eq!(state.frame.tables.len(), 1);
+    let table = &state.frame.tables[0];
+    assert!(table.row_open);
+    assert_eq!(table.html, Some((HtmlTableAt::Cell, 2)));
+    let cell = table.current_cell.as_ref().unwrap();
+    assert_eq!((cell.col_span, cell.row_span), (2, 1));
+    assert_eq!(
+        cell.runs.iter().filter_map(|run| run.content.plain_text()).collect::<Vec<_>>(),
+        ["칸 앞"]
+    );
+}
+
+// 이것을 실패시키는 것: 정의 진입 때 코드·그림·HTML 블록을 버리거나 정의에 넘기기.
+#[test]
+fn definition_preserves_body_block_builders() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    state.frame.in_code_block = true;
+    state.frame.pending_image =
+        Some(PendingImage { dest_url: "photo.png".into(), alt: "그림 앞".into() });
+    state.frame.html_block =
+        Some(HtmlBlock { text: "<u>앞".into(), fragments: vec![(0..6, 3..9)] });
+    state.start_footnote_definition("a").unwrap();
+    assert!(!state.frame.in_code_block);
+    assert!(state.frame.pending_image.is_none());
+    assert!(state.frame.html_block.is_none());
+    state.push_definition_text("주석").unwrap();
+    state.finish_footnote_definition().unwrap();
+    assert!(state.frame.in_code_block);
+    let image = state.frame.pending_image.as_ref().unwrap();
+    assert_eq!((&*image.dest_url, &*image.alt), ("photo.png", "그림 앞"));
+    let block = state.frame.html_block.as_ref().unwrap();
+    assert_eq!(block.text, "<u>앞");
+    assert_eq!(block.fragments, [(0..6, 3..9)]);
+}
+
+// 이것을 실패시키는 것: finish의 미종료 정의 거부 조건 삭제.
+#[test]
+fn finish_rejects_unclosed_definition() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    state.start_footnote_definition("a").unwrap();
+    assert_eq!(
+        state.finish().unwrap_err().to_string(),
+        "unsupported markdown structure: footnote definition was not properly closed"
+    );
+}

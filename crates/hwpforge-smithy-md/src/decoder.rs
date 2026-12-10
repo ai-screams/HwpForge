@@ -597,33 +597,25 @@ struct NoteDefinition {
     cost: usize,
 }
 
-/// 정의 수집 모드 — 본문 빌더와 **격리**된 캡처.
-///
-/// 전역 리스트/인용/표 상태를 읽지도 쓰지도 않는다. 화이트리스트:
-/// 문단 · 텍스트 · 인라인 서식(스택 재사용) · soft/hard break ·
-/// 인라인 코드(리터럴). 그 외 블록/링크/이미지는 typed 거부.
+/// The label and body frame suspended while a note definition is read.
+/// The active frame accepts paragraphs, inline formats, text and breaks;
+/// other blocks, links, pictures and nested references are rejected.
 #[derive(Debug)]
 struct DefinitionCapture {
-    /// 원문 라벨.
     label: String,
-    /// 완성된 본문 문단들.
-    paragraphs: Vec<Paragraph>,
-    /// 조립 중인 문단.
-    current: Option<ParagraphBuilder>,
-    /// 본문 문단 스타일 (builtin "각주"/"미주" — 없으면 body 폴백).
-    style: MdStyleRef,
-    /// A chart, memo or ordinary comment in this definition was left out:
-    /// an empty body is then what is left,
-    /// not a definition written empty.
-    left_out: bool,
+    suspended_body: ReadFrame,
 }
 
 /// The active paragraph and block builders of one reading context.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ReadFrame {
+    base_style: MdStyleRef,
+    /// Whether discarded content left this definition empty.
+    left_out: bool,
     /// The lines of the HTML block being read, read whole at its end.
     html_block: Option<HtmlBlock>,
     paragraphs: Vec<Paragraph>,
+    current: Option<ParagraphBuilder>,
     /// The tables being read, innermost last: a GFM table, or HTML tables
     /// nested in a block (read whole within it).
     tables: Vec<TableBuilder>,
@@ -635,8 +627,28 @@ struct ReadFrame {
     pending_image: Option<PendingImage>,
 }
 
+impl ReadFrame {
+    fn new(base_style: MdStyleRef) -> Self {
+        Self {
+            base_style,
+            left_out: false,
+            html_block: None,
+            paragraphs: Vec::new(),
+            current: None,
+            tables: Vec::new(),
+            blockquote_depth: 0,
+            in_code_block: false,
+            in_item: false,
+            pending_items: Vec::new(),
+            list_stack: Vec::new(),
+            pending_image: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct DecoderState<'a> {
+    /// Body paragraph receiving completed inline HTML links.
     current: Option<ParagraphBuilder>,
     pending_link: Option<PendingLink>,
     frame: ReadFrame,
@@ -702,7 +714,7 @@ impl<'a> DecoderState<'a> {
         let footnote_style = mapping.footnote;
         let endnote_style = mapping.endnote;
         Self {
-            frame: ReadFrame::default(),
+            frame: ReadFrame::new(mapping.body),
             current: None,
             pending_link: None,
             mapping,
@@ -745,6 +757,12 @@ impl<'a> DecoderState<'a> {
     }
 
     fn finish(mut self) -> MdResult<DecodeOutput> {
+        if self.definition_capture.is_some() {
+            return Err(MdError::UnsupportedStructure {
+                detail: "footnote definition was not properly closed".to_string(),
+            });
+        }
+
         if !self.frame.tables.is_empty() {
             return Err(MdError::UnsupportedStructure {
                 detail: "table was not properly closed".to_string(),
@@ -1009,15 +1027,14 @@ impl<'a> DecoderState<'a> {
         let block = self.frame.html_block.take().unwrap_or_default();
         self.read_html(&block.text, HtmlSource::Block(&block.fragments))?;
         self.html_closed()?;
-        match self.definition_capture.as_mut() {
-            Some(capture) => {
-                if let Some(builder) = capture.current.take() {
-                    capture.paragraphs.push(builder.build());
-                }
+        if self.definition_capture.is_some() {
+            if let Some(builder) = self.frame.current.take() {
+                self.frame.paragraphs.push(builder.build());
             }
+        } else {
             // An HTML block that held nothing is still an item's first block.
-            // 이것을 실패시키는 것: 여기서 `finalize_paragraph` 만(`contentless_first_paragraph_is_an_empty_head`).
-            None => self.open_item_head(),
+            // 이것을 실패시키는 것: 여기서 finalize_paragraph만 호출하기.
+            self.open_item_head();
         }
         Ok(())
     }
@@ -1147,8 +1164,8 @@ impl<'a> DecoderState<'a> {
                         paths: vec![],
                         range: Some(source.original(&relative)),
                     });
-                    if let Some(capture) = self.definition_capture.as_mut() {
-                        capture.left_out = true;
+                    if self.definition_capture.is_some() {
+                        self.frame.left_out = true;
                     }
                 }
                 guard::Token::Comment(guard::Comment::Section) => {
@@ -1160,8 +1177,8 @@ impl<'a> DecoderState<'a> {
                 guard::Token::Comment(kind @ (guard::Comment::Chart | guard::Comment::Memo)) => {
                     let kind = if kind == guard::Comment::Chart { "chart" } else { "memo" };
                     self.warnings.push(MdWarning::ContentLost { kind });
-                    if let Some(capture) = self.definition_capture.as_mut() {
-                        capture.left_out = true;
+                    if self.definition_capture.is_some() {
+                        self.frame.left_out = true;
                     }
                 }
                 guard::Token::Open { name: "br", .. } => {
@@ -1413,13 +1430,9 @@ impl<'a> DecoderState<'a> {
         }
         let style =
             if is_endnote_label(&canonical) { self.endnote_style } else { self.footnote_style };
-        self.definition_capture = Some(DefinitionCapture {
-            label: label.to_string(),
-            paragraphs: Vec::new(),
-            current: None,
-            style,
-            left_out: false,
-        });
+        let suspended_body = std::mem::replace(&mut self.frame, ReadFrame::new(style));
+        self.definition_capture =
+            Some(DefinitionCapture { label: label.to_string(), suspended_body });
         Ok(())
     }
 
@@ -1427,16 +1440,13 @@ impl<'a> DecoderState<'a> {
     fn handle_definition_event(&mut self, event: Event<'_>) -> MdResult<()> {
         match event {
             Event::Start(Tag::Paragraph) => {
-                let capture = self.definition_capture.as_mut().expect("capture active");
-                let style = capture.style;
-                capture.current = Some(ParagraphBuilder::new(style));
+                self.frame.current = Some(ParagraphBuilder::new(self.frame.base_style));
                 Ok(())
             }
             Event::End(TagEnd::Paragraph) => {
                 self.html_closed()?;
-                let capture = self.definition_capture.as_mut().expect("capture active");
-                if let Some(builder) = capture.current.take() {
-                    capture.paragraphs.push(builder.build());
+                if let Some(builder) = self.frame.current.take() {
+                    self.frame.paragraphs.push(builder.build());
                 }
                 Ok(())
             }
@@ -1487,22 +1497,21 @@ impl<'a> DecoderState<'a> {
 
     /// 정의 본문 텍스트 — 각주 스타일 base 에서 서식 파생을 적용한다.
     fn push_definition_text(&mut self, text: &str) -> MdResult<()> {
-        let base = self.definition_capture.as_ref().expect("capture active").style.char_shape_id;
-        let char_shape_id = self.derived_char_shape(base);
-        let capture = self.definition_capture.as_mut().expect("capture active");
-        let style = capture.style;
-        let builder = capture.current.get_or_insert_with(|| ParagraphBuilder::new(style));
+        let char_shape_id = self.derived_char_shape(self.frame.base_style.char_shape_id);
+        let style = self.frame.base_style;
+        let builder = self.frame.current.get_or_insert_with(|| ParagraphBuilder::new(style));
         builder.push_text_with_style(text, char_shape_id);
         Ok(())
     }
 
     /// 정의 수집 종료 — 빈 정의 거부 후 등록.
     fn finish_footnote_definition(&mut self) -> MdResult<()> {
-        let mut capture = self.definition_capture.take().expect("capture active");
-        if let Some(builder) = capture.current.take() {
-            capture.paragraphs.push(builder.build());
+        let capture = self.definition_capture.take().expect("capture active");
+        let mut frame = std::mem::replace(&mut self.frame, capture.suspended_body);
+        if let Some(builder) = frame.current.take() {
+            frame.paragraphs.push(builder.build());
         }
-        let has_content = capture.paragraphs.iter().any(|p| {
+        let has_content = frame.paragraphs.iter().any(|p| {
             p.runs
                 .iter()
                 .filter_map(|r| r.content.plain_text())
@@ -1514,14 +1523,14 @@ impl<'a> DecoderState<'a> {
         // body written empty is still an error.
         // 이것을 실패시키는 것: 생략으로 빈 본문도 오류로 · 빈 문단 없이 보존
         // (`comment_only_notes_read_back`).
-        if !has_content && !capture.left_out {
+        if !has_content && !frame.left_out {
             return Err(MdError::EmptyNoteDefinition { label: capture.label });
         }
-        if capture.paragraphs.is_empty() {
-            capture.paragraphs.push(ParagraphBuilder::new(capture.style).build());
+        if frame.paragraphs.is_empty() {
+            frame.paragraphs.push(ParagraphBuilder::new(frame.base_style).build());
         }
         // 이것을 실패시키는 것: 글 바이트만 세기(`empty_note_paragraphs_count_against_the_budget`).
-        let cost = capture.paragraphs.iter().fold(0usize, |cost, p| {
+        let cost = frame.paragraphs.iter().fold(0usize, |cost, p| {
             p.runs
                 .iter()
                 .filter_map(|r| r.content.plain_text())
@@ -1533,7 +1542,7 @@ impl<'a> DecoderState<'a> {
             canonical,
             NoteDefinition {
                 label: capture.label,
-                paragraphs: capture.paragraphs,
+                paragraphs: frame.paragraphs,
                 reference_count: 0,
                 cost,
             },
@@ -1914,7 +1923,7 @@ impl<'a> DecoderState<'a> {
         if self.frame.blockquote_depth > 0 {
             return self.mapping.blockquote;
         }
-        self.mapping.body
+        self.frame.base_style
     }
 
     fn current_char_shape_id(&mut self) -> CharShapeIndex {
@@ -4488,8 +4497,8 @@ text
         let (mapping, mut registry) = resolve_mapping(&template).unwrap();
         let mut state = DecoderState::new(&mapping, &mut registry);
         state.start_footnote_definition("1").unwrap();
-        let capture = state.definition_capture.as_mut().unwrap();
-        let style = capture.style;
+        let capture = &mut state.frame;
+        let style = capture.base_style;
         capture.paragraphs = vec![
             Paragraph::with_runs(
                 vec![Run::text("가", style.char_shape_id), Run::text("ab", style.char_shape_id)],
