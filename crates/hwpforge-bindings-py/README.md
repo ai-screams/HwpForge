@@ -169,6 +169,8 @@ An unverifiable deletion returns the original admission error and no bytes.
 
 Ordinary HTML comments in body text, note definitions and HTML table cells are dropped with a `REPRESENTATION_LOST` warning (`html_comment` / `comment_discarded`) that carries their source byte range. Comments between the cells of an HTML table are errors.
 
+Note definitions accept headings, lists, quotes, code, rules, GFM/supported HTML tables (with `<tbody>`), and Markdown/HTML links and images under the body policies. Finite nested and repeated references expand at each occurrence. References inside definitions emit `PLACEMENT_INCOMPATIBLE` once per original source occurrence, with UTF-8 byte ranges in the complete input including a BOM and front matter; copying definitions does not multiply these warnings. Cycles and reference chains beyond 32 notes including the outermost note (Rust `E6003`), or the document-wide 8 MiB expansion budget counting text, structure and copied strings (`E6016`), fail as `MD_DECODE_FAILED`. Core structure validation applies separately. Reading these constructs does not guarantee styled writing preserves note blocks or nested references; nested notes are still written inline as `(주: …)`.
+
 Every report but `templates()` and `schema()` carries a `warnings` key, which is always
 present and worth reading before saving the result.
 

@@ -55,6 +55,8 @@ for warning in rebuilt.report["warnings"]:
 
 일반 HTML 주석의 읽기 생략은 같은 코드에 `html_comment` / `comment_discarded`를 담으며, 메시지는 주석 토큰 전체의 원문 바이트 범위를 가리킵니다. 본문·정의 안·HTML 칸 안에서 수용하고 칸 밖 표 구조에서는 거부합니다.
 
+`convert_md`의 `PLACEMENT_INCOMPATIBLE`은 정의 안의 유한 중첩 참조를 읽고 내용을 전개했지만 한컴 주석 배치와 호환되지 않음을 뜻합니다. 원문 참조마다 하나씩, BOM·frontmatter를 포함한 전체 입력의 UTF-8 바이트 범위를 메시지에 담습니다. 같은 정의를 여러 번 복제해도 이 경고는 늘지 않습니다. 순환·참조 사슬 32개 초과는 Rust `E6003`, 문서당 8 MiB 전개 예산 초과는 `E6016`이며 Python은 모두 `MD_DECODE_FAILED`로 실패합니다. 예산은 글·구조·복제 문자열을 셉니다. 읽기 지원이 styled 쓰기의 블록·중첩 참조 보존을 보장하지는 않습니다.
+
 자주 보게 되는 코드:
 
 | 코드                          | 뜻                                                                                                                                                                                                                                                                                                                                         | 어디서                                                         |

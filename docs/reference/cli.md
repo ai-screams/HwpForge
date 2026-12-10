@@ -158,6 +158,8 @@ Markdown 링크의 주소가 허용되지 않으면 표시 글만 읽고 `REPRES
 
 일반 HTML 주석은 본문, 각주 정의, HTML 표 칸 안에서는 버리고 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`) 경고에 원문 바이트 범위를 남깁니다. HTML 표의 칸 사이에 놓인 주석은 오류입니다.
 
+`convert`는 각주·미주 정의의 블록·링크·그림·표와 반복·유한 중첩 참조를 읽습니다. 정의 안 참조의 `PLACEMENT_INCOMPATIBLE` 경고는 JSON 결과의 `warnings`와 stderr의 `[convert]` 줄에서 원문 전체 UTF-8 바이트 범위(BOM·frontmatter 포함)를 알립니다. 원문 사용처마다 하나이며 정의 복제로 늘지 않습니다. 순환·참조 사슬 32개 초과(Rust `E6003`)와 글·구조·복제 문자열을 센 문서당 8 MiB 예산 초과(`E6016`)는 기존 `MD_DECODE_FAILED`·exit 2로 실패합니다. [지원 블록과 쓰기 제한](../guide/markdown-bridge.md#markdown-안의-html)을 참고하세요.
+
 ### to-json
 
 HWPX 또는 HWP5를 편집 가능한 JSON으로 내보냅니다.
