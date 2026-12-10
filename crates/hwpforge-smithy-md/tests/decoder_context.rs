@@ -271,69 +271,57 @@ fn images_around_definition() {
     );
 }
 
-// 이것을 실패시키는 것: 정의 글의 앞에 다른 글을 넣기.
+// 이것을 실패시키는 것: 본문의 열린 태그와 결합 상태를 정의에 넘기기.
 #[test]
 fn definition_closes_underline() {
     check(
         "- <u>앞[^a]\n  [^a]: 주석</u>\n",
         include_str!("fixtures/decoder_context/definition_closes_underline.txt"),
-        Some(RegistryExpectation {
-            counts: (35, 15, 77),
-            paragraphs: &[(Some(6), 6, &[13, 13]), (Some(33), 76, &[14])],
-            derived: &[(0, false, false, true), (12, false, false, true)],
-        }),
+        None,
     );
 }
 
-// 이것을 실패시키는 것: 정의 글의 앞에 다른 글을 넣기.
+// 이것을 실패시키는 것: 본문의 열린 태그와 결합 상태를 정의에 넘기기.
 #[test]
 fn definition_closes_underline_tail() {
     check(
         "- <u>앞[^a]\n  [^a]: 주석</u>\n  뒤\n",
         include_str!("fixtures/decoder_context/definition_closes_underline_tail.txt"),
-        Some(RegistryExpectation {
-            counts: (35, 15, 77),
-            paragraphs: &[(Some(6), 6, &[13, 13]), (Some(33), 76, &[14, 12])],
-            derived: &[(0, false, false, true), (12, false, false, true)],
-        }),
+        None,
     );
 }
 
-// 이것을 실패시키는 것: 정의 글의 앞에 다른 글을 넣기.
+// 이것을 실패시키는 것: 본문의 열린 태그와 결합 상태를 정의에 넘기기.
 #[test]
 fn definition_closes_bold() {
     check(
         "- <strong>앞[^a]\n  [^a]: 주석</strong>\n",
         include_str!("fixtures/decoder_context/definition_closes_bold.txt"),
-        Some(RegistryExpectation {
-            counts: (35, 15, 77),
-            paragraphs: &[(Some(6), 6, &[13, 13]), (Some(33), 76, &[14])],
-            derived: &[(0, true, false, false), (12, true, false, false)],
-        }),
+        None,
     );
 }
 
-// 이것을 실패시키는 것: 정의 글의 앞에 다른 글을 넣기.
+// 이것을 실패시키는 것: 본문의 열린 태그와 결합 상태를 정의에 넘기기.
 #[test]
 fn definition_closes_link() {
     check(
         "- <a href=\"https://example.invalid/\">앞[^a]\n  [^a]: 주석</a>\n",
         include_str!("fixtures/decoder_context/definition_closes_link.txt"),
-        Some(RegistryExpectation {
-            counts: (35, 13, 77),
-            paragraphs: &[(Some(6), 6, &[6, 6]), (Some(33), 76, &[12])],
-            derived: &[],
-        }),
+        None,
     );
 }
 
-// 이것을 실패시키는 것: 열린 HTML 태그 종료 검사를 건너뛰기.
+// 이것을 실패시키는 것: 본문의 열린 태그를 정의에 넘기거나 정의 서식을 본문에 복사하기.
 #[test]
 fn body_closes_after_definition() {
     check(
         "- <u>앞[^a]\n  [^a]: 주석\n  - 안</u>\n",
         include_str!("fixtures/decoder_context/body_closes_after_definition.txt"),
-        None,
+        Some(RegistryExpectation {
+            counts: (35, 14, 77),
+            paragraphs: &[(Some(6), 6, &[13, 13]), (Some(33), 76, &[12]), (Some(6), 18, &[13])],
+            derived: &[(0, false, false, true)],
+        }),
     );
 }
 

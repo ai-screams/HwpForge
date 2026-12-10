@@ -609,6 +609,19 @@ struct DefinitionCapture {
 /// The active paragraph and block builders of one reading context.
 #[derive(Debug)]
 struct ReadFrame {
+    /// Inline-format nesting counters (pulldown-cmark guarantees balanced
+    /// start/end tags; counters keep same-tag nesting safe). HTML formats
+    /// (`<strong>` … `<sub>`) count here too; their order is checked on
+    /// [`Self::html_open`].
+    fmt_bold: u32,
+    fmt_italic: u32,
+    fmt_strike: u32,
+    fmt_underline: u32,
+    fmt_sup: u32,
+    fmt_sub: u32,
+    /// HTML formats and links opened and not yet closed, innermost last.
+    html_open: Vec<String>,
+    pending_link: Option<PendingLink>,
     base_style: MdStyleRef,
     /// Whether discarded content left this definition empty.
     left_out: bool,
@@ -631,6 +644,14 @@ impl ReadFrame {
     fn new(base_style: MdStyleRef) -> Self {
         Self {
             base_style,
+            pending_link: None,
+            html_open: Vec::new(),
+            fmt_bold: 0,
+            fmt_italic: 0,
+            fmt_strike: 0,
+            fmt_underline: 0,
+            fmt_sup: 0,
+            fmt_sub: 0,
             left_out: false,
             html_block: None,
             paragraphs: Vec::new(),
@@ -648,26 +669,11 @@ impl ReadFrame {
 
 #[derive(Debug)]
 struct DecoderState<'a> {
-    /// Body paragraph receiving completed inline HTML links.
-    current: Option<ParagraphBuilder>,
-    pending_link: Option<PendingLink>,
     frame: ReadFrame,
     mapping: &'a MdMapping,
     /// Style registry the decoder may extend with derived inline-format
     /// character shapes (bold/italic/strikethrough runs).
     registry: &'a mut StyleRegistry,
-    /// Inline-format nesting counters (pulldown-cmark guarantees balanced
-    /// start/end tags; counters keep same-tag nesting safe). HTML formats
-    /// (`<strong>` … `<sub>`) count here too; their order is checked on
-    /// [`Self::html_open`].
-    fmt_bold: u32,
-    fmt_italic: u32,
-    fmt_strike: u32,
-    fmt_underline: u32,
-    fmt_sup: u32,
-    fmt_sub: u32,
-    /// HTML formats and links opened and not yet closed, innermost last.
-    html_open: Vec<String>,
     event_range: std::ops::Range<usize>,
     /// Cache of derived char shapes: (base shape index, format flags) → index.
     derived_shapes: std::collections::HashMap<(usize, u8), CharShapeIndex>,
@@ -715,8 +721,6 @@ impl<'a> DecoderState<'a> {
         let endnote_style = mapping.endnote;
         Self {
             frame: ReadFrame::new(mapping.body),
-            current: None,
-            pending_link: None,
             mapping,
             registry,
             note_definitions: std::collections::HashMap::new(),
@@ -724,13 +728,6 @@ impl<'a> DecoderState<'a> {
             definition_capture: None,
             footnote_style,
             endnote_style,
-            fmt_bold: 0,
-            fmt_italic: 0,
-            fmt_strike: 0,
-            fmt_underline: 0,
-            fmt_sup: 0,
-            fmt_sub: 0,
-            html_open: Vec::new(),
             event_range: 0..0,
             derived_shapes: std::collections::HashMap::new(),
             missing_lists: Vec::new(),
@@ -947,9 +944,9 @@ impl<'a> DecoderState<'a> {
                 self.start_link_tag(&dest_url, self.event_range.clone())?
             }
             Tag::Image { dest_url, .. } => self.start_image_tag(&dest_url),
-            Tag::Strong => self.fmt_bold += 1,
-            Tag::Emphasis => self.fmt_italic += 1,
-            Tag::Strikethrough => self.fmt_strike += 1,
+            Tag::Strong => self.frame.fmt_bold += 1,
+            Tag::Emphasis => self.frame.fmt_italic += 1,
+            Tag::Strikethrough => self.frame.fmt_strike += 1,
             // Taken in `handle_event`.
             Tag::HtmlBlock => {}
             Tag::Superscript | Tag::Subscript => {}
@@ -996,9 +993,11 @@ impl<'a> DecoderState<'a> {
             }
             TagEnd::Link => self.end_link_tag(),
             TagEnd::Image => self.end_image_tag()?,
-            TagEnd::Strong => self.fmt_bold = self.fmt_bold.saturating_sub(1),
-            TagEnd::Emphasis => self.fmt_italic = self.fmt_italic.saturating_sub(1),
-            TagEnd::Strikethrough => self.fmt_strike = self.fmt_strike.saturating_sub(1),
+            TagEnd::Strong => self.frame.fmt_bold = self.frame.fmt_bold.saturating_sub(1),
+            TagEnd::Emphasis => self.frame.fmt_italic = self.frame.fmt_italic.saturating_sub(1),
+            TagEnd::Strikethrough => {
+                self.frame.fmt_strike = self.frame.fmt_strike.saturating_sub(1)
+            }
             // Taken in `handle_event`.
             TagEnd::HtmlBlock => {}
             TagEnd::Superscript | TagEnd::Subscript => {}
@@ -1169,7 +1168,7 @@ impl<'a> DecoderState<'a> {
                     }
                 }
                 guard::Token::Comment(guard::Comment::Section) => {
-                    if in_note || self.is_in_table_cell() || !self.html_open.is_empty() {
+                    if in_note || self.is_in_table_cell() || !self.frame.html_open.is_empty() {
                         return Err(raw_html());
                     }
                     self.push_section_marker();
@@ -1183,7 +1182,7 @@ impl<'a> DecoderState<'a> {
                 }
                 guard::Token::Open { name: "br", .. } => {
                     match self.frame.tables.last_mut() {
-                        Some(table) if self.pending_link.is_none() && table.is_in_cell() => {
+                        Some(table) if self.frame.pending_link.is_none() && table.is_in_cell() => {
                             table.break_paragraph();
                         }
                         _ => self.push_html_text("\n")?,
@@ -1194,7 +1193,7 @@ impl<'a> DecoderState<'a> {
                     let href = attributes.iter().find(|(n, _)| *n == "href");
                     let Some((_, href)) = href.filter(|_| !in_note) else { return Err(raw_html()) };
                     self.start_link_tag(href, source.original(&relative))?;
-                    self.html_open.push("a".into());
+                    self.frame.html_open.push("a".into());
                 }
                 guard::Token::Open { name: "img", attributes } => {
                     let value = |key| attributes.iter().find(|(n, _)| *n == key).map(|(_, v)| v);
@@ -1210,15 +1209,15 @@ impl<'a> DecoderState<'a> {
                 }
                 guard::Token::Open { name, .. } => {
                     *self.html_format(name).ok_or_else(raw_html)? += 1;
-                    if self.fmt_sup > 0 && self.fmt_sub > 0 {
+                    if self.frame.fmt_sup > 0 && self.frame.fmt_sub > 0 {
                         return Err(MdError::UnsupportedStructure {
                             detail: "superscript and subscript at once".to_string(),
                         });
                     }
-                    self.html_open.push(name.to_string());
+                    self.frame.html_open.push(name.to_string());
                 }
                 guard::Token::Close(name) => {
-                    if self.html_open.pop().as_deref() != Some(name) {
+                    if self.frame.html_open.pop().as_deref() != Some(name) {
                         return Err(MdError::UnsupportedStructure {
                             detail: format!("HTML </{name}> does not close the innermost open tag"),
                         });
@@ -1289,14 +1288,14 @@ impl<'a> DecoderState<'a> {
                 let (Some(cols), Some(rows)) = (span("colspan"), span("rowspan")) else {
                     return Err(raw_html());
                 };
-                let formats = self.html_open.len();
+                let formats = self.frame.html_open.len();
                 let table = self.frame.tables.last_mut().expect("html table");
                 table.html = Some((Cell, formats));
                 table.start_spanned_cell(cols, rows);
             }
             ("td", false, Some(Cell)) => {
                 let formats = self.frame.tables.last().and_then(|t| t.html).map_or(0, |(_, n)| n);
-                if self.html_open.len() != formats {
+                if self.frame.html_open.len() != formats {
                     return Err(MdError::UnsupportedStructure {
                         detail: "HTML formats left open at the cell's end".to_string(),
                     });
@@ -1370,12 +1369,12 @@ impl<'a> DecoderState<'a> {
     /// The counter of an HTML format tag; `None` for any other tag.
     fn html_format(&mut self, name: &str) -> Option<&mut u32> {
         Some(match name {
-            "strong" => &mut self.fmt_bold,
-            "em" => &mut self.fmt_italic,
-            "del" => &mut self.fmt_strike,
-            "u" => &mut self.fmt_underline,
-            "sup" => &mut self.fmt_sup,
-            "sub" => &mut self.fmt_sub,
+            "strong" => &mut self.frame.fmt_bold,
+            "em" => &mut self.frame.fmt_italic,
+            "del" => &mut self.frame.fmt_strike,
+            "u" => &mut self.frame.fmt_underline,
+            "sup" => &mut self.frame.fmt_sup,
+            "sub" => &mut self.frame.fmt_sub,
             _ => return None,
         })
     }
@@ -1396,7 +1395,7 @@ impl<'a> DecoderState<'a> {
     /// item, cell or block ends: it must not run on into the next one.
     /// 이것을 실패시키는 것: 이 검사 삭제(`html_formats_must_close_in_their_paragraph`).
     fn html_closed(&self) -> MdResult<()> {
-        match self.html_open.last() {
+        match self.frame.html_open.last() {
             Some(tag) => {
                 Err(MdError::UnsupportedStructure { detail: format!("HTML <{tag}> is not closed") })
             }
@@ -1463,27 +1462,27 @@ impl<'a> DecoderState<'a> {
             Event::SoftBreak => self.push_definition_text(" "),
             Event::HardBreak => self.push_definition_text("\n"),
             Event::Start(Tag::Strong) => {
-                self.fmt_bold += 1;
+                self.frame.fmt_bold += 1;
                 Ok(())
             }
             Event::End(TagEnd::Strong) => {
-                self.fmt_bold = self.fmt_bold.saturating_sub(1);
+                self.frame.fmt_bold = self.frame.fmt_bold.saturating_sub(1);
                 Ok(())
             }
             Event::Start(Tag::Emphasis) => {
-                self.fmt_italic += 1;
+                self.frame.fmt_italic += 1;
                 Ok(())
             }
             Event::End(TagEnd::Emphasis) => {
-                self.fmt_italic = self.fmt_italic.saturating_sub(1);
+                self.frame.fmt_italic = self.frame.fmt_italic.saturating_sub(1);
                 Ok(())
             }
             Event::Start(Tag::Strikethrough) => {
-                self.fmt_strike += 1;
+                self.frame.fmt_strike += 1;
                 Ok(())
             }
             Event::End(TagEnd::Strikethrough) => {
-                self.fmt_strike = self.fmt_strike.saturating_sub(1);
+                self.frame.fmt_strike = self.frame.fmt_strike.saturating_sub(1);
                 Ok(())
             }
             Event::FootnoteReference(label) => {
@@ -1567,7 +1566,7 @@ impl<'a> DecoderState<'a> {
         self.note_detached();
         let lvl = level_to_u32(level);
         self.start_paragraph(self.mapping.heading(lvl));
-        if let Some(current) = self.current.as_mut() {
+        if let Some(current) = self.frame.current.as_mut() {
             current.heading_level = Some(lvl as u8);
         }
     }
@@ -1644,13 +1643,13 @@ impl<'a> DecoderState<'a> {
     /// A link inside a link (HTML `<a>` and Markdown either way) fails.
     /// 이것을 실패시키는 것: 이 검사 삭제(`html_link_and_picture_take_the_markdown_paths`).
     fn start_link_tag(&mut self, dest_url: &str, range: std::ops::Range<usize>) -> MdResult<()> {
-        if self.pending_link.is_some() {
+        if self.frame.pending_link.is_some() {
             return Err(MdError::UnsupportedStructure { detail: "link inside a link".to_string() });
         }
         if !self.is_in_table_cell() {
             self.ensure_paragraph();
         }
-        self.pending_link = Some(PendingLink {
+        self.frame.pending_link = Some(PendingLink {
             dest_url: encode_pending_link_url(dest_url),
             text: String::new(),
             range,
@@ -1677,7 +1676,7 @@ impl<'a> DecoderState<'a> {
     /// (`code_block_ends_at_its_last_line`).
     fn end_code_block_tag(&mut self) {
         self.frame.in_code_block = false;
-        if let Some(current) = self.current.as_mut() {
+        if let Some(current) = self.frame.current.as_mut() {
             current.drop_last_line_ending();
         }
         self.finalize_paragraph();
@@ -1731,7 +1730,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn end_link_tag(&mut self) {
-        if let Some(link) = self.pending_link.take() {
+        if let Some(link) = self.frame.pending_link.take() {
             let char_shape_id = self.current_char_shape_id();
             if link.dest_url.starts_with('\x00') {
                 self.warnings.push(MdWarning::RepresentationLost {
@@ -1784,13 +1783,13 @@ impl<'a> DecoderState<'a> {
     fn push_text(&mut self, text: &str) -> MdResult<()> {
         if let Some(image) = self.frame.pending_image.as_mut() {
             image.alt.push_str(text);
-            if let Some(link) = self.pending_link.as_mut() {
+            if let Some(link) = self.frame.pending_link.as_mut() {
                 link.text.push_str(text);
             }
             return Ok(());
         }
 
-        if let Some(link) = self.pending_link.as_mut() {
+        if let Some(link) = self.frame.pending_link.as_mut() {
             link.text.push_str(text);
             return Ok(());
         }
@@ -1825,7 +1824,7 @@ impl<'a> DecoderState<'a> {
             return self.push_text(code);
         }
 
-        if let Some(link) = self.pending_link.as_mut() {
+        if let Some(link) = self.frame.pending_link.as_mut() {
             link.text.push_str(code);
             return Ok(());
         }
@@ -1928,6 +1927,7 @@ impl<'a> DecoderState<'a> {
 
     fn current_char_shape_id(&mut self) -> CharShapeIndex {
         let base = self
+            .frame
             .current
             .as_ref()
             .map(|p| p.style.char_shape_id)
@@ -1938,12 +1938,12 @@ impl<'a> DecoderState<'a> {
     /// Bitset of active inline formats: bit0 bold, bit1 italic, bit2 strike,
     /// bit3 underline, bit4 superscript, bit5 subscript.
     fn format_flags(&self) -> u8 {
-        u8::from(self.fmt_bold > 0)
-            | (u8::from(self.fmt_italic > 0) << 1)
-            | (u8::from(self.fmt_strike > 0) << 2)
-            | (u8::from(self.fmt_underline > 0) << 3)
-            | (u8::from(self.fmt_sup > 0) << 4)
-            | (u8::from(self.fmt_sub > 0) << 5)
+        u8::from(self.frame.fmt_bold > 0)
+            | (u8::from(self.frame.fmt_italic > 0) << 1)
+            | (u8::from(self.frame.fmt_strike > 0) << 2)
+            | (u8::from(self.frame.fmt_underline > 0) << 3)
+            | (u8::from(self.frame.fmt_sup > 0) << 4)
+            | (u8::from(self.frame.fmt_sub > 0) << 5)
     }
 
     /// Returns `base` when no inline format is active; otherwise returns a
@@ -2007,19 +2007,19 @@ impl<'a> DecoderState<'a> {
     }
 
     fn ensure_paragraph(&mut self) {
-        if self.current.is_none() {
+        if self.frame.current.is_none() {
             let style = if self.frame.in_item {
                 self.start_next_item_paragraph()
             } else {
                 self.style_for_context()
             };
-            self.current = Some(ParagraphBuilder::new(style));
+            self.frame.current = Some(ParagraphBuilder::new(style));
         }
     }
 
     fn with_materialized_paragraph(&mut self, apply: impl FnOnce(&mut ParagraphBuilder)) {
         self.ensure_paragraph();
-        if let Some(current) = self.current.as_mut() {
+        if let Some(current) = self.frame.current.as_mut() {
             apply(current);
         }
     }
@@ -2031,25 +2031,25 @@ impl<'a> DecoderState<'a> {
                 item.emitted_paragraph = true;
             }
         }
-        self.current = Some(ParagraphBuilder::new(style));
+        self.frame.current = Some(ParagraphBuilder::new(style));
     }
 
     fn finalize_paragraph(&mut self) {
-        if let Some(link) = self.pending_link.take() {
+        if let Some(link) = self.frame.pending_link.take() {
             self.ensure_paragraph();
-            if let Some(current) = self.current.as_mut() {
+            if let Some(current) = self.frame.current.as_mut() {
                 current.push_text(&format!("[{}]({})", link.text, link.dest_url));
             }
         }
 
         if let Some(image) = self.frame.pending_image.take() {
             self.ensure_paragraph();
-            if let Some(current) = self.current.as_mut() {
+            if let Some(current) = self.frame.current.as_mut() {
                 current.push_text(&format!("![{}]({})", image.alt, image.dest_url));
             }
         }
 
-        if let Some(current) = self.current.take() {
+        if let Some(current) = self.frame.current.take() {
             self.frame.paragraphs.push(current.build());
         }
     }
@@ -2204,7 +2204,7 @@ impl<'a> DecoderState<'a> {
         item.checked = Some(checked);
         let item = *item;
         let style = self.item_style(&item, false);
-        if let Some(current) = self.current.as_mut() {
+        if let Some(current) = self.frame.current.as_mut() {
             current.set_style(style);
         }
     }

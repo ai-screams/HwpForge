@@ -14,7 +14,7 @@ fn definition_paragraph_checks_open_html() {
     let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
-    state.html_open.push("u".into());
+    state.frame.html_open.push("u".into());
     open_html_error(state.handle_definition_event(Event::End(TagEnd::Paragraph)));
 }
 
@@ -24,7 +24,7 @@ fn definition_end_checks_open_html() {
     let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
-    state.html_open.push("u".into());
+    state.frame.html_open.push("u".into());
     open_html_error(state.handle_definition_event(Event::End(TagEnd::FootnoteDefinition)));
 }
 
@@ -34,7 +34,7 @@ fn html_block_checks_open_html() {
     let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
-    state.html_open.push("u".into());
+    state.frame.html_open.push("u".into());
     state.frame.html_block =
         Some(HtmlBlock { text: "주석".into(), fragments: vec![(0..6, 0..6)] });
     open_html_error(state.end_html_block());
@@ -242,4 +242,71 @@ fn finish_rejects_unclosed_definition() {
         state.finish().unwrap_err().to_string(),
         "unsupported markdown structure: footnote definition was not properly closed"
     );
+}
+
+// 이것을 실패시키는 것: 본문 링크·문단을 정의에 넘기거나 보관된 링크의 글·범위를 버리기.
+#[test]
+fn definition_preserves_body_link_and_paragraph() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    state.push_text("본문").unwrap();
+    state.frame.pending_link = Some(PendingLink {
+        dest_url: "https://example.invalid/".into(),
+        text: "링크 앞".into(),
+        range: 3..17,
+    });
+    state.start_footnote_definition("a").unwrap();
+    assert!(state.frame.pending_link.is_none());
+    assert!(state.frame.current.is_none());
+    state.push_definition_text("주석").unwrap();
+    state.finish_footnote_definition().unwrap();
+    let link = state.frame.pending_link.as_ref().unwrap();
+    assert_eq!(
+        (&*link.dest_url, &*link.text, link.range.clone()),
+        ("https://example.invalid/", "링크 앞", 3..17)
+    );
+    let paragraph = state.frame.current.take().unwrap().build();
+    assert_eq!(paragraph.text_content(), "본문");
+    assert_eq!(paragraph.para_shape_id.get(), 0);
+}
+
+// 이것을 실패시키는 것: 본문의 각 서식 계수 또는 열린 태그를 정의에 넘기거나 복귀 때 버리기.
+#[test]
+fn definition_preserves_body_inline_formats() {
+    let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+    let mut state = DecoderState::new(&mapping, &mut registry);
+    state.frame.fmt_bold = 1;
+    state.frame.fmt_italic = 2;
+    state.frame.fmt_strike = 3;
+    state.frame.fmt_underline = 4;
+    state.frame.fmt_sup = 5;
+    state.frame.fmt_sub = 6;
+    state.frame.html_open = vec!["u".into(), "strong".into()];
+    state.start_footnote_definition("a").unwrap();
+    assert_eq!(
+        [
+            state.frame.fmt_bold,
+            state.frame.fmt_italic,
+            state.frame.fmt_strike,
+            state.frame.fmt_underline,
+            state.frame.fmt_sup,
+            state.frame.fmt_sub
+        ],
+        [0, 0, 0, 0, 0, 0]
+    );
+    assert!(state.frame.html_open.is_empty());
+    state.push_definition_text("주석").unwrap();
+    state.finish_footnote_definition().unwrap();
+    assert_eq!(
+        [
+            state.frame.fmt_bold,
+            state.frame.fmt_italic,
+            state.frame.fmt_strike,
+            state.frame.fmt_underline,
+            state.frame.fmt_sup,
+            state.frame.fmt_sub
+        ],
+        [1, 2, 3, 4, 5, 6]
+    );
+    assert_eq!(state.frame.html_open, ["u", "strong"]);
 }
