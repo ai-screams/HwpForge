@@ -53,9 +53,18 @@ impl Format {
             Some("lowerRoman") => Self::Number(NumberFormatType::RomanSmall),
             Some("upperLetter") => Self::Number(NumberFormatType::LatinCapital),
             Some("lowerLetter") => Self::Number(NumberFormatType::LatinSmall),
+            Some("ganada") => Self::Number(NumberFormatType::HangulSyllable),
+            Some("chosung") => Self::Number(NumberFormatType::HangulJamo),
             Some("bullet") => Self::Bullet,
             _ => Self::Unsupported,
         }
+    }
+}
+/// Cycle applied to Word display values before allocating output definitions.
+fn output_cycle(format: NumberFormatType) -> Option<u64> {
+    match format {
+        NumberFormatType::HangulSyllable => Some(14),
+        _ => None,
     }
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -430,7 +439,7 @@ impl Lists {
         part: &str,
         warnings: &mut Vec<DocxWarning>,
     ) -> Result<Option<ListRef>> {
-        let NumberRequest { key, num, level, values, seeds } = *request;
+        let NumberRequest { key, num, level, mut values, seeds } = *request;
         let instance = &self.instances[&num];
         let source = instance.levels[level].as_ref().unwrap();
         let group = &mut self.groups.get_mut(&key).unwrap().output;
@@ -445,6 +454,14 @@ impl Lists {
                 }
             })
         });
+        // 이것을 실패시키는 것: 정규화 제거, 양수 가드 제거, 현재 수준만 처리, 원형 형식 사용.
+        for i in 0..=level {
+            if let Some(period) = output_cycle(formats[i]) {
+                if values[i] > 0 {
+                    values[i] = (values[i] - 1) % period + 1;
+                }
+            }
+        }
         let token = format!("^{}", level + 1);
         let literal_zero = values[level] == 0
             && formats[level] == NumberFormatType::Digit

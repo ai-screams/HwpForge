@@ -689,3 +689,84 @@ fn observed_numbering_keeps_values_and_pending_child_starts() {
     assert_eq!(registry.numberings[0].levels[1].start, 5);
     assert_eq!(lists.groups[&1].output.active.as_ref().unwrap().counter.values[..2], [2, 5]);
 }
+
+// 이것을 실패시키는 것: 로컬 표시값 대신 원본 요청·관찰 카운터를 정규화.
+#[test]
+fn ganada_display_requests_do_not_mutate_source_state() {
+    let mut defs = materialization_fixture(0, 1, 2);
+    let l = defs.abstracts.get_mut(&1).unwrap().get_mut(&0).unwrap();
+    l.format = Format::Number(NumberFormatType::HangulSyllable);
+    l.start = Some(15);
+    defs.numbers.get_mut(&1).unwrap().levels.get_mut(&0).unwrap().start_override = None;
+    let mut lists = Lists::new(&defs).unwrap();
+    let mut registry = StyleRegistry::with_fonts(vec![]);
+    let para = ParaDelta { num_id: Some(1), ..Default::default() };
+    let mut warnings = vec![];
+    let observed =
+        lists.observe(&defs, &mut registry, &para, "body", &mut warnings).unwrap().unwrap();
+    let ObservedList::Number(request) = observed else { panic!("number request") };
+    let values = request.values;
+    let seeds = request.seeds;
+    let lost = lists.groups[&1].lost;
+    lists.assign_numbering(&mut registry, &request, "body", &mut warnings).unwrap();
+    assert_eq!(registry.numberings[0].start, 1);
+    assert_eq!(request.values, values);
+    assert_eq!(request.seeds, seeds);
+    assert_eq!(lists.groups[&1].counter.values[0], 15);
+    assert_eq!(lists.groups[&1].lost, lost);
+    assert_eq!(lists.current(&defs, &para), Some(15));
+}
+
+// 이것을 실패시키는 것: 정규화 제거, 예산에서 정의 소급 변경, budget 경고 반복, 문자열 한도 우회.
+#[test]
+fn ganada_cycle_respects_definition_and_marker_budgets() {
+    let mut defs = materialization_fixture(0, 1, 2);
+    defs.abstracts.get_mut(&1).unwrap().get_mut(&0).unwrap().format =
+        Format::Number(NumberFormatType::HangulSyllable);
+    let para = ParaDelta { num_id: Some(1), ..Default::default() };
+    let mut lists = Lists::new(&defs).unwrap();
+    let mut registry = StyleRegistry::with_fonts(vec![]);
+    let mut warnings = vec![];
+    for _ in 0..14 {
+        lists.resolve(&defs, &mut registry, &para, "body", &mut warnings).unwrap();
+    }
+    let original = registry.numberings[0].clone();
+    registry.numberings.resize(16_384, original.clone());
+    for _ in 0..3 {
+        assert_eq!(
+            lists.resolve(&defs, &mut registry, &para, "body", &mut warnings).unwrap(),
+            Some(ListRef::Number(0, 0))
+        );
+    }
+    assert_eq!(registry.numberings.len(), 16_384);
+    assert_eq!(registry.numberings[0], original);
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.loss() == "list_numbering_budget")
+            .map(|w| w.count())
+            .sum::<u64>(),
+        1
+    );
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.loss() == "list_numbering_split")
+            .map(|w| w.count())
+            .sum::<u64>(),
+        0
+    );
+    assert_eq!(lists.groups[&1].counter.values[0], 17);
+    assert_eq!(lists.groups[&1].output.active.as_ref().unwrap().counter.values[0], 17);
+    let mut lists = Lists::new(&defs).unwrap();
+    let mut registry = StyleRegistry::with_fonts(vec![]);
+    for _ in 0..14 {
+        lists.resolve(&defs, &mut registry, &para, "body", &mut vec![]).unwrap();
+    }
+    lists.owned_marker_bytes = 64 * 1024 * 1024;
+    assert!(matches!(
+        lists.resolve(&defs, &mut registry, &para, "body", &mut vec![]),
+        Err(DocxError::Limit { resource: "materialized marker bytes", .. })
+    ));
+    assert_eq!(registry.numberings.len(), 1);
+}

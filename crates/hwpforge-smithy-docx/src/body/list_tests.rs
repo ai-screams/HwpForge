@@ -161,7 +161,7 @@ fn number_formats_and_templates() {
         );
     }
     for (format, text) in [
-        ("ganada", "%1."),
+        ("koreanDigital", "%1."),
         ("decimal", "%1.%2."),
         ("decimal", "%2."),
         ("decimal", "%1^2"),
@@ -731,7 +731,7 @@ fn outline_observation_uses_effective_number_level() {
 #[test]
 fn omitted_ancestors_propagate_source_restarts() {
     for (format, text) in
-        [("decimal", "%1."), ("decimal", "%1.%2."), ("ganada", "%1."), ("missing", "")]
+        [("decimal", "%1."), ("decimal", "%1.%2."), ("koreanDigital", "%1."), ("missing", "")]
     {
         let top = if format == "missing" { String::new() } else { level(0, format, text, "") };
         let defs =
@@ -763,7 +763,7 @@ fn omitted_ancestors_propagate_source_restarts() {
             if format == "missing" { 1 } else { 2 }
         );
     }
-    for (format, text) in [("decimal", "%1.%2."), ("ganada", "%1.")] {
+    for (format, text) in [("decimal", "%1.%2."), ("koreanDigital", "%1.")] {
         let defs = definitions(
             &format!("{}{}", level(0, format, text, ""), level(1, "decimal", "%2.", "")),
             &num(7, 1, ""),
@@ -2879,4 +2879,244 @@ fn legal_literal_zero_keeps_source_measurement() {
     assert!(marker_shape(&d, 0).list_marker.is_some());
     assert_eq!(gap(&d, 0), 3600);
     assert_eq!(loss_count(&d, "list_number_zero"), 0);
+}
+
+// 이것을 실패시키는 것: 가나다 대응 또는 양수 표시값 정규화 제거.
+#[test]
+fn ganada_cycles_split_only_at_wrapped_values() {
+    for (start, length, starts, splits) in [
+        (1, 30, vec![1, 1, 1], 2),
+        (14, 3, vec![14, 1], 1),
+        (15, 1, vec![1], 0),
+        (u32::MAX, 1, vec![3], 0),
+    ] {
+        let l = level(0, "ganada", "%1.", "")
+            .replace("w:val='1'/><w:numFmt", &format!("w:val='{start}'/><w:numFmt"));
+        let body = item(7, 0, "", "body").repeat(length);
+        let d = read(&definitions(&l, &num(7, 1, "")), &body);
+        assert_eq!(d.registry.numberings.iter().map(|n| n.start).collect::<Vec<_>>(), starts);
+        assert_eq!(loss_count(&d, "list_numbering_split"), splits);
+        assert_eq!(count(&d, "DOCX_LIST_NUMBERING_LOST"), 0);
+        assert_eq!(lists(&d).len(), length);
+        assert!(lists(&d).iter().all(Option::is_some));
+        for n in &d.registry.numberings {
+            assert_eq!(n.levels[0].num_format, NumberFormatType::HangulSyllable);
+            assert_eq!(n.levels[0].text, "^1.");
+        }
+        if length == 30 {
+            assert_eq!(&lists(&d)[13..16], &[number(0, 0), number(1, 0), number(1, 0)]);
+            assert_eq!(&lists(&d)[27..30], &[number(1, 0), number(2, 0), number(2, 0)]);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: chosung 대응 제거 또는 자모에 14 주기 추가.
+#[test]
+fn chosung_keeps_native_progression() {
+    let d = read(
+        &definitions(&level(0, "chosung", "%1)", ""), &num(7, 1, "")),
+        &item(7, 0, "", "body").repeat(30),
+    );
+    assert_eq!(lists(&d), vec![number(0, 0); 30]);
+    assert_eq!(d.registry.numberings[0].levels[0].num_format, NumberFormatType::HangulJamo);
+    assert_eq!(loss_count(&d, "list_numbering_split"), 0);
+}
+
+// 이것을 실패시키는 것: 양수 가드 제거 또는 비십진 0 경고 제거.
+#[test]
+fn korean_zero_keeps_positive_output_diagnostic() {
+    for format in ["ganada", "chosung", "upperRoman", "lowerLetter"] {
+        let l = level(0, format, "%1.", "").replace("w:val='1'/><w:numFmt", "w:val='0'/><w:numFmt");
+        let d = read(&definitions(&l, &num(7, 1, "")), &item(7, 0, "", "body").repeat(2));
+        assert_eq!(lists(&d), [number(0, 0), number(1, 0)]);
+        assert_eq!(d.registry.numberings[0].start, 1);
+        assert_eq!(loss_count(&d, "list_number_zero"), 1);
+        assert_eq!(count(&d, "DOCX_LIST_NUMBERING_LOST"), 0);
+    }
+    let l = level(0, "decimal", "%1.", "").replace("w:val='1'/><w:numFmt", "w:val='0'/><w:numFmt");
+    let d = read(&definitions(&l, &num(7, 1, "")), &item(7, 0, "", "body"));
+    assert_eq!(d.registry.numberings[0].levels[0].text, "0.");
+    assert_eq!(loss_count(&d, "list_number_zero"), 0);
+}
+
+// 이것을 실패시키는 것: 가나다 정규화 제거 또는 본문·표에서 진행 초기화.
+#[test]
+fn ganada_continues_across_unlisted_text_breaks_and_cells() {
+    for (separator, splits, starts, cell_id) in
+        [("<w:p/>", 1, vec![1, 1], 1), ("", 2, vec![1, 2, 1], 2)]
+    {
+        let first = item(7, 0, "", "body").repeat(14);
+        let broken = item(7, 0, "", "body").replace("</w:t>", "</w:t><w:br/><w:t>continued</w:t>");
+        let body = format!("{first}<w:p><w:r><w:t>plain</w:t></w:r></w:p><w:tbl><w:tr><w:tc>{broken}</w:tc></w:tr></w:tbl>{separator}{}", item(7, 0, "", "last"));
+        let d = read(&definitions(&level(0, "ganada", "%1.", ""), &num(7, 1, "")), &body);
+        // A table-bearing numbered parent is assigned before its nested cell;
+        // both still use the values observed at their source positions.
+        assert_eq!(loss_count(&d, "list_numbering_split"), splits);
+        assert_eq!(d.registry.numberings.iter().map(|n| n.start).collect::<Vec<_>>(), starts);
+        assert_eq!(lists(&d).last(), Some(&number(1, 0)));
+        assert_eq!(count(&d, "DOCX_LIST_NUMBERING_LOST"), 0);
+        let table = d.document.sections()[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .find_map(|r| match &r.content {
+                hwpforge_core::RunContent::Table(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let p = &table.rows[0].cells[0].paragraphs[0];
+        assert_eq!(d.registry.para_shapes[p.para_shape_id.get()].list, number(cell_id, 0));
+    }
+}
+
+// 이것을 실패시키는 것: 원본 공유 진행 대신 정규화된 값을 저장하거나 override를 매번 소비.
+#[test]
+fn ganada_shared_instances_reuse_compatible_restarts() {
+    let over = "<w:lvlOverride w:ilvl='0'><w:startOverride w:val='3'/></w:lvlOverride>";
+    let nums = format!("{}{}{}", num(7, 1, ""), num(8, 1, over), num(9, 1, ""));
+    let body = format!(
+        "{}{}{}{}",
+        item(7, 0, "", "body").repeat(16),
+        item(8, 0, "", "reset"),
+        item(8, 0, "", "next"),
+        item(9, 0, "", "shared")
+    );
+    let d = read(&definitions(&level(0, "ganada", "%1.", ""), &nums), &body);
+    assert_eq!(d.registry.numberings.len(), 2);
+    assert_eq!(&lists(&d)[14..], &[number(1, 0); 5]);
+    assert_eq!(loss_count(&d, "list_numbering_split"), 1);
+    for (start, expected) in [(3, 3), (14, 14), (15, 1)] {
+        let over =
+            format!("<w:lvlOverride w:ilvl='0'><w:startOverride w:val='{start}'/></w:lvlOverride>");
+        let d = read(
+            &definitions(&level(0, "ganada", "%1.", ""), &num(7, 1, &over)),
+            &item(7, 0, "", "body"),
+        );
+        assert_eq!(d.registry.numberings[0].start, expected);
+        assert_eq!(loss_count(&d, "list_numbering_split"), 0);
+    }
+}
+
+// 이것을 실패시키는 것: 가나다 대응 제거 또는 다른 abstract 진행 병합.
+#[test]
+fn korean_abstracts_keep_independent_progression() {
+    let defs = format!(
+        "{}<w:abstractNum w:abstractNumId='2'>{}</w:abstractNum>",
+        definitions(&level(0, "ganada", "%1.", ""), &format!("{}{}", num(7, 1, ""), num(8, 2, ""))),
+        level(0, "chosung", "%1.", "")
+    );
+    let d = read(
+        &defs,
+        &format!(
+            "{}{}{}",
+            item(7, 0, "", "body").repeat(15),
+            item(8, 0, "", "other"),
+            item(7, 0, "", "last")
+        ),
+    );
+    assert_eq!(&lists(&d)[14..], &[number(1, 0), number(2, 0), number(1, 0)]);
+    assert_eq!(d.registry.numberings[2].levels[0].num_format, NumberFormatType::HangulJamo);
+    assert_eq!(loss_count(&d, "list_numbering_split"), 1);
+}
+
+// 이것을 실패시키는 것: 가나다 정규화 제거 또는 하위 재시작 변경.
+#[test]
+fn ganada_child_cycles_keep_parent_and_restart_contract() {
+    for (restart, definitions_count, splits) in
+        [("", 2, 1), ("<w:lvlRestart w:val='0'/>", 3, 2), ("<w:lvlRestart w:val='1'/>", 2, 1)]
+    {
+        let levels =
+            format!("{}{}", level(0, "decimal", "%1.", ""), level(1, "ganada", "%2)", restart));
+        let d = read(
+            &definitions(&levels, &num(7, 1, "")),
+            &format!(
+                "{}{}{}{}",
+                item(7, 0, "", "parent"),
+                item(7, 1, "", "child").repeat(15),
+                item(7, 0, "", "parent"),
+                item(7, 1, "", "child")
+            ),
+        );
+        assert_eq!(d.registry.numberings.len(), definitions_count);
+        assert_eq!(
+            (d.registry.numberings[1].levels[0].start, d.registry.numberings[1].levels[1].start),
+            (1, 1)
+        );
+        assert_eq!(loss_count(&d, "list_numbering_split"), splits);
+        assert_eq!(count(&d, "DOCX_LIST_NUMBERING_LOST"), 0);
+    }
+}
+
+// 이것을 실패시키는 것: 정규화 범위를 현재 수준으로 축소하거나 유효 formats 대신 원형 형식 사용.
+#[test]
+fn ganada_ancestors_use_effective_formats_even_without_references() {
+    for (text, legal, start, format, split) in [
+        ("%2)", "", 1, NumberFormatType::HangulSyllable, 0),
+        ("%1.%2", "", 1, NumberFormatType::HangulSyllable, 0),
+        ("%1.%2", "<w:isLgl/>", 15, NumberFormatType::Digit, 1),
+    ] {
+        let parent =
+            level(0, "ganada", "%1.", "").replace("w:val='1'/><w:numFmt", "w:val='15'/><w:numFmt");
+        let levels = format!("{parent}{}", level(1, "decimal", text, legal));
+        let d = read(
+            &definitions(&levels, &num(7, 1, "")),
+            &format!("{}{}", item(7, 1, "", "child"), item(7, 0, "", "parent")),
+        );
+        assert_eq!(d.registry.numberings[0].levels[0].start, start);
+        assert_eq!(d.registry.numberings[0].levels[0].num_format, format);
+        assert_eq!(loss_count(&d, "list_numbering_split"), split);
+    }
+}
+
+// 이것을 실패시키는 것: 선택된 override 형식 대신 base 형식으로 정규화.
+#[test]
+fn korean_level_overrides_select_instance_format() {
+    for (base, replacement, expected, format) in [
+        ("ganada", "decimal", 15, NumberFormatType::Digit),
+        ("decimal", "ganada", 1, NumberFormatType::HangulSyllable),
+    ] {
+        let l = level(0, replacement, "(%1)", "")
+            .replace("w:val='1'/><w:numFmt", "w:val='15'/><w:numFmt");
+        let over =
+            format!("<w:lvlOverride w:ilvl='0'><w:startOverride w:val='15'/>{l}</w:lvlOverride>");
+        let d = read(
+            &definitions(&level(0, base, "%1.", ""), &num(7, 1, &over)),
+            &item(7, 0, "", "body"),
+        );
+        let h = &d.registry.numberings[0].levels[0];
+        assert_eq!((h.start, h.num_format, h.text.as_str()), (expected, format, "(^1)"));
+    }
+}
+
+// 이것을 실패시키는 것: 한국어 대응 제거 또는 지원 밖 한국어 형식에 임의 대응 추가.
+#[test]
+fn korean_templates_and_unsupported_formats_keep_contracts() {
+    for format in ["ganada", "chosung"] {
+        for (text, output) in [("%1.", "^1."), ("%1)", "^1)"), ("(%1)", "(^1)")] {
+            let d = read(
+                &definitions(&level(0, format, text, ""), &num(7, 1, "")),
+                &item(7, 0, "", "body"),
+            );
+            assert_eq!(d.registry.numberings[0].levels[0].text, output);
+        }
+        for text in ["%2.", "%1^2", "%10.", "fixed"] {
+            let d = read(
+                &definitions(&level(0, format, text, ""), &num(7, 1, "")),
+                &item(7, 0, "", "body"),
+            );
+            assert_eq!(lists(&d), [None]);
+            assert_eq!(loss_count(&d, "numbering_format"), 1);
+        }
+    }
+    for format in
+        ["koreanDigital", "koreanCounting", "koreanLegal", "koreanDigital2", "unknown", "none"]
+    {
+        let d = read(
+            &definitions(&level(0, format, "%1.", ""), &num(7, 1, "")),
+            &item(7, 0, "", "body").repeat(2),
+        );
+        assert_eq!(lists(&d), [None, None]);
+        assert_eq!(loss_count(&d, "numbering_format"), 1);
+        assert_eq!(loss_count(&d, "numbering_sequence"), 1);
+    }
 }
