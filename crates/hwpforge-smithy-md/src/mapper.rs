@@ -2,21 +2,21 @@
 
 use hwpforge_blueprint::inheritance::TemplateProvider;
 use hwpforge_blueprint::markdown::{
-    apply_markdown_heading_levels, apply_markdown_list_levels, MarkdownListShapes,
+    apply_markdown_heading_levels, apply_markdown_list_levels, derive_markdown_note_style,
+    MarkdownListShapes,
 };
 use hwpforge_foundation::StyleRef;
 use std::collections::HashMap;
 
 use hwpforge_blueprint::builtins::{builtin_default, builtin_gov_proposal};
-use hwpforge_blueprint::error::BlueprintError;
+use hwpforge_blueprint::error::{BlueprintError, BlueprintResult};
 use hwpforge_blueprint::inheritance::resolve_template;
 use hwpforge_blueprint::registry::{StyleEntry, StyleRegistry};
-use hwpforge_blueprint::template::Template;
+use hwpforge_blueprint::template::{MarkdownMapping, Template};
 use hwpforge_core::{ImageFormat, ListItemKind, PageSettings, ParagraphListRef};
 use hwpforge_foundation::{CharShapeIndex, HwpUnit, ParaShapeIndex};
 
 use crate::error::{MdError, MdResult};
-use crate::internal_styles::{ENDNOTE_STYLE_NAME, FOOTNOTE_STYLE_NAME};
 
 /// Resolved style indices for a markdown semantic element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,31 @@ impl MdStyleRef {
             para_shape_id: entry.para_shape_id,
             char_shape_id: entry.char_shape_id,
         }
+    }
+
+    fn as_entry(self, registry: &StyleRegistry) -> BlueprintResult<StyleEntry> {
+        let error = |field: &str| BlueprintError::StyleResolution {
+            style_name: "note".into(),
+            field: field.into(),
+        };
+        let mut entry = registry
+            .style_entries()
+            .values()
+            .find(|entry| entry.style_ref() == self.style_ref)
+            .copied()
+            .ok_or_else(|| error("style_ref"))?;
+        let character =
+            registry.char_shape(self.char_shape_id).ok_or_else(|| error("char_shape"))?;
+        registry.para_shape(self.para_shape_id).ok_or_else(|| error("para_shape"))?;
+        entry.font_id = registry
+            .fonts
+            .iter()
+            .position(|font| font.as_str() == character.font)
+            .map(hwpforge_foundation::FontIndex::new)
+            .ok_or_else(|| error("char_shape"))?;
+        entry.char_shape_id = self.char_shape_id;
+        entry.para_shape_id = self.para_shape_id;
+        Ok(entry)
     }
 }
 
@@ -112,6 +137,10 @@ pub struct MdMapping {
     pub list_item: MdStyleRef,
     /// List item, continuation and code-continuation styles by level.
     pub lists: MdListStyles,
+    /// Selected footnote text identity and actual shapes.
+    pub(crate) footnote: MdStyleRef,
+    /// Selected endnote text identity and actual shapes.
+    pub(crate) endnote: MdStyleRef,
     /// Page settings used when creating sections.
     pub page_settings: PageSettings,
 }
@@ -265,7 +294,9 @@ pub fn resolve_mapping(template: &Template) -> MdResult<(MdMapping, StyleRegistr
         });
     let shapes = apply_markdown_list_levels(&mut registry, names)?;
     let lists = MdListStyles::from_shapes(&shapes, &registry);
-    install_note_styles(&mut registry, body)?;
+    let mut note_styles = [body; 2];
+    note_styles[0] = derive_note_style(&mut registry, names, "footnote", "body", body)?;
+    note_styles[1] = derive_note_style(&mut registry, names, "endnote", "body", body)?;
 
     let page_settings = resolved
         .page
@@ -293,69 +324,24 @@ pub fn resolve_mapping(template: &Template) -> MdResult<(MdMapping, StyleRegistr
             blockquote,
             list_item,
             lists,
+            footnote: note_styles[0],
+            endnote: note_styles[1],
             page_settings,
         },
         registry,
     ))
 }
 
-/// 각주/미주 본문 스타일을 파생 등록한다 (한컴 default 스타일 정합).
-///
-/// 한컴 native 실측(2026-08-27): 각주 본문 = 9pt(charPr height 900),
-/// 첫 줄 내어쓰기 −655 (−6.55 pt), 줄간격 130%. 템플릿이 같은 이름을 이미 제공하면
-/// (향후 커스텀) 그것을 존중하고 파생을 건너뛴다.
-fn install_note_styles(registry: &mut StyleRegistry, body: MdStyleRef) -> MdResult<()> {
-    use hwpforge_foundation::LineSpacingType;
-
-    if registry.get_style(FOOTNOTE_STYLE_NAME).is_some()
-        && registry.get_style(ENDNOTE_STYLE_NAME).is_some()
-    {
-        return Ok(());
-    }
-
-    let font_id = registry
-        .style_entries()
-        .values()
-        .find(|e| e.style_ref() == body.style_ref)
-        .map(|e| e.font_id)
-        .ok_or_else(|| MdError::TemplateResolution {
-            detail: "body style entry missing for note style derivation".to_string(),
-        })?;
-    let base_char = registry
-        .char_shape(body.char_shape_id)
-        .ok_or_else(|| MdError::TemplateResolution {
-            detail: "body char shape missing for note style derivation".to_string(),
-        })?
-        .clone();
-    let base_para = registry
-        .para_shape(body.para_shape_id)
-        .ok_or_else(|| MdError::TemplateResolution {
-            detail: "body para shape missing for note style derivation".to_string(),
-        })?
-        .clone();
-
-    let mut note_char = base_char;
-    note_char.size = HwpUnit::new(900).unwrap_or(note_char.size);
-
-    let mut note_para = base_para;
-    note_para.indent_first_line = HwpUnit::new(-655).unwrap_or(HwpUnit::ZERO);
-    note_para.line_spacing_type = LineSpacingType::Percentage;
-    note_para.line_spacing_value = 130.0;
-    note_para.list = None;
-
-    let char_shape_id = CharShapeIndex::new(registry.char_shapes.len());
-    registry.char_shapes.push(note_char);
-    let para_shape_id = ParaShapeIndex::new(registry.para_shapes.len());
-    registry.para_shapes.push(note_para);
-
-    for name in [FOOTNOTE_STYLE_NAME, ENDNOTE_STYLE_NAME] {
-        if registry.get_style(name).is_none() {
-            registry
-                .register_style(name.to_string(), char_shape_id, para_shape_id, font_id)
-                .expect("valid note style");
-        }
-    }
-    Ok(())
+fn derive_note_style(
+    registry: &mut StyleRegistry,
+    names: &MarkdownMapping,
+    note_role: &str,
+    block_role: &str,
+    block: MdStyleRef,
+) -> MdResult<MdStyleRef> {
+    let actual = block.as_entry(registry)?;
+    let derived = derive_markdown_note_style(registry, names, note_role, block_role, actual)?;
+    Ok(MdStyleRef::from_entry(&derived))
 }
 
 fn resolve_template_with_builtins(template: &Template) -> MdResult<Template> {
@@ -472,6 +458,209 @@ mod tests {
         assert_eq!(
             image_format_from_path("a.unknown"),
             ImageFormat::Unknown("unknown".to_string())
+        );
+    }
+    // 이것을 실패시키는 것: 두 기본형 도우미 호출 중 해당 한 줄 삭제, 목록보다 먼저 보충.
+    #[test]
+    fn mapping_supplies_both_note_slots_after_existing_styles() {
+        let (mapping, registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+        assert_eq!(
+            (registry.style_count(), registry.char_shape_count(), registry.para_shape_count()),
+            (35, 13, 77)
+        );
+        assert_eq!(
+            (
+                mapping.footnote.style_ref.get(),
+                mapping.footnote.char_shape_id.get(),
+                mapping.footnote.para_shape_id.get()
+            ),
+            (33, 12, 76)
+        );
+        assert_eq!(
+            (
+                mapping.endnote.style_ref.get(),
+                mapping.endnote.char_shape_id.get(),
+                mapping.endnote.para_shape_id.get()
+            ),
+            (34, 12, 76)
+        );
+        for (name, expected) in [
+            ("body", (0, 0, 0, 0)),
+            ("heading1", (1, 1, 12, 0)),
+            ("code", (4, 4, 4, 1)),
+            ("__hwpforge_md_list_plain", (32, 6, 75, 0)),
+            ("footnote", (33, 12, 76, 0)),
+            ("endnote", (34, 12, 76, 0)),
+        ] {
+            let entry = registry.get_style(name).unwrap();
+            assert_eq!(
+                (
+                    entry.style_ref().get(),
+                    entry.char_shape_id.get(),
+                    entry.para_shape_id.get(),
+                    entry.font_id.get()
+                ),
+                expected
+            );
+        }
+        assert_eq!(registry.get_style("__hwpforge_md_footnote"), None);
+        assert_eq!(registry.get_style("__hwpforge_md_endnote"), None);
+        let decoded =
+            crate::MdDecoder::decode("본문[^a]\n\n[^a]: **강조**", &builtin_default().unwrap())
+                .unwrap();
+        assert_eq!(
+            (
+                decoded.style_registry.style_count(),
+                decoded.style_registry.char_shape_count(),
+                decoded.style_registry.para_shape_count()
+            ),
+            (35, 14, 77)
+        );
+    }
+
+    fn note_template() -> Template {
+        Template::from_yaml(concat!(
+            "meta: {name: mapped_notes}\n",
+            "styles:\n",
+            "  body: {char_shape: {font: Arial, size: 12pt}}\n",
+            "  heading: {char_shape: {font: D2Coding, size: 20pt, bold: true}}\n",
+            "  note_text:\n",
+            "    char_shape: {font: Arial, size: 9pt}\n",
+            "    para_shape: {indent: {left: 7pt, first_line: -6.55pt}}\n",
+            "markdown_mapping:\n",
+            "  footnote: note_text\n",
+            "  endnote: note_text\n",
+            "  heading1: body\n",
+            "  heading2: body\n",
+            "  heading3: body\n",
+            "  heading4: body\n",
+            "  heading5: body\n",
+            "  heading6: body\n",
+        ))
+        .unwrap()
+    }
+
+    // 이것을 실패시키는 것: 실제 글자 ID 대입 삭제, 실제 문단 ID를 원래 항목 ID로 대체.
+    #[test]
+    fn note_helper_uses_actual_heading_shape_and_character_ids() {
+        let input = note_template();
+        let names = resolve_template_with_builtins(&input).unwrap().markdown_mapping.unwrap();
+        let (mapping, mut registry) = resolve_mapping(&input).unwrap();
+        let mut actual = mapping.heading(1);
+        actual.char_shape_id = registry.get_style("heading").unwrap().char_shape_id;
+        let result =
+            derive_note_style(&mut registry, &names, "footnote", "heading", actual).unwrap();
+        assert_eq!(result.style_ref.get(), 2);
+        assert_eq!((result.char_shape_id.get(), result.para_shape_id.get()), (3, 30));
+        assert_eq!(registry.char_shape(result.char_shape_id).unwrap().font, "D2Coding");
+        assert_eq!(registry.char_shape(result.char_shape_id).unwrap().size.as_i32(), 900);
+        assert_eq!(
+            registry.para_shape(result.para_shape_id).unwrap().list,
+            Some(ParagraphListRef::Outline { level: 0 })
+        );
+    }
+
+    // 이것을 실패시키는 것: 연속 원본의 실제 글자·문단 ID 대입 삭제, 본문 여백 사용.
+    #[test]
+    fn note_helper_uses_the_mapping_continuation_identity_and_actual_shapes() {
+        let input = note_template();
+        let names = resolve_template_with_builtins(&input).unwrap().markdown_mapping.unwrap();
+        let (mapping, mut registry) = resolve_mapping(&input).unwrap();
+        let mut actual = mapping.list_continuation(1);
+        actual.char_shape_id = registry.get_style("heading").unwrap().char_shape_id;
+        // An actual list-continuation character shape is deliberately different
+        // from its entry; the list role still keeps the note character shape.
+        let entry = actual.as_entry(&registry).unwrap();
+        assert_eq!(
+            (entry.char_shape_id.get(), entry.para_shape_id.get(), entry.font_id.get()),
+            (1, 11, 1)
+        );
+        let result =
+            derive_note_style(&mut registry, &names, "footnote", "list_continuation", actual)
+                .unwrap();
+        assert_eq!(result.style_ref.get(), 24);
+        assert_eq!((result.char_shape_id.get(), result.para_shape_id.get()), (2, 30));
+        let para = registry.para_shape(result.para_shape_id).unwrap();
+        assert_eq!(
+            (para.indent_left.as_i32(), para.indent_first_line.as_i32(), para.list),
+            (2700, 0, None)
+        );
+        assert_eq!(registry.char_shape(result.char_shape_id).unwrap().size.as_i32(), 900);
+        assert_eq!(
+            registry
+                .style_entries()
+                .iter()
+                .find(|(_, e)| e.style_ref() == result.style_ref)
+                .unwrap()
+                .0,
+            "__hwpforge_md_footnote_list_continuation_level_1"
+        );
+    }
+    // 이것을 실패시키는 것: 실제 ID 운반 대입 삭제, 재시작 번호를 등록 원본 번호로 되돌림.
+    #[test]
+    fn note_helper_uses_the_actual_numbering_group_at_level_one() {
+        let mut input = builtin_default().unwrap();
+        input.styles.insert("footnote".into(), note_template().styles["note_text"].clone());
+        let names = resolve_template_with_builtins(&input).unwrap().markdown_mapping.unwrap();
+        let decoded =
+            crate::MdDecoder::decode("1. first\n\nseparator\n\n- outer\n  1. target", &input)
+                .unwrap();
+        let paragraph = decoded.document.sections()[0]
+            .paragraphs
+            .iter()
+            .find(|p| p.text_content() == "target")
+            .unwrap();
+        let actual = MdStyleRef {
+            style_ref: paragraph.style_ref.unwrap(),
+            para_shape_id: paragraph.para_shape_id,
+            char_shape_id: decoded.style_registry.get_style("code").unwrap().char_shape_id,
+        };
+        let mut registry = decoded.style_registry;
+        let transported = actual.as_entry(&registry).unwrap();
+        assert_eq!(
+            (
+                transported.char_shape_id.get(),
+                transported.para_shape_id.get(),
+                transported.font_id.get()
+            ),
+            (4, 78, 1)
+        );
+        let result =
+            derive_note_style(&mut registry, &names, "footnote", "list_item", actual).unwrap();
+        assert_eq!(
+            (result.style_ref.get(), result.char_shape_id.get(), result.para_shape_id.get()),
+            (12, 12, 87)
+        );
+        let para = registry.para_shape(result.para_shape_id).unwrap();
+        assert_eq!(
+            para.list,
+            Some(ParagraphListRef::Number {
+                numbering_id: hwpforge_foundation::NumberingIndex::new(2),
+                level: 1
+            })
+        );
+        assert_eq!((para.indent_left.as_i32(), para.indent_first_line.as_i32()), (700, 0));
+        assert_eq!(registry.char_shape(result.char_shape_id).unwrap().size.as_i32(), 900);
+    }
+
+    // 이것을 실패시키는 것: as_entry의 없는 정체·실제 글자·문단을 기본 항목으로 대체.
+    #[test]
+    fn actual_entry_transport_rejects_missing_identity_and_shapes() {
+        let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+        for (actual, expected) in [
+            (MdStyleRef { style_ref: StyleRef::new(999), ..mapping.body }, "style_ref"),
+            (MdStyleRef { char_shape_id: CharShapeIndex::new(999), ..mapping.body }, "char_shape"),
+            (MdStyleRef { para_shape_id: ParaShapeIndex::new(999), ..mapping.body }, "para_shape"),
+        ] {
+            let error = actual.as_entry(&registry).unwrap_err();
+            assert!(
+                matches!(error, BlueprintError::StyleResolution {field, ..} if field == expected)
+            );
+        }
+        registry.char_shapes[mapping.body.char_shape_id.get()].font = "MissingFont".into();
+        let error = mapping.body.as_entry(&registry).unwrap_err();
+        assert!(
+            matches!(error, BlueprintError::StyleResolution {field, ..} if field == "char_shape")
         );
     }
 }

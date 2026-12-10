@@ -17,7 +17,7 @@ const LEVELS: usize = ParagraphListRef::MAX_LEVEL as usize + 1;
 
 /// The list item paragraph of a kind the template defines no list for.
 const LIST_PLAIN_STYLE_NAME: &str = "__hwpforge_md_list_plain";
-// Must match the names the Markdown converter uses for note paragraphs.
+// Compatibility names of note styles declared by existing templates.
 const FOOTNOTE_STYLE_NAME: &str = "__hwpforge_md_footnote";
 const ENDNOTE_STYLE_NAME: &str = "__hwpforge_md_endnote";
 

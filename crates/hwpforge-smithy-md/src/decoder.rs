@@ -693,18 +693,8 @@ struct DecodeOutput {
 
 impl<'a> DecoderState<'a> {
     fn new(mapping: &'a MdMapping, registry: &'a mut StyleRegistry) -> Self {
-        let style_of = |name: &str| {
-            registry
-                .get_style(name)
-                .map(|e| MdStyleRef {
-                    style_ref: e.style_ref(),
-                    para_shape_id: e.para_shape_id,
-                    char_shape_id: e.char_shape_id,
-                })
-                .unwrap_or(mapping.body)
-        };
-        let footnote_style = style_of(crate::internal_styles::FOOTNOTE_STYLE_NAME);
-        let endnote_style = style_of(crate::internal_styles::ENDNOTE_STYLE_NAME);
+        let footnote_style = mapping.footnote;
+        let endnote_style = mapping.endnote;
         Self {
             mapping,
             registry,
@@ -4461,13 +4451,11 @@ text
 
     #[test]
     fn note_body_style_uses_footnote_style_slot() {
-        // 본문 스타일 재사용이 아니라 기존 "각주"(14)/"미주"(15) 스타일 참조.
+        // 선택한 각주 기본형의 문단 모양을 사용한다.
         let template = default_template();
         let result = MdDecoder::decode("본문[^1]\n\n[^1]: 각주 본문\n", &template).unwrap();
-        let notes_style = result
-            .style_registry
-            .get_style(crate::internal_styles::FOOTNOTE_STYLE_NAME)
-            .expect("derived footnote style");
+        let notes_style =
+            result.style_registry.get_style("footnote").expect("derived footnote style");
         let doc = &result.document;
         let mut checked = false;
         for p in &doc.sections()[0].paragraphs {
@@ -4562,5 +4550,36 @@ text
         assert!(MdDecoder::decode_with_default(&note(1)).is_ok());
         let err = MdDecoder::decode_with_default(&note(1_000)).unwrap_err();
         assert!(matches!(&err, MdError::NoteExpansionBudgetExceeded { .. }), "got: {err:?}");
+    }
+    // 이것을 실패시키는 것: mapping의 각주 또는 미주 운반을 본문·예약 이름 조회로 대체.
+    #[test]
+    fn decoder_state_takes_each_selected_note_directly_from_mapping() {
+        let template = Template::from_yaml(concat!(
+            "meta: {name: notes}\n",
+            "styles:\n",
+            "  body: {char_shape: {font: Arial, size: 10pt}}\n",
+            "  note_text: {char_shape: {font: Arial, size: 11pt}}\n",
+            "  end_text: {char_shape: {font: Arial, size: 12pt}}\n",
+            "markdown_mapping: {footnote: note_text, endnote: end_text}\n",
+        ))
+        .unwrap();
+        let (mapping, mut registry) = crate::mapper::resolve_mapping(&template).unwrap();
+        let state = DecoderState::new(&mapping, &mut registry);
+        assert_eq!(
+            (
+                state.footnote_style.style_ref.get(),
+                state.footnote_style.char_shape_id.get(),
+                state.footnote_style.para_shape_id.get()
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            (
+                state.endnote_style.style_ref.get(),
+                state.endnote_style.char_shape_id.get(),
+                state.endnote_style.para_shape_id.get()
+            ),
+            (2, 2, 2)
+        );
     }
 }

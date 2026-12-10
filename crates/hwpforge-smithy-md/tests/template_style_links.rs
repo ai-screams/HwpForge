@@ -332,7 +332,7 @@ fn list_notes_tables_and_inline_runs_keep_selected_identity() {
     let decoded = MdDecoder::decode(md, &builtin_default().unwrap()).unwrap();
     decoded.document.for_each_paragraph(|p| {
         assert!(p.style_ref.is_some(), "{}", p.text_content());
-        for (text, name) in [("note", "__hwpforge_md_footnote"), ("end", "__hwpforge_md_endnote")] {
+        for (text, name) in [("note", "footnote"), ("end", "endnote")] {
             if p.text_content().ends_with(text) {
                 assert_eq!(
                     p.style_ref,
@@ -1200,8 +1200,8 @@ fn markdown_output_styles_name_their_next_style() {
             "__hwpforge_md_list_continuation_level_0",
             "__hwpforge_md_code_continuation_level_9",
             "__hwpforge_md_list_plain",
-            "__hwpforge_md_footnote",
-            "__hwpforge_md_endnote",
+            "footnote",
+            "endnote",
         ]
         .into_iter()
         .zip(next)
@@ -1213,11 +1213,11 @@ fn markdown_output_styles_name_their_next_style() {
     let header = Element::parse(&part(&bytes, "Contents/header.xml"));
     let styles = nodes(&header, "hh:style");
     assert_eq!(styles.len(), 57);
-    for (name, next) in [("__hwpforge_md_footnote", "55"), ("__hwpforge_md_endnote", "56")] {
-        assert_eq!(
-            styles.iter().find(|s| s.attr("name") == Some(name)).unwrap().attr("nextStyleIDRef"),
-            Some(next)
-        );
+    for (name, next) in [("footnote", "55"), ("endnote", "56")] {
+        let style = styles.iter().find(|s| s.attr("name") == Some(name)).unwrap();
+        // 이것을 실패시키는 것: 주석 스타일 등록 순서 교환.
+        assert_eq!(style.attr("id"), Some(next));
+        assert_eq!(style.attr("nextStyleIDRef"), Some(next));
     }
 }
 
@@ -1439,4 +1439,92 @@ styles:
     let chars = decoded.style_registry.char_shape(entry.char_shape_id).unwrap();
     assert_eq!(chars.size.as_i32(), 1700);
     assert!(chars.italic);
+}
+
+// 이것을 실패시키는 것: 명시→공개→예약→자동 우선순위 교환, 사용자 기본값 강제 또는 별칭 등록.
+#[test]
+fn selected_note_styles_reach_note_paragraphs_without_public_aliases() {
+    for (extra, mapping, expected, absent) in [
+        ("", "", [("footnote", 900), ("endnote", 900)], false),
+        (
+            concat!(
+                "  __hwpforge_md_footnote: {char_shape: {font: Arial, size: 19pt}}\n",
+                "  __hwpforge_md_endnote: {char_shape: {font: Arial, size: 20pt}}\n",
+            ),
+            "",
+            [("__hwpforge_md_footnote", 1900), ("__hwpforge_md_endnote", 2000)],
+            true,
+        ),
+        (
+            concat!(
+                "  footnote: {char_shape: {font: Arial, size: 17pt}}\n",
+                "  endnote: {char_shape: {font: Arial, size: 18pt}}\n",
+                "  __hwpforge_md_footnote: {char_shape: {font: Arial, size: 19pt}}\n",
+                "  __hwpforge_md_endnote: {char_shape: {font: Arial, size: 20pt}}\n",
+            ),
+            "",
+            [("footnote", 1700), ("endnote", 1800)],
+            false,
+        ),
+        (
+            concat!(
+                "  footnote: {char_shape: {font: Arial, size: 17pt}}\n",
+                "  endnote: {char_shape: {font: Arial, size: 18pt}}\n",
+                "  note_text: {char_shape: {font: Arial, size: 11pt}}\n",
+                "  end_text: {char_shape: {font: Arial, size: 12pt}}\n",
+            ),
+            "markdown_mapping: {footnote: note_text, endnote: end_text}\n",
+            [("note_text", 1100), ("end_text", 1200)],
+            false,
+        ),
+    ] {
+        let input = Template::from_yaml(&format!(
+            concat!(
+                "meta: {{name: notes}}\n",
+                "styles:\n",
+                "  body: {{char_shape: {{font: Arial, size: 10pt}}}}\n",
+                "{extra}{mapping}",
+            ),
+            extra = extra,
+            mapping = mapping
+        ))
+        .unwrap();
+        let decoded =
+            MdDecoder::decode("body[^1] and[^e1]\n\n[^1]: note text\n\n[^e1]: end text\n", &input)
+                .unwrap();
+        let mut actual = Vec::new();
+        decoded.document.for_each_paragraph(|paragraph| {
+            if ["note text", "end text"].contains(&paragraph.text_content().as_str()) {
+                let name = decoded
+                    .style_registry
+                    .style_entries()
+                    .iter()
+                    .find(|(_, e)| Some(e.style_ref()) == paragraph.style_ref)
+                    .unwrap()
+                    .0
+                    .as_str();
+                let size = decoded
+                    .style_registry
+                    .char_shape(paragraph.runs[0].char_shape_id)
+                    .unwrap()
+                    .size
+                    .as_i32();
+                actual.push((name, size));
+            }
+        });
+        assert_eq!(actual, expected);
+        if !mapping.is_empty() {
+            for (name, size) in [("footnote", 1700), ("endnote", 1800)] {
+                let entry = decoded.style_registry.get_style(name).unwrap();
+                assert_eq!(
+                    decoded.style_registry.char_shape(entry.char_shape_id).unwrap().size.as_i32(),
+                    size
+                );
+            }
+        }
+        if absent {
+            assert_eq!(decoded.style_registry.get_style("footnote"), None);
+            assert_eq!(decoded.style_registry.get_style("endnote"), None);
+        }
+    }
 }
