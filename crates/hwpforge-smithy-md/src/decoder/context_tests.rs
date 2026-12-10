@@ -35,7 +35,8 @@ fn html_block_checks_open_html() {
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
     state.html_open.push("u".into());
-    state.html_block = Some(HtmlBlock { text: "주석".into(), fragments: vec![(0..6, 0..6)] });
+    state.frame.html_block =
+        Some(HtmlBlock { text: "주석".into(), fragments: vec![(0..6, 0..6)] });
     open_html_error(state.end_html_block());
 }
 
@@ -64,7 +65,7 @@ fn definition_paragraph_is_settled_at_html_end() {
     let (mapping, mut registry) = resolve_mapping(&builtin_default().unwrap()).unwrap();
     let mut state = DecoderState::new(&mapping, &mut registry);
     state.start_footnote_definition("a").unwrap();
-    state.html_block = Some(HtmlBlock { text: "앞".into(), fragments: vec![(0..3, 0..3)] });
+    state.frame.html_block = Some(HtmlBlock { text: "앞".into(), fragments: vec![(0..3, 0..3)] });
     state.end_html_block().unwrap();
     state.handle_definition_event(Event::Start(Tag::Paragraph)).unwrap();
     state.push_definition_text("뒤").unwrap();
@@ -115,7 +116,7 @@ fn alternating_body_and_definitions_grow_linearly() {
             state.decode_markdown(input, 0).unwrap();
             let elapsed = started.elapsed();
             assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
-            assert_eq!(state.paragraphs.len(), [600, 2400][index]);
+            assert_eq!(state.frame.paragraphs.len(), [600, 2400][index]);
             assert_eq!(state.note_definitions.len(), [600, 2400][index]);
             assert_eq!(
                 state.note_definitions.values().map(|definition| definition.cost).sum::<usize>(),

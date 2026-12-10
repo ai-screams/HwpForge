@@ -618,8 +618,28 @@ struct DefinitionCapture {
     left_out: bool,
 }
 
+/// The active paragraph and block builders of one reading context.
+#[derive(Debug, Default)]
+struct ReadFrame {
+    /// The lines of the HTML block being read, read whole at its end.
+    html_block: Option<HtmlBlock>,
+    paragraphs: Vec<Paragraph>,
+    /// The tables being read, innermost last: a GFM table, or HTML tables
+    /// nested in a block (read whole within it).
+    tables: Vec<TableBuilder>,
+    blockquote_depth: usize,
+    in_code_block: bool,
+    in_item: bool,
+    pending_items: Vec<PendingItem>,
+    list_stack: Vec<ListState>,
+    pending_image: Option<PendingImage>,
+}
+
 #[derive(Debug)]
 struct DecoderState<'a> {
+    current: Option<ParagraphBuilder>,
+    pending_link: Option<PendingLink>,
+    frame: ReadFrame,
     mapping: &'a MdMapping,
     /// Style registry the decoder may extend with derived inline-format
     /// character shapes (bold/italic/strikethrough runs).
@@ -636,8 +656,6 @@ struct DecoderState<'a> {
     fmt_sub: u32,
     /// HTML formats and links opened and not yet closed, innermost last.
     html_open: Vec<String>,
-    /// The lines of the HTML block being read, read whole at its end.
-    html_block: Option<HtmlBlock>,
     event_range: std::ops::Range<usize>,
     /// Cache of derived char shapes: (base shape index, format flags) → index.
     derived_shapes: std::collections::HashMap<(usize, u8), CharShapeIndex>,
@@ -651,16 +669,6 @@ struct DecoderState<'a> {
     footnote_style: MdStyleRef,
     /// builtin "미주" 스타일 (없으면 body 폴백).
     endnote_style: MdStyleRef,
-    paragraphs: Vec<Paragraph>,
-    current: Option<ParagraphBuilder>,
-    /// The tables being read, innermost last: a GFM table, or HTML tables
-    /// nested in a block (read whole within it).
-    tables: Vec<TableBuilder>,
-    blockquote_depth: usize,
-    in_code_block: bool,
-    in_item: bool,
-    pending_items: Vec<PendingItem>,
-    list_stack: Vec<ListState>,
     /// List kinds (kind, task) already reported as undefined by the template.
     missing_lists: Vec<(ListItemKind, bool)>,
     /// Blocks a list item held written outside it (a heading, a rule): the
@@ -677,8 +685,6 @@ struct DecoderState<'a> {
     /// A failure met where the event handlers return no result (a numbering
     /// group that could not be made), returned after the event.
     failure: Option<MdError>,
-    pending_link: Option<PendingLink>,
-    pending_image: Option<PendingImage>,
     section_breaks: Vec<usize>,
     warnings: Vec<MdWarning>,
 }
@@ -696,6 +702,9 @@ impl<'a> DecoderState<'a> {
         let footnote_style = mapping.footnote;
         let endnote_style = mapping.endnote;
         Self {
+            frame: ReadFrame::default(),
+            current: None,
+            pending_link: None,
             mapping,
             registry,
             note_definitions: std::collections::HashMap::new(),
@@ -710,25 +719,14 @@ impl<'a> DecoderState<'a> {
             fmt_sup: 0,
             fmt_sub: 0,
             html_open: Vec::new(),
-            html_block: None,
             event_range: 0..0,
             derived_shapes: std::collections::HashMap::new(),
-            paragraphs: Vec::new(),
-            current: None,
-            tables: Vec::new(),
-            blockquote_depth: 0,
-            in_code_block: false,
-            in_item: false,
-            pending_items: Vec::new(),
-            list_stack: Vec::new(),
             missing_lists: Vec::new(),
             detached: Vec::new(),
             numbering_taken: false,
             numbering_copies: 0,
             numbering_reported: std::collections::HashSet::new(),
             failure: None,
-            pending_link: None,
-            pending_image: None,
             section_breaks: Vec::new(),
             warnings: Vec::new(),
         }
@@ -747,19 +745,19 @@ impl<'a> DecoderState<'a> {
     }
 
     fn finish(mut self) -> MdResult<DecodeOutput> {
-        if !self.tables.is_empty() {
+        if !self.frame.tables.is_empty() {
             return Err(MdError::UnsupportedStructure {
                 detail: "table was not properly closed".to_string(),
             });
         }
 
         self.finalize_paragraph();
-        if self.paragraphs.is_empty() {
-            self.paragraphs.push(ParagraphBuilder::new(self.mapping.body).build());
+        if self.frame.paragraphs.is_empty() {
+            self.frame.paragraphs.push(ParagraphBuilder::new(self.mapping.body).build());
         }
         self.resolve_notes()?;
         Ok(DecodeOutput {
-            paragraphs: self.paragraphs,
+            paragraphs: self.frame.paragraphs,
             section_breaks: self.section_breaks,
             warnings: self.warnings,
             detached: self.detached,
@@ -849,7 +847,7 @@ impl<'a> DecoderState<'a> {
         }
 
         walk_paragraphs(
-            &mut self.paragraphs,
+            &mut self.frame.paragraphs,
             &mut queue,
             &mut self.note_definitions,
             &mut expanded_bytes,
@@ -878,11 +876,12 @@ impl<'a> DecoderState<'a> {
                 return self.read_html(&html, HtmlSource::Inline(self.event_range.clone()))
             }
             Event::Start(Tag::HtmlBlock) => {
-                self.html_block = Some(HtmlBlock::default());
+                self.frame.html_block = Some(HtmlBlock::default());
                 return Ok(());
             }
             Event::Html(html) => {
-                self.html_block
+                self.frame
+                    .html_block
                     .get_or_insert_with(HtmlBlock::default)
                     .push(&html, self.event_range.clone());
                 return Ok(());
@@ -1007,7 +1006,7 @@ impl<'a> DecoderState<'a> {
     /// close what it opens; its text is a paragraph of its own, in the
     /// note definition being read or in the body.
     fn end_html_block(&mut self) -> MdResult<()> {
-        let block = self.html_block.take().unwrap_or_default();
+        let block = self.frame.html_block.take().unwrap_or_default();
         self.read_html(&block.text, HtmlSource::Block(&block.fragments))?;
         self.html_closed()?;
         match self.definition_capture.as_mut() {
@@ -1043,7 +1042,7 @@ impl<'a> DecoderState<'a> {
         let raw_html = || unsupported_markdown_feature("raw HTML");
         let tokens = guard::read_tokens(html.trim_end_matches(layout)).ok_or_else(raw_html)?;
         let in_note = self.definition_capture.is_some();
-        let tables = self.tables.len();
+        let tables = self.frame.tables.len();
         // Where the last content is: whitespace after it is left out.
         let last = tokens.iter().rposition(|(t, _)| match t {
             guard::Token::Text(raw) => !raw.trim_matches(layout).is_empty(),
@@ -1076,7 +1075,7 @@ impl<'a> DecoderState<'a> {
             // stand; a cell's text is read as a paragraph's.
             // 이것을 실패시키는 것: 칸 밖 글·주석·인라인 태그 받기
             // (`html_table_grammar_is_the_encoders`).
-            let at = self.tables.last().and_then(|t| t.html).map(|(at, _)| at);
+            let at = self.frame.tables.last().and_then(|t| t.html).map(|(at, _)| at);
             let outside_cells = at.is_some() && at != Some(HtmlTableAt::Cell);
             match &token {
                 guard::Token::Open {
@@ -1166,7 +1165,7 @@ impl<'a> DecoderState<'a> {
                     }
                 }
                 guard::Token::Open { name: "br", .. } => {
-                    match self.tables.last_mut() {
+                    match self.frame.tables.last_mut() {
                         Some(table) if self.pending_link.is_none() && table.is_in_cell() => {
                             table.break_paragraph();
                         }
@@ -1183,7 +1182,7 @@ impl<'a> DecoderState<'a> {
                 guard::Token::Open { name: "img", attributes } => {
                     let value = |key| attributes.iter().find(|(n, _)| *n == key).map(|(_, v)| v);
                     let Some(src) =
-                        value("src").filter(|_| !in_note && self.pending_image.is_none())
+                        value("src").filter(|_| !in_note && self.frame.pending_image.is_none())
                     else {
                         return Err(raw_html());
                     };
@@ -1218,7 +1217,7 @@ impl<'a> DecoderState<'a> {
         }
         // A table is read within the HTML it opened in, so its text is
         // never Markdown (an inline `<table>` is one tag: it fails here).
-        if self.tables.len() > tables {
+        if self.frame.tables.len() > tables {
             return Err(MdError::UnsupportedStructure {
                 detail: "HTML table is not closed".to_string(),
             });
@@ -1244,9 +1243,9 @@ impl<'a> DecoderState<'a> {
     ) -> MdResult<()> {
         use HtmlTableAt::{Body, Cell, Done, Row, Table as Start};
         let raw_html = || unsupported_markdown_feature(&format!("raw HTML <{name}> here"));
-        let at = self.tables.last().and_then(|t| t.html).map(|(at, _)| at);
+        let at = self.frame.tables.last().and_then(|t| t.html).map(|(at, _)| at);
         let set = |me: &mut Self, at: HtmlTableAt| {
-            if let Some(table) = me.tables.last_mut() {
+            if let Some(table) = me.frame.tables.last_mut() {
                 table.html = table.html.map(|(_, open)| (at, open));
             }
         };
@@ -1258,7 +1257,7 @@ impl<'a> DecoderState<'a> {
             ("tbody", true, Some(Start)) => set(self, Body),
             ("tr", true, Some(Body)) => {
                 set(self, Row);
-                self.tables.last_mut().expect("html table").start_row();
+                self.frame.tables.last_mut().expect("html table").start_row();
             }
             ("td", true, Some(Row)) => {
                 let span = |key| match attributes.iter().find(|(n, _)| *n == key) {
@@ -1274,28 +1273,28 @@ impl<'a> DecoderState<'a> {
                     return Err(raw_html());
                 };
                 let formats = self.html_open.len();
-                let table = self.tables.last_mut().expect("html table");
+                let table = self.frame.tables.last_mut().expect("html table");
                 table.html = Some((Cell, formats));
                 table.start_spanned_cell(cols, rows);
             }
             ("td", false, Some(Cell)) => {
-                let formats = self.tables.last().and_then(|t| t.html).map_or(0, |(_, n)| n);
+                let formats = self.frame.tables.last().and_then(|t| t.html).map_or(0, |(_, n)| n);
                 if self.html_open.len() != formats {
                     return Err(MdError::UnsupportedStructure {
                         detail: "HTML formats left open at the cell's end".to_string(),
                     });
                 }
                 set(self, Row);
-                self.tables.last_mut().expect("html table").end_cell();
+                self.frame.tables.last_mut().expect("html table").end_cell();
             }
             ("tr", false, Some(Row)) => {
                 set(self, Body);
-                self.tables.last_mut().expect("html table").end_row();
+                self.frame.tables.last_mut().expect("html table").end_row();
             }
             ("tbody", false, Some(Body)) => set(self, Done),
             ("table", false, Some(Done)) => {
-                let builder = self.tables.pop().expect("html table");
-                if self.tables.last().is_some_and(|t| t.html.is_some()) {
+                let builder = self.frame.tables.pop().expect("html table");
+                if self.frame.tables.last().is_some_and(|t| t.html.is_some()) {
                     let width = self.mapping.page_settings.printable_width();
                     let table = builder.into_table(self.mapping.body, width)?;
                     let char_shape_id = self.current_char_shape_id();
@@ -1308,7 +1307,7 @@ impl<'a> DecoderState<'a> {
             _ => return Err(raw_html()),
         }
         if name == "table" {
-            let depth = self.tables.iter().filter(|t| t.html.is_some()).count() + 1;
+            let depth = self.frame.tables.iter().filter(|t| t.html.is_some()).count() + 1;
             if depth > crate::lossless_grammar::MAX_NESTING_DEPTH {
                 return Err(MdError::UnsupportedStructure {
                     detail: format!(
@@ -1319,7 +1318,7 @@ impl<'a> DecoderState<'a> {
             }
             let mut table = TableBuilder::new();
             table.html = Some((Start, 0));
-            self.tables.push(table);
+            self.frame.tables.push(table);
         }
         Ok(())
     }
@@ -1546,7 +1545,9 @@ impl<'a> DecoderState<'a> {
     /// a task marker that follows the tag still decides its style.
     /// 이것을 실패시키는 것: 머리 문단을 여기서 만들기(`numbered_lists_are_groups_of_their_own`).
     fn start_paragraph_tag(&mut self) {
-        if self.in_item && self.pending_items.last().is_some_and(|item| !item.emitted_paragraph) {
+        if self.frame.in_item
+            && self.frame.pending_items.last().is_some_and(|item| !item.emitted_paragraph)
+        {
             return;
         }
         self.ensure_paragraph();
@@ -1563,7 +1564,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn start_blockquote_tag(&mut self) {
-        self.blockquote_depth += 1;
+        self.frame.blockquote_depth += 1;
     }
 
     /// A code block in a list item is held by the item: its first paragraph
@@ -1572,9 +1573,9 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 항목 안 코드에 code 스타일(`item_blocks_stay_in_their_item`).
     fn start_code_block_tag(&mut self) {
         self.open_item_head();
-        self.in_code_block = true;
-        let style = match self.pending_items.last() {
-            Some(item) if self.in_item => self.mapping.code_continuation(item.level),
+        self.frame.in_code_block = true;
+        let style = match self.frame.pending_items.last() {
+            Some(item) if self.frame.in_item => self.mapping.code_continuation(item.level),
             _ => self.mapping.code,
         };
         self.start_paragraph(style);
@@ -1586,7 +1587,7 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 깊이 경고 삭제(`list_levels_follow_depth`).
     fn start_list_tag(&mut self, start: Option<u64>) {
         self.open_item_head();
-        let depth = self.list_stack.len();
+        let depth = self.frame.list_stack.len();
         let max = ParagraphListRef::MAX_LEVEL;
         let level = u8::try_from(depth).ok().filter(|&level| level <= max).unwrap_or_else(|| {
             self.warnings.push(MdWarning::ListLevelClamped { requested: depth, supported: max });
@@ -1594,19 +1595,19 @@ impl<'a> DecoderState<'a> {
         });
         let kind = if start.is_some() { ListItemKind::Number } else { ListItemKind::Bullet };
         let start = start.filter(|&n| n != 1);
-        self.list_stack.push(ListState { kind, level, start, group: None });
+        self.frame.list_stack.push(ListState { kind, level, start, group: None });
     }
 
     fn start_item_tag(&mut self) {
         self.finalize_paragraph();
-        self.in_item = true;
-        let list = self.list_stack.last().copied().unwrap_or(ListState {
+        self.frame.in_item = true;
+        let list = self.frame.list_stack.last().copied().unwrap_or(ListState {
             kind: ListItemKind::Bullet,
             level: 0,
             start: None,
             group: None,
         });
-        self.pending_items.push(PendingItem {
+        self.frame.pending_items.push(PendingItem {
             kind: list.kind,
             level: list.level,
             checked: None,
@@ -1616,17 +1617,17 @@ impl<'a> DecoderState<'a> {
 
     fn start_table_tag(&mut self) {
         self.open_item_head();
-        self.tables.push(TableBuilder::new());
+        self.frame.tables.push(TableBuilder::new());
     }
 
     fn start_table_row_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.start_row();
         }
     }
 
     fn start_table_cell_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.start_cell();
         }
     }
@@ -1652,12 +1653,12 @@ impl<'a> DecoderState<'a> {
         if !self.is_in_table_cell() {
             self.ensure_paragraph();
         }
-        self.pending_image =
+        self.frame.pending_image =
             Some(PendingImage { dest_url: dest_url.to_string(), alt: String::new() });
     }
 
     fn end_blockquote_tag(&mut self) {
-        self.blockquote_depth = self.blockquote_depth.saturating_sub(1);
+        self.frame.blockquote_depth = self.frame.blockquote_depth.saturating_sub(1);
     }
 
     /// The parser ends a code block's last line with a line ending. A
@@ -1666,7 +1667,7 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 끝 줄바꿈 남기기 · 끝 빈 줄까지 지우기
     /// (`code_block_ends_at_its_last_line`).
     fn end_code_block_tag(&mut self) {
-        self.in_code_block = false;
+        self.frame.in_code_block = false;
         if let Some(current) = self.current.as_mut() {
             current.drop_last_line_ending();
         }
@@ -1674,7 +1675,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn end_list_tag(&mut self) {
-        self.list_stack.pop();
+        self.frame.list_stack.pop();
     }
 
     /// An item with nothing in it is its first paragraph, empty. A kind of
@@ -1688,9 +1689,11 @@ impl<'a> DecoderState<'a> {
     /// (`numbered_list_start_is_reported`).
     fn end_item_tag(&mut self) {
         self.open_item_head();
-        if let Some(item) = self.pending_items.pop() {
+        if let Some(item) = self.frame.pending_items.pop() {
             if item.kind == ListItemKind::Number && item.checked.is_none() {
-                if let Some(requested) = self.list_stack.last_mut().and_then(|l| l.start.take()) {
+                if let Some(requested) =
+                    self.frame.list_stack.last_mut().and_then(|l| l.start.take())
+                {
                     self.warnings.push(MdWarning::ListStartNormalized { requested, used: 1 });
                 }
             }
@@ -1703,17 +1706,17 @@ impl<'a> DecoderState<'a> {
                 self.warnings.push(MdWarning::ListDefinitionMissing { kind, checkable: task });
             }
         }
-        self.in_item = !self.pending_items.is_empty();
+        self.frame.in_item = !self.frame.pending_items.is_empty();
     }
 
     fn end_table_row_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.end_row();
         }
     }
 
     fn end_table_cell_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.end_cell();
         }
     }
@@ -1741,7 +1744,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn end_image_tag(&mut self) -> MdResult<()> {
-        if let Some(image) = self.pending_image.take() {
+        if let Some(image) = self.frame.pending_image.take() {
             // `![x]()` names no file: report it as an image that could not be
             // read and leave it out. Only here is an empty path known to be
             // Markdown's own; a Hancom assetless frame (`binaryItemIDRef=""`)
@@ -1770,7 +1773,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn push_text(&mut self, text: &str) -> MdResult<()> {
-        if let Some(image) = self.pending_image.as_mut() {
+        if let Some(image) = self.frame.pending_image.as_mut() {
             image.alt.push_str(text);
             if let Some(link) = self.pending_link.as_mut() {
                 link.text.push_str(text);
@@ -1784,7 +1787,7 @@ impl<'a> DecoderState<'a> {
         }
 
         let char_shape_id = self.current_char_shape_id();
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             if table.is_in_cell() {
                 table.push_text_with_style(text, char_shape_id);
                 return Ok(());
@@ -1800,7 +1803,7 @@ impl<'a> DecoderState<'a> {
 
     fn push_inline_code(&mut self, code: &str) -> MdResult<()> {
         let char_shape_id = self.current_char_shape_id();
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             if table.is_in_cell() {
                 table.push_text_with_style("`", char_shape_id);
                 table.push_text_with_style(code, char_shape_id);
@@ -1809,7 +1812,7 @@ impl<'a> DecoderState<'a> {
             }
         }
 
-        if self.in_code_block {
+        if self.frame.in_code_block {
             return self.push_text(code);
         }
 
@@ -1827,7 +1830,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn push_soft_break(&mut self) -> MdResult<()> {
-        if self.in_code_block {
+        if self.frame.in_code_block {
             self.push_text("\n")
         } else {
             self.push_text(" ")
@@ -1843,21 +1846,22 @@ impl<'a> DecoderState<'a> {
         self.note_detached();
         let mut builder = ParagraphBuilder::new(self.mapping.body);
         builder.push_text("---");
-        self.paragraphs.push(builder.build());
+        self.frame.paragraphs.push(builder.build());
     }
 
     fn push_section_marker(&mut self) {
         self.finalize_paragraph();
-        let split_at = self.paragraphs.len();
+        let split_at = self.frame.paragraphs.len();
         if split_at > 0 && self.section_breaks.last().copied() != Some(split_at) {
             self.section_breaks.push(split_at);
         }
     }
 
     fn finalize_table(&mut self) -> MdResult<()> {
-        let table_builder = self.tables.pop().ok_or_else(|| MdError::UnsupportedStructure {
-            detail: "table end tag without table start".to_string(),
-        })?;
+        let table_builder =
+            self.frame.tables.pop().ok_or_else(|| MdError::UnsupportedStructure {
+                detail: "table end tag without table start".to_string(),
+            })?;
 
         self.push_table_paragraph(table_builder)
     }
@@ -1872,8 +1876,8 @@ impl<'a> DecoderState<'a> {
     fn push_table_paragraph(&mut self, builder: TableBuilder) -> MdResult<()> {
         let page_width = self.mapping.page_settings.printable_width();
         let body = self.mapping.body;
-        let (style, table) = match self.pending_items.last() {
-            Some(item) if self.in_item => {
+        let (style, table) = match self.frame.pending_items.last() {
+            Some(item) if self.frame.in_item => {
                 let width = page_width - self.mapping.list_text_margin(item.level);
                 let placement = ObjectPlacement::new(
                     ObjectTextWrap::TopAndBottom,
@@ -1891,23 +1895,23 @@ impl<'a> DecoderState<'a> {
         let paragraph =
             Paragraph::with_runs(vec![Run::table(table, style.char_shape_id)], style.para_shape_id)
                 .with_style(style.style_ref);
-        self.paragraphs.push(paragraph);
+        self.frame.paragraphs.push(paragraph);
         Ok(())
     }
 
     fn style_for_context(&self) -> MdStyleRef {
-        if self.in_item {
-            if let Some(item) = self.pending_items.last() {
-                if self.in_code_block {
+        if self.frame.in_item {
+            if let Some(item) = self.frame.pending_items.last() {
+                if self.frame.in_code_block {
                     return self.mapping.code_continuation(item.level);
                 }
                 return self.item_style(item, item.emitted_paragraph);
             }
         }
-        if self.in_code_block {
+        if self.frame.in_code_block {
             return self.mapping.code;
         }
-        if self.blockquote_depth > 0 {
+        if self.frame.blockquote_depth > 0 {
             return self.mapping.blockquote;
         }
         self.mapping.body
@@ -1977,12 +1981,12 @@ impl<'a> DecoderState<'a> {
     }
 
     fn is_in_table_cell(&self) -> bool {
-        self.tables.last().is_some_and(TableBuilder::is_in_cell)
+        self.frame.tables.last().is_some_and(TableBuilder::is_in_cell)
     }
 
     fn push_run_to_active_context(&mut self, run: Run) {
         if self.is_in_table_cell() {
-            if let Some(table) = self.tables.last_mut() {
+            if let Some(table) = self.frame.tables.last_mut() {
                 table.push_run(run);
             }
             return;
@@ -1995,7 +1999,7 @@ impl<'a> DecoderState<'a> {
 
     fn ensure_paragraph(&mut self) {
         if self.current.is_none() {
-            let style = if self.in_item {
+            let style = if self.frame.in_item {
                 self.start_next_item_paragraph()
             } else {
                 self.style_for_context()
@@ -2013,8 +2017,8 @@ impl<'a> DecoderState<'a> {
 
     fn start_paragraph(&mut self, style: MdStyleRef) {
         self.finalize_paragraph();
-        if self.in_item {
-            if let Some(item) = self.pending_items.last_mut() {
+        if self.frame.in_item {
+            if let Some(item) = self.frame.pending_items.last_mut() {
                 item.emitted_paragraph = true;
             }
         }
@@ -2029,7 +2033,7 @@ impl<'a> DecoderState<'a> {
             }
         }
 
-        if let Some(image) = self.pending_image.take() {
+        if let Some(image) = self.frame.pending_image.take() {
             self.ensure_paragraph();
             if let Some(current) = self.current.as_mut() {
                 current.push_text(&format!("![{}]({})", image.alt, image.dest_url));
@@ -2037,7 +2041,7 @@ impl<'a> DecoderState<'a> {
         }
 
         if let Some(current) = self.current.take() {
-            self.paragraphs.push(current.build());
+            self.frame.paragraphs.push(current.build());
         }
     }
 
@@ -2054,7 +2058,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn start_next_item_paragraph(&mut self) -> MdStyleRef {
-        let Some(item) = self.pending_items.last_mut() else {
+        let Some(item) = self.frame.pending_items.last_mut() else {
             return self.mapping.list_item;
         };
         let continuation = std::mem::replace(&mut item.emitted_paragraph, true);
@@ -2079,8 +2083,8 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 그룹을 목록마다 대신 문서에 하나 · 첫 목록도 복사 · 조상 참조
     /// 보고 삭제(`numbered_lists_are_groups_of_their_own`, `ancestor_number_text_is_reported`).
     fn numbering_group(&mut self, level: u8) -> Option<[MdStyleRef; LIST_LEVELS]> {
-        let frame = self.list_stack.len().checked_sub(1)?;
-        if let Some(group) = self.list_stack[frame].group {
+        let frame = self.frame.list_stack.len().checked_sub(1)?;
+        if let Some(group) = self.frame.list_stack[frame].group {
             return Some(group);
         }
         let base = self.mapping.lists.number_entries?;
@@ -2117,7 +2121,7 @@ impl<'a> DecoderState<'a> {
             base
         };
         let group = entries.map(|entry| MdStyleRef::from_entry(&entry));
-        self.list_stack[frame].group = Some(group);
+        self.frame.list_stack[frame].group = Some(group);
         let id = numbering_id(self.registry, &entries[0])?;
         let refers_up = self
             .registry
@@ -2137,11 +2141,13 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 빈 머리 쓰지 않기(`empty_items_are_their_first_paragraph`).
     fn open_item_head(&mut self) {
         self.finalize_paragraph();
-        if !self.in_item || self.pending_items.last().is_none_or(|item| item.emitted_paragraph) {
+        if !self.frame.in_item
+            || self.frame.pending_items.last().is_none_or(|item| item.emitted_paragraph)
+        {
             return;
         }
         let style = self.start_next_item_paragraph();
-        self.paragraphs.push(ParagraphBuilder::new(style).build());
+        self.frame.paragraphs.push(ParagraphBuilder::new(style).build());
     }
 
     /// Reports a numbering not shown as it numbers, once per numbering
@@ -2160,11 +2166,13 @@ impl<'a> DecoderState<'a> {
     /// the item's continuations.
     /// 이것을 실패시키는 것: 이 기록 삭제(`item_heading_and_rule_are_reported_detached`).
     fn note_detached(&mut self) {
-        let Some(item) = self.pending_items.last().copied().filter(|_| self.in_item) else {
+        let Some(item) = self.frame.pending_items.last().copied().filter(|_| self.frame.in_item)
+        else {
             return;
         };
         // A numbered item's list is its group's.
         let group = self
+            .frame
             .list_stack
             .last()
             .and_then(|list| list.group)
@@ -2175,7 +2183,7 @@ impl<'a> DecoderState<'a> {
             .and_then(|style| self.registry.para_shape(style.para_shape_id))
             .and_then(|shape| shape.list);
         if let Some(list) = list {
-            self.detached.push((self.paragraphs.len(), list));
+            self.detached.push((self.frame.paragraphs.len(), list));
         }
     }
 
@@ -2183,7 +2191,7 @@ impl<'a> DecoderState<'a> {
     /// written or still to come, takes the task style of its state.
     /// 이것을 실패시키는 것: 다음 항목에 체크 남기기(`list_items_take_kind_level_and_state`).
     fn mark_task_list_item(&mut self, checked: bool) {
-        let Some(item) = self.pending_items.last_mut() else { return };
+        let Some(item) = self.frame.pending_items.last_mut() else { return };
         item.checked = Some(checked);
         let item = *item;
         let style = self.item_style(&item, false);
