@@ -1057,44 +1057,42 @@ impl HwpxDecoder {
             let section_master_pages =
                 if owned.is_empty() { result.master_pages } else { Some(owned) };
 
-            let section = Section {
-                paragraphs: result.paragraphs,
-                page_settings,
-                // Header/footer cardinality — 파서가 wire 순서 그대로의 Vec 을
-                // 돌려준다 (ODD/EVEN 다중 머리말 보존).
-                headers: result.headers,
-                footers: result.footers,
-                page_number: result.page_number,
-                column_settings: result.column_settings,
-                visibility: result.visibility,
-                line_number_shape: result.line_number_shape,
-                page_border_fills: result.page_border_fills,
-                master_pages: section_master_pages,
-                // Per-section startNum from secPr; merge footnote/endnote
-                // from header.xml for the first section. Only those two: the
-                // header's page/pic/tbl/equation are the document's start
-                // numbers, which `Section::begin_num` (a section restart, 0 =
-                // continue) cannot hold — without a startNum the section
-                // continues.
-                begin_num: {
-                    let mut bn = result.begin_num;
-                    if i == 0 {
-                        if let Some(header_bn) = &begin_num {
-                            let section_bn = bn.get_or_insert(BeginNum {
-                                page: 0,
-                                pic: 0,
-                                tbl: 0,
-                                equation: 0,
-                                ..BeginNum::default()
-                            });
-                            section_bn.footnote = header_bn.footnote;
-                            section_bn.endnote = header_bn.endnote;
-                        }
+            let mut section = Section::with_paragraphs(result.paragraphs, page_settings);
+            // Header/footer cardinality — 파서가 wire 순서 그대로의 Vec 을
+            // 돌려준다 (ODD/EVEN 다중 머리말 보존).
+            section.headers = result.headers;
+            section.footers = result.footers;
+            section.page_number = result.page_number;
+            section.column_settings = result.column_settings;
+            section.visibility = result.visibility;
+            section.line_number_shape = result.line_number_shape;
+            section.page_border_fills = result.page_border_fills;
+            section.master_pages = section_master_pages;
+            // Per-section startNum from secPr; merge footnote/endnote
+            // from header.xml for the first section. Only those two: the
+            // header's page/pic/tbl/equation are the document's start
+            // numbers, which `Section::begin_num` (a section restart, 0 =
+            // continue) cannot hold — without a startNum the section
+            // continues.
+            section.begin_num = {
+                let mut bn = result.begin_num;
+                if i == 0 {
+                    if let Some(header_bn) = &begin_num {
+                        let section_bn = bn.get_or_insert(BeginNum {
+                            page: 0,
+                            pic: 0,
+                            tbl: 0,
+                            equation: 0,
+                            ..BeginNum::default()
+                        });
+                        section_bn.footnote = header_bn.footnote;
+                        section_bn.endnote = header_bn.endnote;
                     }
-                    bn
-                },
-                text_direction: result.text_direction,
+                }
+                bn
             };
+            section.text_direction = result.text_direction;
+            section.outline_numbering = result.outline_numbering;
 
             // 이것을 실패시키는 것: 관문 삭제/본문만 검사/section 색인 보정 삭제
             // (tests/decode_depth.rs). Keep this before source.finish.

@@ -509,6 +509,8 @@ fn script_final_payload_corruption_refused() {
         ),
         ("Contents/header.xml", "latin=\"91\"", "latin=\"87\""),
         ("Contents/section0.xml", "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\""),
+        // 이것을 실패시키는 것: 최종 원문 구간 검증 호출 삭제.
+        ("Contents/section0.xml", "tabStop=\"8000\"", "tabStop=\"8001\""),
     ] {
         let altered = replace(&output, part, from, to);
         let change = SectionChange {
@@ -529,12 +531,12 @@ fn script_final_payload_corruption_refused() {
                 &[change]
             )
             .is_err(),
-            "{part}"
+            "{part}: {from}"
         );
     }
 }
 
-// 이것을 실패시키는 것: Preview 제거 호출 생략.
+// 이것을 실패시키는 것: Preview 제거 호출 생략 또는 Preview 최종 검증 삭제.
 #[test]
 fn script_preview_removal_is_bounded() {
     let base = extra(
@@ -607,7 +609,7 @@ fn script_tables_and_caches_remain_scoped() {
     );
 }
 
-// 이것을 실패시키는 것: preserving 내부 실패 노출 또는 no-op에 admission 적용.
+// 이것을 실패시키는 것: 원래 admission 오류 복원 생략, preserving 내부 실패 노출 또는 no-op에 admission 적용.
 // 이것을 실패시키는 것: delete-layout 체크포인트 제거.
 #[test]
 fn script_original_admission_error_and_noop() {

@@ -5,14 +5,18 @@
 //! which is what makes the operation safe on a document whose layout matters.
 #![cfg(feature = "ops-hwpx")]
 
+#[path = "support/document.rs"]
+mod document;
 #[path = "support/fixtures.rs"]
 mod fixtures;
+#[path = "support/json.rs"]
+mod json;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod outline_xml;
 #[path = "support/style_references.rs"]
 mod style_references;
 
 use fixtures::hwpx_fixture as fixture;
-#[path = "support/json.rs"]
-mod json;
 use hwpforge::foundation::diagnostics::OpsCode;
 use hwpforge::ops::diff::diff;
 use hwpforge::ops::exchange::{export_section, patch, ExportSectionOptions, PatchOptions};
@@ -278,4 +282,20 @@ fn omitted_styles_use_submitted_base_even_with_a_different_header() {
         let result = patch(&b, &PatchOptions::default().with_patch(payload.to_string())).unwrap();
         assert!(diff(&b, &result.bytes).unwrap().diff.semantic.is_empty());
     }
+}
+
+// 이것을 실패시키는 것: patch 구역 구조 비교에서 선택을 제외.
+#[test]
+fn section_outline_selection_is_structural_for_patch() {
+    let bytes = document::outline_selections();
+    let exported =
+        export_section(&bytes, &ExportSectionOptions::default().with_section(0)).unwrap();
+    let mut value = exported.section;
+    let mut absent = value.clone();
+    absent["section"].as_object_mut().unwrap().remove("outline_numbering");
+    let err = patch(&bytes, &PatchOptions::default().with_patch(absent.to_string())).unwrap_err();
+    assert!(err.to_string().contains("structural change detected"), "{err}");
+    value["section"]["paragraphs"][0]["runs"][0]["content"]["Text"] = "edited".into();
+    let out = patch(&bytes, &PatchOptions::default().with_patch(value.to_string())).unwrap();
+    assert_eq!(outline_xml::outline_selection_values(&out.bytes), ["2", "0", "1"]);
 }

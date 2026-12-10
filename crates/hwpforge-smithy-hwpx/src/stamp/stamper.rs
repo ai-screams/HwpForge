@@ -1477,6 +1477,29 @@ mod tests {
     use hwpforge_core::{Document, Paragraph, Section};
     use hwpforge_foundation::{CharShapeIndex, ParaShapeIndex};
 
+    // 이것을 실패시키는 것: 비교 전 구역 선택 정규화, JSON의 생략과 null을 같은 값으로 판단.
+    #[test]
+    fn section_outline_selection_is_part_of_both_document_comparisons() {
+        use hwpforge_foundation::NumberingIndex;
+        for (left, right) in [
+            (Some(NumberingIndex::new(1)), Some(NumberingIndex::new(0))),
+            (None, Some(NumberingIndex::new(0))),
+            (None, Some(NumberingIndex::new(1))),
+        ] {
+            let mut a = doc_with_text("plain");
+            a.style_store.push_numbering(hwpforge_core::NumberingDef::default_outline());
+            a.style_store.push_numbering(hwpforge_core::NumberingDef::default_outline());
+            a.document.add_section(a.document.sections()[0].clone());
+            a.document.sections_mut()[1].outline_numbering = left;
+            let mut b = doc_with_text("plain");
+            b.document = a.document.clone();
+            b.style_store = a.style_store.clone();
+            b.document.sections_mut()[1].outline_numbering = right;
+            assert!(admission_compare(&a, &b).is_err());
+            assert!(delta_compare(&a, &b).is_err());
+        }
+    }
+
     #[test]
     fn equal_core_requires_equal_reference_positions_for_fast_path() {
         // 이것을 실패시키는 것: 빠른 경로에서 대응표 비교를 제거.

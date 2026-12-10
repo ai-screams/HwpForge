@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::xml as selection_xml;
 
 // 이것을 실패시키는 것: 단일 비선형 section의 좁은 허용 비트 비활성화.
 #[test]
@@ -341,6 +342,24 @@ fn single_section_other_losses_stay_scoped() {
         "outlineShapeIDRef=\"1\"",
         "outlineShapeIDRef='2'",
     );
+    let outline = section_no(&outline);
+    succeeds(&outline);
+    let output = HwpxStructuralEditor::delete_paragraphs(
+        &outline,
+        &[ParagraphLocator { section: 0, index: 1 }],
+    )
+    .unwrap();
+    assert!(visits().contains(&"plain-source"));
+    let source =
+        RawPackage::read(&output).unwrap().read_text_entry("Contents/section0.xml").unwrap();
+    assert_eq!(
+        selection_xml::Element::parse(&source).find("hp:secPr").attr("outlineShapeIDRef"),
+        Some("2")
+    );
+    assert_eq!(
+        HwpxDecoder::decode(&output).unwrap().document.sections()[0].outline_numbering,
+        Some(hwpforge_foundation::NumberingIndex::new(1))
+    );
     let table = body_object(
         &replace(&table_base(), "Contents/section0.xml", "<hp:t>칸", "<hp:t>앞칸"),
         "칸",
@@ -356,7 +375,6 @@ fn single_section_other_losses_stay_scoped() {
             "<hp:t>남음",
             "<hp:unknown/><hp:t>남음",
         ),
-        outline,
     ] {
         let bad = section_no(&bad);
         assert_eq!(
@@ -786,6 +804,8 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                     "idref=\"header\" linear=\"Yes\"",
                 ),
                 ("Contents/section0.xml", "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\""),
+                // 이것을 실패시키는 것: 최종 원문 구간 검증 호출 삭제.
+                ("Contents/section0.xml", "tabStop=\"8000\"", "tabStop=\"8001\""),
             ] {
                 let altered = replace_raw(&out.value, part, from, to);
                 let original = RawPackage::read(&out.value).unwrap();
@@ -813,7 +833,7 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                     )
                     .and_then(|bytes| preview.verify_final(&bytes).map_err(verification_error))
                     .is_err(),
-                    "{part}"
+                    "{part}: {from}"
                 );
             }
         }

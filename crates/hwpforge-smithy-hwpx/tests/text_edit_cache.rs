@@ -1342,3 +1342,39 @@ fn nested_tables_inside_notes_stay_unproven() {
         Some("9000")
     );
 }
+
+// 이것을 실패시키는 것: 재인코드에서 개요 선택 0을 해결할 수 없는 번호 참조로 취급.
+#[test]
+fn section_outline_zero_reencoding_keeps_unchanged_line_caches() {
+    let bytes = input(vec![para("앞"), para("그대로"), para("원래 값")]);
+    let bytes = package::splice(&bytes, "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\"");
+    let mut decoded = HwpxDecoder::decode(&bytes).unwrap();
+    decoded.document.sections_mut()[0].paragraphs[2].runs[0].content =
+        RunContent::Text("새 값".into());
+    let out = HwpxEncoder::encode_with_base(
+        &bytes,
+        &decoded.document.validate().unwrap(),
+        &decoded.style_store,
+        &decoded.image_store,
+        EncodeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        package::part(&out.bytes, "Contents/header.xml"),
+        package::part(&bytes, "Contents/header.xml")
+    );
+    assert!(!out
+        .warnings
+        .iter()
+        .any(|warning| warning.to_string().contains("policy: unresolved reference")));
+    let tree = Element::parse(&package::section_xml(&out.bytes));
+    assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some("0"));
+    assert_eq!(tree.children[2].find("hp:t").text, "새 값");
+    let before = caches(&package::section_xml(&bytes));
+    let after = caches(&package::section_xml(&out.bytes));
+    for index in [0, 1] {
+        assert!(before[index].is_some());
+        assert_eq!(after[index], before[index]);
+    }
+    assert!(after[2].is_none());
+}
