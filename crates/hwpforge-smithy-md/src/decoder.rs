@@ -37,6 +37,7 @@ const LIST_LEVELS: usize = ParagraphListRef::MAX_LEVEL as usize + 1;
 const MAX_NUMBERING_GROUPS: usize = 1024;
 
 mod lossless;
+mod notes;
 
 /// Returns `true` if the URL uses a safe scheme for hyperlinks.
 ///
@@ -590,10 +591,10 @@ struct NoteDefinition {
     label: String,
     /// 본문 문단들 (다문단 지원).
     paragraphs: Vec<Paragraph>,
-    /// resolve 에서 이 정의를 참조한 횟수. 0 이면 고아 (에러).
-    reference_count: u32,
-    /// What one copy of the body costs against the expansion budget: its
-    /// text bytes and [`NOTE_STRUCTURE_COST`] per paragraph and run.
+    /// Labels for the empty note controls in this definition.
+    pending_notes: Vec<UniCase<String>>,
+    /// Strings and structure copied from this unexpanded definition;
+    /// reference targets are charged separately at each expansion.
     cost: usize,
 }
 
@@ -788,96 +789,9 @@ impl<'a> DecoderState<'a> {
     /// 이 보장의 계약 범위는 MD 디코더가 생성 가능한 형상이다: 본문 문단,
     /// GFM 표 셀, HTML 표 셀(병합 칸 포함)과 칸 안에 중첩된 HTML 표의 셀.
     fn resolve_notes(&mut self) -> MdResult<()> {
-        let mut queue = std::mem::take(&mut self.frame.pending_notes).into_iter();
-        let mut expanded_bytes = 0usize;
-
-        fn walk_paragraphs(
-            paragraphs: &mut [Paragraph],
-            queue: &mut std::vec::IntoIter<UniCase<String>>,
-            definitions: &mut std::collections::HashMap<UniCase<String>, NoteDefinition>,
-            expanded_bytes: &mut usize,
-        ) -> MdResult<()> {
-            for paragraph in paragraphs {
-                for run in &mut paragraph.runs {
-                    match &mut run.content {
-                        RunContent::Control(control) => {
-                            let is_empty_note = matches!(
-                                control.as_ref(),
-                                Control::Footnote { paragraphs, .. }
-                                | Control::Endnote { paragraphs, .. }
-                                    if paragraphs.is_empty()
-                            );
-                            if !is_empty_note {
-                                continue;
-                            }
-                            let Some(canonical) = queue.next() else {
-                                return Err(MdError::UnsupportedStructure {
-                                    detail: "note resolve invariant broken: more empty note \
-                                             controls than pending references"
-                                        .to_string(),
-                                });
-                            };
-                            let Some(def) = definitions.get_mut(&canonical) else {
-                                // Markdown 의 정의 없는 참조는 파서가 이벤트를 만들지
-                                // 않는다. 여기 오는 것은 HTML 칸의 `[^label]` 이다.
-                                return Err(MdError::UnsupportedStructure {
-                                    detail: format!(
-                                        "note reference '[^{}]' has no definition",
-                                        canonical.as_ref()
-                                    ),
-                                });
-                            };
-                            def.reference_count += 1;
-                            *expanded_bytes = expanded_bytes.saturating_add(def.cost);
-                            if *expanded_bytes > MAX_EXPANDED_NOTE_BYTES {
-                                return Err(MdError::NoteExpansionBudgetExceeded {
-                                    budget: MAX_EXPANDED_NOTE_BYTES,
-                                });
-                            }
-                            match control.as_mut() {
-                                Control::Footnote { paragraphs, .. }
-                                | Control::Endnote { paragraphs, .. } => {
-                                    *paragraphs = def.paragraphs.clone();
-                                }
-                                _ => unreachable!("guarded by is_empty_note"),
-                            }
-                        }
-                        RunContent::Table(table) => {
-                            for row in &mut table.rows {
-                                for cell in &mut row.cells {
-                                    walk_paragraphs(
-                                        &mut cell.paragraphs,
-                                        queue,
-                                        definitions,
-                                        expanded_bytes,
-                                    )?;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        walk_paragraphs(
-            &mut self.frame.paragraphs,
-            &mut queue,
-            &mut self.note_definitions,
-            &mut expanded_bytes,
-        )?;
-
-        if queue.next().is_some() {
-            return Err(MdError::UnsupportedStructure {
-                detail: "note resolve invariant broken: pending references left unfilled"
-                    .to_string(),
-            });
-        }
-        if let Some(orphan) = self.note_definitions.values().find(|def| def.reference_count == 0) {
-            return Err(MdError::OrphanNoteDefinition { label: orphan.label.clone() });
-        }
-        Ok(())
+        let mut resolver = notes::Resolver::new(&self.note_definitions);
+        resolver.walk(&mut self.frame.paragraphs, &self.frame.pending_notes)?;
+        resolver.check_orphans()
     }
 
     fn handle_event(&mut self, event: Event<'_>) -> MdResult<()> {
@@ -1413,11 +1327,20 @@ impl<'a> DecoderState<'a> {
             Control::footnote(Vec::new())
         };
         self.frame.pending_notes.push(canonical);
-        let char_shape_id = self.current_char_shape_id();
-        self.push_run_to_active_context(Run {
-            content: RunContent::Control(Box::new(control)),
-            char_shape_id,
-        });
+        if self.definition_capture.is_some() {
+            self.warnings.push(MdWarning::PlacementIncompatible {
+                construct: "nested_note",
+                path: None,
+                range: Some(self.event_range.clone()),
+            });
+            let style = self.frame.base_style;
+            let char_shape_id = self.derived_char_shape(style.char_shape_id);
+            let builder = self.frame.current.get_or_insert_with(|| ParagraphBuilder::new(style));
+            builder.push_run(Run::control(control, char_shape_id));
+        } else {
+            let char_shape_id = self.current_char_shape_id();
+            self.push_run_to_active_context(Run::control(control, char_shape_id));
+        }
         Ok(())
     }
 
@@ -1485,9 +1408,7 @@ impl<'a> DecoderState<'a> {
                 self.frame.fmt_strike = self.frame.fmt_strike.saturating_sub(1);
                 Ok(())
             }
-            Event::FootnoteReference(label) => {
-                Err(MdError::NestedNoteReference { label: label.to_string() })
-            }
+            Event::FootnoteReference(label) => self.handle_footnote_reference(label.as_ref()),
             other => {
                 Err(unsupported_markdown_feature(&format!("{other:?} in footnote definition")))
             }
@@ -1515,6 +1436,7 @@ impl<'a> DecoderState<'a> {
                 .iter()
                 .filter_map(|r| r.content.plain_text())
                 .any(|text| text.chars().any(|c| !c.is_whitespace()))
+                || p.runs.iter().any(|run| matches!(run.content, RunContent::Control(_)))
         });
         // A body with no text left after discarding comments is kept
         // as it is (the paragraphs it has, empty ones too; one empty
@@ -1529,20 +1451,14 @@ impl<'a> DecoderState<'a> {
             frame.paragraphs.push(ParagraphBuilder::new(frame.base_style).build());
         }
         // 이것을 실패시키는 것: 글 바이트만 세기(`empty_note_paragraphs_count_against_the_budget`).
-        let cost = frame.paragraphs.iter().fold(0usize, |cost, p| {
-            p.runs
-                .iter()
-                .filter_map(|r| r.content.plain_text())
-                .fold(cost, |cost, text| cost.saturating_add(text.len()))
-                .saturating_add(NOTE_STRUCTURE_COST.saturating_mul(1 + p.runs.len()))
-        });
+        let cost = notes::cost(&frame.paragraphs);
         let canonical = UniCase::new(capture.label.clone());
         self.note_definitions.insert(
             canonical,
             NoteDefinition {
                 label: capture.label,
                 paragraphs: frame.paragraphs,
-                reference_count: 0,
+                pending_notes: frame.pending_notes,
                 cost,
             },
         );
@@ -4226,14 +4142,20 @@ text
                 for run in &p.runs {
                     match &run.content {
                         RunContent::Control(c) => match c.as_ref() {
-                            Control::Footnote { paragraphs, .. } => out.push((
-                                false,
-                                paragraphs.iter().map(|b| b.text_content()).collect(),
-                            )),
-                            Control::Endnote { paragraphs, .. } => out.push((
-                                true,
-                                paragraphs.iter().map(|b| b.text_content()).collect(),
-                            )),
+                            Control::Footnote { paragraphs, .. } => {
+                                out.push((
+                                    false,
+                                    paragraphs.iter().map(|b| b.text_content()).collect(),
+                                ));
+                                walk(paragraphs, out);
+                            }
+                            Control::Endnote { paragraphs, .. } => {
+                                out.push((
+                                    true,
+                                    paragraphs.iter().map(|b| b.text_content()).collect(),
+                                ));
+                                walk(paragraphs, out);
+                            }
                             _ => {}
                         },
                         RunContent::Table(t) => {
@@ -4353,12 +4275,16 @@ text
         );
     }
 
+    // 이것을 실패시키는 것: 정의 안 참조를 다시 거부하기.
     #[test]
-    fn nested_reference_is_typed_error() {
-        let template = default_template();
-        let err = MdDecoder::decode("본문[^1]\n\n[^1]: 안에서[^2] 참조\n\n[^2]: 둘째\n", &template)
-            .unwrap_err();
-        assert!(matches!(&err, MdError::NestedNoteReference { label } if label == "2"));
+    fn nested_reference_preserves_inner_content() {
+        let decoded =
+            MdDecoder::decode_with_default("본문[^1]\n\n[^1]: 안에서[^2] 참조\n\n[^2]: 둘째\n")
+                .unwrap();
+        assert_eq!(
+            collect_notes(&decoded.document),
+            vec![(false, vec!["안에서 참조".into()]), (false, vec!["둘째".into()])]
+        );
     }
 
     #[test]
@@ -4539,18 +4465,11 @@ text
                 style.para_shape_id,
             ),
         ];
-        let text_bytes = capture.paragraphs.iter().map(|p| p.text_content().len()).sum::<usize>();
-        let structure_bytes = capture
-            .paragraphs
-            .iter()
-            .map(|p| NOTE_STRUCTURE_COST * (1 + p.runs.len()))
-            .sum::<usize>();
-
         state.finish_footnote_definition().unwrap();
 
         assert_eq!(
             state.note_definitions[&UniCase::new("1".to_string())].cost,
-            text_bytes + structure_bytes
+            586 // 3 paragraphs + 5 runs + one Control, and 10 text bytes.
         );
     }
 
@@ -4573,12 +4492,14 @@ text
     /// 이것을 실패시키는 것: 글 바이트만 세기.
     #[test]
     fn empty_note_paragraphs_count_against_the_budget() {
+        let started = std::time::Instant::now();
         let body = "\n\n    **<u></u>**".repeat(200);
         let note =
             |refs: usize| format!("{}\n\n[^1]: <!-- chart -->{body}\n", "x[^1]".repeat(refs));
         assert!(MdDecoder::decode_with_default(&note(1)).is_ok());
         let err = MdDecoder::decode_with_default(&note(1_000)).unwrap_err();
         assert!(matches!(&err, MdError::NoteExpansionBudgetExceeded { .. }), "got: {err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
     // 이것을 실패시키는 것: mapping의 각주 또는 미주 운반을 본문·예약 이름 조회로 대체.
     #[test]

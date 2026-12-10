@@ -498,34 +498,14 @@ fn repeated_discarded_definition() {
     );
 }
 
-// 이것을 실패시키는 것: 중첩 참조 거부를 건너뛰기.
+// 이것을 실패시키는 것: 정의 안 참조를 거부하거나 순환을 E6015로 생성하기.
 #[test]
-fn nested_reference() {
-    check(
-        "본문[^1]\n\n[^1]: 안에서[^2] 참조\n\n[^2]: 둘째\n",
-        include_str!("fixtures/decoder_context/nested_reference.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 중첩 참조 거부를 건너뛰기.
-#[test]
-fn self_reference() {
-    check(
-        "R[^a]\n\n[^a]: 안[^a]\n",
-        include_str!("fixtures/decoder_context/self_reference.txt"),
-        None,
-    );
-}
-
-// 이것을 실패시키는 것: 중첩 참조 거부를 건너뛰기.
-#[test]
-fn mutual_reference() {
-    check(
-        "R[^a]\n\n[^a]: 안[^b]\n\n[^b]: 뒤[^a]\n",
-        include_str!("fixtures/decoder_context/mutual_reference.txt"),
-        None,
-    );
+fn nested_and_cyclic_reference_results() {
+    let decoded = MdDecoder::decode_with_default("R[^a]\n\n[^a]: A[^b]\n\n[^b]: B\n").unwrap();
+    assert_eq!(decoded.warnings.len(), 1);
+    for input in ["R[^a]\n\n[^a]: 안[^a]\n", "R[^a]\n\n[^a]: 안[^b]\n\n[^b]: 뒤[^a]\n"] {
+        assert_eq!(MdDecoder::decode_with_default(input).unwrap_err().code() as u32, 6003);
+    }
 }
 
 // 이것을 실패시키는 것: 사용하지 않은 정의 검사를 건너뛰기.

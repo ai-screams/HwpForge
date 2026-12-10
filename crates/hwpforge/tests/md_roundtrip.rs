@@ -573,29 +573,6 @@ mod known_differences {
         }
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 중첩 또는 순환 참조 간선 하나를 제거하기.
-    #[test]
-    fn nested_and_cyclic_definitions_are_rejected() {
-        const MARKDOWN: &str = "<table>\n<tbody>\n<tr>\n  <td>R[^a]</td>\n</tr>\n</tbody>\n</table>\n\n[^a]: A[^b]\n\n[^b]: B\n";
-
-        for (name, input, label) in [
-            ("repeated", "R[^a] S[^a]\n\n[^a]: A[^b]\n\n[^b]: B\n", "b"),
-            ("self", "R[^a]\n\n[^a]: A[^a]\n", "a"),
-            ("cycle", "R[^a]\n\n[^a]: A[^b]\n\n[^b]: B[^a]\n", "b"),
-            ("chain", "R[^a]\n\n[^a]: A[^b]\n\n[^b]: B[^c]\n\n[^c]: C\n", "b"),
-            ("inner_omitted", "R[^a]\n\n[^a]: A[^b]\n\n[^b]: <!-- chart -->\n", "b"),
-            ("gfm", "| R[^a] |\n| - |\n\n[^a]: A[^b]\n\n[^b]: B\n", "b"),
-            ("html", MARKDOWN, "b"),
-        ] {
-            assert_read_error(
-                input,
-                hwpforge::md::MdErrorCode::NestedNoteReference,
-                &format!("NestedNoteReference {{ label: {label:?} }}"),
-                name,
-            );
-        }
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 일반 HTML 주석의 생략 성공은 별도로 검사하며, 그림·빈 줄 정의의 거부는 유지한다.
     // 이것을 실패시키는 것: 그림 정의 또는 빈 줄 정의를 평문으로 바꾸기.
     #[test]
@@ -3361,4 +3338,45 @@ fn note_table_syntax_remains_text_inside_the_note() {
     assert_eq!(note[0].text_content(), "A  | a | | - |");
     assert!(note[0].runs.iter().all(|r| matches!(r.content, hwpforge::core::RunContent::Text(_))));
     assert!(decoded.warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 유한 중첩 참조 거부 또는 순환을 E6015로 분류하기.
+#[test]
+fn repeated_nested_notes_expand_and_cycles_fail_safely() {
+    let decoded =
+        MdDecoder::decode_with_default("R[^a] S[^a]\n\n[^a]: A[^b]\n\n[^b]: B\n").unwrap();
+    assert_eq!(
+        decoded.warnings,
+        [hwpforge::md::MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: None,
+            range: Some(20..24)
+        }]
+    );
+    let ps = &decoded.document.sections()[0].paragraphs;
+    let mut count = 0;
+    for run in &ps[0].runs {
+        if let hwpforge::core::RunContent::Control(c) = &run.content {
+            if let Control::Footnote { paragraphs, .. } = c.as_ref() {
+                assert_eq!(paragraphs[0].text_content(), "A");
+                let inner = paragraphs[0]
+                    .runs
+                    .iter()
+                    .find_map(|r| match &r.content {
+                        hwpforge::core::RunContent::Control(c) => match c.as_ref() {
+                            Control::Footnote { paragraphs, .. } => Some(paragraphs),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(inner[0].text_content(), "B");
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 2);
+    for input in ["R[^a]\n\n[^a]: A[^a]\n", "R[^a]\n\n[^a]: A[^b]\n\n[^b]: B[^a]\n"] {
+        assert_eq!(MdDecoder::decode_with_default(input).unwrap_err().code() as u32, 6003);
+    }
 }

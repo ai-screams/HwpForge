@@ -1569,3 +1569,12 @@ fn public_ops_codes_have_contract_coverage() {
         .collect();
     assert!(missing.is_empty(), "public codes without contract coverage: {missing:?}");
 }
+
+// 이것을 실패시키는 것: 실제 순환을 E6015로 생산하기 또는 상위 실패 분류 변경하기.
+#[test]
+fn cyclic_markdown_notes_keep_the_decode_failure_channel() {
+    let error = hwpforge::md::MdDecoder::decode_with_default("R[^a]\n\n[^a]: A[^a]\n").unwrap_err();
+    assert_eq!(error.code() as u32, 6003);
+    assert_eq!(OpsError::md_decode(error).code().as_str(), "MD_DECODE_FAILED");
+    assert_eq!(MdError::NestedNoteReference { label: "a".into() }.code() as u32, 6015);
+}

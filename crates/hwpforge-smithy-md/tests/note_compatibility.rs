@@ -114,32 +114,6 @@ fn indented_definition_declaration_keeps_parser_boundaries() {
     assert_eq!(err.code() as u32, 6012);
 }
 
-// 이것을 실패시키는 것: 정의 안 참조의 기존 오류를 UnsupportedStructure로 바꾸기.
-#[test]
-fn reference_chains_keep_the_existing_error_until_expansion() {
-    for depth in [31, 32] {
-        let mut input = "R[^n0]\n\n".to_string();
-        for i in 0..depth {
-            input.push_str(&format!("[^n{i}]: N{i}"));
-            if i + 1 < depth {
-                input.push_str(&format!("[^n{}]", i + 1));
-            }
-            input.push_str("\n\n");
-        }
-        let err = MdDecoder::decode_with_default(&input).unwrap_err();
-        assert_eq!(err.code() as u32, 6015);
-        assert!(matches!(err, MdError::NestedNoteReference { ref label } if label == "n1"));
-        let mut p = para("END");
-        for _ in 0..depth {
-            p = document::para(vec![Run::control(
-                Control::footnote(vec![p]),
-                CharShapeIndex::new(0),
-            )]);
-        }
-        assert!(document::doc(p.runs.clone()).validate().is_ok());
-    }
-}
-
 fn punctuation_texts() -> Vec<String> {
     let punctuation: Vec<_> =
         (b'!'..=b'~').filter(u8::is_ascii_punctuation).map(char::from).collect();
