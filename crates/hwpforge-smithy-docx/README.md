@@ -53,6 +53,8 @@ Warnings preserve first-occurrence order and aggregate by code, loss and action.
 
 See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples, font placement limits and layout differences.
 
+The decoder preserves Word's original auto line-spacing multiplier and run sizes; see the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html#자동-줄-간격) for output behavior.
+
 The decoder preserves Word's original minimum line-spacing rule and value.
 
 ## Public API
