@@ -453,3 +453,49 @@ fn lossy_reads_lists_from_the_original_styles() {
         lost[0]
     );
 }
+
+// 이것을 실패시키는 것: Markdown 본문에 빠진 그림 경고 표시를 넣기.
+#[test]
+fn to_md_reports_a_missing_picture_and_keeps_the_markdown() {
+    let base = fixtures::repo_fixture("images/f6-dangling-image.hwpx");
+    for (mode, expected) in [
+        (
+            MdMode::Styled,
+            r###"정상 그림:  ![image1](images/image1.png)
+
+끊긴 그림(image2 없음):  ![image2](images/image2)
+
+끝 문단"###,
+        ),
+        (
+            MdMode::Lossy,
+            r###"정상 그림:  ![image1](BinData/image1)
+
+끊긴 그림(image2 없음):  ![image2](BinData/image2)
+
+끝 문단"###,
+        ),
+        (
+            MdMode::Lossless,
+            r###"---
+metadata:
+  format: lossless
+---
+
+<section data-index="0" data-width-unit="59528" data-height-unit="84189" data-margin-left-unit="5669" data-margin-right-unit="5669" data-margin-top-unit="5669" data-margin-bottom-unit="5669" data-header-margin-unit="2835" data-footer-margin-unit="2835" data-width-mm="210.00" data-height-mm="297.00" data-margin-left-mm="20.00" data-margin-right-mm="20.00" data-margin-top-mm="20.00" data-margin-bottom-mm="20.00" data-header-margin-mm="10.00" data-footer-margin-mm="10.00">
+<p data-para-shape="0"><span data-char-shape="0">정상 그림: </span><img data-char-shape="0" src="BinData/image1" alt="BinData/image1" data-format="image1" data-format-raw="image1" data-width-unit="8504" data-height-unit="5669" data-width-mm="30.00" data-height-mm="20.00" data-text-wrap="TopAndBottom" data-text-flow="BothSides" data-treat-as-char="true" data-flow-with-text="false" data-allow-overlap="false" data-vert-rel-to="Para" data-horz-rel-to="Para" data-vert-offset-unit="0" data-horz-offset-unit="0" data-vert-offset-mm="0.00" data-horz-offset-mm="0.00" data-vert-align="TOP" data-horz-align="LEFT" data-affect-line-spacing="false" data-hold-anchor="false" /></p>
+<p data-para-shape="0"><span data-char-shape="0">끊긴 그림(image2 없음): </span><img data-char-shape="0" src="BinData/image2" alt="BinData/image2" data-format="image2" data-format-raw="image2" data-width-unit="8504" data-height-unit="5669" data-width-mm="30.00" data-height-mm="20.00" data-text-wrap="TopAndBottom" data-text-flow="BothSides" data-treat-as-char="true" data-flow-with-text="false" data-allow-overlap="false" data-vert-rel-to="Para" data-horz-rel-to="Para" data-vert-offset-unit="0" data-horz-offset-unit="0" data-vert-offset-mm="0.00" data-horz-offset-mm="0.00" data-vert-align="TOP" data-horz-align="LEFT" data-affect-line-spacing="false" data-hold-anchor="false" /></p>
+<p data-para-shape="0"><span data-char-shape="0">끝 문단</span></p>
+</section>
+"###,
+        ),
+    ] {
+        let out = to_md(&base, &MdExportOptions::default().with_mode(mode)).unwrap();
+        assert_eq!(out.markdown, expected, "{mode:?}");
+        assert_eq!(
+            out.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+            1,
+            "{mode:?}"
+        );
+    }
+}
