@@ -95,3 +95,30 @@ fn first_note_blank_lines_keep_existing_projection() {
         assert!(out.warnings.is_empty());
     }
 }
+
+// 이것을 실패시키는 것: 문단 목록 끝의 보류 코드 내보내기를 지우기.
+#[test]
+fn code_buffers_finish_each_section() {
+    use hwpforge_core::{Document, PageSettings, Section};
+    use hwpforge_smithy_hwpx::{HwpxRegistryBridge, HwpxStyleLookup};
+    let decoded = MdDecoder::decode_with_default("```\nCODE\n```").unwrap();
+    let bridge = HwpxRegistryBridge::from_registry(&decoded.style_registry).unwrap();
+    let rebound = bridge.rebind_draft_document(decoded.document).unwrap();
+    let mut doc = Document::new();
+    for _ in 0..2 {
+        doc.add_section(Section::with_paragraphs(
+            rebound.sections()[0].paragraphs.clone(),
+            PageSettings::a4(),
+        ));
+    }
+    let images = hwpforge_core::ImageStore::new();
+    let out = MdEncoder::encode_styled(
+        &doc.validate().unwrap(),
+        &HwpxStyleLookup::new(bridge.style_store(), &images),
+    );
+    assert_eq!(out.markdown, "```\nCODE\n```\n\n<!-- hwpforge:section -->\n\n```\nCODE\n```");
+    assert!(out.warnings.is_empty());
+    let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+    assert_eq!(read.document.sections().len(), 2);
+    assert!(read.document.sections().iter().all(|s| s.paragraphs[0].text_content() == "CODE"));
+}

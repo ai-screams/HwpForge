@@ -295,8 +295,6 @@ struct State<'doc> {
     note_alias: HashMap<usize, usize>,
     /// The copies drawn ([`expanded`]), kept so their addresses stay theirs.
     copies: Vec<std::rc::Rc<Paragraph>>,
-    /// The open list items, for nesting ([`ListIndent`]).
-    lists: ListIndent,
 }
 
 impl State<'_> {
@@ -324,7 +322,6 @@ impl State<'_> {
             note_marks: HashMap::new(),
             note_alias: HashMap::new(),
             copies: Vec::new(),
-            lists: ListIndent::default(),
         }
     }
 }
@@ -492,12 +489,8 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     let mut st = State::new();
     st.links = super::SourceLosses::new(document.sections());
     let mut measures = ListMeasures::default();
+    let mut lists = ListIndent::default();
     list_format::container_list_losses(document.sections(), styles, false, &mut st.warnings);
-    // The plain-text fallback of a block: its paragraphs' raw text.
-    let source = |texts: Vec<String>, at: Vec<(usize, usize)>| {
-        Some(Source { prefix: String::new(), texts, at })
-    };
-
     for (section_index, section) in document.sections().iter().enumerate() {
         st.links.furniture(section_index, section);
         if section_index > 0 {
@@ -508,163 +501,19 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
                 tight: false,
             });
         }
-        st.lists.reset();
-
-        // A code block's lines and their paragraphs.
-        let mut code: Vec<(String, (usize, usize))> = Vec::new();
-        let flush_code = |code: &mut Vec<(String, (usize, usize))>, blocks: &mut Vec<Block>| {
-            if !code.is_empty() {
-                let lines: Vec<String> = code.iter().map(|(t, _)| t.clone()).collect();
-                let at = code.iter().map(|(_, at)| *at).collect();
-                blocks.push(Block {
-                    markdown: Md::code_block(&lines.join("\n")).into_string(),
-                    source: source(lines.iter().map(|l| super::guard::plain_text(l)).collect(), at),
-                    body: false,
-                    tight: false,
-                });
-                code.clear();
-            }
-        };
-        for (paragraph_index, paragraph) in section.paragraphs.iter().enumerate() {
-            st.at = (section_index, paragraph_index);
-            // Page break
-            if paragraph.page_break {
-                flush_code(&mut code, &mut blocks);
-                blocks.push(Block {
-                    markdown: "---".to_string(),
-                    source: None,
-                    body: false,
-                    tight: false,
-                });
-                st.lists.reset();
-            }
-
-            // Who holds a paragraph is decided before how it is drawn: a list
-            // item holds itself, a continuation (of text or code) the open
-            // item of its level. Code-font text a list holds is a fence of
-            // its own in that item, its bytes kept (`ListIndent::block`):
-            // under its marker for an item, at the open item's content
-            // column for a continuation, at column 0 with no open item.
-            // Only code-font text nothing holds joins the code lines.
-            // 이것을 실패시키는 것: 코드 글꼴 continuation·항목을 코드 줄 모으기로
-            // (`code_font_list_text_stays_in_its_item`) · 일반 continuation 배치
-            // (`item_blocks_roundtrip_in_their_item`).
-            let code_level = list_format::code_continuation_level(paragraph, styles);
-            let text_level = list_format::continuation_level(paragraph, styles);
-            let item = match classify_paragraph(paragraph, styles) {
-                ParaKind::ListItem { kind, level, checked, .. } => Some((kind, level, checked)),
-                ParaKind::Heading { .. } | ParaKind::Body => None,
-            };
-            let code_font = is_code_paragraph(paragraph, styles);
-            let held =
-                code_level.is_some() || (code_font && (text_level.is_some() || item.is_some()));
-            let mut resumed = false;
-            let mut one_paragraph = false;
-            let as_item = if held {
-                flush_code(&mut code, &mut blocks);
-                let text = paragraph
-                    .runs
-                    .iter()
-                    .filter_map(|r| r.content.plain_text())
-                    .collect::<String>();
-                let fence = Md::code_block(&text).into_string();
-                let (markdown, as_item) = match (item, code_level.or(text_level)) {
-                    (Some((kind, level, checked)), None) => {
-                        let numbering = list_format::numbering_of(paragraph, styles);
-                        let head = st.lists.item("", kind, level, checked, numbering);
-                        (format!("{head}\n{}", st.lists.block(&fence)), true)
-                    }
-                    (_, Some(level)) if st.lists.resume_continuation(level) => {
-                        resumed = true;
-                        (st.lists.block(&fence), false)
-                    }
-                    _ => {
-                        st.lists.reset();
-                        (fence, false)
-                    }
-                };
-                let tight = st.lists.take_tight();
-                let source = source(vec![super::guard::plain_text(&text)], vec![st.at]);
-                blocks.push(Block { markdown, source, body: false, tight });
-                as_item
-            // Code block detection: all text runs with code font.
-            // InlineText runs (inline-tab carry) fold to
-            // their `\t`-bearing plain string.
-            } else if code_font {
-                let text = paragraph
-                    .runs
-                    .iter()
-                    .filter_map(|r| r.content.plain_text())
-                    .map(|cow| cow.into_owned())
-                    .collect::<String>();
-                code.push((text, st.at));
-                st.lists.reset();
-                false
-            } else {
-                flush_code(&mut code, &mut blocks);
-                // A continuation joins the open item of its level, never the
-                // last or a shallower one (`ListIndent::resume_continuation`).
-                let continuation = list_format::continuation_level(paragraph, styles)
-                    .is_some_and(|level| st.lists.resume_continuation(level));
-                let fills_item = st.lists.fills_empty_item(paragraph);
-                let (markdown, drawn) =
-                    encode_paragraph_styled(paragraph, styles, &mut st, continuation);
-                if !markdown.trim().is_empty() {
-                    resumed = continuation && !fills_item;
-                    one_paragraph = !markdown.contains("\n\n");
-                    let text = fallback(std::slice::from_ref(paragraph), 0, &mut st)
-                        .remove(0)
-                        .into_string();
-                    // A continuation is its own block (`join` writes the same
-                    // blank line before it as appending did), so it can fall
-                    // back alone and a Body block's check never sees it.
-                    // 이것을 실패시키는 것: 직전 블록에 붙이기
-                    // (`continuation_is_its_own_block`).
-                    let markdown = match (continuation, drawn) {
-                        (true, Drawn::Block) => st.lists.block(&markdown),
-                        (true, _) => st.lists.continuation(&markdown),
-                        (false, Drawn::Item) => markdown,
-                        (false, _) => {
-                            st.lists.reset();
-                            markdown
-                        }
-                    };
-                    let body = drawn == Drawn::Body;
-                    let tight = st.lists.take_tight();
-                    let source = source(vec![text], vec![st.at]);
-                    blocks.push(Block { markdown, source, body, tight });
-                }
-                drawn == Drawn::Item
-            };
-            // What the paragraph was written as decides, here only, whether
-            // a section-body list paragraph keeps its list: written as
-            // anything but an item (a heading over its list, a block of its
-            // own) it loses it. An item the guard later writes as plain text
-            // is reported after the guard (`MARKUP_FALLBACK`).
-            // 이것을 실패시키는 것: 이 보고 삭제(`heading_over_a_list_is_reported_once`).
-            if !as_item {
-                list_format::body_list_loss(
-                    &mut st.warnings,
-                    document.sections(),
-                    styles,
-                    st.at,
-                    list_format::BODY_CARRIER_PROJECTION,
-                );
-            }
-            let depth = st.lists.depth();
-            if as_item && one_paragraph && list_format::holds_no_table(paragraph) {
-                measures.written(st.at, paragraph.para_shape_id, Held::Item(depth));
-            } else if resumed {
-                measures.written(st.at, paragraph.para_shape_id, Held::Continuation(depth));
-            }
-        }
-
-        // Flush remaining code block at section end
-        flush_code(&mut code, &mut blocks);
+        blocks.extend(render_paragraphs(
+            &section.paragraphs,
+            section_index,
+            document,
+            styles,
+            &mut st,
+            &mut measures,
+            &mut lists,
+        ));
     }
 
     st.warnings.extend(
-        st.lists
+        lists
             .take_presentation_lost()
             .into_iter()
             .map(|numbering_id| MdWarning::NumberingPresentationLost { numbering_id }),
@@ -685,6 +534,172 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     st.warnings.extend(st.links.warnings());
 
     MdOutput { markdown, images: st.assets.images, warnings: st.warnings }
+}
+
+/// Renders one paragraph flow; its open lists and pending code belong to that flow.
+fn render_paragraphs(
+    paragraphs: &[Paragraph],
+    section_index: usize,
+    document: &Document<Validated>,
+    styles: &dyn StyleLookup,
+    st: &mut State<'_>,
+    measures: &mut ListMeasures,
+    lists: &mut ListIndent,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    // The plain-text fallback of a block: its paragraphs' raw text.
+    let source = |texts: Vec<String>, at: Vec<(usize, usize)>| {
+        Some(Source { prefix: String::new(), texts, at })
+    };
+
+    lists.reset();
+
+    // A code block's lines and their paragraphs.
+    let mut code: Vec<(String, (usize, usize))> = Vec::new();
+    let flush_code = |code: &mut Vec<(String, (usize, usize))>, blocks: &mut Vec<Block>| {
+        if !code.is_empty() {
+            let lines: Vec<String> = code.iter().map(|(t, _)| t.clone()).collect();
+            let at = code.iter().map(|(_, at)| *at).collect();
+            blocks.push(Block {
+                markdown: Md::code_block(&lines.join("\n")).into_string(),
+                source: source(lines.iter().map(|l| super::guard::plain_text(l)).collect(), at),
+                body: false,
+                tight: false,
+            });
+            code.clear();
+        }
+    };
+    for (paragraph_index, paragraph) in paragraphs.iter().enumerate() {
+        st.at = (section_index, paragraph_index);
+        // Page break
+        if paragraph.page_break {
+            flush_code(&mut code, &mut blocks);
+            blocks.push(Block {
+                markdown: "---".to_string(),
+                source: None,
+                body: false,
+                tight: false,
+            });
+            lists.reset();
+        }
+
+        // Who holds a paragraph is decided before how it is drawn: a list
+        // item holds itself, a continuation (of text or code) the open
+        // item of its level. Code-font text a list holds is a fence of
+        // its own in that item, its bytes kept (`ListIndent::block`):
+        // under its marker for an item, at the open item's content
+        // column for a continuation, at column 0 with no open item.
+        // Only code-font text nothing holds joins the code lines.
+        // 이것을 실패시키는 것: 코드 글꼴 continuation·항목을 코드 줄 모으기로
+        // (`code_font_list_text_stays_in_its_item`) · 일반 continuation 배치
+        // (`item_blocks_roundtrip_in_their_item`).
+        let code_level = list_format::code_continuation_level(paragraph, styles);
+        let text_level = list_format::continuation_level(paragraph, styles);
+        let item = match classify_paragraph(paragraph, styles) {
+            ParaKind::ListItem { kind, level, checked, .. } => Some((kind, level, checked)),
+            ParaKind::Heading { .. } | ParaKind::Body => None,
+        };
+        let code_font = is_code_paragraph(paragraph, styles);
+        let held = code_level.is_some() || (code_font && (text_level.is_some() || item.is_some()));
+        let mut resumed = false;
+        let mut one_paragraph = false;
+        let as_item = if held {
+            flush_code(&mut code, &mut blocks);
+            let text =
+                paragraph.runs.iter().filter_map(|r| r.content.plain_text()).collect::<String>();
+            let fence = Md::code_block(&text).into_string();
+            let (markdown, as_item) = match (item, code_level.or(text_level)) {
+                (Some((kind, level, checked)), None) => {
+                    let numbering = list_format::numbering_of(paragraph, styles);
+                    let head = lists.item("", kind, level, checked, numbering);
+                    (format!("{head}\n{}", lists.block(&fence)), true)
+                }
+                (_, Some(level)) if lists.resume_continuation(level) => {
+                    resumed = true;
+                    (lists.block(&fence), false)
+                }
+                _ => {
+                    lists.reset();
+                    (fence, false)
+                }
+            };
+            let tight = lists.take_tight();
+            let source = source(vec![super::guard::plain_text(&text)], vec![st.at]);
+            blocks.push(Block { markdown, source, body: false, tight });
+            as_item
+        // Code block detection: all text runs with code font.
+        // InlineText runs (inline-tab carry) fold to
+        // their `\t`-bearing plain string.
+        } else if code_font {
+            let text = paragraph
+                .runs
+                .iter()
+                .filter_map(|r| r.content.plain_text())
+                .map(|cow| cow.into_owned())
+                .collect::<String>();
+            code.push((text, st.at));
+            lists.reset();
+            false
+        } else {
+            flush_code(&mut code, &mut blocks);
+            // A continuation joins the open item of its level, never the
+            // last or a shallower one (`ListIndent::resume_continuation`).
+            let continuation = list_format::continuation_level(paragraph, styles)
+                .is_some_and(|level| lists.resume_continuation(level));
+            let fills_item = lists.fills_empty_item(paragraph);
+            let (markdown, drawn) =
+                encode_paragraph_styled(paragraph, styles, st, lists, continuation);
+            if !markdown.trim().is_empty() {
+                resumed = continuation && !fills_item;
+                one_paragraph = !markdown.contains("\n\n");
+                let text = fallback(std::slice::from_ref(paragraph), 0, st).remove(0).into_string();
+                // A continuation is its own block (`join` writes the same
+                // blank line before it as appending did), so it can fall
+                // back alone and a Body block's check never sees it.
+                // 이것을 실패시키는 것: 직전 블록에 붙이기
+                // (`continuation_is_its_own_block`).
+                let markdown = match (continuation, drawn) {
+                    (true, Drawn::Block) => lists.block(&markdown),
+                    (true, _) => lists.continuation(&markdown),
+                    (false, Drawn::Item) => markdown,
+                    (false, _) => {
+                        lists.reset();
+                        markdown
+                    }
+                };
+                let body = drawn == Drawn::Body;
+                let tight = lists.take_tight();
+                let source = source(vec![text], vec![st.at]);
+                blocks.push(Block { markdown, source, body, tight });
+            }
+            drawn == Drawn::Item
+        };
+        // What the paragraph was written as decides, here only, whether
+        // a section-body list paragraph keeps its list: written as
+        // anything but an item (a heading over its list, a block of its
+        // own) it loses it. An item the guard later writes as plain text
+        // is reported after the guard (`MARKUP_FALLBACK`).
+        // 이것을 실패시키는 것: 이 보고 삭제(`heading_over_a_list_is_reported_once`).
+        if !as_item {
+            list_format::body_list_loss(
+                &mut st.warnings,
+                document.sections(),
+                styles,
+                st.at,
+                list_format::BODY_CARRIER_PROJECTION,
+            );
+        }
+        let depth = lists.depth();
+        if as_item && one_paragraph && list_format::holds_no_table(paragraph) {
+            measures.written(st.at, paragraph.para_shape_id, Held::Item(depth));
+        } else if resumed {
+            measures.written(st.at, paragraph.para_shape_id, Held::Continuation(depth));
+        }
+    }
+
+    // Flush remaining code block at section end
+    flush_code(&mut code, &mut blocks);
+    blocks
 }
 
 /// What a top-level paragraph was drawn as, told by the branch that drew it.
@@ -713,6 +728,7 @@ fn encode_paragraph_styled(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
     st: &mut State<'_>,
+    lists: &mut ListIndent,
     continuation: bool,
 ) -> (String, Drawn) {
     let ctx = Ctx::default();
@@ -748,8 +764,8 @@ fn encode_paragraph_styled(
             return match kind {
                 ParaKind::ListItem { kind, level, checked, .. } if !continuation => {
                     let numbering = list_format::numbering_of(paragraph, styles);
-                    let head = st.lists.item("", kind, level, checked, numbering);
-                    let block = st.lists.block(&block);
+                    let head = lists.item("", kind, level, checked, numbering);
+                    let block = lists.block(&block);
                     (format!("{head}\n{block}"), Drawn::Item)
                 }
                 _ => (block, Drawn::Block),
@@ -779,7 +795,7 @@ fn encode_paragraph_styled(
             // An empty item is written as its marker alone.
             // 이것을 실패시키는 것: 빈 항목 쓰지 않기(`empty_item_holds_its_first_block`).
             let numbering = super::list_format::numbering_of(paragraph, styles);
-            let item = st.lists.item(content.trim(), kind, level, checked, numbering);
+            let item = lists.item(content.trim(), kind, level, checked, numbering);
             return (item, Drawn::Item);
         }
         ParaKind::Body if body => comment_ends_line(text.trim_start()).0,
