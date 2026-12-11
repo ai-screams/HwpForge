@@ -99,6 +99,7 @@ fn decode_optional_hwp_unit(value: i32, field_name: &str) -> HwpxResult<Option<H
 /// Result of parsing a section XML file.
 #[derive(Debug)]
 pub struct SectionParseResult {
+    pub(crate) image_references: Vec<String>,
     pub(crate) outline_numbering: Option<NumberingIndex>,
     pub(crate) master_page_cnt: u32,
     pub(crate) has_memo: bool,
@@ -315,6 +316,7 @@ pub(crate) fn parse_section_with_references(
 
     let page_number = PageNumber::first_in(&paragraphs);
     Ok(SectionParseResult {
+        image_references: ctx.image_references,
         outline_numbering: ctx.source.outline_numbering(),
         master_page_cnt,
         has_memo: ctx.has_memo,
@@ -343,6 +345,7 @@ pub(crate) fn parse_section_with_references(
 /// [`enter`]: DecodeCtx::enter
 /// [`leave`]: DecodeCtx::leave
 pub(crate) struct DecodeCtx {
+    image_references: Vec<String>,
     source_node: usize,
     has_memo: bool,
     references: Option<crate::header_references::HeaderReferences>,
@@ -395,6 +398,14 @@ pub(crate) struct GroupCalls {
 }
 
 impl DecodeCtx {
+    /// 비어 있지 않은 그림 참조를 기록하고 Core 키를 돌려준다.
+    pub(crate) fn image_key(&mut self, reference: &str) -> String {
+        if !reference.is_empty() {
+            self.image_references.push(reference.to_string());
+        }
+        super::image_size::image_core_key(reference)
+    }
+
     fn char_index(&self, id: u32) -> HwpxResult<CharShapeIndex> {
         self.references
             .as_ref()
@@ -427,6 +438,7 @@ impl DecodeCtx {
             source: super::source_map::SourceRecorder::default(),
             last_origins: Vec::new(),
             warnings: Vec::new(),
+            image_references: Vec::new(),
             path: vec![super::PathSeg::Section(section_index)],
             part: part.into(),
             group_child_depth: 0,
@@ -451,6 +463,7 @@ impl DecodeCtx {
             source: super::source_map::SourceRecorder::default(),
             last_origins: Vec::new(),
             warnings: Vec::new(),
+            image_references: Vec::new(),
             path: vec![super::PathSeg::Section(section_index), super::PathSeg::MasterPage(global)],
             part: crate::encoder::package::masterpage_part_name(global),
             group_child_depth: 0,
@@ -2021,7 +2034,7 @@ pub(crate) fn convert_picture(
     let path = if img.binary_item_id_ref.is_empty() {
         String::new()
     } else {
-        format!("BinData/{}", img.binary_item_id_ref)
+        ctx.image_key(&img.binary_item_id_ref)
     };
     let format = guess_image_format(&img.binary_item_id_ref);
 
@@ -3477,7 +3490,7 @@ pub(crate) fn parse_master_page(
     image_pixels: &HashMap<String, (u32, u32)>,
 ) -> HwpxResult<(hwpforge_core::section::MasterPage, Vec<super::DecodeWarning>)> {
     parse_master_page_with_references(xml, section_index, global, image_pixels, None)
-        .map(|(master, warnings, _)| (master, warnings))
+        .map(|(master, warnings, _, _)| (master, warnings))
 }
 
 pub(crate) fn parse_master_page_with_references(
@@ -3486,7 +3499,8 @@ pub(crate) fn parse_master_page_with_references(
     global: usize,
     image_pixels: &HashMap<String, (u32, u32)>,
     references: Option<&crate::header_references::HeaderReferences>,
-) -> HwpxResult<(hwpforge_core::section::MasterPage, Vec<super::DecodeWarning>, bool)> {
+) -> HwpxResult<(hwpforge_core::section::MasterPage, Vec<super::DecodeWarning>, bool, Vec<String>)>
+{
     use hwpforge_core::section::{MasterPage, MasterPageSpecial};
 
     let file = crate::encoder::package::masterpage_part_name(global);
@@ -3594,7 +3608,7 @@ pub(crate) fn parse_master_page_with_references(
     master.special = special;
     master.page_duplicate = page_duplicate;
     master.page_front = page_front;
-    Ok((master, ctx.warnings, ctx.has_memo))
+    Ok((master, ctx.warnings, ctx.has_memo, ctx.image_references))
 }
 
 /// Reads an `xs:boolean` master page attribute (`0`/`1`/`false`/`true`,

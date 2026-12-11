@@ -311,6 +311,22 @@ pub enum DecodeWarning {
         /// 0 이던 축 — `page`·`pic`·`tbl`·`equation` 중, 그 순서대로.
         axes: Vec<&'static str>,
     },
+    /// 그림 개체, 도형 채우기 그림(글맵시 제외), header 테두리·배경 채우기
+    /// 그림의 비어 있지 않은 `binaryItemIDRef` 가 입력 패키지의 이미지
+    /// 하나로 정해지지 않는다. 채우기 그림은 색·그러데이션과 함께 있어도 알린다.
+    /// 이름이 없거나 확장자만 다른 이름이 여럿일 때 알린다.
+    ///
+    /// 빈 참조, 글맵시 그림 채우기(이미 `CONTENT_LOST` 로 알림), 글머리표
+    /// 그림, OLE·글꼴·차트는 대상이 아니다. 같은 `(part, reference)` 는 하나로 합친다.
+    /// 문서 내용을 잃지 않으므로 편집을 막지 않는다.
+    ImageReferenceUnresolved {
+        /// 그림 참조가 있는 입력 패키지 part.
+        part: String,
+        /// 참조 속성의 위치 (`hc:img@binaryItemIDRef`).
+        location: String,
+        /// 입력에 있던 그림 참조 값.
+        reference: String,
+    },
 }
 
 impl DecodeWarning {
@@ -335,6 +351,7 @@ impl DecodeWarning {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
+            Self::ImageReferenceUnresolved { .. } => "IMAGE_REFERENCE_UNRESOLVED",
             Self::InactiveHeaderReference { .. } => "INACTIVE_HEADER_REFERENCE",
             Self::UnknownEnumValue { .. } => "UNKNOWN_ENUM_VALUE",
             Self::LayoutCacheDropped { .. } => "LAYOUT_CACHE_DROPPED",
@@ -373,7 +390,8 @@ impl DecodeWarning {
             Self::ContentLost { part, .. }
             | Self::InactiveHeaderReference { part, .. }
             | Self::InvalidFieldBoundary { part, .. }
-            | Self::UnclosedFieldBoundary { part, .. } => Some(part),
+            | Self::UnclosedFieldBoundary { part, .. }
+            | Self::ImageReferenceUnresolved { part, .. } => Some(part),
             Self::BeginNumRepaired { .. } | Self::ParagraphMeasureNormalized { .. } => {
                 Some(HEADER_PART)
             }
@@ -401,6 +419,9 @@ impl DecodeWarning {
     #[must_use]
     pub fn location(&self) -> Option<String> {
         match self {
+            Self::ImageReferenceUnresolved { part, location, .. } => {
+                Some(format!("{part} {location}"))
+            }
             Self::InactiveHeaderReference { part, kind, .. } => Some(format!("{part}:{kind}")),
             Self::UnknownEnumValue { attribute, .. } => Some((*attribute).to_string()),
             Self::LayoutCacheDropped { path, .. } => Some(path.to_string()),
@@ -436,6 +457,9 @@ impl DecodeWarning {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
+            Self::ImageReferenceUnresolved { reference, .. } => {
+                format!("binaryItemIDRef \"{reference}\" does not resolve to exactly one image in the input package")
+            }
             Self::UnknownEnumValue { raw, fallback, .. } => {
                 format!("\"{raw}\" unknown — fell back to {fallback}")
             }
@@ -485,7 +509,8 @@ impl DecodeWarning {
             | Self::LayoutCacheDropped { .. }
             | Self::ParagraphMeasureNormalized { .. }
             | Self::BeginNumRepaired { .. }
-            | Self::UnclosedFieldBoundary { .. } => false,
+            | Self::UnclosedFieldBoundary { .. }
+            | Self::ImageReferenceUnresolved { .. } => false,
             Self::ContentLost { .. } | Self::InvalidFieldBoundary { .. } => true,
         }
     }
@@ -494,6 +519,9 @@ impl DecodeWarning {
 impl std::fmt::Display for DecodeWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ImageReferenceUnresolved { part, location, reference } => {
+                write!(f, "binaryItemIDRef \"{reference}\" at {location} in {part} does not resolve to exactly one image in the input package")
+            }
             Self::InactiveHeaderReference { part, kind, reason } => {
                 write!(f, "inactive {kind} at {part}: {reason}")
             }
@@ -650,6 +678,11 @@ pub mod warning_samples {
                 part: "Contents/section0.xml".into(),
                 reason: "unpaired end".into(),
             },
+            DecodeWarning::ImageReferenceUnresolved {
+                part: "Contents/section0.xml".into(),
+                location: "hc:img@binaryItemIDRef".into(),
+                reference: "image2".into(),
+            },
         ];
         for sample in &samples {
             // 와일드카드 금지 — 새 변형은 여기서 컴파일 오류가 나고,
@@ -662,7 +695,8 @@ pub mod warning_samples {
                 | DecodeWarning::ParagraphMeasureNormalized { .. }
                 | DecodeWarning::BeginNumRepaired { .. }
                 | DecodeWarning::InvalidFieldBoundary { .. }
-                | DecodeWarning::UnclosedFieldBoundary { .. } => {}
+                | DecodeWarning::UnclosedFieldBoundary { .. }
+                | DecodeWarning::ImageReferenceUnresolved { .. } => {}
             }
         }
         samples
@@ -841,7 +875,8 @@ impl HwpxDecoder {
 
         // Step 2: Parse header (style store + begin_num)
         let header_xml = pkg.read_header_xml()?;
-        let (header_result, mut losses) = header::parse_header_with_losses(&header_xml)?;
+        let (header_result, mut losses, header_image_references) =
+            header::parse_header_with_losses(&header_xml)?;
         let style_store = header_result.style_store;
         let mut references = crate::header_references::HeaderReferences::build(&style_store)?;
         references.memos = header_result.memo_count;
@@ -946,7 +981,14 @@ impl HwpxDecoder {
         // BinData is read before the sections: a picture without an
         // `<hp:imgDim>` is judged whole against its image's own size.
         let image_store = pkg.read_all_bindata()?;
-        let image_pixels = image_size::pixel_sizes_by_reference(&image_store);
+        let image_index = image_size::ImageIndex::new(&image_store);
+        let image_pixels = image_index.pixel_sizes();
+        let mut image_references: Vec<(String, String)> = Vec::new();
+        image_references.extend(
+            header_image_references
+                .into_iter()
+                .map(|reference| (HEADER_PART.to_string(), reference)),
+        );
 
         let mut source_maps = Vec::with_capacity(section_count);
         for i in 0..section_count {
@@ -964,6 +1006,12 @@ impl HwpxDecoder {
                 losses.push(loss);
             }
             warnings.append(&mut result.warnings);
+            image_references.extend(
+                result
+                    .image_references
+                    .into_iter()
+                    .map(|reference| (pkg.section_paths()[i].clone(), reference)),
+            );
 
             let page_settings = result.page_settings.unwrap_or_else(PageSettings::a4);
 
@@ -990,7 +1038,7 @@ impl HwpxDecoder {
             }
             let mut owned: Vec<MasterPage> = Vec::with_capacity(refs.len());
             for id in &refs {
-                let (number, _part) = match resolve_master_page_ref(id, &manifest, &masterpage_xmls)
+                let (number, part) = match resolve_master_page_ref(id, &manifest, &masterpage_xmls)
                 {
                     Ok(number) => number,
                     Err(reason) => {
@@ -1037,7 +1085,7 @@ impl HwpxDecoder {
                             ),
                         })?,
                     None => {
-                        let (master, mut mp_warnings, master_has_memo) =
+                        let (master, mut mp_warnings, master_has_memo, master_image_references) =
                             section::parse_master_page_with_references(
                                 xml,
                                 i,
@@ -1047,6 +1095,11 @@ impl HwpxDecoder {
                             )?;
                         has_memo |= master_has_memo;
                         warnings.append(&mut mp_warnings);
+                        image_references.extend(
+                            master_image_references
+                                .into_iter()
+                                .map(|reference| (part.to_string(), reference)),
+                        );
                         parsed_masterpages.insert(number, (i, owned.len()));
                         master
                     }
@@ -1168,6 +1221,20 @@ impl HwpxDecoder {
                 warnings.push(DecodeWarning::InvalidFieldBoundary {
                     part: pkg.section_paths()[*section_index].clone(),
                     reason: diagnostic.to_string(),
+                });
+            }
+        }
+
+        let mut reported: std::collections::HashSet<(&str, &str)> =
+            std::collections::HashSet::new();
+        for (part, reference) in &image_references {
+            if reported.insert((part.as_str(), reference.as_str()))
+                && image_index.resolve(&image_size::image_core_key(reference)).is_none()
+            {
+                warnings.push(DecodeWarning::ImageReferenceUnresolved {
+                    part: part.clone(),
+                    location: "hc:img@binaryItemIDRef".to_string(),
+                    reference: reference.clone(),
                 });
             }
         }
@@ -2876,6 +2943,7 @@ mod warning_accessor_tests {
             [
                 "BEGIN_NUM_REPAIRED",
                 "CONTENT_LOST",
+                "IMAGE_REFERENCE_UNRESOLVED",
                 "INACTIVE_HEADER_REFERENCE",
                 "INVALID_FIELD_BOUNDARY",
                 "LAYOUT_CACHE_DROPPED",

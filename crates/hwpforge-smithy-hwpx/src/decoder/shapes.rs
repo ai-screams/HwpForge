@@ -1300,6 +1300,13 @@ pub(crate) fn decode_shape_style_full(
 
     // Decode advanced fill (gradient or pattern)
     let fill: Option<Fill> = fill_brush.as_ref().and_then(|fb| {
+        // 입력 그림 참조는 선택되는 채우기와 무관하게 기록한다.
+        let picture = fb
+            .img_brush
+            .as_ref()
+            .and_then(|brush| brush.img.as_ref().map(|img| (brush, img)))
+            .filter(|(_, img)| !img.binary_item_id_ref.is_empty())
+            .map(|(brush, img)| (brush, ctx.image_key(&img.binary_item_id_ref)));
         // Gradient takes priority (xs:choice — only one child)
         if let Some(g) = fb.gradation.as_ref() {
             let gradient_type = match g.gradation_type.as_str() {
@@ -1331,19 +1338,13 @@ pub(crate) fn decode_shape_style_full(
         // Picture fill: the image a Core `Fill::Image` names the way a
         // picture names its image (`BinData/{binaryItemIDRef}`). What Core
         // cannot hold is reported by `decode_shape_style`.
-        if let Some(img) = fb
-            .img_brush
-            .as_ref()
-            .and_then(|b| b.img.as_ref().map(|img| (b, img)))
-            .filter(|(_, img)| !img.binary_item_id_ref.is_empty())
-        {
-            let (brush, img) = img;
+        if let Some((brush, image_id)) = picture {
             let mode = IMAGE_FILL_MODES
                 .iter()
                 .find(|(wire, _)| *wire == brush.mode)
                 .map_or(hwpforge_foundation::ImageFillMode::Tile, |(_, mode)| *mode);
             return Some(Fill::Image {
-                image_id: format!("BinData/{}", img.binary_item_id_ref),
+                image_id,
                 mode,
             });
         }

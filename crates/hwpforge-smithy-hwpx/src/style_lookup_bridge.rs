@@ -104,11 +104,14 @@ impl StyleLookup for HwpxStyleLookup<'_> {
 /// storage_name)는 exact 로 정합하므로 stem 은 방어층이다.
 pub(crate) fn resolve_image_key<'s>(images: &'s ImageStore, key: &str) -> Option<&'s str> {
     let stripped = key.strip_prefix("BinData/").unwrap_or(key);
-    if let Some((k, _)) = images.iter().find(|(k, _)| *k == stripped) {
+    if let Some((k, _)) =
+        images.iter().inspect(|_| crate::work::tick()).find(|(k, _)| *k == stripped)
+    {
         return Some(k);
     }
     let mut stem_matches = images
         .iter()
+        .inspect(|_| crate::work::tick())
         .filter(|(k, _)| k.rsplit_once('.').is_some_and(|(stem, _)| stem == stripped))
         .map(|(k, _)| k);
     let first = stem_matches.next()?;

@@ -324,6 +324,7 @@ const WARNING_MAPPING: Table = &[
             ("LayoutCacheDropped", "LAYOUT_CACHE_DROPPED"),
             ("ContentLost", "CONTENT_LOST"),
             ("BeginNumRepaired", "BEGIN_NUM_REPAIRED"),
+            ("ImageReferenceUnresolved", "IMAGE_REFERENCE_UNRESOLVED"),
         ],
     ),
     ("StructuralWarning", &[("IndexMarkRemoved", "INDEX_MARK_REMOVED")]),
@@ -985,6 +986,14 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
                 // `UNCLASSIFIED` 로 되돌리는 것 (`OTHER`).
                 "BeginNumRepaired",
                 OpsWarning::Decode(DecodeWarning::BeginNumRepaired { axes: vec!["page"] }),
+            ),
+            (
+                "ImageReferenceUnresolved",
+                OpsWarning::Decode(DecodeWarning::ImageReferenceUnresolved {
+                    part: "Contents/section0.xml".into(),
+                    location: "hc:img@binaryItemIDRef".into(),
+                    reference: "image2".into(),
+                }),
             ),
         ],
     );

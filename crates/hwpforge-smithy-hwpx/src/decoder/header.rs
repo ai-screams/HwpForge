@@ -66,12 +66,12 @@ pub struct HeaderParseResult {
 /// `PackageReader` also bound the total input size.
 #[cfg(test)]
 pub fn parse_header(xml: &str) -> HwpxResult<HeaderParseResult> {
-    parse_header_with_losses(xml).map(|(result, _)| result)
+    parse_header_with_losses(xml).map(|(result, _, _)| result)
 }
 
 pub(crate) fn parse_header_with_losses(
     xml: &str,
-) -> HwpxResult<(HeaderParseResult, Vec<super::preserved_loss::LossEvidence>)> {
+) -> HwpxResult<(HeaderParseResult, Vec<super::preserved_loss::LossEvidence>, Vec<String>)> {
     let mut losses = Vec::new();
     let mut head: HxHead = xml_from_str(xml).map_err(|e| HwpxError::XmlParse {
         file: "header.xml".into(),
@@ -140,7 +140,22 @@ pub(crate) fn parse_header_with_losses(
     }
     let mut normalize_measures = false;
     let mut blocks_preserving_delete = false;
+    let mut image_references = Vec::new();
     if let Some(ref_list) = &mut head.ref_list {
+        if let Some(border_fills) = &ref_list.border_fills {
+            for border_fill in &border_fills.items {
+                if let Some(img) = border_fill
+                    .fill_brush
+                    .as_ref()
+                    .and_then(|brush| brush.img_brush.as_ref())
+                    .and_then(|brush| brush.img.as_ref())
+                {
+                    if !img.binary_item_id_ref.is_empty() {
+                        image_references.push(img.binary_item_id_ref.clone());
+                    }
+                }
+            }
+        }
         let renumbered = normalize_definition_ids(ref_list, &mut warnings);
         populate_store_from_ref_list(&mut store, ref_list, &mut warnings)?;
         store.header_fidelity.capture(ref_list);
@@ -167,6 +182,7 @@ pub(crate) fn parse_header_with_losses(
             blocks_preserving_delete,
         },
         losses,
+        image_references,
     ))
 }
 
@@ -1800,7 +1816,7 @@ mod tests {
             <charPr id="2"><spacing hangul="0" latin="1" hanja="0" japanese="0" other="0" symbol="0" user="0"/></charPr>
             </charProperties></refList></head>"#;
         SCALAR_HEADER_DIGEST_CALLS.with(|calls| calls.set(0));
-        let (decoded, losses) = parse_header_with_losses(xml).unwrap();
+        let (decoded, losses, _) = parse_header_with_losses(xml).unwrap();
         SCALAR_HEADER_DIGEST_CALLS.with(|calls| assert_eq!(calls.get(), 1));
         let digest: [u8; 32] = sha2::Sha256::digest(xml.as_bytes()).into();
         assert_eq!(losses.len(), 2);
