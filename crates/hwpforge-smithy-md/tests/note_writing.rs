@@ -1027,3 +1027,44 @@ fn empty_rendered_nested_notes_keep_inline_loss_and_release_numbers() {
         }
     }
 }
+
+// 이것을 실패시키는 것: 제목 note 주입 가드 복원, 디코더 쌍 제거 중단.
+#[test]
+fn heading_notes_roundtrip_without_number_text_or_spaces() {
+    use hwpforge_smithy_hwpx::{HwpxDecoder, HwpxEncoder, HwpxRegistryBridge, HwpxStyleLookup};
+    for label in ["1", "e1"] {
+        let input = format!("본문[^{label}]\n\n[^{label}]:\n    # 제목\n\n    글");
+        let mut markdown = input;
+        for _ in 0..3 {
+            let decoded = MdDecoder::decode_with_default(&markdown).unwrap();
+            let bridge = HwpxRegistryBridge::from_registry(&decoded.style_registry).unwrap();
+            let doc = bridge.rebind_draft_document(decoded.document).unwrap().validate().unwrap();
+            let bytes =
+                HwpxEncoder::encode(&doc, bridge.style_store(), &hwpforge_core::ImageStore::new())
+                    .unwrap();
+            let root = note_xml::Element::parse(&note_package::section_xml(&bytes));
+            let note = root.find(if label == "e1" { "hp:endNote" } else { "hp:footNote" });
+            assert_eq!(note.find("hp:p").descendants("hp:autoNum").len(), 1);
+            let read = HwpxDecoder::decode(&bytes).unwrap();
+            let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+            assert_eq!(ps.len(), 2);
+            assert_eq!(ps[0].heading_level, Some(1));
+            assert_eq!(ps.iter().map(Paragraph::text_content).collect::<Vec<_>>(), ["제목", "글"]);
+            assert_eq!(ps[0].runs.len(), 1);
+            let out = MdEncoder::encode_styled(
+                &read.document.validate().unwrap(),
+                &HwpxStyleLookup::new(&read.style_store, &read.image_store),
+            );
+            assert!(!out.markdown.contains("1)"));
+            let again = MdDecoder::decode_with_default(&out.markdown).unwrap();
+            let ps = find_note(&again.document.sections()[0].paragraphs).unwrap();
+            assert_eq!(ps[0].heading_level, Some(1));
+            assert_eq!(ps.iter().map(Paragraph::text_content).collect::<Vec<_>>(), ["제목", "글"]);
+            markdown = out.markdown;
+        }
+    }
+}
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod note_package;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod note_xml;

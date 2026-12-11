@@ -5,7 +5,7 @@ mod cell_encoding;
 
 #[path = "support/document.rs"]
 mod document;
-use document::{encode, text_para};
+use document::{encode, text_para, unresolved_image_document};
 #[path = "support/fixtures.rs"]
 mod fixtures;
 use fixtures::warning_fixture;
@@ -69,12 +69,8 @@ fn merged_table() -> Vec<u8> {
     encode(doc)
 }
 
-/// A table document that also carries a footnote whose body is a heading.
-///
-/// Re-encoding such a document drops the note's number head, which
-/// `EncodeWarning::is_semantic_loss` classifies as a semantic loss — the
-/// exact case a regenerating edit must fail closed on.
-fn table_with_title_mark_note() -> Vec<u8> {
+/// A table and a note whose first paragraph is a heading, for successful regenerating editing.
+fn table_with_heading_note() -> Vec<u8> {
     let mut heading_body = text_para("제목 각주");
     heading_body.heading_level = Some(1);
     let note = Paragraph::with_runs(
@@ -86,6 +82,14 @@ fn table_with_title_mark_note() -> Vec<u8> {
     let mut doc = Document::new();
     doc.add_section(section_of(vec![note, host_of(table)]));
     encode(doc)
+}
+
+fn table_with_unresolved_image() -> Vec<u8> {
+    let table =
+        Table::new(vec![TableRow::new(vec![TableCell::new(vec![text_para("셀")], width())])]);
+    let mut doc = Document::new();
+    doc.add_section(section_of(vec![host_of(table)]));
+    unresolved_image_document(doc)
 }
 
 /// Every cell text of the first table, row-major.
@@ -292,8 +296,9 @@ fn a_non_document_input_is_a_codec_failure() {
 /// see damage that happens on the wire.
 #[test]
 fn a_semantic_loss_on_re_encode_produces_no_bytes() {
+    // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
     let err = set_cell(
-        &cell_package::two_text_runs(&table_with_title_mark_note(), "<hp:t>셀</hp:t>"),
+        &cell_package::two_text_runs(&table_with_unresolved_image(), "<hp:t>셀</hp:t>"),
         &SetCellOptions::default().with_table(0).with_at("0,0").with_text("새 값"),
     )
     .expect_err("a silent success here would ship a damaged document");
@@ -306,11 +311,11 @@ fn a_semantic_loss_on_re_encode_produces_no_bytes() {
     };
     assert!(!warnings.is_empty(), "the envelope names what was lost");
     assert!(
-        warnings.iter().all(|w| w.code == "NOTE_HEAD_SKIPPED"),
-        "the note number head is what this fixture loses: {warnings:?}"
+        warnings.iter().all(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED"),
+        "the missing image is what this input loses: {warnings:?}"
     );
     assert!(
-        others.iter().all(|w| w.code != "NOTE_HEAD_SKIPPED"),
+        others.iter().all(|w| w.code != "IMAGE_REFERENCE_UNRESOLVED"),
         "no semantic loss leaks into the other list: {others:?}"
     );
 }
@@ -375,10 +380,10 @@ fn decode_warnings_reach_the_set_cell_output() {
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 mod cell_package;
 
-// 이것을 실패시키는 것: 한 슬롯 칸을 재인코드해 편집 밖 각주를 잃기.
+// 이것을 실패시키는 것: 한 슬롯 칸도 재인코드하여 누락 그림 참조로 거부하기.
 #[test]
-fn set_cell_preserves_the_note_number_head() {
-    let base = table_with_title_mark_note();
+fn set_cell_preserves_unedited_wire_without_reencoding() {
+    let base = table_with_unresolved_image();
     let output =
         set_cell(&base, &SetCellOptions::default().with_table(0).with_at("0,0").with_text("새 값"))
             .unwrap();
@@ -387,3 +392,26 @@ fn set_cell_preserves_the_note_number_head() {
     let after = cell_package::section_xml(&output.bytes);
     assert_eq!(after, before.replace("<hp:t>셀</hp:t>", "<hp:t>새 값</hp:t>"));
 }
+
+// 이것을 실패시키는 것: 제목 note 주입 가드 복원.
+#[test]
+fn normal_heading_note_edit_preserves_number_title_and_text() {
+    let base = cell_package::two_text_runs(&table_with_heading_note(), "<hp:t>셀</hp:t>");
+    let out =
+        set_cell(&base, &SetCellOptions::default().with_table(0).with_at("0,0").with_text("새 값"))
+            .unwrap();
+    assert_eq!(cell_texts(&out.bytes), ["새 값"]);
+    let root = note_xml::Element::parse(&cell_package::section_xml(&out.bytes));
+    assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
+    let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let note = read.document.sections()[0].paragraphs[0]
+        .runs
+        .iter()
+        .find_map(|r| r.content.as_control())
+        .unwrap();
+    let Control::Footnote { paragraphs, .. } = note else { panic!("note") };
+    assert_eq!(paragraphs[0].heading_level, Some(1));
+    assert_eq!(paragraphs[0].text_content(), "제목 각주");
+}
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod note_xml;

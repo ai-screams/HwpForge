@@ -143,15 +143,11 @@ mod tests {
         assert!(data.sections >= 1);
     }
 
-    /// titleMark 각주 문서는 재인코드에서 번호 머리가 생략된다
-    /// (`NoteHeadSkipped`). restyle 도 preserve-first 재인코드 경로이므로
-    /// **파일을 쓰지 않고 거부**해야 한다 (과거엔 경고만 싣고 썼다).
-    ///
-    /// fixture 는 `hwpforge-smithy-hwpx/tests/note_numbering_roundtrip.rs`
-    /// 의 `stamper_fails_closed_on_note_head_skip` 과 같은 구성이다:
-    /// 첫 문단이 heading 인 각주 본문 → 안전한 번호 머리 삽입 지점 없음.
+    /// A hyperlink heading loses its run-level title mark on regeneration.
+    /// No output file may be written after that final encode refuses it.
+    // 이것을 실패시키는 것: TitleMarkSkipped 의미 손상 분류를 false로 변경.
     #[test]
-    fn restyle_fails_closed_on_note_head_skip() {
+    fn restyle_fails_closed_on_title_mark_skip() {
         use hwpforge_core::control::Control;
         use hwpforge_core::image::ImageStore;
         use hwpforge_core::page::PageSettings;
@@ -172,7 +168,12 @@ mod tests {
         store.push_para_shape(HwpxParaShape::default());
 
         let mut heading_body = Paragraph::with_runs(
-            vec![Run::text("제목 각주", CharShapeIndex::new(0))],
+            vec![Run::control(
+                Control::Hyperlink {
+                    text: "링크".into(), url: "https://example.invalid/".into()
+                },
+                CharShapeIndex::new(0),
+            )],
             ParaShapeIndex::new(0),
         );
         heading_body.heading_level = Some(1);
@@ -187,17 +188,36 @@ mod tests {
         let validated = doc.validate().expect("validate");
         let base = HwpxEncoder::encode(&validated, &store, &ImageStore::new()).expect("encode");
 
+        let mut xml = crate::compat::cell_package::section_xml(&base);
+        let start = xml.find("<hp:footNote ").unwrap();
+        let end = start + xml[start..].find("</hp:footNote>").unwrap();
+        let field_end = start + xml[start..end].find("<hp:fieldEnd ").unwrap();
+        let close = field_end + xml[field_end..end].find("</hp:run>").unwrap();
+        xml.insert_str(close, "<hp:titleMark ignore=\"false\"/>");
+        let base = crate::compat::cell_package::with_section(&base, &xml);
+        let read = hwpforge_smithy_hwpx::HwpxDecoder::decode(&base).unwrap();
+        let Control::Footnote { paragraphs, .. } =
+            read.document.sections()[0].paragraphs[0].runs[0].content.as_control().unwrap()
+        else {
+            panic!("note")
+        };
+        assert_eq!(paragraphs[0].heading_level, Some(1));
+        assert!(matches!(
+            paragraphs[0].runs[0].content.as_control(),
+            Some(Control::Hyperlink { .. })
+        ));
+
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("titlemark-note.hwpx");
+        let src = dir.path().join("hyperlink-heading.hwpx");
         std::fs::write(&src, &base).unwrap();
         let out = dir.path().join("restyled.hwpx");
 
         let err = run_restyle(src.to_str().unwrap(), "modern", out.to_str().unwrap())
-            .expect_err("의미 손상(번호 머리 생략)을 무음 통과시키면 안 된다");
+            .expect_err("의미 손상(제목 표식 생략)을 무음 통과시키면 안 된다");
 
         assert_eq!(err.code, "ENCODE_SEMANTIC_LOSS", "{err:?}");
         assert!(
-            err.message.contains("note number head skipped"),
+            err.message.contains("titleMark skipped"),
             "메시지에 경고 Display 가 실려야 한다: {}",
             err.message
         );

@@ -580,7 +580,7 @@ fn path_starts_with(path: &[PathSeg], prefix: &[PathSeg]) -> bool {
 
 /// Result of a bytes-level [`HwpxCellEditor::set_cells`] run.
 ///
-/// 의미 손상 인코드 경고(번호 머리/titleMark 생략 등)는 결과에 실리는 대신
+/// 의미 손상 인코드 경고(누락 그림 자산 등)는 결과에 실리는 대신
 /// [`CellEditError::SemanticLoss`] 으로 **fail-closed** 된다 (stamper 와 동일 계약).
 #[derive(Debug)]
 pub struct CellEditResult {
@@ -757,7 +757,7 @@ fn set_cells_reencoded(
     )
     .map_err(|e| CellEditError::Codec(CodecFailure::hwpx(CodecStage::Encode, &e)))?;
     // 의미 손상 fail-closed — 편집기가 알고 있는 의미
-    // 손상(번호 머리/titleMark 생략 등)을 무음 반환하지 않는다. 손상
+    // 손상(누락 그림 자산 등)을 무음 반환하지 않는다. 손상
     // 집합의 정의는 `EncodeWarning::is_semantic_loss` 하나뿐이다 —
     // stamper 의 `encode_fail_closed` 도 같은 메서드를 호출한다.
     // typed 경고를 실어 돌려준다 (과거엔 `Codec(String)` 으로

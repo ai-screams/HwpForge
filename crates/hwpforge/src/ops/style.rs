@@ -172,8 +172,8 @@ pub struct RestyleMeta {
 /// # Fail-closed
 ///
 /// `restyle` regenerates the whole package, so it is preserve-first: if the
-/// encoder reports a semantic loss (a footnote number head it could not
-/// place, a dropped `titleMark`), the output would mean something different
+/// encoder reports a semantic loss (a dropped `titleMark`, for example),
+/// the output would mean something different
 /// from the input and **no bytes are returned**. The classification lives in
 /// `EncodeWarning::is_semantic_loss` and reaches here through
 /// [`take_bytes_fail_closed`]. Non-semantic warnings (a dropped line-layout

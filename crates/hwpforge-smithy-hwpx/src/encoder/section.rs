@@ -350,13 +350,6 @@ impl DocumentEncodeContext {
         });
     }
 
-    fn note_head_skipped(&mut self, reason: String) {
-        self.warnings.push(super::EncodeWarning::NoteHeadSkipped {
-            path: crate::decoder::ParagraphPath(self.path.clone()),
-            reason,
-        });
-    }
-
     fn title_mark_skipped(&mut self, reason: String) {
         self.warnings.push(super::EncodeWarning::TitleMarkSkipped {
             path: crate::decoder::ParagraphPath(self.path.clone()),
@@ -2170,7 +2163,19 @@ fn encode_control_to_ctrl(
     }
 }
 
-/// 각주/미주 본문 첫 문단에 autoNum 번호 머리를 주입한다 (한컴 실측 정합).
+/// 주입 결과 — 공통 note builder가 경고로 표면화한다.
+pub(crate) enum NoteHeadInjection {
+    /// 주입 완료. `cache_dropped` = 어긋나게 될 lineseg 캐시를 드롭했는지.
+    Injected {
+        /// fail-closed 드롭 발생 여부.
+        cache_dropped: bool,
+    },
+    /// autoNum 머리가 이미 있어(native fused run 등) 주입 불필요.
+    AlreadyPresent,
+}
+
+/// 각주/미주 본문 첫 문단에 별도 autoNum 머리와 공백 run을 선두 주입한다.
+/// 제목 표식이 있는 본문 run도 값과 순서를 유지한다. 저장 순서는 한컴과 다를 수 있다.
 ///
 /// 한컴 native 는 본문 첫 run 안에 `<hp:ctrl><hp:autoNum …>` 를 두지만,
 /// `HxRun` 직렬화는 texts 가 ctrls 보다 앞이라 같은 run 에 넣으면 순서가
@@ -2181,26 +2186,6 @@ fn encode_control_to_ctrl(
 /// 키가 깨져 최종 XML 에 내부 마커가 유출된다. 한컴형 번호-본문 간격은
 /// 공백 하나를 담은 **별도 텍스트 run** 으로 방출한다 (공백 전용 run 은
 /// ws-only 보존 수정(`prepare_body_text_for_serde`)으로 왕복에서도 안전).
-/// 주입 결과 — 공통 note builder가 경고로 표면화한다.
-pub(crate) enum NoteHeadInjection {
-    /// 주입 완료. `cache_dropped` = 어긋나게 될 lineseg 캐시를 드롭했는지.
-    Injected {
-        /// fail-closed 드롭 발생 여부.
-        cache_dropped: bool,
-    },
-    /// autoNum 머리가 이미 있어(native fused run 등) 주입 불필요.
-    AlreadyPresent,
-    /// titleMark 첫 run 문단 — 주입을 보류했다 (경고 대상).
-    ///
-    /// titleMark 는 기존 **본문 run 에 붙어** 있어 (별도 run 이 아님), 앞에
-    /// 끼우면 TOC "첫 run" 불변식이 깨지고 뒤(offset 1)에 끼우면 번호가
-    /// 본문 **뒤**에 렌더된다. 특히 그 run 이 하이퍼링크/
-    /// 필드 치환 marker run 이면 전체-run 치환 키가 어긋나 내부 마커가
-    /// 유출된다. 안전한 배치가 없어 번호 머리를
-    /// 생략하고 경고한다 — typed 해법은 백로그.
-    SkippedTitleMark,
-}
-
 fn inject_note_autonum_head(
     sub_list: &mut HxSubList,
     num_type: &str,
@@ -2213,9 +2198,6 @@ fn inject_note_autonum_head(
     let already = first_para.runs.iter().any(|r| r.ctrls.iter().any(|c| c.auto_num.is_some()));
     if already {
         return NoteHeadInjection::AlreadyPresent;
-    }
-    if first_para.runs.first().is_some_and(|r| r.title_mark.is_some()) {
-        return NoteHeadInjection::SkippedTitleMark;
     }
     let char_pr_id_ref = first_para.runs.first().map(|r| r.char_pr_id_ref).unwrap_or_default();
     let head = note_head_run(
@@ -2240,8 +2222,8 @@ fn inject_note_autonum_head(
     first_para.runs.insert(0, head);
     // fail-closed: 주입된 head(8 유닛)+spacer(1 유닛)는 이 문단의
     // 기존 lineseg 캐시(textpos)와 어긋난다 — 어긋난 캐시를 무음 방출하는
-    // 대신 드롭한다 (native fused autoNum 은 `already` 로 여기 오지 않음;
-    // 이 경로 = 캐시 보존 문서의 autoNum-드롭된 Core 재인코드 한정).
+    // 대신 드롭한다. 앞선 제목 빌드에서 이미 제거했으면 중복 보고하지 않는다.
+    // 직접 받은 fused autoNum은 `already` 검사에서 반환한다.
     NoteHeadInjection::Injected { cache_dropped: first_para.linesegarray.take().is_some() }
 }
 
@@ -2255,12 +2237,6 @@ fn report_note_head(outcome: NoteHeadInjection, kind: &str, sink: &mut DocumentE
         }
         NoteHeadInjection::Injected { cache_dropped: false }
         | NoteHeadInjection::AlreadyPresent => {}
-        NoteHeadInjection::SkippedTitleMark => {
-            sink.note_head_skipped(format!(
-                "{kind} number head omitted: first paragraph starts with a titleMark run \
-                 (no safe injection point — TOC first-run invariant / marker replacement keys)"
-            ));
-        }
     }
 }
 
@@ -3888,38 +3864,53 @@ mod tests {
         assert!(xml.contains(r#"<hp:newNum num="0""#), "컨트롤 자체도 원형 방출: {xml}");
     }
 
-    /// titleMark 각주의 번호 머리 생략은 **경고로 표면화**돼야 한다
-    /// (무음 생략 금지 — `NoteHeadSkipped` 가 섹션 warnings 로 전달).
+    // 이것을 실패시키는 것: 제목 run 가드 복원, 번호 값·종류·접미사·supscript 변경, 제목 표식 제거,
+    // 번호 머리 offset 1 주입, 공백 run과 번호 run 순서 뒤바꾸기.
     #[test]
-    fn skipped_title_mark_note_surfaces_warning() {
+    fn heading_note_keeps_number_head() {
         use hwpforge_core::control::Control;
-
-        let mut heading_body = text_paragraph("제목 각주", 0, 0);
-        heading_body.heading_level = Some(1);
-        let section = Section::with_paragraphs(
-            vec![Paragraph::with_runs(
-                vec![Run::control(Control::footnote(vec![heading_body]), CharShapeIndex::new(0))],
-                ParaShapeIndex::new(0),
-            )],
-            PageSettings::a4(),
-        );
-
-        let result = encode_section(&section, 0, 0, 0, 0, EncodeOptions::default()).unwrap();
-        assert!(
-            result.warnings.iter().any(|w| matches!(
-                w,
-                crate::EncodeWarning::NoteHeadSkipped { reason, .. }
-                    if reason.contains("titleMark")
-            )),
-            "titleMark 생략이 무경고면 무음 드롭: {:?}",
-            result.warnings
-        );
-        // `<hp:autoNum ` — secPr 의 `<hp:autoNumFormat>` 과 구별 (substring 함정).
-        assert!(
-            !result.xml.contains("<hp:autoNum "),
-            "생략인데 autoNum 이 나오면 계약 위반: {}",
-            result.xml
-        );
+        for end in [false, true] {
+            let mut heading = text_paragraph("제목", 0, 0);
+            heading.heading_level = Some(1);
+            let note = if end {
+                Control::endnote(vec![heading])
+            } else {
+                Control::footnote(vec![heading])
+            };
+            let section = Section::with_paragraphs(
+                vec![Paragraph::with_runs(
+                    vec![Run::control(note, CharShapeIndex::new(0))],
+                    ParaShapeIndex::new(0),
+                )],
+                PageSettings::a4(),
+            );
+            let out = encode_section(&section, 0, 0, 0, 0, EncodeOptions::default()).unwrap();
+            assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+            let root = crate::test_support::xml::Element::parse(&out.xml);
+            let note = root.find(if end { "hp:endNote" } else { "hp:footNote" });
+            let runs: Vec<_> =
+                note.find("hp:p").children.iter().filter(|child| child.name == "hp:run").collect();
+            assert_eq!(runs.len(), 3, "번호 → 공백 → 제목 run: {}", out.xml);
+            assert_eq!(runs[0].child_names(), ["hp:ctrl"], "첫 XML run은 번호 머리");
+            let ctrl = runs[0].child("hp:ctrl");
+            assert_eq!(ctrl.child_names(), ["hp:autoNum"]);
+            let num = ctrl.child("hp:autoNum");
+            assert_eq!(num.attr("num"), Some("1"));
+            assert_eq!(num.attr("numType"), Some(if end { "ENDNOTE" } else { "FOOTNOTE" }));
+            let format = num.child("hp:autoNumFormat");
+            assert_eq!(format.attr("type"), Some("DIGIT"));
+            assert_eq!(format.attr("userChar"), Some(""));
+            assert_eq!(format.attr("prefixChar"), Some(""));
+            assert_eq!(format.attr("suffixChar"), Some(")"));
+            assert_eq!(format.attr("supscript"), Some("0"));
+            assert_eq!(runs[1].child_names(), ["hp:t"], "둘째 XML run은 공백");
+            assert_eq!(runs[1].child("hp:t").text, " ");
+            assert_eq!(runs[2].child_names(), ["hp:t", "hp:titleMark"], "셋째 XML run은 제목");
+            assert_eq!(runs[2].child("hp:t").text, "제목");
+            assert_eq!(runs[2].child("hp:titleMark").attr("ignore"), Some("false"));
+            assert_eq!(note.descendants("hp:autoNum").len(), 1);
+            assert_eq!(note.descendants("hp:titleMark").len(), 1);
+        }
     }
 
     /// `u32::MAX` 번호 자체는 wire-유효라 **첫
@@ -3959,35 +3950,90 @@ mod tests {
         assert!(format!("{err:?}").contains("footnote counter overflow"), "다른 오류: {err:?}");
     }
 
-    /// titleMark 는 본문 run 에 fused 라 안전한 주입 지점이
-    /// 없다 (앞 = TOC 불변식·치환 키 파손, 뒤 = 번호가 본문 뒤에 렌더).
-    /// 번호 머리를 생략하고 `SkippedTitleMark` 를 반환해야 한다 — 호출부가
-    /// `NoteHeadSkipped` 경고로 표면화한다 (무음 아님).
+    // 이것을 실패시키는 것: 제목 run 가드 복원, offset 1 주입, spacer 본문 병합,
+    // head 또는 spacer 글자 모양을 기본값으로 바꾸기.
     #[test]
-    fn note_head_skips_title_mark_paragraph_with_signal() {
+    fn note_head_precedes_unchanged_heading_run() {
         use crate::schema::section::HxTitleMark;
+        for kind in ["FOOTNOTE", "ENDNOTE"] {
+            let mut sub = test_sublist(text_paragraph("제목 본문", 0, 7));
+            sub.paragraphs[0].runs[0].title_mark = Some(HxTitleMark { ignore: false });
+            let original = sub.paragraphs[0].runs[0].clone();
+            let out = inject_note_autonum_head(&mut sub, kind, 3);
+            assert!(matches!(out, NoteHeadInjection::Injected { cache_dropped: false }));
+            let runs = &sub.paragraphs[0].runs;
+            assert_eq!(runs.len(), 3);
+            assert_eq!(runs[2], original);
+            assert_eq!(runs[0].char_pr_id_ref, 7);
+            assert_eq!(runs[1].char_pr_id_ref, 7);
+            let num = runs[0].ctrls[0].auto_num.as_ref().unwrap();
+            assert_eq!(num.num_type, kind);
+            assert_eq!(num.num, 3);
+            assert_eq!(runs[1].texts, vec![crate::schema::section::HxText::new(" ")]);
+        }
+    }
 
-        let mut sub_list = test_sublist(text_paragraph("제목 본문", 0, 0));
-        sub_list.paragraphs[0].runs[0].title_mark = Some(HxTitleMark { ignore: false });
+    // 이것을 실패시키는 것: 기존 autoNum 검사 제거.
+    #[test]
+    fn existing_fused_note_number_keeps_runs_and_cache() {
+        use crate::schema::section::{HxLineSegArray, HxTitleMark};
+        for heading in [false, true] {
+            let mut sub = test_sublist(text_paragraph("본문", 0, 0));
+            let head = note_head_run(
+                0,
+                HxCtrl {
+                    auto_num: Some(HxAutoNum {
+                        num: 8,
+                        num_type: "FOOTNOTE".into(),
+                        auto_num_format: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+            sub.paragraphs[0].runs[0].ctrls = head.ctrls;
+            sub.paragraphs[0].runs[0].title_mark = heading.then_some(HxTitleMark { ignore: false });
+            sub.paragraphs[0].linesegarray = Some(HxLineSegArray { items: vec![] });
+            let before = sub.clone();
+            assert!(matches!(
+                inject_note_autonum_head(&mut sub, "FOOTNOTE", 1),
+                NoteHeadInjection::AlreadyPresent
+            ));
+            assert_eq!(sub, before);
+        }
+    }
 
-        let outcome = inject_note_autonum_head(&mut sub_list, "FOOTNOTE", 3);
-        assert!(
-            matches!(outcome, NoteHeadInjection::SkippedTitleMark),
-            "titleMark 문단은 생략 신호를 돌려줘야 경고가 나간다"
+    // 이것을 실패시키는 것: titleMark의 mark_cache_inadmissible 호출 제거.
+    #[test]
+    fn heading_note_cache_is_dropped_once_for_title_position() {
+        use hwpforge_core::{
+            layout::{LayoutCache, LineSeg},
+            Control,
+        };
+        let mut heading = text_paragraph("제목", 0, 0);
+        heading.heading_level = Some(1);
+        heading.layout_cache = Some(LayoutCache::new(vec![LineSeg::default()]));
+        let section = Section::with_paragraphs(
+            vec![Paragraph::with_runs(
+                vec![Run::control(Control::footnote(vec![heading]), CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            )],
+            PageSettings::a4(),
         );
-        let runs = &sub_list.paragraphs[0].runs;
-        assert_eq!(runs.len(), 1, "run 삽입/수정 금지 — 치환 키·TOC 불변식 보존");
-        assert!(runs[0].title_mark.is_some(), "titleMark 는 여전히 첫 run");
+        let options = EncodeOptions::default().with_emit_layout_cache(true);
+        let out = encode_section(&section, 0, 0, 0, 0, options).unwrap();
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
         assert!(
-            runs.iter().all(|r| r.ctrls.iter().all(|c| c.auto_num.is_none())),
-            "본문 앞이 아닌 곳에 번호를 붙이면 본문 뒤 번호 렌더"
+            matches!(&out.warnings[0], crate::EncodeWarning::LayoutCacheDropped { reason, .. } if reason.contains("titleMark injection position"))
         );
+        let root = crate::test_support::xml::Element::parse(&out.xml);
+        assert!(root.find("hp:footNote").descendants("hp:linesegarray").is_empty());
     }
 
     /// head/spacer 주입은 해당 문단의 lineseg 캐시(textpos)와
     /// 어긋나므로 fail-closed 로 드롭하고 드롭 사실을 반환해야 한다.
     #[test]
     fn note_head_injection_drops_stale_lineseg_cache() {
+        // 이것을 실패시키는 것: linesegarray.take()를 조회로 바꿔 캐시를 남기기.
         use crate::schema::section::HxLineSegArray;
 
         let mut sub_list = test_sublist(text_paragraph("본문", 0, 0));

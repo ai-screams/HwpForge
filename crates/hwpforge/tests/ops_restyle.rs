@@ -25,15 +25,16 @@ fn minimal_store() -> HwpxStyleStore {
     store
 }
 
-/// A document whose footnote body starts with a heading.
-///
-/// The encoder has no safe place to put the note's number head there, so it
-/// reports `NoteHeadSkipped` — a semantic loss. This is the same
-/// construction `hwpforge-smithy-hwpx`'s `note_numbering_roundtrip` tests
-/// use for the stamper's fail-closed case.
-fn document_that_loses_a_note_head() -> Vec<u8> {
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod note_package;
+
+/// A hyperlink heading whose run-level title mark cannot survive regeneration.
+fn hyperlink_heading_document() -> Vec<u8> {
     let mut heading_body = Paragraph::with_runs(
-        vec![Run::text("제목 각주", CharShapeIndex::new(0))],
+        vec![Run::control(
+            Control::Hyperlink { text: "링크".into(), url: "https://example.invalid/".into() },
+            CharShapeIndex::new(0),
+        )],
         ParaShapeIndex::new(0),
     );
     heading_body.heading_level = Some(1);
@@ -48,7 +49,24 @@ fn document_that_loses_a_note_head() -> Vec<u8> {
     ));
 
     let validated = doc.validate().expect("validate");
-    HwpxEncoder::encode(&validated, &minimal_store(), &ImageStore::new()).expect("encode")
+    let base =
+        HwpxEncoder::encode(&validated, &minimal_store(), &ImageStore::new()).expect("encode");
+    let mut xml = note_package::section_xml(&base);
+    let start = xml.find("<hp:footNote ").unwrap();
+    let end = start + xml[start..].find("</hp:footNote>").unwrap();
+    let field_end = start + xml[start..end].find("<hp:fieldEnd ").unwrap();
+    let close = field_end + xml[field_end..end].find("</hp:run>").unwrap();
+    xml.insert_str(close, "<hp:titleMark ignore=\"false\"/>");
+    let base = note_package::with_section(&base, &xml);
+    let read = HwpxDecoder::decode(&base).unwrap();
+    let Control::Footnote { paragraphs, .. } =
+        read.document.sections()[0].paragraphs[0].runs[0].content.as_control().unwrap()
+    else {
+        panic!("note")
+    };
+    assert_eq!(paragraphs[0].heading_level, Some(1));
+    assert!(matches!(paragraphs[0].runs[0].content.as_control(), Some(Control::Hyperlink { .. })));
+    base
 }
 
 #[test]
@@ -110,24 +128,19 @@ fn non_hwpx_input_is_a_decode_failure() {
 
 #[test]
 fn semantic_loss_returns_no_bytes_at_all() {
-    // Restyling regenerates the whole package. If the encoder could not
-    // place a footnote's number head, the output means something different
-    // from the input, so the caller must get an error rather than a
-    // plausible-looking file.
-    let err = restyle(
-        &document_that_loses_a_note_head(),
-        &RestyleOptions::default().with_preset("modern"),
-    )
-    .expect_err("a lost note head must not pass silently");
+    // 이것을 실패시키는 것: TitleMarkSkipped 의미 손상 분류를 false로 변경.
+    let err =
+        restyle(&hyperlink_heading_document(), &RestyleOptions::default().with_preset("modern"))
+            .expect_err("a lost title mark must not pass silently");
 
     assert_eq!(err.code(), OpsCode::EncodeSemanticLoss, "{err}");
     let hwpforge::ops::OpsError::EncodeSemanticLoss { warnings, others } = &err else {
         panic!("wrong variant: {err:?}");
     };
     assert!(!warnings.is_empty(), "the refusal must say what was lost");
-    assert!(warnings.iter().all(|w| w.code == "NOTE_HEAD_SKIPPED"), "{warnings:?}");
+    assert!(warnings.iter().all(|w| w.code == "TITLE_MARK_SKIPPED"), "{warnings:?}");
     assert!(
-        !others.iter().any(|w| w.code == "NOTE_HEAD_SKIPPED"),
+        !others.iter().any(|w| w.code == "TITLE_MARK_SKIPPED"),
         "semantic losses must not also appear in `others`: {others:?}"
     );
 }
@@ -532,3 +545,43 @@ fn restyle_refuses_signature_markers() {
     assert_eq!(err.code(), OpsCode::DecodeFailed);
     assert!(err.to_string().contains("package integrity"), "{err}");
 }
+
+fn normal_heading_document() -> Vec<u8> {
+    let mut heading_body = Paragraph::with_runs(
+        vec![Run::text("제목 각주", CharShapeIndex::new(0))],
+        ParaShapeIndex::new(0),
+    );
+    heading_body.heading_level = Some(1);
+
+    let mut doc = Document::new();
+    doc.add_section(Section::with_paragraphs(
+        vec![Paragraph::with_runs(
+            vec![Run::control(Control::footnote(vec![heading_body]), CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        )],
+        PageSettings::a4(),
+    ));
+
+    let validated = doc.validate().expect("validate");
+    HwpxEncoder::encode(&validated, &minimal_store(), &ImageStore::new()).expect("encode")
+}
+
+// 이것을 실패시키는 것: 제목 note 주입 가드 복원.
+#[test]
+fn normal_heading_note_edit_preserves_number_title_and_text() {
+    let out = restyle(&normal_heading_document(), &RestyleOptions::default().with_preset("modern"))
+        .unwrap();
+    let root = note_xml::Element::parse(&note_package::section_xml(&out.bytes));
+    assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
+    let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let note = read.document.sections()[0].paragraphs[0]
+        .runs
+        .iter()
+        .find_map(|r| r.content.as_control())
+        .unwrap();
+    let Control::Footnote { paragraphs, .. } = note else { panic!("note") };
+    assert_eq!(paragraphs[0].heading_level, Some(1));
+    assert_eq!(paragraphs[0].text_content(), "제목 각주");
+}
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod note_xml;
