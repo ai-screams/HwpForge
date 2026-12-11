@@ -356,14 +356,18 @@ pub(super) fn numbering_of(
 /// styles: its paragraph shape's reserved continuation style name, on a
 /// shape with no list or heading semantics of its own. Both views read a
 /// continuation through this one rule.
-pub(super) fn continuation_level(paragraph: &Paragraph, styles: &dyn StyleLookup) -> Option<u8> {
+pub(super) fn continuation_level(
+    paragraph: &Paragraph,
+    styles: &dyn StyleLookup,
+    note_role: Option<&str>,
+) -> Option<u8> {
     let id = paragraph.para_shape_id;
     if styles.para_heading_level(id).is_some() || styles.para_list(id).is_some() {
         return None;
     }
     let name = styles.para_style_name(id)?;
-    parse_list_continuation_style_name(name, None).or_else(|| {
-        parse_code_continuation_style_name(name, None).filter(|_| !holds_only_text(paragraph))
+    parse_list_continuation_style_name(name, note_role).or_else(|| {
+        parse_code_continuation_style_name(name, note_role).filter(|_| !holds_only_text(paragraph))
     })
 }
 
@@ -393,6 +397,7 @@ pub(super) fn holds_no_table(paragraph: &Paragraph) -> bool {
 pub(super) fn code_continuation_level(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
+    note_role: Option<&str>,
 ) -> Option<u8> {
     let id = paragraph.para_shape_id;
     if styles.para_heading_level(id).is_some() || styles.para_list(id).is_some() {
@@ -400,7 +405,7 @@ pub(super) fn code_continuation_level(
     }
     styles
         .para_style_name(id)
-        .and_then(|name| parse_code_continuation_style_name(name, None))
+        .and_then(|name| parse_code_continuation_style_name(name, note_role))
         .filter(|_| holds_only_text(paragraph))
 }
 

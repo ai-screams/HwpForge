@@ -31,7 +31,9 @@ fn write(ps: Vec<Paragraph>, end: bool, host: usize) -> MdOutput {
         }
         vec![t]
     };
-    MdEncoder::encode_styled(&document::doc(runs).validate().unwrap(), &Plain)
+    let out = MdEncoder::encode_styled(&document::doc(runs).validate().unwrap(), &Plain);
+    assert_output(&out);
+    out
 }
 
 // 이것을 실패시키는 것: 미주 정의의 참조 접두사 e를 비우기.
@@ -48,17 +50,22 @@ fn plain_note_definitions_keep_reference_hosts() {
     }
 }
 
-// 이것을 실패시키는 것: 정의의 표를 그리는 비보호 경로에서 표 출력을 비우기.
+// 이것을 실패시키는 것: 읽은 주석 표를 글로 바꾸거나 문단 순서를
+// 뒤집기.
 #[test]
-fn note_first_blocks_keep_existing_layout() {
+fn note_first_blocks_keep_their_container() {
     for end in [false, true] {
         for second in [false, true] {
             for host in 0..3 {
-                for (runs, expected) in [
-                    (vec![table()], "| CELL |\n| --- |"),
-                    (vec![text("A\n\nB"), table()], "A\n\nB\n| CELL |\n| --- |"),
-                    (vec![table(), text("TAIL")], "| CELL |\n| --- |TAIL"),
-                    (vec![text("\n"), table()], "| CELL |\n| --- |"),
+                for (runs, expected, texts) in [
+                    (vec![table()], "| CELL |\n| --- |", vec![""]),
+                    (
+                        vec![text("A\n\nB"), table()],
+                        "A\n\nB\n| CELL |\n| --- |",
+                        vec!["A", "B", ""],
+                    ),
+                    (vec![table(), text("TAIL")], "| CELL |\n| --- |\n\nTAIL", vec!["", "TAIL"]),
+                    (vec![text("\n"), table()], "| CELL |\n| --- |", vec![""]),
                 ] {
                     let mut ps = vec![para(runs)];
                     if second {
@@ -67,9 +74,33 @@ fn note_first_blocks_keep_existing_layout() {
                     let out = write(ps, end, host);
                     let label = if end { "e1" } else { "1" };
                     let body = if second {
-                        format!("FIRST\n\n    {}", expected.replace('\n', "\n    "))
+                        format!(
+                            "FIRST\n\n{}",
+                            expected
+                                .split('\n')
+                                .map(|line| if line.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("    {line}")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        )
                     } else {
-                        expected.into()
+                        expected
+                            .split('\n')
+                            .map(|line| {
+                                if line.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("    {line}")
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .strip_prefix("    ")
+                            .unwrap()
+                            .to_string()
                     };
                     assert!(
                         out.markdown.ends_with(&format!("[^{label}]: {body}")),
@@ -77,21 +108,45 @@ fn note_first_blocks_keep_existing_layout() {
                         out.markdown
                     );
                     assert!(out.warnings.is_empty());
-                    assert!(MdDecoder::decode_with_default(&out.markdown).is_ok());
+                    let decoded = MdDecoder::decode_with_default(&out.markdown).unwrap();
+                    let note = find_note(&decoded.document.sections()[0].paragraphs).unwrap();
+                    assert_eq!(
+                        note.iter().flat_map(|p| &p.runs).filter(|r| r.content.is_table()).count(),
+                        1
+                    );
+                    let mut expected_texts = texts;
+                    if second {
+                        expected_texts.insert(0, "FIRST");
+                    }
+                    assert_eq!(
+                        note.iter().map(Paragraph::text_content).collect::<Vec<_>>(),
+                        expected_texts
+                    );
                 }
             }
         }
     }
 }
 
-// 이것을 실패시키는 것: 첫 정의 문단의 빈 줄 뒤에 네 칸을 붙이기.
+// 이것을 실패시키는 것: 공백·탭뿐인 줄을 빈 줄 판정에서 빼기.
 #[test]
-fn first_note_blank_lines_keep_existing_projection() {
+fn first_note_blank_lines_stay_inside_the_definition() {
     for raw in ["a\n\nb", "a\n \nb", "a\n\t\nb"] {
         let out = write(vec![para(vec![text(raw)])], false, 0);
-        assert_eq!(out.markdown, format!("BEFORE[^1]AFTER\n\n[^1]: {raw}"));
+        assert_eq!(
+            out.markdown,
+            format!("BEFORE[^1]AFTER\n\n[^1]: {}", raw.replace("\nb", "\n    b"))
+        );
         let decoded = MdDecoder::decode_with_default(&out.markdown).unwrap();
-        assert_eq!(decoded.document.sections()[0].paragraphs[1].text_content(), "b");
+        assert_eq!(decoded.document.sections()[0].paragraphs.len(), 1);
+        assert_eq!(
+            find_note(&decoded.document.sections()[0].paragraphs)
+                .unwrap()
+                .iter()
+                .map(Paragraph::text_content)
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert!(out.warnings.is_empty());
     }
 }
@@ -121,4 +176,504 @@ fn code_buffers_finish_each_section() {
     let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
     assert_eq!(read.document.sections().len(), 2);
     assert!(read.document.sections().iter().all(|s| s.paragraphs[0].text_content() == "CODE"));
+}
+
+fn assert_output(out: &MdOutput) {
+    use std::collections::BTreeSet;
+    let mut references = BTreeSet::new();
+    let mut definitions = BTreeSet::new();
+    for part in out.markdown.split("[^").skip(1) {
+        let (label, tail) = part.split_once(']').unwrap();
+        if tail.starts_with(':') {
+            definitions.insert(label);
+        } else {
+            references.insert(label);
+        }
+    }
+    assert_eq!(references, definitions, "{}", out.markdown);
+    MdDecoder::decode_with_default(&out.markdown).unwrap();
+}
+fn find_note(ps: &[Paragraph]) -> Option<&[Paragraph]> {
+    for p in ps {
+        for run in &p.runs {
+            match &run.content {
+                RunContent::Control(c) => match c.as_ref() {
+                    Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                        return Some(paragraphs)
+                    }
+                    _ => {}
+                },
+                RunContent::Table(t) => {
+                    for row in &t.rows {
+                        for cell in &row.cells {
+                            if let Some(note) = find_note(&cell.paragraphs) {
+                                return Some(note);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn write_markdown(input: &str, host: usize) -> MdOutput {
+    use hwpforge_smithy_hwpx::{HwpxDecoder, HwpxEncoder, HwpxRegistryBridge, HwpxStyleLookup};
+    let decoded = MdDecoder::decode_with_default(input).unwrap();
+    let bridge = HwpxRegistryBridge::from_registry(&decoded.style_registry).unwrap();
+    let mut doc = bridge.rebind_draft_document(decoded.document).unwrap();
+    if host != 0 {
+        let mut t = table();
+        let RunContent::Table(inner) = &mut t.content else { unreachable!() };
+        inner.rows[0].cells[0].paragraphs = doc.sections()[0].paragraphs.clone();
+        if host == 2 {
+            inner.rows[0].cells[0].col_span = 2;
+        }
+        doc.sections_mut()[0].paragraphs = vec![para(vec![t])];
+    }
+    let images = hwpforge_core::ImageStore::new();
+    let bytes =
+        HwpxEncoder::encode(&doc.validate().unwrap(), bridge.style_store(), &images).unwrap();
+    let read = HwpxDecoder::decode(&bytes).unwrap();
+    let out = MdEncoder::encode_styled(
+        &read.document.validate().unwrap(),
+        &HwpxStyleLookup::new(&read.style_store, &read.image_store),
+    );
+    assert_output(&out);
+    out
+}
+
+// 이것을 실패시키는 것: 주석 역할 대신 본문 역할로 목록 연속 이름을
+// 해석하기.
+#[test]
+fn note_list_continuations_keep_their_role() {
+    for label in ["1", "e1"] {
+        for host in 0..3 {
+            for block in ["- ITEM\n\n  TAIL", "1. OUTER\n   - [x] INNER\n\n     TAIL"] {
+                let input = format!("R[^{label}]\n\n[^{label}]: {}", block.replace('\n', "\n    "));
+                let out = write_markdown(&input, host);
+                let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+                let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+                let last = ps.last().unwrap();
+                assert_eq!(last.text_content(), "TAIL");
+                let name = match (label, block.starts_with('1')) {
+                    ("1", false) => "__hwpforge_md_footnote_list_continuation_level_0",
+                    ("e1", false) => "__hwpforge_md_endnote_list_continuation_level_0",
+                    ("1", true) => "__hwpforge_md_footnote_list_continuation_level_1",
+                    _ => "__hwpforge_md_endnote_list_continuation_level_1",
+                };
+                assert_eq!(
+                    last.para_shape_id,
+                    read.style_registry.get_style(name).unwrap().para_shape_id
+                );
+                assert!(!out
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w, hwpforge_smithy_md::MdWarning::ListSemanticsLost { .. })));
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 코드 연속 이름 해석에서 주석 역할을 비우기.
+#[test]
+fn note_code_continuations_keep_their_role() {
+    for label in ["1", "e1"] {
+        let input =
+            format!("R[^{label}]\n\n[^{label}]: - ITEM\n\n      ```\n       CODE\n      ```");
+        let out = write_markdown(&input, 0);
+        assert!(out.markdown.contains("\n      ```\n       CODE\n      ```"), "{}", out.markdown);
+        let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+        let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+        assert_eq!(ps.last().unwrap().text_content(), " CODE");
+        assert_eq!(
+            ps.last().unwrap().para_shape_id,
+            read.style_registry
+                .get_style(if label == "1" {
+                    "__hwpforge_md_footnote_code_continuation_level_0"
+                } else {
+                    "__hwpforge_md_endnote_code_continuation_level_0"
+                })
+                .unwrap()
+                .para_shape_id
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 주석 경로 안의 모든 목록 손실 경고를 지우기.
+#[test]
+fn note_lists_report_only_actual_projection() {
+    let out = write_markdown("R[^1]\n\n[^1]: - ITEM\n\n    | CELL |\n    | --- |", 0);
+    assert!(!out
+        .warnings
+        .iter()
+        .any(|w| matches!(w, hwpforge_smithy_md::MdWarning::ListSemanticsLost { .. })));
+    let decoded = MdDecoder::decode_with_default("R[^1]\n\n[^1]: | CELL |\n    | --- |").unwrap();
+    let bridge =
+        hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry(&decoded.style_registry).unwrap();
+    let mut doc = bridge.rebind_draft_document(decoded.document).unwrap();
+    let mut list_seed = MdDecoder::decode_with_default("- ITEM").unwrap();
+    let list_bridge =
+        hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry(&list_seed.style_registry).unwrap();
+    let list_doc =
+        list_bridge.rebind_draft_document(std::mem::take(&mut list_seed.document)).unwrap();
+    // The seed registrations for body/list styles are identical in both registries.
+    let RunContent::Control(c) = &mut doc.sections_mut()[0].paragraphs[0].runs[1].content else {
+        panic!()
+    };
+    let Control::Footnote { paragraphs, .. } = c.as_mut() else { panic!() };
+    let RunContent::Table(t) = &mut paragraphs[0].runs[0].content else { panic!() };
+    t.rows[0].cells[0].paragraphs = list_doc.sections()[0].paragraphs.clone();
+    let images = hwpforge_core::ImageStore::new();
+    let out = MdEncoder::encode_styled(
+        &doc.validate().unwrap(),
+        &hwpforge_smithy_hwpx::HwpxStyleLookup::new(bridge.style_store(), &images),
+    );
+    assert_output(&out);
+    let losses: Vec<_> = out
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            hwpforge_smithy_md::MdWarning::ListSemanticsLost { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        losses,
+        [concat!(
+            "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]",
+            ".table.rows[0].cells[0].paragraphs[0]",
+        )]
+    );
+}
+
+// 이것을 실패시키는 것: 정의의 실제 블록 사이 글 검사 호출을 지우기.
+#[test]
+fn note_text_between_blocks_cannot_create_a_list() {
+    use hwpforge_core::control::{AutoNumberFormat, AutoNumberKind};
+    let number = Run::control(
+        Control::AutoNumber {
+            kind: AutoNumberKind::Table,
+            num: 1,
+            format: AutoNumberFormat::default(),
+        },
+        CharShapeIndex::new(0),
+    );
+    let out = write(vec![para(vec![table(), number, text(". ITEM")])], false, 0);
+    let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+    let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+    assert_eq!(ps.len(), 2);
+    assert!(ps[0].runs[0].content.is_table());
+    assert_eq!(ps[1].text_content(), "1. ITEM");
+    assert!(read.style_registry.para_shape(ps[1].para_shape_id).unwrap().list.is_none());
+    assert_eq!(
+        out.warnings
+            .iter()
+            .filter(|w| matches!(w, hwpforge_smithy_md::MdWarning::MarkupWrittenAsText { .. }))
+            .count(),
+        1
+    );
+}
+
+// 이것을 실패시키는 것: 코드 연속 문단의 글만 있다는 조건을 지워 표도
+// 코드로 처리하기.
+#[test]
+fn note_code_continuations_keep_objects() {
+    for label in ["1", "e1"] {
+        let read = MdDecoder::decode_with_default(&format!(
+            "R[^{label}]\n\n[^{label}]: - ITEM\n\n      ```\n      CODE\n      ```"
+        ))
+        .unwrap();
+        let bridge =
+            hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry(&read.style_registry).unwrap();
+        let mut doc = bridge.rebind_draft_document(read.document).unwrap();
+        let RunContent::Control(c) = &mut doc.sections_mut()[0].paragraphs[0].runs[1].content
+        else {
+            panic!()
+        };
+        let (Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. }) =
+            c.as_mut()
+        else {
+            panic!()
+        };
+        paragraphs.last_mut().unwrap().runs.push(table());
+        let images = hwpforge_core::ImageStore::new();
+        let out = MdEncoder::encode_styled(
+            &doc.validate().unwrap(),
+            &hwpforge_smithy_hwpx::HwpxStyleLookup::new(bridge.style_store(), &images),
+        );
+        assert_output(&out);
+        let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+        let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+        assert_eq!(ps.iter().flat_map(|p| &p.runs).filter(|r| r.content.is_table()).count(), 1);
+        assert!(out.markdown.contains("\n      | CELL |\n      | --- |"));
+    }
+}
+
+// 이것을 실패시키는 것: 목록 문단마다 전체 원본 위치 색인을 다시
+// 만들기.
+#[test]
+#[cfg_attr(coverage, ignore = "timing bound; the coverage build is instrumented")]
+fn large_note_lists_finish_with_linear_growth() {
+    use std::time::{Duration, Instant};
+    // Alternate sizes and compare medians to spread transient load over both.
+    let mut elapsed = [Vec::new(), Vec::new()];
+    for index in [0, 1, 0, 1, 0, 1] {
+        let n = [2_000, 8_000][index];
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let seed = MdDecoder::decode_with_default("- ITEM").unwrap();
+            let bridge =
+                hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry(&seed.style_registry)
+                    .unwrap();
+            let doc = bridge.rebind_draft_document(seed.document).unwrap();
+            let ps = vec![doc.sections()[0].paragraphs[0].clone(); n];
+            let input =
+                document::doc(vec![Run::control(Control::footnote(ps), CharShapeIndex::new(0))])
+                    .validate()
+                    .unwrap();
+            let images = hwpforge_core::ImageStore::new();
+            let start = Instant::now();
+            let out = MdEncoder::encode_styled(
+                &input,
+                &hwpforge_smithy_hwpx::HwpxStyleLookup::new(bridge.style_store(), &images),
+            );
+            let duration = start.elapsed();
+            assert_output(&out);
+            let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+            assert_eq!(find_note(&read.document.sections()[0].paragraphs).unwrap().len(), n);
+            sender.send(duration).unwrap();
+        });
+        elapsed[index].push(
+            receiver
+                .recv_timeout(Duration::from_secs(20))
+                .expect("note list rendering exceeded its time bound"),
+        );
+    }
+    elapsed.iter_mut().for_each(|times| times.sort());
+    assert!(
+        elapsed[1][1].as_secs_f64() < 8.0 * elapsed[0][1].as_secs_f64().max(1e-3),
+        "{elapsed:?}"
+    );
+}
+
+// 이것을 실패시키는 것: 글 문단마다 원본 위치 색인을 다시 만들기.
+#[test]
+#[cfg_attr(coverage, ignore = "timing bound; the coverage build is instrumented")]
+fn large_note_text_finishes_with_linear_growth() {
+    use std::time::{Duration, Instant};
+    let mut elapsed = [Vec::new(), Vec::new()];
+    for index in [0, 1, 0, 1, 0, 1] {
+        let n = [2_000, 8_000][index];
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let input = document::doc(vec![Run::control(
+                Control::footnote(vec![para(vec![text("TEXT")]); n]),
+                CharShapeIndex::new(0),
+            )])
+            .validate()
+            .unwrap();
+            let start = Instant::now();
+            let out = MdEncoder::encode_styled(&input, &Plain);
+            let duration = start.elapsed();
+            assert_output(&out);
+            let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+            assert_eq!(find_note(&read.document.sections()[0].paragraphs).unwrap().len(), n);
+            assert!(out.warnings.is_empty());
+            sender.send(duration).unwrap();
+        });
+        elapsed[index].push(
+            receiver
+                .recv_timeout(Duration::from_secs(20))
+                .expect("note text rendering exceeded its time bound"),
+        );
+    }
+    elapsed.iter_mut().for_each(|times| times.sort());
+    assert!(
+        elapsed[1][1].as_secs_f64() < 8.0 * elapsed[0][1].as_secs_f64().max(1e-3),
+        "{elapsed:?}"
+    );
+}
+
+// 이것을 실패시키는 것: 첫 빈 줄 뒤 줄의 앞 공백·탭 벗기기를 지우기.
+#[test]
+fn note_continuations_replace_leading_whitespace() {
+    // These are the paragraph texts read from the previous definition layout.
+    let expected = ["- x", "[r]: /u"];
+    for indent in ["", " ", "    ", "        ", "\t"] {
+        for end in [false, true] {
+            for host in 0..3 {
+                let out =
+                    write(vec![para(vec![text(&format!("- x\n\n{indent}[r]: /u"))])], end, host);
+                assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+                let decoded = MdDecoder::decode_with_default(&out.markdown).unwrap();
+                assert!(decoded.warnings.is_empty());
+                let actual: Vec<_> = find_note(&decoded.document.sections()[0].paragraphs)
+                    .unwrap()
+                    .iter()
+                    .map(Paragraph::text_content)
+                    .collect();
+                assert_eq!(actual, expected);
+                assert_eq!(decoded.document.sections()[0].paragraphs.len(), 1);
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 평탄화된 글상자·도형을 실제 블록으로
+// 분류하기.
+#[test]
+fn flattened_note_shapes_keep_plain_text_line_layout() {
+    use hwpforge_core::caption::{Caption, CaptionSide};
+    use hwpforge_core::control::ShapePoint;
+    for raw in ["a\nb", "a\rb", "a\r\nb", "a\n\nb", "a\n \nb"] {
+        let ps = vec![para(vec![text(raw)])];
+        let mut polygon = Control::polygon(vec![
+            ShapePoint::new(0, 0),
+            ShapePoint::new(1000, 0),
+            ShapePoint::new(0, 1000),
+        ])
+        .unwrap();
+        if let Control::Polygon { paragraphs, .. } = &mut polygon {
+            *paragraphs = ps.clone();
+        }
+        let mut caption = Control::rect(u(1000), u(1000)).unwrap();
+        if let Control::Rect { caption, .. } = &mut caption {
+            *caption = Some(Caption::new(ps.clone(), CaptionSide::Bottom));
+        }
+        for control in [
+            Control::text_box(ps.clone(), u(1000), u(1000)),
+            Control::ellipse_with_text(u(1000), u(1000), ps),
+            polygon,
+            caption,
+        ] {
+            for end in [false, true] {
+                for host in 0..3 {
+                    let out = write(
+                        vec![para(vec![Run::control(control.clone(), CharShapeIndex::new(0))])],
+                        end,
+                        host,
+                    );
+                    let expected = match raw {
+                        "a\n\nb" => "a\n\n    b",
+                        "a\n \nb" => "a\n \n    b",
+                        _ => "a\nb",
+                    };
+                    let label = if end { "e1" } else { "1" };
+                    assert!(
+                        out.markdown.ends_with(&format!("[^{label}]: {expected}")),
+                        "{}",
+                        out.markdown
+                    );
+                    assert!(!out.warnings.iter().any(|w| matches!(
+                        w,
+                        hwpforge_smithy_md::MdWarning::MarkupWrittenAsText { .. }
+                    )));
+                    let decoded = MdDecoder::decode_with_default(&out.markdown).unwrap();
+                    let ps = &decoded.document.sections()[0].paragraphs;
+                    assert_eq!(ps.len(), 1);
+                    let note = find_note(ps).unwrap();
+                    assert_eq!(
+                        note.iter().map(Paragraph::text_content).collect::<Vec<_>>(),
+                        if raw.contains("\n\n") || raw.contains("\n \n") {
+                            vec!["a", "b"]
+                        } else {
+                            vec!["a b"]
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 평문 후보의 되읽기 검사를 지우기.
+#[test]
+fn unreadable_plain_note_keeps_original_formatting() {
+    use hwpforge_foundation::UnderlineType;
+    use hwpforge_smithy_md::MdError;
+    struct Underlined;
+    impl StyleLookup for Underlined {
+        fn char_underline(&self, id: CharShapeIndex) -> Option<UnderlineType> {
+            (id.get() == 1).then_some(UnderlineType::Bottom)
+        }
+    }
+    let raw = "x".repeat(8_388_609);
+    let input = document::doc(vec![
+        text("R"),
+        Run::control(
+            Control::footnote(vec![para(vec![Run::text(&raw, CharShapeIndex::new(1))])]),
+            CharShapeIndex::new(0),
+        ),
+    ])
+    .validate()
+    .unwrap();
+    let out = MdEncoder::encode_styled(&input, &Underlined);
+    assert!(out.markdown == format!("R[^1]\n\n[^1]: <u>{}</u>", "x".repeat(8_388_609)));
+    assert_eq!(out.warnings, []);
+    for markdown in [&out.markdown, &format!("R[^1]\n\n[^1]: {}", "x".repeat(8_388_609))] {
+        assert!(matches!(
+            MdDecoder::decode_with_default(markdown),
+            Err(MdError::NoteExpansionBudgetExceeded { budget: 8_388_608 })
+        ));
+    }
+}
+
+// 이것을 실패시키는 것: 블록으로 읽히는 글에도 원래 출력을 유지하기.
+#[test]
+fn unreadable_block_note_text_is_still_plain() {
+    use hwpforge_smithy_md::MdWarning;
+    let raw = format!("{}\n---", "x".repeat(8_388_609));
+    let input = document::doc(vec![
+        text("R"),
+        Run::control(Control::footnote(vec![para(vec![text(&raw)])]), CharShapeIndex::new(0)),
+    ])
+    .validate()
+    .unwrap();
+    let out = MdEncoder::encode_styled(&input, &Plain);
+    assert!(out.markdown == format!("R[^1]\n\n[^1]: {} \\-\\-\\-", "x".repeat(8_388_609)));
+    assert_eq!(out.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+}
+
+// 이것을 실패시키는 것: 글 문단 후보의 되읽기 오류 조건을 지우기.
+#[test]
+fn note_formatting_across_blank_lines_falls_back_to_text() {
+    use hwpforge_foundation::UnderlineType;
+    use hwpforge_smithy_md::MdWarning;
+    struct Formatted;
+    impl StyleLookup for Formatted {
+        fn char_underline(&self, id: CharShapeIndex) -> Option<UnderlineType> {
+            (id.get() == 1).then_some(UnderlineType::Bottom)
+        }
+        fn char_bold(&self, id: CharShapeIndex) -> Option<bool> {
+            Some(id.get() == 3)
+        }
+    }
+    for (raw, id, split, expected) in [
+        ("a\n\nb", 1, false, "a  b"),
+        ("a\n\nb", 1, true, "a  b"),
+        ("a\r\rb", 1, false, "a  b"),
+        ("a\r\rb", 1, true, "a  b"),
+        ("a\n \n[x](javascript:z)", 1, false, "a   \\[x\\]\\(javascript\\:z\\)"),
+        ("a\n \n[x](javascript:z)", 3, false, "a   \\[x\\]\\(javascript\\:z\\)"),
+        ("a\n \n[x](javascript:z)", 1, true, "a   \\[x\\]\\(javascript\\:z\\)"),
+    ] {
+        let mut runs = Vec::new();
+        if split {
+            runs.push(text(""));
+        }
+        runs.push(Run::text(raw, CharShapeIndex::new(id)));
+        let input = document::doc(vec![
+            text("R"),
+            Run::control(Control::footnote(vec![para(runs)]), CharShapeIndex::new(0)),
+        ])
+        .validate()
+        .unwrap();
+        let out = MdEncoder::encode_styled(&input, &Formatted);
+        assert_output(&out);
+        assert_eq!(out.markdown, format!("R[^1]\n\n[^1]: {expected}"));
+        assert_eq!(out.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+    }
 }

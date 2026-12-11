@@ -205,28 +205,35 @@ fn structural_note_text_falls_back_once_with_paragraphs() {
     assert_eq!(ns[0].iter().map(Paragraph::text_content).collect::<Vec<_>>(), ["BEFORE", "A ---"]);
 }
 
-// 이것을 실패시키는 것: 들여쓴 코드처럼 생긴 글 문단의 최종 구조 검사를 생략하기.
+// 이것을 실패시키는 것: 첫 빈 줄 뒤 정의 들여쓰기를 지워 글을 본문으로 내보내기.
 #[test]
-fn indented_note_text_reads_back_without_code_blocks() {
-    for (raw, expected) in [
-        ("- x\n\n\t    [r]: /u", "- x  \t    [r]: /u"),
-        ("- x\n\n\t    [^r]: y", "- x  \t    [^r]: y"),
-        ("- x\n\n\t    [r]\n]: /u", "- x  \t    [r] ]: /u"),
-        ("- x\n\n\t    [^r]\n]: y", "- x  \t    [^r] ]: y"),
-        ("- x\n\n\t    [r]", "- x  \t    [r]"),
-        ("- x\n\n\t    [", "- x  \t    ["),
+fn indented_note_text_keeps_paragraphs_inside_its_definition() {
+    for (raw, markdown, expected) in [
+        ("- x\n\n\t    [r]: /u", "\\[r\\]: /u", "[r]: /u"),
+        ("- x\n\n\t    [^r]: y", "\\[^r\\]: y", "[^r]: y"),
+        ("- x\n\n\t    [r]\n]: /u", "\\[r\\]\n    \\]: /u", "[r] ]: /u"),
+        ("- x\n\n\t    [^r]\n]: y", "\\[^r\\]\n    \\]: y", "[^r] ]: y"),
+        ("- x\n\n\t    [r]", "\\[r\\]", "[r]"),
+        ("- x\n\n\t    [", "\\[", "["),
     ] {
         let written = encode_note(&[raw.into()]);
-        assert_eq!(written.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+        assert_eq!(written.markdown, format!("R[^1]\n\n[^1]: \\- x\n\n    {markdown}"));
+        assert!(written.warnings.is_empty());
         let decoded = MdDecoder::decode_with_default(&written.markdown).unwrap();
         let ps = &decoded.document.sections()[0].paragraphs;
         assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].text_content(), "R");
         let ns = notes(ps);
         assert_eq!(ns.len(), 1);
-        assert_eq!(ns[0].len(), 1);
-        assert_eq!(ns[0][0].text_content(), expected);
-        assert!(ns[0][0].runs.iter().all(|r| matches!(r.content, RunContent::Text(_))));
-        assert!(ns[0][0].heading_level.is_none());
+        assert_eq!(
+            ns[0].iter().map(Paragraph::text_content).collect::<Vec<_>>(),
+            ["- x", expected]
+        );
+        assert!(ns[0].iter().all(|p| p
+            .runs
+            .iter()
+            .all(|r| matches!(r.content, RunContent::Text(_)))
+            && p.heading_level.is_none()));
         assert!(decoded.warnings.is_empty());
     }
 }

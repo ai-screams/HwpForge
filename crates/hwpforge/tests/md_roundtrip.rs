@@ -325,7 +325,7 @@ fn assert_first_note(
 
 mod known_differences {
     use super::*;
-    // 줄바꿈이 든 강조에는 표지가 글자로 남고, 빈 줄 뒤 글은 정의를 벗어난다.
+    // 줄바꿈이 든 강조에는 표지가 글자로 남는다.
     // 이것을 실패시키는 것: 줄바꿈 한 번 든 범위에도 태그 대체 적용.
     #[test]
     fn multiline_note_emphasis_leaves_markers_and_body_text() {
@@ -355,8 +355,8 @@ mod known_differences {
         }
         for raw in ["a\n\nb", "a\r\rb", "a\r\n\r\nb"] {
             for (kind, expected) in [
-                ("footnote", "BEFORE[^1]AFTER\n\n[^1]: **a\n\nb**"),
-                ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: **a\n\nb**"),
+                ("footnote", "BEFORE[^1]AFTER\n\n[^1]: **a\n\n    b**"),
+                ("endnote", "BEFORE[^e1]AFTER\n\n[^e1]: **a\n\n    b**"),
             ] {
                 let (doc, store, images) = note_source(kind, raw, true, false, false);
                 let output = encode(doc, &store, &images);
@@ -365,12 +365,12 @@ mod known_differences {
                 let (actual, warnings) = read(&output, "multiline_note_emphasis").unwrap();
                 assert_eq!(warnings, Vec::<String>::new());
                 let ps = actual["sections"][0]["paragraphs"].as_array().unwrap();
-                assert_eq!(ps.len(), 2);
+                assert_eq!(ps.len(), 1);
                 let control = if kind == "footnote" { "Footnote" } else { "Endnote" };
                 let note = &ps[0]["runs"][1]["content"]["Control"][control]["paragraphs"];
-                assert_eq!(note.as_array().unwrap().len(), 1);
+                assert_eq!(note.as_array().unwrap().len(), 2);
                 assert_eq!(interpreted_runs(&note[0]), [("**a".into(), false, false)]);
-                assert_eq!(interpreted_runs(&ps[1]), [("b**".into(), false, false)]);
+                assert_eq!(interpreted_runs(&note[1]), [("b**".into(), false, false)]);
                 assert_eq!(ps[0]["runs"][0]["content"]["Text"], "BEFORE");
                 assert_eq!(ps[0]["runs"][2]["content"]["Text"], "AFTER");
             }
@@ -393,87 +393,21 @@ mod known_differences {
         }
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 글상자 안 표의 CELL을 CELX로 바꾸기.
-
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 표 칸 sentinel 한 글자를 바꾸기.
-    #[test]
-    fn first_note_table_becomes_text() {
-        assert_first_note(
-            "table",
-            "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: | CELL |\n| --- |",
-            Some("| CELL | | --- |"),
-            &[],
-            None,
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 표 앞 두 번째 글 B를 C로 바꾸기.
-    #[test]
-    fn first_note_text_and_table_escape_to_body() {
-        assert_first_note(
-            "text_table",
-            "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: A\n\nB\n| CELL |\n| --- |",
-            Some("A"),
-            &["B"],
-            Some("CELL"),
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 표 뒤 글 sentinel을 바꾸기.
-    #[test]
-    fn first_note_table_followed_by_text_becomes_text() {
-        assert_first_note(
-            "table_text",
-            "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: | CELL |\n| --- |TAIL",
-            Some("| CELL | | --- |TAIL"),
-            &[],
-            None,
-        );
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 선행 LF를 유지하고 표 칸 sentinel 한 글자를 바꾸기.
+    // 이것을 실패시키는 것: 주석 첫 문단에 선행 LF를 남기기.
     #[test]
     fn first_note_line_break_before_table_is_lost() {
-        assert_first_note(
-            "break_table",
-            "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: | CELL |\n| --- |",
-            Some("| CELL | | --- |"),
-            &[],
-            None,
-        );
+        let (doc, store, images) = first_note("break_table");
+        let output = encode(doc, &store, &images);
+        let read = MdDecoder::decode_with_default(&output.markdown).unwrap();
+        let ps = first_decoded_note(&read);
+        assert_eq!(ps[0].text_content(), "");
+        assert!(!ps[0].text_content().starts_with('\n'));
     }
     // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: 주석의 LF를 X로 바꾸기.
     #[test]
     fn line_break_only_note_leaves_literal_reference() {
         assert_first_note("break_only", "BODY\\_BEFORE[^1]BODY\\_AFTER", None, &[], None);
-    }
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: 자산과 참조를 유지하고 표와 그림의 순서만 바꾸기.
-    #[test]
-    fn first_note_table_and_picture_output_is_rejected() {
-        const MARKDOWN: &str =
-            "BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: | CELL |\n| --- | ![image](images/image.png)";
-
-        let (doc, store, images) = first_note("table_picture");
-        let note = &doc.sections()[0].paragraphs[0].runs[1].content.as_control().unwrap();
-        let Control::Footnote { paragraphs, .. } = note else { panic!() };
-        assert_eq!(paragraphs[0].runs.iter().filter(|r| r.content.is_table()).count(), 1);
-        assert_eq!(paragraphs[0].runs.iter().filter(|r| r.content.is_image()).count(), 1);
-        assert_eq!(images.get("image.png"), Some(cases::PNG));
-        let output = encode(doc, &store, &images);
-        assert_eq!(output.markdown, MARKDOWN);
-        assert!(output.warnings.is_empty());
-        assert_eq!(output.images.len(), 1);
-        assert_eq!(output.images["images/image.png"], cases::PNG);
-        let decoded = MdDecoder::decode_with_default(&output.markdown).unwrap();
-        let note = first_decoded_note(&decoded);
-        assert_eq!(note.len(), 1);
-        assert_eq!(note[0].text_content(), "| CELL | | --- | ");
-        assert_eq!(note[0].runs.iter().filter(|r| r.content.is_table()).count(), 0);
-        assert_eq!(note[0].runs.iter().filter(|r| r.content.is_image()).count(), 1);
-        assert!(decoded.warnings.is_empty());
     }
 
     // 현재 남아 있는 가장자리 밑줄과 공백의 굵기·취소선 손실을 고정한다.
@@ -629,23 +563,11 @@ mod known_differences {
     #[test]
     fn table_trailing_tabs_change_read_structure() {
         const LIST_MARGIN_WARNING: &str = "ParagraphMeasureLost { definition: 26, field: \"margin_left\", measure: HwpUnit(HwpUnit(2000)) }";
-        const FOOTNOTE_RUNS_PATH: &str =
-            "/sections/0/paragraphs/0/runs/1/content/Control/Footnote/paragraphs/0/runs";
-        const FOOTNOTE_STYLE_SIZE_PATH: &str = "/sections/0/paragraphs/0/runs/1/content/Control/Footnote/paragraphs/0/style_ref/char/size";
-
-        const FOOTNOTE_INDENT_PATH: &str = "/sections/0/paragraphs/0/runs/1/content/Control/Footnote/paragraphs/0/para_shape_id/indent_first/value";
-
         assert_behavior(
             "table_tab_list",
             "- | CELL |\n  | --- |",
             &["/sections/0/paragraphs"],
             &[LIST_MARGIN_WARNING],
-        );
-        assert_behavior(
-            "table_tab_note",
-            "BODY[^1]\n\n[^1]: | CELL |\n| --- |",
-            &[FOOTNOTE_INDENT_PATH, FOOTNOTE_RUNS_PATH, FOOTNOTE_STYLE_SIZE_PATH],
-            &[],
         );
     }
 
@@ -3380,4 +3302,70 @@ fn note_definitions_accept_supported_blocks() {
         assert_eq!(first_decoded_note(&md).len(), 1);
         md.document.validate().unwrap();
     }
+}
+
+fn preserved_first_note(case: &str, definition: &str, texts: &[&str], picture: bool) {
+    let (doc, store, images) = first_note(case);
+    let output = encode(doc, &store, &images);
+    assert_eq!(output.markdown, format!("BODY\\_BEFORE[^1]BODY\\_AFTER\n\n[^1]: {definition}"));
+    assert!(output.warnings.is_empty());
+    let read = MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert_eq!(read.document.sections()[0].paragraphs.len(), 1);
+    let ps = first_decoded_note(&read);
+    assert_eq!(ps.iter().map(hwpforge::core::Paragraph::text_content).collect::<Vec<_>>(), texts);
+    let tables: Vec<_> =
+        ps.iter().flat_map(|p| &p.runs).filter_map(|r| r.content.as_table()).collect();
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].rows[0].cells[0].paragraphs[0].text_content(), "CELL");
+    assert_eq!(
+        ps.iter().flat_map(|p| &p.runs).filter(|r| r.content.is_image()).count(),
+        usize::from(picture)
+    );
+    if picture {
+        assert_eq!(output.images["images/image.png"], cases::PNG);
+    }
+    assert!(read.warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 첫 구조 블록의 뒤 줄 들여쓰기를 지우기.
+#[test]
+fn first_note_table_keeps_its_container() {
+    for kind in ["table", "break_table"] {
+        preserved_first_note(kind, "| CELL |\n    | --- |", &[""], false);
+    }
+}
+// 이것을 실패시키는 것: 혼합 문단에서 첫 줄 이후의 정의 들여쓰기를 지우기.
+#[test]
+fn note_text_and_table_stay_in_order() {
+    preserved_first_note(
+        "text_table",
+        "A\n\n    B\n    | CELL |\n    | --- |",
+        &["A", "B", ""],
+        false,
+    );
+}
+// 이것을 실패시키는 것: 주석 표 뒤의 블록 종료 표시를 지우기.
+#[test]
+fn note_table_tail_starts_after_the_table() {
+    preserved_first_note("table_text", "| CELL |\n    | --- |\n\n    TAIL", &["", "TAIL"], false);
+}
+// 이것을 실패시키는 것: 그림을 표 뒤의 같은 행에 붙이기.
+#[test]
+fn note_table_and_picture_keep_their_kinds() {
+    preserved_first_note(
+        "table_picture",
+        "| CELL |\n    | --- | \n\n    ![image](images/image.png)",
+        &["", ""],
+        true,
+    );
+}
+
+// 이것을 실패시키는 것: 탭 뒤의 정의 표를 다시 글로 투영하기.
+#[test]
+fn note_table_trailing_tabs_preserve_kind() {
+    let case = behavior_case("table_tab_note");
+    let output = encode(case.doc, &case.store, &case.images);
+    assert_eq!(output.markdown, "BODY[^1]\n\n[^1]: | CELL |\n    | --- |");
+    let read = MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert!(first_decoded_note(&read)[0].runs[0].content.is_table());
 }

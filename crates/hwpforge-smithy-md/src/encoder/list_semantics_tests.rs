@@ -126,7 +126,7 @@ fn continuation_name_on_a_list_or_heading_shape_is_ignored() {
     // continuation.
     let levels: Vec<_> = [NAMED_BULLET1, NAMED_HEADING, CONT0]
         .into_iter()
-        .map(|shape| list_format::continuation_level(&p(shape, vec![t("x")]), &Styles))
+        .map(|shape| list_format::continuation_level(&p(shape, vec![t("x")]), &Styles, None))
         .collect();
     assert_eq!(levels, [None, None, Some(0)]);
 }

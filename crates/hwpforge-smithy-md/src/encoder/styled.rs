@@ -54,7 +54,7 @@ struct FootnoteCollector {
 /// A note definition: its body, and its raw text and place for the final
 /// check's plain-text fallback ([`super::guard`]).
 struct Note {
-    body: Vec<Md>,
+    body: Vec<Block>,
     raw: Vec<Md>,
     at: (usize, usize),
 }
@@ -65,13 +65,13 @@ impl FootnoteCollector {
     }
 
     /// Adds a footnote body and returns the inline marker `[^N]`.
-    fn add_footnote(&mut self, body: Vec<Md>, raw: Vec<Md>, at: (usize, usize)) -> Md {
+    fn add_footnote(&mut self, body: Vec<Block>, raw: Vec<Md>, at: (usize, usize)) -> Md {
         self.footnotes.push(Note { body, raw, at });
         note_marker("", self.footnotes.len())
     }
 
     /// Adds an endnote body and returns the inline marker `[^eN]`.
-    fn add_endnote(&mut self, body: Vec<Md>, raw: Vec<Md>, at: (usize, usize)) -> Md {
+    fn add_endnote(&mut self, body: Vec<Block>, raw: Vec<Md>, at: (usize, usize)) -> Md {
         self.endnotes.push(Note { body, raw, at });
         note_marker("e", self.endnotes.len())
     }
@@ -90,7 +90,8 @@ impl FootnoteCollector {
         footnotes
             .chain(endnotes)
             .map(|(note, label)| Block {
-                markdown: render_definition(&label, &note.body),
+                lists: note.body.iter().flat_map(|b| b.lists.clone()).collect(),
+                markdown: render_note_definition(&label, &note.body),
                 source: Some(Source {
                     prefix: format!("[^{label}]: "),
                     texts: vec![render_definition_body(&note.raw)],
@@ -112,34 +113,52 @@ fn note_marker(prefix: &'static str, n: usize) -> Md {
     m
 }
 
-/// Renders one `[^label]:` definition with GFM multi-paragraph continuation.
-fn render_definition(label: &str, paragraphs: &[Md]) -> String {
-    if paragraphs.is_empty() {
-        String::new()
-    } else {
-        format!("[^{label}]: {}", render_definition_body(paragraphs))
+/// Places completed blocks in a definition without changing their inner indentation.
+fn render_note_definition(label: &str, blocks: &[Block]) -> String {
+    let mut placed = blocks.to_vec();
+    for (i, block) in placed.iter_mut().enumerate() {
+        let text = if block.body {
+            escape_footnote_paragraph_placed(&comments_after_text(&block.markdown), i == 0).0
+        } else {
+            block.markdown.clone()
+        };
+        block.markdown = text
+            .split('\n')
+            .enumerate()
+            .map(|(line, text)| {
+                if i == 0 && line == 0 {
+                    format!("[^{label}]: {text}")
+                } else if i == 0 && block.body {
+                    text.to_string()
+                } else if text.is_empty() && !block.body {
+                    String::new()
+                } else {
+                    format!("    {text}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     }
+    super::guard::join(&placed)
 }
 
-/// Renders the content after the definition marker.
+/// Places plain paragraphs using the same definition layout as real blocks.
+fn render_definition(label: &str, paragraphs: &[Md]) -> String {
+    let blocks = paragraphs
+        .iter()
+        .map(|p| Block {
+            lists: Vec::new(),
+            markdown: p.as_str().to_string(),
+            source: None,
+            body: true,
+            tight: false,
+        })
+        .collect::<Vec<_>>();
+    render_note_definition(label, &blocks)
+}
+
 fn render_definition_body(paragraphs: &[Md]) -> String {
-    let mut out = String::new();
-    for (i, para) in paragraphs.iter().enumerate() {
-        let escaped = escape_footnote_paragraph(&comments_after_text(para.as_str()));
-        if i == 0 {
-            out.push_str(&escaped);
-        } else {
-            out.push_str("\n\n");
-            for (j, line) in escaped.split('\n').enumerate() {
-                if j > 0 {
-                    out.push('\n');
-                }
-                out.push_str("    ");
-                out.push_str(line);
-            }
-        }
-    }
-    out
+    render_definition("note", paragraphs).strip_prefix("[^note]: ").unwrap_or("").to_string()
 }
 
 /// Escapes line-start block markers inside a note-definition paragraph.
@@ -154,19 +173,33 @@ fn render_definition_body(paragraphs: &[Md]) -> String {
 /// punctuation; the existing digit-length acceptance for spaces is unchanged.
 /// 이것을 실패시키는 것: 탭 무시 · 탭 뒤 숫자 앞에 `\` · 10자리 숫자를 목록으로
 /// (`tab_after_a_marker_makes_no_block`).
-fn escape_footnote_paragraph(paragraph: &str) -> String {
-    escape_footnote_paragraph_placed(paragraph).0
-}
-
 /// The escaped definition text and insertion positions in its original bytes.
-fn escape_footnote_paragraph_placed(paragraph: &str) -> (String, Vec<usize>) {
+fn escape_footnote_paragraph_placed(
+    paragraph: &str,
+    first: bool,
+) -> (String, Vec<usize>, Vec<usize>) {
     let mut out = String::new();
     let mut inserted = Vec::new();
+    let mut removed = Vec::new();
     let mut offset = 0;
+    let mut continued = false;
     for (i, line) in paragraph.split('\n').enumerate() {
         if i > 0 {
             out.push('\n');
         }
+        let original_len = line.len();
+        let line = if continued {
+            // Leading paragraph whitespace is consumed by the definition reader.
+            // Replace it rather than turning it into indented code.
+            let text = line.trim_start_matches([' ', '\t']);
+            removed.extend(offset..offset + line.len() - text.len());
+            out.push_str("    ");
+            inserted.extend(std::iter::repeat_n(offset, 4));
+            text
+        } else {
+            line
+        };
+        continued |= first && line.bytes().all(|b| matches!(b, b' ' | b'\t'));
         let trimmed = line.trim_start();
         let at = if matches!(trimmed.as_bytes(), [b'-' | b'*' | b'+', b' ' | b'\t', ..])
             || trimmed.starts_with('#')
@@ -181,13 +214,13 @@ fn escape_footnote_paragraph_placed(paragraph: &str) -> (String, Vec<usize>) {
             out.push_str(&line[..at]);
             out.push('\\');
             out.push_str(&line[at..]);
-            inserted.push(offset + at);
+            inserted.push(offset + original_len - line.len() + at);
         } else {
             out.push_str(line);
         }
-        offset += line.len() + 1;
+        offset += original_len + 1;
     }
-    (out, inserted)
+    (out, inserted, removed)
 }
 
 /// Where the `\` goes in a line starting `1. ` / `23) ` (or ending there):
@@ -278,6 +311,7 @@ struct State<'doc> {
     links: super::SourceLosses<'doc>,
     destinations: std::collections::HashSet<String>,
     notes: FootnoteCollector,
+    note_read: crate::decoder::NoteReadCheck,
     assets: Assets,
     /// What was left out, with where (`at`).
     warnings: Vec<super::MdWarning>,
@@ -315,6 +349,7 @@ impl State<'_> {
             links: Default::default(),
             destinations: Default::default(),
             notes: FootnoteCollector::new(),
+            note_read: Default::default(),
             assets: Assets::default(),
             warnings: Vec::new(),
             at: (0, 0),
@@ -495,6 +530,7 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
         st.links.furniture(section_index, section);
         if section_index > 0 {
             blocks.push(Block {
+                lists: Vec::new(),
                 markdown: super::guard::SECTION_MARKER.to_string(),
                 source: None,
                 body: false,
@@ -503,8 +539,12 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
         }
         blocks.extend(render_paragraphs(
             &section.paragraphs,
-            section_index,
-            document,
+            Flow {
+                section: section_index,
+                document: Some(document),
+                role: None,
+                ctx: Ctx::default(),
+            },
             styles,
             &mut st,
             &mut measures,
@@ -532,15 +572,27 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     let (markdown, fell_back) = super::guard::checked(blocks, &allowed, &mut st.warnings);
     measures.report(fell_back, document, styles, &mut st.warnings);
     st.warnings.extend(st.links.warnings());
+    let mut reported = std::collections::HashSet::new();
+    st.warnings.retain(|warning| match warning {
+        MdWarning::NumberingPresentationLost { numbering_id } => reported.insert(*numbering_id),
+        _ => true,
+    });
 
     MdOutput { markdown, images: st.assets.images, warnings: st.warnings }
+}
+
+/// The paragraph flow being written; note content keeps the host's original location.
+struct Flow<'a> {
+    section: usize,
+    document: Option<&'a Document<Validated>>,
+    role: Option<&'static str>,
+    ctx: Ctx,
 }
 
 /// Renders one paragraph flow; its open lists and pending code belong to that flow.
 fn render_paragraphs(
     paragraphs: &[Paragraph],
-    section_index: usize,
-    document: &Document<Validated>,
+    flow: Flow<'_>,
     styles: &dyn StyleLookup,
     st: &mut State<'_>,
     measures: &mut ListMeasures,
@@ -561,6 +613,7 @@ fn render_paragraphs(
             let lines: Vec<String> = code.iter().map(|(t, _)| t.clone()).collect();
             let at = code.iter().map(|(_, at)| *at).collect();
             blocks.push(Block {
+                lists: Vec::new(),
                 markdown: Md::code_block(&lines.join("\n")).into_string(),
                 source: source(lines.iter().map(|l| super::guard::plain_text(l)).collect(), at),
                 body: false,
@@ -570,11 +623,14 @@ fn render_paragraphs(
         }
     };
     for (paragraph_index, paragraph) in paragraphs.iter().enumerate() {
-        st.at = (section_index, paragraph_index);
+        if flow.role.is_none() {
+            st.at = (flow.section, paragraph_index);
+        }
         // Page break
-        if paragraph.page_break {
+        if flow.role.is_none() && paragraph.page_break {
             flush_code(&mut code, &mut blocks);
             blocks.push(Block {
+                lists: Vec::new(),
                 markdown: "---".to_string(),
                 source: None,
                 body: false,
@@ -593,8 +649,8 @@ fn render_paragraphs(
         // 이것을 실패시키는 것: 코드 글꼴 continuation·항목을 코드 줄 모으기로
         // (`code_font_list_text_stays_in_its_item`) · 일반 continuation 배치
         // (`item_blocks_roundtrip_in_their_item`).
-        let code_level = list_format::code_continuation_level(paragraph, styles);
-        let text_level = list_format::continuation_level(paragraph, styles);
+        let code_level = list_format::code_continuation_level(paragraph, styles, flow.role);
+        let text_level = list_format::continuation_level(paragraph, styles, flow.role);
         let item = match classify_paragraph(paragraph, styles) {
             ParaKind::ListItem { kind, level, checked, .. } => Some((kind, level, checked)),
             ParaKind::Heading { .. } | ParaKind::Body => None,
@@ -625,7 +681,7 @@ fn render_paragraphs(
             };
             let tight = lists.take_tight();
             let source = source(vec![super::guard::plain_text(&text)], vec![st.at]);
-            blocks.push(Block { markdown, source, body: false, tight });
+            blocks.push(Block { lists: Vec::new(), markdown, source, body: false, tight });
             as_item
         // Code block detection: all text runs with code font.
         // InlineText runs (inline-tab carry) fold to
@@ -644,11 +700,57 @@ fn render_paragraphs(
             flush_code(&mut code, &mut blocks);
             // A continuation joins the open item of its level, never the
             // last or a shallower one (`ListIndent::resume_continuation`).
-            let continuation = list_format::continuation_level(paragraph, styles)
+            let continuation = list_format::continuation_level(paragraph, styles, flow.role)
                 .is_some_and(|level| lists.resume_continuation(level));
             let fills_item = lists.fills_empty_item(paragraph);
-            let (markdown, drawn) =
-                encode_paragraph_styled(paragraph, styles, st, lists, continuation);
+            let inline = flow.role.is_some()
+                && !continuation
+                && matches!(classify_paragraph(paragraph, styles), ParaKind::Body)
+                && note_inline(paragraph, flow.ctx);
+            let (markdown, drawn) = if inline {
+                let rendered = paragraph_text_styled_in_view(
+                    paragraph,
+                    styles,
+                    st,
+                    flow.ctx,
+                    Some(EmphasisView::Note { first: blocks.is_empty() }),
+                )
+                .layout(|s| s.trim().to_string());
+                let definition = |text: &Md| {
+                    if blocks.is_empty() {
+                        render_definition("note", std::slice::from_ref(text))
+                    } else {
+                        render_definition("note", &[Md::text("BEFORE"), text.clone()])
+                    }
+                };
+                let candidate = definition(&rendered);
+                let structure = super::guard::definition_structure(&candidate);
+                let markdown =
+                    if structure || (!rendered.is_empty() && st.note_read.rejects(&candidate)) {
+                        let plain =
+                            fallback(std::slice::from_ref(paragraph), flow.ctx.depth, st).remove(0);
+                        let candidate = definition(&plain);
+                        // Text that reads as a block is always written as plain
+                        // text. Text that only fails to read back keeps its
+                        // formatting when the plain text would fail as well.
+                        // 이것을 실패시키는 것: 블록으로 읽히는 글에도 원래 출력을
+                        // 유지하기(`unreadable_block_note_text_is_still_plain`).
+                        if !structure
+                            && (super::guard::definition_structure(&candidate)
+                                || st.note_read.rejects(&candidate))
+                        {
+                            rendered
+                        } else {
+                            super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+                            plain
+                        }
+                    } else {
+                        rendered
+                    };
+                (markdown.into_string(), Drawn::Body)
+            } else {
+                encode_paragraph_styled(paragraph, styles, st, lists, continuation, flow.ctx)
+            };
             if !markdown.trim().is_empty() {
                 resumed = continuation && !fills_item;
                 one_paragraph = !markdown.contains("\n\n");
@@ -667,10 +769,10 @@ fn render_paragraphs(
                         markdown
                     }
                 };
-                let body = drawn == Drawn::Body;
+                let body = if flow.role.is_some() { inline } else { drawn == Drawn::Body };
                 let tight = lists.take_tight();
                 let source = source(vec![text], vec![st.at]);
-                blocks.push(Block { markdown, source, body, tight });
+                blocks.push(Block { lists: Vec::new(), markdown, source, body, tight });
             }
             drawn == Drawn::Item
         };
@@ -680,7 +782,7 @@ fn render_paragraphs(
         // own) it loses it. An item the guard later writes as plain text
         // is reported after the guard (`MARKUP_FALLBACK`).
         // 이것을 실패시키는 것: 이 보고 삭제(`heading_over_a_list_is_reported_once`).
-        if !as_item {
+        if let (false, Some(document)) = (as_item, flow.document) {
             list_format::body_list_loss(
                 &mut st.warnings,
                 document.sections(),
@@ -689,10 +791,19 @@ fn render_paragraphs(
                 list_format::BODY_CARRIER_PROJECTION,
             );
         }
+        if flow.role.is_some() && as_item {
+            let path = st
+                .links
+                .path(super::SourceId::Paragraph(paragraph as *const Paragraph as usize), st.at);
+            if let Some(block) = blocks.last_mut() {
+                block.lists.push(path);
+            }
+        }
         let depth = lists.depth();
-        if as_item && one_paragraph && list_format::holds_no_table(paragraph) {
+        if flow.role.is_none() && as_item && one_paragraph && list_format::holds_no_table(paragraph)
+        {
             measures.written(st.at, paragraph.para_shape_id, Held::Item(depth));
-        } else if resumed {
+        } else if flow.role.is_none() && resumed {
             measures.written(st.at, paragraph.para_shape_id, Held::Continuation(depth));
         }
     }
@@ -730,8 +841,8 @@ fn encode_paragraph_styled(
     st: &mut State<'_>,
     lists: &mut ListIndent,
     continuation: bool,
+    ctx: Ctx,
 ) -> (String, Drawn) {
-    let ctx = Ctx::default();
     // Handle single-run block elements (table, image) as standalone blocks.
     // A paragraph whose one run is a group is not one of them, even when the
     // group holds a single picture (WS: the group is drawn as its children).
@@ -939,7 +1050,7 @@ fn heading_text(text: &str) -> String {
 #[derive(Clone, Copy)]
 enum EmphasisView {
     Heading(u8),
-    Note,
+    Note { first: bool },
     Caption,
 }
 
@@ -964,6 +1075,9 @@ fn paragraph_text_styled_in_view(
     if ctx.guarded {
         let mut line = Line::default();
         guarded_runs(paragraph, styles, st, ctx, &mut line, false);
+        if ctx.note_depth > 0 {
+            line.guard_note_text(ctx, st);
+        }
         return line.finish(ctx);
     }
     let mut kept = None;
@@ -1097,7 +1211,7 @@ fn render_items(items: &[Item], ctx: Ctx, tags: bool) -> Writer {
     for (item, ctx) in items.iter().zip(space_contexts(items, ctx)) {
         match item {
             Item::Text(raw, fmt) => out.place_joined(fmt.wrap_recorded(raw, ctx, tags)),
-            Item::Raw(md) | Item::Plain(md) | Item::Math(md) => {
+            Item::Raw(md) | Item::Plain(md, _) | Item::Math(md) => {
                 out.place(md.clone());
             }
             Item::Joined(line) => out.place_joined(render_items(&line.items, ctx, tags)),
@@ -1261,7 +1375,16 @@ fn guarded_runs(
                 | Control::UnknownSummary { .. }
                 | Control::DateCodeField { .. }
                 | Control::Unknown { .. }),
-            ) => line.plain(control_md(control, styles, st, ctx)),
+            ) => {
+                let raw = (ctx.note_depth > 0).then(|| {
+                    let source = Paragraph::with_runs(
+                        vec![hwpforge_core::Run::control(control.clone(), cs)],
+                        paragraph.para_shape_id,
+                    );
+                    super::guard::deep_text(&source, ctx.depth, true)
+                });
+                line.plain(control_md(control, styles, st, ctx), raw);
+            }
             Part::Control(control) => line.raw(control_md(control, styles, st, ctx)),
         }
     }
@@ -1325,7 +1448,7 @@ enum Item {
     Raw(Md),
     /// Document text drawn already (a text control's output): written as
     /// it is, checked to read with no emphasis.
-    Plain(Md),
+    Plain(Md, Option<String>),
     /// An equation as `$…$`: written as it is; what is inside is not
     /// checked, but no emphasis from outside may be open over it.
     Math(Md),
@@ -1383,9 +1506,9 @@ impl Line {
     }
 
     /// [`Line::raw`] for a control's document text ([`Item::Plain`]).
-    fn plain(&mut self, md: Md) {
+    fn plain(&mut self, md: Md, raw: Option<String>) {
         if !md.is_empty() {
-            self.items.push(Item::Plain(md));
+            self.items.push(Item::Plain(md, raw));
         }
     }
 
@@ -1430,7 +1553,7 @@ impl Line {
             match item {
                 Item::Text(t, fmt) => self.text(&t, fmt),
                 Item::Raw(md) => self.raw(md),
-                Item::Plain(md) => self.plain(md),
+                Item::Plain(md, raw) => self.plain(md, raw),
                 Item::Math(md) => self.math(md),
                 Item::Joined(line) => self.joined(line),
                 Item::ShapeText(parts) => self.items.push(Item::ShapeText(parts)),
@@ -1474,7 +1597,7 @@ impl Line {
             .zip(space_contexts(&normal.items, ctx))
             .flat_map(|(item, ctx)| match item {
                 Item::Raw(md) => vec![Piece::Raw(md.clone())],
-                Item::Plain(md) => vec![Piece::plain(md.clone())],
+                Item::Plain(md, _) => vec![Piece::plain(md.clone())],
                 Item::Math(md) => vec![Piece::Math(md.clone())],
                 Item::Joined(line) => vec![Piece::Joined(line.pieces(ctx))],
                 Item::ShapeText(parts) => Self::shape_marker_items(parts).pieces(ctx),
@@ -1488,6 +1611,74 @@ impl Line {
                 },
             })
             .collect()
+    }
+
+    /// Checks text between intentional blocks without flattening those blocks.
+    fn guard_note_text(&mut self, ctx: Ctx, st: &mut State<'_>) {
+        fn plain(items: &[Item], out: &mut Vec<super::guard::Fallback>) {
+            for item in items {
+                match item {
+                    Item::Text(raw, _) | Item::Plain(_, Some(raw)) => {
+                        out.push(super::guard::Fallback::Text(raw.clone()))
+                    }
+                    Item::Raw(md) | Item::Plain(md, None) | Item::Math(md) => {
+                        out.push(super::guard::Fallback::Kept(md.clone()))
+                    }
+                    Item::Joined(line) => plain(&line.items, out),
+                    Item::ShapeText(parts) => {
+                        for (i, line) in parts.iter().enumerate() {
+                            if i > 0 {
+                                out.push(super::guard::Fallback::Text(" ".into()));
+                            }
+                            plain(&line.items, out);
+                        }
+                    }
+                }
+            }
+        }
+        let flush = |part: &mut Line, output: &mut Line, st: &mut State<'_>| {
+            if part.items.is_empty() {
+                return;
+            }
+            let rendered = part.clone().finish(ctx);
+            let candidate = Block {
+                lists: Vec::new(),
+                markdown: rendered.into_string(),
+                source: None,
+                body: false,
+                tight: false,
+            };
+            if super::guard::definition_structure(&render_note_definition("note", &[candidate])) {
+                let mut raw = Vec::new();
+                plain(&part.items, &mut raw);
+                output.raw(Md::plain_parts(&raw));
+                super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+                part.items.clear();
+            } else {
+                output.append(std::mem::take(part));
+            }
+        };
+        let mut part = Line::default();
+        let mut output = Line::default();
+        for mut item in std::mem::take(&mut self.items) {
+            match &mut item {
+                Item::Joined(line) => line.guard_note_text(ctx, st),
+                Item::ShapeText(parts) => {
+                    for line in parts {
+                        line.guard_note_text(ctx, st);
+                    }
+                }
+                _ => {}
+            }
+            if matches!(&item, Item::Raw(md) if md.ends_block()) {
+                flush(&mut part, &mut output, st);
+                output.items.push(item);
+            } else {
+                part.items.push(item);
+            }
+        }
+        flush(&mut part, &mut output, st);
+        *self = output;
     }
 
     /// Checks emphasis in the final Body paragraph or complete cell and
@@ -1516,7 +1707,7 @@ impl Line {
 impl Item {
     fn ends_block(&self) -> bool {
         match self {
-            Self::Raw(md) | Self::Plain(md) | Self::Math(md) => md.ends_block(),
+            Self::Raw(md) | Self::Plain(md, _) | Self::Math(md) => md.ends_block(),
             Self::Joined(line) => {
                 line.items.iter().rev().find(|item| !item.is_blank()).is_some_and(Item::ends_block)
             }
@@ -1527,7 +1718,7 @@ impl Item {
     fn is_blank(&self) -> bool {
         match self {
             Self::Text(t, _) => t.trim().is_empty(),
-            Self::Raw(md) | Self::Plain(md) | Self::Math(md) => md.as_str().trim().is_empty(),
+            Self::Raw(md) | Self::Plain(md, _) | Self::Math(md) => md.as_str().trim().is_empty(),
             Self::Joined(line) => line.is_blank(),
             Self::ShapeText(parts) => parts.iter().all(Line::is_blank),
         }
@@ -1693,7 +1884,7 @@ impl Writer {
 
     /// Uses precisely the layout that the selected paragraph's reader sees.
     fn in_view(mut self, view: EmphasisView) -> Self {
-        if matches!(view, EmphasisView::Heading(_) | EmphasisView::Note) {
+        if matches!(view, EmphasisView::Heading(_) | EmphasisView::Note { .. }) {
             let start = self.out.len() - self.out.trim_start().len();
             let end = self.out.trim_end().len().max(start);
             let trim = |r: std::ops::Range<usize>| {
@@ -1706,7 +1897,7 @@ impl Writer {
                 .map(|(r, m)| (trim(r), m))
                 .filter(|(r, _)| !r.is_empty())
                 .collect();
-            if matches!(view, EmphasisView::Note) {
+            if matches!(view, EmphasisView::Note { .. }) {
                 self.out = self.out.layout(|s| s.trim().to_string());
             }
         }
@@ -1737,15 +1928,32 @@ impl Writer {
             .flat_map(|(r, m)| move_range(r).into_iter().map(move |r| (r, m.clone())))
             .collect();
         self.out = self.out.layout(|_| text);
-        if matches!(view, EmphasisView::Note) {
-            let (text, inserted) = escape_footnote_paragraph_placed(self.out.as_str());
+        if let EmphasisView::Note { first } = view {
+            let continued = first
+                && self
+                    .out
+                    .as_str()
+                    .split('\n')
+                    .any(|line| line.bytes().all(|b| matches!(b, b' ' | b'\t')));
+            let (text, inserted, removed) =
+                escape_footnote_paragraph_placed(self.out.as_str(), first);
             let shift = |r: std::ops::Range<usize>| {
                 r.start + inserted.partition_point(|&at| at <= r.start)
+                    - removed.partition_point(|&at| at < r.start)
                     ..r.end + inserted.partition_point(|&at| at < r.end)
+                        - removed.partition_point(|&at| at < r.end)
             };
             self.markers = self.markers.into_iter().map(shift).collect();
             self.texts = self.texts.into_iter().map(|(r, m)| (shift(r), m)).collect();
-            self.out = self.out.layout(|_| text);
+            self.math = self.math.into_iter().map(shift).collect();
+            // Preserve the historical emphasis context for paragraphs without
+            // a blank line; its table detection chooses HTML emphasis when needed.
+            let prefix = if continued { "[^note]: " } else { "" };
+            let place = |r: std::ops::Range<usize>| r.start + prefix.len()..r.end + prefix.len();
+            self.markers = self.markers.into_iter().map(place).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (place(r), m)).collect();
+            self.math = self.math.into_iter().map(place).collect();
+            self.out = self.out.layout(|_| format!("{prefix}{text}"));
         }
         self.markers.sort_by_key(|r| r.start);
         self.texts.sort_by_key(|(r, _)| r.start);
@@ -2066,14 +2274,14 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
             if ctx.note_depth > 0 && !ctx.in_comment {
                 st.links.record(control, st.at, control.kind_name(), "container_flattened");
             }
-            let body = extract_note_body(paragraphs, styles, st, ctx);
             if ctx.note_depth > 0 || ctx.in_comment {
+                let body = extract_note_body(paragraphs, styles, st, ctx);
                 let mut md = Md::syntax("(주: ");
                 md.push(Md::join(body, " "));
                 md.push_syntax(")");
                 md
             } else {
-                note_definition(control, body, paragraphs, st, ctx)
+                note_definition(control, paragraphs, styles, st, ctx)
             }
         }
         Control::TextBox { paragraphs, caption, .. }
@@ -2207,8 +2415,7 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
                 html
             } else {
                 // A definition is Markdown; its marker is written as it is.
-                let body = extract_note_body(paragraphs, styles, st, ctx);
-                Html::note_mark(note_definition(control, body, paragraphs, st, ctx))
+                Html::note_mark(note_definition(control, paragraphs, styles, st, ctx))
             }
         }
         Control::TextBox { paragraphs, caption, .. }
@@ -2293,56 +2500,86 @@ fn omit_empty_note(
     true
 }
 
-/// Registers a note definition (its raw text and place kept for the final
-/// check) and returns its marker.
+/// Whether this paragraph's projection contains only inline content.
+/// Flattened shapes keep the text layout unless their contents emit real blocks.
+fn note_inline(paragraph: &Paragraph, ctx: Ctx) -> bool {
+    super::spread_groups(&paragraph.runs).all(|(part, _)| match part {
+        Part::Table(_) | Part::Image(_) => false,
+        Part::Control(control) => {
+            let (paragraphs, caption) = match control {
+                Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. } => {
+                    (paragraphs.as_slice(), caption.as_ref())
+                }
+                Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. } => (&[][..], caption.as_ref()),
+                _ => return true,
+            };
+            let Some(inner) = ctx.enter() else {
+                return true;
+            };
+            paragraphs
+                .iter()
+                .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+                .all(|p| note_inline(p, inner))
+        }
+        Part::Text(_) => true,
+    })
+}
+
+/// Registers a completed definition using the body's shared block renderer.
 fn note_definition(
     control: &Control,
-    mut body: Vec<Md>,
     paragraphs: &[Paragraph],
+    styles: &dyn StyleLookup,
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
-    let raw = match ctx.enter() {
-        // Notes in a note body are written inline, not registered: none to
-        // keep as references.
-        Some(inner) => fallback(paragraphs, inner.depth, st),
-        None => vec![Md::plain_parts(&[super::guard::Fallback::Text(TOO_DEEP.into())])],
-    };
-    // Inspect only inline paragraphs. A table, picture or shape is intentional
-    // block output, even when its Core paragraph also contains text.
-    // 이것을 실패시키는 것: 블록 문단까지 검사하기
-    // (`bold_headings_change_size_and_captions_and_notes_move_styles`).
-    for (i, ((rendered, plain), paragraph)) in body.iter_mut().zip(&raw).zip(paragraphs).enumerate()
-    {
-        let inline = !paragraph.runs.iter().any(|run| match &run.content {
-            RunContent::Table(_) | RunContent::Image(_) => true,
-            RunContent::Control(control) => matches!(
-                control.as_ref(),
-                Control::TextBox { .. }
-                    | Control::Line { .. }
-                    | Control::Ellipse { .. }
-                    | Control::EmbeddedChart { .. }
-                    | Control::Rect { .. }
-                    | Control::Polygon { .. }
-                    | Control::Chart { .. }
-                    | Control::Arc { .. }
-                    | Control::Curve { .. }
-                    | Control::ConnectLine { .. }
-                    | Control::Group { .. }
-            ),
-            _ => false,
-        });
-        let candidate = if i == 0 {
-            render_definition("note", std::slice::from_ref(rendered))
-        } else {
-            render_definition("note", &[Md::text("BEFORE"), rendered.clone()])
-        };
-        if inline && super::guard::definition_structure(&candidate) {
-            *rendered = plain.clone();
-            super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+    st.links.note_breaks(paragraphs, st.at);
+    let role = if matches!(control, Control::Footnote { .. }) { "footnote" } else { "endnote" };
+    let (body, raw) = match ctx.enter() {
+        Some(inner) => {
+            let inner = Ctx {
+                note_depth: ctx.note_depth + 1,
+                cell: false,
+                guarded: false,
+                caption_text: false,
+                ..inner
+            };
+            let mut lists = ListIndent::default();
+            let body = render_paragraphs(
+                paragraphs,
+                Flow { section: st.at.0, document: None, role: Some(role), ctx: inner },
+                styles,
+                st,
+                &mut ListMeasures::default(),
+                &mut lists,
+            );
+            st.warnings.extend(
+                lists
+                    .take_presentation_lost()
+                    .into_iter()
+                    .map(|numbering_id| MdWarning::NumberingPresentationLost { numbering_id }),
+            );
+            let raw = fallback(paragraphs, inner.depth, st);
+            (body, raw)
         }
-    }
-    let mark = if matches!(control, Control::Footnote { .. }) {
+        None => (
+            vec![Block {
+                lists: Vec::new(),
+                markdown: TOO_DEEP.into(),
+                source: None,
+                body: false,
+                tight: false,
+            }],
+            vec![Md::plain_parts(&[super::guard::Fallback::Text(TOO_DEEP.into())])],
+        ),
+    };
+    let mark = if role == "footnote" {
         st.notes.add_footnote(body, raw, st.at)
     } else {
         st.notes.add_endnote(body, raw, st.at)
@@ -2399,7 +2636,8 @@ fn extract_note_body(
         st.links.note_breaks(paragraphs, st.at);
     }
     let Some(inner) = ctx.enter() else { return vec![Md::syntax(TOO_DEEP)] };
-    let view = (ctx.note_depth == 0 && !ctx.in_comment).then_some(EmphasisView::Note);
+    let view =
+        (ctx.note_depth == 0 && !ctx.in_comment).then_some(EmphasisView::Note { first: true });
     let inner = Ctx {
         cell: if view.is_some() { false } else { ctx.cell },
         note_depth: ctx.note_depth + 1,
@@ -6347,7 +6585,7 @@ mod tests {
         second.text("C", InlineFormat::default());
         let items = vec![
             Item::Raw(Md::syntax("R")),
-            Item::Plain(Md::text("P")),
+            Item::Plain(Md::text("P"), None),
             Item::Math(Md::syntax("$x$")),
             Item::Joined(joined),
             Item::ShapeText(vec![first, second]),
@@ -6357,5 +6595,59 @@ mod tests {
             tagged_items(&items, Ctx::default()),
             "RP$x$<strong>A</strong> <strong>B</strong> C"
         );
+    }
+    // 이것을 실패시키는 것: 정의 전체 대체에서 원래 참조를 버리기 또는 보존 목록 기록을 남기기.
+    #[test]
+    fn note_fallback_keeps_definition_layout() {
+        let block = |markdown: &str| Block {
+            lists: Vec::new(),
+            markdown: markdown.into(),
+            source: None,
+            body: false,
+            tight: false,
+        };
+        let mut notes = FootnoteCollector::new();
+        let child = notes.add_footnote(vec![block("CHILD")], vec![Md::text("CHILD")], (0, 0));
+        let path = hwpforge_core::node_path::CorePath::new(
+            0,
+            "paragraphs[0].runs[0].control.footnote.paragraphs[1]",
+        );
+        let mut list = block("- ITEM[^1]");
+        list.lists.push(path.clone());
+        let mut item = Md::text("ITEM");
+        item.push(child);
+        let parent = notes.add_footnote(
+            vec![block("| CELL |\n| --- |"), list, block("<div>INVALID</div>")],
+            vec![Md::text("CELL"), item, Md::text("INVALID")],
+            (0, 0),
+        );
+        let mut blocks = vec![block(parent.as_str())];
+        blocks.extend(notes.render_definitions());
+        let mut warnings = vec![MdWarning::ListSemanticsLost {
+            section: 0,
+            path: path.relative().into(),
+            list: hwpforge_core::ParagraphListRef::Bullet {
+                bullet_id: hwpforge_foundation::BulletIndex::new(0),
+                level: 0,
+            },
+            reason: "container_projection",
+        }];
+        let destinations = Default::default();
+        let allowed = super::super::guard::Allowed {
+            tags: super::super::guard::STYLED_TAGS,
+            destinations: &destinations,
+            decoder_structure: true,
+        };
+        let (markdown, _) = super::super::guard::checked(blocks, &allowed, &mut warnings);
+        assert_eq!(markdown, "[^2]\n\n[^1]: CHILD\n\n[^2]: CELL\n\n    ITEM[^1]\n\n    INVALID");
+        assert_eq!(warnings.len(), 2);
+        assert!(matches!(
+            warnings[0],
+            MdWarning::ListSemanticsLost { reason: "container_projection", .. }
+        ));
+        assert_eq!(warnings[1], MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 });
+        let read = crate::MdDecoder::decode_with_default(&markdown).unwrap();
+        assert_eq!(read.document.sections()[0].paragraphs.len(), 1);
+        assert_eq!(read.warnings.len(), 1);
     }
 }

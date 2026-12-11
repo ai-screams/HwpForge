@@ -2021,7 +2021,7 @@ fn nonempty_original_notes_and_inline_notes_keep_their_bytes() {
                     vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
                 ),
                 (false, "table") => (
-                    "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n| --- |",
+                    "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n    | --- |",
                     "BEFORE(footnote: \n\n| CELL |\n| --- |\n\n)AFTER",
                     vec![],
                     vec![loss("footnote", "container_flattened", "paragraphs[0].runs[1]")],
@@ -2118,7 +2118,7 @@ fn nonempty_original_notes_and_inline_notes_keep_their_bytes() {
                     vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],
                 ),
                 (true, "table") => (
-                    "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n| --- |",
+                    "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n    | --- |",
                     "BEFORE(endnote: \n\n| CELL |\n| --- |\n\n)AFTER",
                     vec![],
                     vec![loss("endnote", "container_flattened", "paragraphs[0].runs[1]")],

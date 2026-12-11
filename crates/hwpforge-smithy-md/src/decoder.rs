@@ -98,6 +98,26 @@ pub struct MdDocument {
     pub warnings: Vec<MdWarning>,
 }
 
+/// Reuses default style preparation while checking generated note definitions.
+/// Each parse gets a fresh registry so derived styles cannot leak between notes.
+#[derive(Default)]
+pub(crate) struct NoteReadCheck {
+    defaults: std::cell::OnceCell<MdResult<(MdMapping, StyleRegistry)>>,
+}
+
+impl NoteReadCheck {
+    pub(crate) fn rejects(&self, definition: &str) -> bool {
+        let defaults = self.defaults.get_or_init(|| resolve_mapping(&builtin_default()?));
+        let Ok((mapping, registry)) = defaults else { return true };
+        let mut registry = registry.clone();
+        let mut state = DecoderState::new(mapping, &mut registry);
+        // This fixed reference prefix cannot contain frontmatter. Run the same
+        // parser and finish checks as decode, including note expansion limits.
+        let markdown = format!("[^note]\n\n{definition}");
+        state.decode_markdown(&markdown, 0).and_then(|()| state.finish()).is_err()
+    }
+}
+
 /// Markdown decoder.
 pub struct MdDecoder;
 
@@ -2273,6 +2293,33 @@ fn split_sections(paragraphs: Vec<Paragraph>, section_breaks: &[usize]) -> Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 기본 스타일 준비를 문단마다 지역 셀에 넣거나
+    // 파싱 뒤 주석 정의의 완료 검사나 기본 스타일 준비 오류를 무시하기.
+    #[test]
+    fn note_read_checks_reuse_defaults_and_keep_errors() {
+        let check = NoteReadCheck::default();
+        assert!(check.defaults.get().is_none());
+        for (definition, rejected) in [
+            ("[^note]: **TEXT**", false),
+            ("[^note]: <u>a\n\n    b</u>", true),
+            ("[^note]: ", true),
+            ("[^other]: TEXT", true),
+            ("[^note]: TEXT", false),
+        ] {
+            assert_eq!(check.rejects(definition), rejected);
+            assert_eq!(
+                MdDecoder::decode_with_default(&format!("[^note]\n\n{definition}")).is_err(),
+                rejected
+            );
+            let (_, registry) = check.defaults.get().unwrap().as_ref().unwrap();
+            let (_, expected) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+            assert_eq!(registry, &expected);
+        }
+        let failed = NoteReadCheck::default();
+        failed.defaults.set(Err(MdError::TemplateResolution { detail: "missing".into() })).unwrap();
+        assert!(failed.rejects("[^note]: TEXT"));
+    }
     use crate::MdEncoder;
     use hwpforge_blueprint::builtins::builtin_default;
     use hwpforge_core::PageSettings;

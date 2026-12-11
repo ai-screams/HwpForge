@@ -120,6 +120,7 @@ fn encode_body(
         state.links.furniture(section_index, section);
         if section_index > 0 {
             blocks.push(Block {
+                lists: Vec::new(),
                 markdown: super::guard::SECTION_MARKER.to_string(),
                 source: None,
                 body: false,
@@ -148,7 +149,13 @@ fn encode_body(
                 let text = fallback_text(paragraph, &mut state.values);
                 let source = Source { prefix: String::new(), texts: vec![text], at: vec![at] };
                 let tight = lists.take_tight();
-                blocks.push(Block { markdown, source: Some(source), body: false, tight });
+                blocks.push(Block {
+                    lists: Vec::new(),
+                    markdown,
+                    source: Some(source),
+                    body: false,
+                    tight,
+                });
                 continue;
             }
             // A continuation joins the open item of its level, never the
@@ -226,7 +233,13 @@ fn encode_body(
                 };
                 let source = Source { prefix: String::new(), texts: vec![text], at: vec![at] };
                 let tight = lists.take_tight();
-                blocks.push(Block { markdown, source: Some(source), body: false, tight });
+                blocks.push(Block {
+                    lists: Vec::new(),
+                    markdown,
+                    source: Some(source),
+                    body: false,
+                    tight,
+                });
             }
         }
     }
@@ -471,7 +484,7 @@ fn continuation_level(
                 m.code_continuation_level(id).filter(|_| !list_format::holds_only_text(paragraph))
             })
         })
-        .or_else(|| list_format::continuation_level(paragraph, styles?))
+        .or_else(|| list_format::continuation_level(paragraph, styles?, None))
 }
 
 /// The level of the list item whose code block a paragraph is: the
@@ -485,7 +498,7 @@ fn code_continuation_level(
     mapping
         .and_then(|m| m.code_continuation_level(paragraph.para_shape_id))
         .filter(|_| list_format::holds_only_text(paragraph))
-        .or_else(|| list_format::code_continuation_level(paragraph, styles?))
+        .or_else(|| list_format::code_continuation_level(paragraph, styles?, None))
 }
 
 fn mapping_list_level(paragraph: &Paragraph, mapping: &MdMapping) -> Option<u8> {
@@ -2047,6 +2060,7 @@ mod tests {
         let text = fallback_text(&paragraph, &mut destinations);
         assert_eq!(text, "\\-\t\\[r\\]\\: \\/u  ![p](BinData/p.png)[ L](https://e.invalid/)J n");
         let block = Block {
+            lists: Vec::new(),
             markdown: "<script>x</script>".into(),
             source: Some(Source {
                 prefix: String::new(),

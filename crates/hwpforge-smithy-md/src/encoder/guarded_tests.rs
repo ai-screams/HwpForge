@@ -1007,6 +1007,7 @@ fn definition_lists_never_reach_the_decoder() {
     }
     // (b)
     let block = |md: &str, at| Block {
+        lists: Vec::new(),
         markdown: md.into(),
         source: Some(Source {
             prefix: String::new(),
@@ -1571,6 +1572,7 @@ fn one_warning_per_paragraph() {
         decoder_structure: true,
     };
     let block = Block {
+        lists: Vec::new(),
         markdown: "1. x".into(),
         source: Some(Source {
             prefix: String::new(),
@@ -2230,6 +2232,7 @@ fn lossy_definition_shapes() {
     let lossy =
         Allowed { tags: super::guard::LOSSY_TAGS, destinations: &dests, decoder_structure: false };
     let block = Block {
+        lists: Vec::new(),
         markdown: "- x\n\t[^r]: y".into(),
         source: Some(Source {
             prefix: String::new(),
@@ -2924,9 +2927,9 @@ fn a_table_followed_by_whitespace_stays_a_table() {
     }
 }
 
-// 이것을 실패시키는 것: 비보장 표 경로에도 ending_block 적용.
+// 이것을 실패시키는 것: 주석 혼합 문단의 표 종료 표시를 지우기.
 #[test]
-fn note_table_trailing_tabs_keep_their_bytes() {
+fn note_table_trailing_tabs_keep_their_tail() {
     use hwpforge_core::Control;
     for endnote in [false, true] {
         for second in [false, true] {
@@ -2939,13 +2942,13 @@ fn note_table_trailing_tabs_keep_their_bytes() {
             let output =
                 encode_styled(&doc(vec![body(vec![t("BEFORE"), ctrl(note), t("AFTER")])]), &Styles);
             let expected = match (endnote, second) {
-                (false, false) => "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n| --- |\tTAIL",
+                (false, false) => "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n    | --- |\n\n    TAIL",
                 (false, true) => {
-                    "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    | CELL |\n    | --- |\tTAIL"
+                    "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    | CELL |\n    | --- |\n\n    TAIL"
                 }
-                (true, false) => "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n| --- |\tTAIL",
+                (true, false) => "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n    | --- |\n\n    TAIL",
                 (true, true) => {
-                    "BEFORE[^e1]AFTER\n\n[^e1]: FIRST\n\n    | CELL |\n    | --- |\tTAIL"
+                    "BEFORE[^e1]AFTER\n\n[^e1]: FIRST\n\n    | CELL |\n    | --- |\n\n    TAIL"
                 }
             };
             assert_eq!(output.markdown, expected);
@@ -3014,7 +3017,8 @@ fn table_line_break_pieces_keep_their_bytes() {
     }
 }
 
-// 이것을 실패시키는 것: 일반 정의의 검사에 참조 칸의 변환을 적용.
+// 이것을 실패시키는 것: 일반 정의의 검사에 참조 칸의 변환을 적용하거나
+// 빈 줄 없는 정의 강조 검사에도 라벨 접두사를 붙이기.
 #[test]
 fn note_definitions_ignore_the_reference_cell_context() {
     for cell in [0, 1, 2] {
@@ -3268,11 +3272,15 @@ fn heading_initial_memo_keeps_emphasis_markers() {
     assert_eq!(decoded.warnings, [crate::MdWarning::ContentLost { kind: "memo" }]);
 }
 
-// 이것을 실패시키는 것: 캡션 글 표시를 켜지 않아 캡션 구분 행 escape를 빼기.
+// 이것을 실패시키는 것: 주석 빈 줄 뒤 들여쓰기 또는 캡션 구분 행 escape를 빼기.
 #[test]
 fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
     for (plain, note_expected, caption_expected) in [
-        ("\n \nTAIL", "a[^1]\n\n[^1]: **BOLD**\n \nTAIL", "| CELL |\n| --- |\n\n**BOLD**\n \nTAIL"),
+        (
+            "\n \nTAIL",
+            "a[^1]\n\n[^1]: **BOLD**\n \n    TAIL",
+            "| CELL |\n| --- |\n\n**BOLD**\n \nTAIL",
+        ),
         (
             "\n|a|\n|---|",
             "a[^1]\n\n[^1]: **BOLD**\n|a|\n|---|",
@@ -3565,4 +3573,23 @@ fn note_bookmarks_do_not_hide_text_block_syntax() {
     assert_eq!(paragraphs.len(), 1);
     assert_eq!(paragraphs[0].text_content(), "A ---");
     assert_eq!(paragraphs[0].heading_level, None);
+}
+
+// 이것을 실패시키는 것: 빈 줄 뒤 삽입한 네 칸을 강조 범위 이동에서 빼기.
+#[test]
+fn note_blank_line_indentation_keeps_emphasis_ranges() {
+    let output = encode_styled(
+        &doc(vec![body(vec![footnote(vec![body(vec![t("a\n \n"), styled_t("b", BOLD)])])])]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "[^1]\n\n[^1]: a\n \n    **b**");
+    let read = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    let hwpforge_core::RunContent::Control(c) =
+        &read.document.sections()[0].paragraphs[0].runs[0].content
+    else {
+        panic!()
+    };
+    let hwpforge_core::Control::Footnote { paragraphs, .. } = c.as_ref() else { panic!() };
+    assert_eq!(paragraphs[1].text_content(), "b");
+    assert!(read.style_registry.char_shape(paragraphs[1].runs[0].char_shape_id).unwrap().bold);
 }

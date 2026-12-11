@@ -357,8 +357,7 @@ pub(crate) trait Keeper {
     fn note(&mut self, note: &hwpforge_core::Control) -> Option<super::markup::Md>;
 }
 
-/// Paragraph text as the fallback reads it, nothing kept: for tests.
-#[cfg(test)]
+/// Paragraph text as the fallback reads it, with no markup retained.
 pub(crate) fn deep_text(
     paragraph: &hwpforge_core::Paragraph,
     depth: usize,
@@ -742,7 +741,10 @@ fn walk(
 
 /// One block of a view's output and the top-level paragraphs it came from
 /// (`None` for the encoder's own blocks: section markers).
+#[derive(Clone)]
 pub(crate) struct Block {
+    /// Original note list paragraphs still represented by actual items.
+    pub(crate) lists: Vec<hwpforge_core::node_path::CorePath>,
     /// The block's Markdown.
     pub(crate) markdown: String,
     /// What to write instead (the paragraphs' plain text, or a note
@@ -761,6 +763,7 @@ pub(crate) struct Block {
 }
 
 /// Where a block came from, for its plain-text fallback.
+#[derive(Clone)]
 pub(crate) struct Source {
     /// The fallback's prefix (`[^1]: ` for a note definition, else empty).
     pub(crate) prefix: String,
@@ -769,6 +772,20 @@ pub(crate) struct Source {
     pub(crate) texts: Vec<String>,
     /// The (section, top-level paragraph) of each.
     pub(crate) at: Vec<(usize, usize)>,
+}
+
+/// Joins laid-out blocks, including an empty item's first continuation.
+pub(crate) fn join(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    let mut item_before = false;
+    for b in blocks.iter().filter(|b| !b.markdown.is_empty()) {
+        if !out.is_empty() {
+            out.push_str(if b.tight && item_before { "\n" } else { "\n\n" });
+        }
+        out.push_str(&b.markdown);
+        item_before = b.source.is_some();
+    }
+    out
 }
 
 /// The view's blocks joined, after the check: a Body block whose text
@@ -791,18 +808,6 @@ pub(crate) fn checked(
     // empty item's first block is.
     // 이것을 실패시키는 것: `tight` 무시(`empty_item_holds_its_first_block`) · 평문으로
     // 쓴 블록 뒤에도 붙이기(`fallback_head_unties_its_first_block`).
-    let join = |blocks: &[Block]| {
-        let mut out = String::new();
-        let mut item_before = false;
-        for b in blocks.iter().filter(|b| !b.markdown.is_empty()) {
-            if !out.is_empty() {
-                out.push_str(if b.tight && item_before { "\n" } else { "\n\n" });
-            }
-            out.push_str(&b.markdown);
-            item_before = b.source.is_some();
-        }
-        out
-    };
     // Paragraphs already written as plain text by the renderer (a guarded
     // paragraph's emphasis, `styled.rs`) keep their one warning.
     let mut warned: HashSet<(usize, usize)> = warnings
@@ -818,6 +823,7 @@ pub(crate) fn checked(
     let mut fall_back = |b: &mut Block, warnings: &mut Vec<super::MdWarning>| {
         if let Some(src) = b.source.take() {
             b.tight = false;
+            b.lists.clear();
             b.markdown = format!("{}{}", src.prefix, src.texts.join("\n\n"));
             for at in src.at {
                 written_as_text(warnings, &mut warned, at);
@@ -830,9 +836,21 @@ pub(crate) fn checked(
             fall_back(b, warnings);
         }
     }
+    let finish = |markdown, fell_back, blocks: &[Block], warnings: &mut Vec<super::MdWarning>| {
+        let kept: HashSet<_> = blocks.iter().flat_map(|b| &b.lists).collect();
+        warnings.retain(|warning| match warning {
+            super::MdWarning::ListSemanticsLost { section, path, reason, .. }
+                if *reason == super::list_format::CONTAINER_PROJECTION =>
+            {
+                !kept.contains(&hwpforge_core::node_path::CorePath::new(*section, path))
+            }
+            _ => true,
+        });
+        (markdown, fell_back)
+    };
     let all = join(&blocks);
     if !foreign_markup(&all, allowed) {
-        return (all, fell_back);
+        return finish(all, fell_back, &blocks, warnings);
     }
     for b in &mut blocks {
         if b.source.is_some() && foreign_markup(&b.markdown, allowed) {
@@ -841,12 +859,12 @@ pub(crate) fn checked(
     }
     let all = join(&blocks);
     if !foreign_markup(&all, allowed) {
-        return (all, fell_back);
+        return finish(all, fell_back, &blocks, warnings);
     }
     for b in &mut blocks {
         fall_back(b, warnings);
     }
-    (join(&blocks), fell_back)
+    finish(join(&blocks), fell_back, &blocks, warnings)
 }
 
 /// Records that the paragraph at `at` was written as plain text: one
@@ -1110,6 +1128,7 @@ mod tests {
                 let expected = if containers + depth <= 32 { "core" } else { TOO_DEEP };
                 assert_eq!(raw, expected);
                 let block = Block {
+                    lists: Vec::new(),
                     markdown: "<script>bad</script>".into(),
                     source: Some(Source {
                         prefix: String::new(),
@@ -1255,6 +1274,7 @@ mod tests {
         let dests = HashSet::new();
         let allowed = Allowed { tags: LOSSY_TAGS, destinations: &dests, decoder_structure: false };
         let block = |md: &str, raw: &str, at| Block {
+            lists: Vec::new(),
             markdown: md.to_string(),
             source: Some(Source {
                 prefix: String::new(),
@@ -1308,6 +1328,7 @@ mod tests {
         let dests = HashSet::new();
         let allowed = Allowed { tags: LOSSY_TAGS, destinations: &dests, decoder_structure: false };
         let block = |md: &str, at, tight| Block {
+            lists: Vec::new(),
             markdown: md.to_string(),
             source: Some(Source { prefix: String::new(), texts: vec!["t".into()], at: vec![at] }),
             body: false,
