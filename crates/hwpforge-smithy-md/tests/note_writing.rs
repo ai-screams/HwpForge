@@ -589,6 +589,262 @@ fn flattened_note_shapes_keep_plain_text_line_layout() {
     }
 }
 
+fn note_run(end: bool, ps: Vec<Paragraph>) -> Run {
+    Run::control(
+        if end { Control::endnote(ps) } else { Control::footnote(ps) },
+        CharShapeIndex::new(0),
+    )
+}
+
+// 이것을 실패시키는 것: 부모 자리 예약을 자식 렌더 뒤로 옮기거나 자식
+// 정의 채우기를 생략하기.
+#[test]
+fn nested_notes_keep_references_and_definition_order() {
+    let b = note_run(false, vec![para(vec![text("B")])]);
+    let e = note_run(true, vec![para(vec![text("E"), b])]);
+    let a = note_run(false, vec![para(vec![text("A"), e])]);
+    let c = note_run(false, vec![para(vec![text("C")])]);
+    let out =
+        MdEncoder::encode_styled(&document::doc(vec![text("R"), a, c]).validate().unwrap(), &Plain);
+    assert_output(&out);
+    assert_eq!(out.markdown, "R[^1][^3]\n\n[^1]: A[^e1]\n\n[^2]: B\n\n[^3]: C\n\n[^e1]: E[^2]");
+    let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+    let a = find_note(&read.document.sections()[0].paragraphs).unwrap();
+    assert_eq!(a[0].text_content(), "A");
+    let e = find_note(a).unwrap();
+    assert_eq!(e[0].text_content(), "E");
+    assert!(matches!(a[0].runs[1].content.as_control(), Some(Control::Endnote { .. })));
+    assert_eq!(find_note(e).unwrap()[0].text_content(), "B");
+}
+
+// 이것을 실패시키는 것: 배치 경고를 바깥 문단 경로로 축약하거나 자식
+// 완료 순서로 추가하기.
+#[test]
+fn nested_note_warnings_keep_original_paths_and_order() {
+    use hwpforge_smithy_md::MdWarning;
+    let child =
+        note_run(true, vec![para(vec![text("E"), note_run(false, vec![para(vec![text("B")])])])]);
+    let sibling = note_run(true, vec![para(vec![text("S")])]);
+    for host in 0..3 {
+        let out = write(vec![para(vec![text("A"), child.clone(), sibling.clone()])], false, host);
+        let prefix = if host == 0 {
+            "paragraphs[0].runs[1]"
+        } else {
+            "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]"
+        };
+        let paths = [
+            format!("{prefix}.control.footnote.paragraphs[0].runs[1]"),
+            format!(
+                concat!(
+                    "{}",
+                    ".control.footnote.paragraphs[0].runs[1]",
+                    ".control.endnote.paragraphs[0].runs[1]"
+                ),
+                prefix,
+            ),
+            format!("{prefix}.control.footnote.paragraphs[0].runs[2]"),
+        ];
+        let actual: Vec<_> = out
+            .warnings
+            .iter()
+            .map(|w| match w {
+                MdWarning::PlacementIncompatible {
+                    construct: "nested_note",
+                    path: Some(path),
+                    range: None,
+                } => {
+                    assert_eq!(path.section(), 0);
+                    path.relative().to_string()
+                }
+                _ => panic!("unexpected warning: {w:?}"),
+            })
+            .collect();
+        assert_eq!(actual, paths);
+    }
+}
+
+// 이것을 실패시키는 것: 본문·GFM 칸·HTML 칸 중 한 진입의 주석 등록
+// 호출을 지우기.
+#[test]
+fn nested_note_definitions_match_across_reference_hosts() {
+    for outer_end in [false, true] {
+        for inner_end in [false, true] {
+            for inner_host in 0..3 {
+                let child = note_run(inner_end, vec![para(vec![text("CHILD")])]);
+                let payload = if inner_host == 0 {
+                    child
+                } else {
+                    let mut t = table();
+                    let RunContent::Table(value) = &mut t.content else { unreachable!() };
+                    value.rows[0].cells[0].paragraphs = vec![para(vec![child])];
+                    if inner_host == 2 {
+                        value.rows[0].cells[0].col_span = 2;
+                    }
+                    t
+                };
+                let mut expected = None;
+                for host in 0..3 {
+                    let out =
+                        write(vec![para(vec![text("PARENT"), payload.clone()])], outer_end, host);
+                    let definition = out.markdown.split_once("\n\n[^").unwrap().1.to_string();
+                    if let Some(expected) = &expected {
+                        assert_eq!(&definition, expected);
+                    } else {
+                        expected = Some(definition);
+                    }
+                    let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+                    let parent = find_note(&read.document.sections()[0].paragraphs).unwrap();
+                    assert_eq!(find_note(parent).unwrap()[0].text_content(), "CHILD");
+                }
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 빈 자식만 가진 부모의 재귀 빈 판정을 지우거나
+// 생략 전에 번호를 예약하기.
+#[test]
+fn recursively_empty_notes_skip_parent_and_keep_numbers() {
+    use hwpforge_smithy_md::MdWarning;
+    for end in [false, true] {
+        let blank = note_run(!end, vec![para(vec![text(" \t")])]);
+        let parent = note_run(end, vec![para(vec![text(" "), blank])]);
+        let next = note_run(end, vec![para(vec![text("NEXT")])]);
+        let out = MdEncoder::encode_styled(
+            &document::doc(vec![text("R"), parent, next]).validate().unwrap(),
+            &Plain,
+        );
+        assert_output(&out);
+        let label = if end { "e1" } else { "1" };
+        assert_eq!(out.markdown, format!("R[^{label}]\n\n[^{label}]: NEXT"));
+        assert_eq!(out.warnings.len(), 1);
+        assert!(matches!(
+            &out.warnings[0],
+            MdWarning::RepresentationLost { kind, reason: "empty_note", paths, range: None }
+            if *kind == if end { "endnote" } else { "footnote" }
+                && paths.len() == 1 && paths[0].relative() == "paragraphs[0].runs[1]"
+        ));
+        let out = write(
+            vec![para(vec![
+                text("A"),
+                note_run(end, vec![para(vec![])]),
+                note_run(end, vec![para(vec![text("B")])]),
+            ])],
+            end,
+            0,
+        );
+        assert_output(&out);
+        assert!(out.markdown.contains(if end { "A[^e2]" } else { "A[^2]" }));
+    }
+}
+
+// 이것을 실패시키는 것: 평문 대체에서 등록한 자식 참조 조회를 없애기.
+#[test]
+fn note_fallback_reuses_registered_occurrences() {
+    let out = write(
+        vec![para(vec![text("A\n---\n"), note_run(false, vec![para(vec![text("CHILD")])])])],
+        false,
+        0,
+    );
+    assert_output(&out);
+    assert_eq!(out.markdown, "BEFORE[^1]AFTER\n\n[^1]: A \\-\\-\\- [^2]\n\n[^2]: CHILD");
+    assert_eq!(
+        out.warnings
+            .iter()
+            .filter(|w| matches!(w, hwpforge_smithy_md::MdWarning::PlacementIncompatible { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        out.warnings
+            .iter()
+            .filter(|w| matches!(w, hwpforge_smithy_md::MdWarning::MarkupWrittenAsText { .. }))
+            .count(),
+        1
+    );
+}
+
+// 이것을 실패시키는 것: 열린 목록의 이어쓰기 판정을 끄기.
+#[test]
+fn body_and_nested_note_lists_keep_independent_continuations() {
+    let input = concat!(
+        "- OUTER[^a]\n\n  TAIL\n\n[^a]: - INNER[^b]\n\n      NOTE TAIL",
+        "\n\n[^b]: - CHILD\n\n      CHILD TAIL",
+    );
+    let out = write_markdown(input, 0);
+    let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+    let ps = &read.document.sections()[0].paragraphs;
+    assert_eq!(ps[1].text_content(), "TAIL");
+    let note = find_note(ps).unwrap();
+    assert_eq!(note[1].text_content(), "NOTE TAIL");
+    let child = find_note(note).unwrap();
+    assert_eq!(child[1].text_content(), "CHILD TAIL");
+    for (p, name) in [
+        (&ps[1], "__hwpforge_md_list_continuation_level_0"),
+        (&note[1], "__hwpforge_md_footnote_list_continuation_level_0"),
+        (&child[1], "__hwpforge_md_footnote_list_continuation_level_0"),
+    ] {
+        assert_eq!(p.para_shape_id, read.style_registry.get_style(name).unwrap().para_shape_id);
+    }
+}
+
+// 이것을 실패시키는 것: 복제 별칭을 원본 Control 주소로 풀지 않기.
+#[test]
+fn memo_anchor_nested_notes_keep_original_warning_paths() {
+    let child = note_run(true, vec![para(vec![text("CHILD")])]);
+    let parent = note_run(false, vec![para(vec![text("PARENT"), child])]);
+    let memo = Run::control(
+        Control::memo_with_anchor(vec![para(vec![text("MEMO")])], vec![parent]),
+        CharShapeIndex::new(0),
+    );
+    let out = MdEncoder::encode_styled(&document::doc(vec![memo]).validate().unwrap(), &Plain);
+    assert_output(&out);
+    let warnings: Vec<_> = out
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            hwpforge_smithy_md::MdWarning::PlacementIncompatible {
+                path: Some(p),
+                range: None,
+                ..
+            } => Some(p.relative()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [concat!(
+            "paragraphs[0].runs[0].control.memo.anchor[0].runs[0]",
+            ".control.footnote.paragraphs[0].runs[1]",
+        )]
+    );
+}
+
+// 이것을 실패시키는 것: 가장 깊은 주석 정의 채우기를 빼거나
+// 같은 내용의 발생처를 하나로 합치기.
+#[test]
+fn sibling_and_deep_notes_keep_each_occurrence() {
+    let children = (0..512).map(|_| note_run(false, vec![para(vec![text("SAME")])])).collect();
+    let out = write(vec![para(children)], false, 0);
+    assert_eq!(
+        out.warnings
+            .iter()
+            .filter(|w| matches!(w, hwpforge_smithy_md::MdWarning::PlacementIncompatible { .. }))
+            .count(),
+        512
+    );
+    assert!(out.markdown.ends_with("[^513]: SAME"));
+    let mut child = note_run(false, vec![para(vec![text("LAST")])]);
+    // Each note consumes one Core nesting level; 32 is the accepted boundary.
+    for _ in 1..hwpforge_core::MAX_NESTING_DEPTH {
+        child = note_run(false, vec![para(vec![text("N"), child])]);
+    }
+    let out = MdEncoder::encode_styled(&document::doc(vec![child]).validate().unwrap(), &Plain);
+    assert_output(&out);
+    assert_eq!(out.warnings.len(), 31);
+    assert!(out.markdown.ends_with("[^32]: LAST"));
+}
+
 // 이것을 실패시키는 것: 평문 후보의 되읽기 검사를 지우기.
 #[test]
 fn unreadable_plain_note_keeps_original_formatting() {
@@ -675,5 +931,99 @@ fn note_formatting_across_blank_lines_falls_back_to_text() {
         assert_output(&out);
         assert_eq!(out.markdown, format!("R[^1]\n\n[^1]: {expected}"));
         assert_eq!(out.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+    }
+}
+
+// 이것을 실패시키는 것: 빈 중첩 주석의 인라인 복귀·예약 회수를 지우기,
+// 내부 손실보다 뒤에 경고를 넣기, 빈 문단까지 되읽기 검사하기,
+// 본문·GFM 칸·HTML 칸 중 한 진입의 등록 호출을 지우기.
+#[test]
+fn empty_rendered_nested_notes_keep_inline_loss_and_release_numbers() {
+    use hwpforge_smithy_md::MdWarning;
+    for host in 0..3 {
+        for child in [
+            text("\n"),
+            text("\r"),
+            text("\u{a0}"),
+            Run::control(Control::bookmark("b"), CharShapeIndex::new(0)),
+        ] {
+            let bookmark = matches!(&child.content, RunContent::Control(c) if c.is_bookmark());
+            let runs = vec![
+                text("R"),
+                note_run(
+                    false,
+                    vec![para(vec![text("P"), note_run(false, vec![para(vec![child])])])],
+                ),
+                note_run(false, vec![para(vec![text("NEXT")])]),
+            ];
+            let runs = if host == 0 {
+                runs
+            } else {
+                let mut t = table();
+                let RunContent::Table(inner) = &mut t.content else { unreachable!() };
+                inner.rows[0].cells[0].paragraphs = vec![para(runs)];
+                if host == 2 {
+                    inner.rows[0].cells[0].col_span = 2;
+                }
+                vec![t]
+            };
+            let input = document::doc(runs).validate().unwrap();
+            let out = MdEncoder::encode_styled(&input, &Plain);
+            assert_output(&out);
+            let expected = [
+                "R[^1][^2]\n\n[^1]: P(주: )\n\n[^2]: NEXT",
+                concat!(
+                    "| R[^1][^2] |\n",
+                    "| --- |\n",
+                    "\n",
+                    "[^1]: P(주: )\n",
+                    "\n",
+                    "[^2]: NEXT",
+                ),
+                concat!(
+                    "<table>\n",
+                    "<tbody>\n",
+                    "<tr>\n",
+                    "  <td colspan=\"2\">R[^1][^2]</td>\n",
+                    "</tr>\n",
+                    "</tbody>\n",
+                    "</table>\n",
+                    "\n",
+                    "[^1]: P(주: )\n",
+                    "\n",
+                    "[^2]: NEXT",
+                ),
+            ];
+            assert_eq!(out.markdown, expected[host]);
+            let nested_path = [
+                "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[1]",
+                concat!(
+                    "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0]",
+                    ".runs[1].control.footnote.paragraphs[0].runs[1]",
+                ),
+                concat!(
+                    "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0]",
+                    ".runs[1].control.footnote.paragraphs[0].runs[1]",
+                ),
+            ][host];
+            assert_eq!(out.warnings.len(), if bookmark { 2 } else { 1 });
+            let MdWarning::RepresentationLost { kind, reason, paths, range } = &out.warnings[0]
+            else {
+                panic!("{:?}", out.warnings);
+            };
+            assert_eq!((*kind, *reason, range.as_ref()), ("footnote", "container_flattened", None));
+            assert_eq!(paths.iter().map(|p| p.relative()).collect::<Vec<_>>(), [nested_path]);
+            if bookmark {
+                let MdWarning::RepresentationLost { kind, reason, paths, range } = &out.warnings[1]
+                else {
+                    panic!("{:?}", out.warnings);
+                };
+                assert_eq!((*kind, *reason, range.as_ref()), ("bookmark", "omitted", None));
+                assert_eq!(
+                    paths.iter().map(|p| p.relative()).collect::<Vec<_>>(),
+                    [format!("{nested_path}.control.footnote.paragraphs[0].runs[0]")]
+                );
+            }
+        }
     }
 }

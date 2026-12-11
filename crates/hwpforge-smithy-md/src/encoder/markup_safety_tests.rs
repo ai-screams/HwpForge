@@ -782,7 +782,7 @@ fn text_must_return(container: Container, carrier: Carrier, attack: &str) -> boo
         )
 }
 
-// 이것을 실패시키는 것: 첫 빈 줄 뒤 주석 들여쓰기를 지워 허용된 글 투영 바이트를 바꾸기.
+// 이것을 실패시키는 것: 첫 빈 줄 뒤 주석 들여쓰기 또는 중첩 자식 정의 채우기를 빼기.
 #[test]
 fn readable_views_write_no_markup_from_text() {
     let mut problems = Vec::new();

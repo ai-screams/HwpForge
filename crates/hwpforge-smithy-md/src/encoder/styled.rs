@@ -44,7 +44,7 @@ pub struct MdOutput {
 
 /// Collects the document's footnote and endnote definitions (`[^N]`,
 /// `[^eN]`) during encoding and renders them at the document end. Only notes
-/// met at note depth 0 outside a memo are registered (see [`Ctx`]).
+/// met outside a memo are registered (see [`Ctx`]).
 struct FootnoteCollector {
     /// Per-note body paragraphs (multi-paragraph definitions).
     footnotes: Vec<Note>,
@@ -59,21 +59,37 @@ struct Note {
     at: (usize, usize),
 }
 
+/// A reserved definition's stable position within its note kind.
+struct NoteSlot {
+    end: bool,
+    index: usize,
+}
+
 impl FootnoteCollector {
     fn new() -> Self {
         Self { footnotes: Vec::new(), endnotes: Vec::new() }
     }
 
-    /// Adds a footnote body and returns the inline marker `[^N]`.
-    fn add_footnote(&mut self, body: Vec<Block>, raw: Vec<Md>, at: (usize, usize)) -> Md {
-        self.footnotes.push(Note { body, raw, at });
-        note_marker("", self.footnotes.len())
+    /// Reserves the parent's label before rendering any of its children.
+    fn reserve(&mut self, end: bool, at: (usize, usize)) -> (NoteSlot, Md) {
+        let notes = if end { &mut self.endnotes } else { &mut self.footnotes };
+        let index = notes.len();
+        notes.push(Note { body: Vec::new(), raw: Vec::new(), at });
+        (NoteSlot { end, index }, note_marker(if end { "e" } else { "" }, index + 1))
     }
 
-    /// Adds an endnote body and returns the inline marker `[^eN]`.
-    fn add_endnote(&mut self, body: Vec<Block>, raw: Vec<Md>, at: (usize, usize)) -> Md {
-        self.endnotes.push(Note { body, raw, at });
-        note_marker("e", self.endnotes.len())
+    fn fill(&mut self, slot: NoteSlot, body: Vec<Block>, raw: Vec<Md>) {
+        let notes = if slot.end { &mut self.endnotes } else { &mut self.footnotes };
+        notes[slot.index].body = body;
+        notes[slot.index].raw = raw;
+    }
+
+    /// Releases only a trailing reservation; later labels must keep their slots.
+    fn release(&mut self, slot: NoteSlot) {
+        let notes = if slot.end { &mut self.endnotes } else { &mut self.footnotes };
+        if slot.index.checked_add(1) == Some(notes.len()) {
+            notes.pop();
+        }
     }
 
     /// Renders all collected definitions as a markdown block.
@@ -249,8 +265,8 @@ fn ordered_marker_escape(s: &str) -> Option<usize> {
 /// Text boxes, shapes and groups pass it on unchanged.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ctx {
-    /// How many note bodies enclose this content. Only depth 0 registers a
-    /// note definition; deeper notes are written inline as `(주: …)`.
+    /// How many note bodies enclose this content; nested definitions report
+    /// their original location as incompatible placement.
     note_depth: u32,
     /// Inside a memo (`<!-- memo: … -->`): pictures are written as link
     /// text only (no asset), notes inline.
@@ -2263,25 +2279,17 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, c
                 self::text(text, ctx)
             }
         }
-        // A note at depth 0 outside a memo is a document definition; a note
-        // inside a note body (directly or through a shape or group) or inside
-        // a memo is written inline. 이것을 실패시키는 것: 깊이 조건 삭제 · 메모
-        // 조건 삭제(`notes_follow_depth_and_memo`).
+        // Memo content retains its inline projection. Every visible note
+        // outside it uses the same registration path, including descendants.
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
-            if omit_empty_note(control, paragraphs, st, ctx) {
-                return Md::new();
-            }
-            if ctx.note_depth > 0 && !ctx.in_comment {
-                st.links.record(control, st.at, control.kind_name(), "container_flattened");
-            }
-            if ctx.note_depth > 0 || ctx.in_comment {
+            if ctx.in_comment {
                 let body = extract_note_body(paragraphs, styles, st, ctx);
                 let mut md = Md::syntax("(주: ");
                 md.push(Md::join(body, " "));
                 md.push_syntax(")");
                 md
             } else {
-                note_definition(control, paragraphs, styles, st, ctx)
+                register_note(control, paragraphs, styles, st, ctx)
             }
         }
         Control::TextBox { paragraphs, caption, .. }
@@ -2402,20 +2410,13 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>,
             }
         }
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
-            if omit_empty_note(control, paragraphs, st, ctx) {
-                return Html::new();
-            }
-            if ctx.note_depth > 0 && !ctx.in_comment {
-                st.links.record(control, st.at, control.kind_name(), "container_flattened");
-            }
-            if ctx.note_depth > 0 || ctx.in_comment {
+            if ctx.in_comment {
                 let mut html = Html::syntax("(주: ");
                 html.push(Html::join(extract_note_body_html(paragraphs, styles, st, ctx), " "));
                 html.push_syntax(")");
                 html
             } else {
-                // A definition is Markdown; its marker is written as it is.
-                Html::note_mark(note_definition(control, paragraphs, styles, st, ctx))
+                Html::note_mark(register_note(control, paragraphs, styles, st, ctx))
             }
         }
         Control::TextBox { paragraphs, caption, .. }
@@ -2491,7 +2492,7 @@ fn omit_empty_note(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> bool {
-    if ctx.note_depth != 0 || ctx.in_comment || !super::empty_note(paragraphs) {
+    if ctx.in_comment || !super::empty_note(paragraphs) {
         return false;
     }
     st.links.record(control, st.at, control.kind_name(), "empty_note");
@@ -2532,13 +2533,38 @@ fn note_inline(paragraph: &Paragraph, ctx: Ctx) -> bool {
 }
 
 /// Registers a completed definition using the body's shared block renderer.
-fn note_definition(
+fn register_note(
     control: &Control,
     paragraphs: &[Paragraph],
     styles: &dyn StyleLookup,
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
+    let at = st.note_at(control as *const Control as usize);
+    if let Some(mark) = st.note_marks.get(&at) {
+        return mark.clone();
+    }
+    if omit_empty_note(control, paragraphs, st, ctx) {
+        return Md::new();
+    }
+    let loss_index = st.links.groups.get(&st.at).map_or(0, Vec::len);
+    let end = matches!(control, Control::Endnote { .. });
+    let (slot, mark) = st.notes.reserve(end, st.at);
+    st.note_marks.insert(at, mark.clone());
+    let warning = (ctx.note_depth > 0).then(|| {
+        let id = st.links.original(super::SourceId::Control(control as *const Control as usize));
+        let paths =
+            st.links.originals.get_or_insert_with(|| super::source_paths(st.links.sections));
+        debug_assert!(paths.contains_key(&id), "registered note has an original run path");
+        let path = st.links.path(id, st.at);
+        let index = st.warnings.len();
+        st.warnings.push(MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: Some(path),
+            range: None,
+        });
+        index
+    });
     st.links.note_breaks(paragraphs, st.at);
     let role = if matches!(control, Control::Footnote { .. }) { "footnote" } else { "endnote" };
     let (body, raw) = match ctx.enter() {
@@ -2579,13 +2605,27 @@ fn note_definition(
             vec![Md::plain_parts(&[super::guard::Fallback::Text(TOO_DEEP.into())])],
         ),
     };
-    let mark = if role == "footnote" {
-        st.notes.add_footnote(body, raw, st.at)
-    } else {
-        st.notes.add_endnote(body, raw, st.at)
-    };
-    let at = st.note_at(control as *const Control as usize);
-    st.note_marks.insert(at, mark.clone());
+    if body.iter().all(|b| b.markdown.is_empty()) {
+        if let Some(index) = warning {
+            st.warnings.remove(index);
+            // Retain the inline loss even if later reservations prevent reuse
+            // of this number. Never discard another note's definition.
+            st.notes.release(slot);
+            let previous_len = st.links.groups.get(&st.at).map_or(0, Vec::len);
+            st.links.record(control, st.at, control.kind_name(), "container_flattened");
+            if let Some(groups) = st.links.groups.get_mut(&st.at) {
+                if groups.len() > previous_len {
+                    // The enclosing loss precedes losses found inside its body.
+                    let loss = groups.remove(previous_len);
+                    groups.insert(loss_index, loss);
+                }
+            }
+            let inline = Md::syntax("(주: )");
+            st.note_marks.insert(at, inline.clone());
+            return inline;
+        }
+    }
+    st.notes.fill(slot, body, raw);
     mark
 }
 
@@ -2632,14 +2672,9 @@ fn extract_note_body(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Md> {
-    if !ctx.in_comment {
-        st.links.note_breaks(paragraphs, st.at);
-    }
     let Some(inner) = ctx.enter() else { return vec![Md::syntax(TOO_DEEP)] };
-    let view =
-        (ctx.note_depth == 0 && !ctx.in_comment).then_some(EmphasisView::Note { first: true });
     let inner = Ctx {
-        cell: if view.is_some() { false } else { ctx.cell },
+        cell: ctx.cell,
         note_depth: ctx.note_depth + 1,
         guarded: false,
         caption_text: false,
@@ -2647,10 +2682,7 @@ fn extract_note_body(
     };
     paragraphs
         .iter()
-        .map(|p| {
-            paragraph_text_styled_in_view(p, styles, st, inner, view)
-                .layout(|s| s.trim().to_string())
-        })
+        .map(|p| paragraph_text_styled(p, styles, st, inner).layout(|s| s.trim().to_string()))
         .filter(|t| !t.is_empty())
         .collect()
 }
@@ -2663,9 +2695,6 @@ fn extract_note_body_html(
     st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Html> {
-    if !ctx.in_comment {
-        st.links.note_breaks(paragraphs, st.at);
-    }
     let Some(inner) = ctx.enter() else { return vec![Html::syntax(TOO_DEEP)] };
     let inner =
         Ctx { note_depth: ctx.note_depth + 1, guarded: false, caption_text: false, ..inner };
@@ -5774,10 +5803,10 @@ mod tests {
 
     /// Notes follow the depth and memo rules: a note in a text box at depth 0
     /// is a document definition (numbered in drawing order); a note in a
-    /// text box inside a note body is inline and the output decodes; a
+    /// text box inside a note body keeps its own definition and decodes; a
     /// note in a memo is inline with no definition.
     ///
-    /// 이것을 실패시키는 것: 깊이 조건 삭제 · 메모 조건 삭제 · 글상자에서 수집기를 새로 만듦 ·
+    /// 이것을 실패시키는 것: 중첩 정의 등록 생략 · 메모 조건 삭제 · 글상자에서 수집기를 새로 만듦 ·
     /// 각주 본문 진입 때 `note_depth` +1 삭제.
     #[test]
     fn notes_follow_depth_and_memo() {
@@ -5800,9 +5829,9 @@ mod tests {
             ])]),
             &styles,
         );
-        assert_eq!(n2.markdown, "a[^1]\n\n[^1]: bc(주: d)");
-        // 이것을 실패시키는 것: 인라인으로 투영한 중첩 주석에 배치 경고를 내기.
-        assert!(!n2.warnings.iter().any(|w| matches!(w, MdWarning::PlacementIncompatible { .. })));
+        assert_eq!(n2.markdown, "a[^1]\n\n[^1]: bc[^2]\n\n[^2]: d");
+        // 이것을 실패시키는 것: 보존한 중첩 주석의 배치 경고를 빼기.
+        assert!(n2.warnings.iter().any(|w| matches!(w, MdWarning::PlacementIncompatible { .. })));
         assert!(crate::MdDecoder::decode_with_default(&n2.markdown).is_ok());
         let memo = Control::Memo {
             content: vec![para(vec![t("m"), note(vec![t("f")])])],
@@ -6137,12 +6166,12 @@ mod tests {
     /// through a text box, through a shape in a text box — the link is an
     /// `<a>` with an escaped href and escaped text (a dangerous scheme keeps
     /// only the escaped text); in Markdown the text is Markdown-escaped. An
-    /// inline note in an HTML cell is drawn as HTML, its text escaped once
+    /// note referenced in an HTML cell keeps its separate definition, escaped once
     /// (no `&amp;lt;`, no Markdown backslash).
     ///
     /// 이것을 실패시키는 것: 표시 문자열 이스케이프 삭제(HTML·Markdown 각각) ·
     /// href 이스케이프 삭제 · HTML 칸 인라인 각주를 Markdown 으로 그린 뒤 HTML
-    /// escape 하기 · HTML 칸 밖 인라인 각주를 HTML 로 그리기.
+    /// escape 하기 · 중첩 자식 정의 채우기 생략.
     #[test]
     fn link_text_cannot_inject_markup() {
         let styles = MockStyles::new();
@@ -6199,16 +6228,16 @@ mod tests {
         let md =
             encode_styled(&validated_document(vec![para(vec![t("a"), deep])]), &styles).markdown;
         assert!(!md.contains("<b>"), "{md}");
-        assert!(md.contains("(주: &lt;b&gt;x&lt;/b&gt;)"), "{md}");
+        assert!(md.ends_with("[^2]: &lt;b&gt;x&lt;/b&gt;"), "{md}");
         let deep = note(vec![merged_cell_table(vec![note(vec![t("*x*")])])]);
         let md =
             encode_styled(&validated_document(vec![para(vec![t("a"), deep])]), &styles).markdown;
-        assert!(md.contains("(주: *x*)"), "{md}");
-        // Outside an HTML cell an inline note stays Markdown.
+        assert!(md.ends_with("[^2]: \\*x\\*"), "{md}");
+        // Each definition escapes its own text, independently of the reference cell.
         let deep = note(vec![note(vec![t("*x*")])]);
         let md =
             encode_styled(&validated_document(vec![para(vec![t("a"), deep])]), &styles).markdown;
-        assert!(md.contains("(주: \\*x\\*)"), "{md}");
+        assert!(md.ends_with("[^2]: \\*x\\*"), "{md}");
     }
 
     /// A callback may encode another document after the outer link was
@@ -6596,6 +6625,34 @@ mod tests {
             "RP$x$<strong>A</strong> <strong>B</strong> C"
         );
     }
+    // 이것을 실패시키는 것: 마지막 예약 확인을 지우거나 반대 종류의 예약을 회수하기.
+    #[test]
+    fn releasing_note_reservations_preserves_later_definitions() {
+        for end in [false, true] {
+            let mut notes = FootnoteCollector::new();
+            let (first, _) = notes.reserve(end, (0, 0));
+            let (later, _) = notes.reserve(end, (0, 0));
+            notes.fill(
+                later,
+                vec![Block {
+                    lists: Vec::new(),
+                    markdown: "LATER".into(),
+                    source: None,
+                    body: true,
+                    tight: false,
+                }],
+                vec![Md::text("LATER")],
+            );
+            notes.release(first);
+            let (last, mark) = notes.reserve(end, (0, 0));
+            assert_eq!(mark.as_str(), if end { "[^e3]" } else { "[^3]" });
+            notes.release(last);
+            let blocks = notes.render_definitions();
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[1].markdown, if end { "[^e2]: LATER" } else { "[^2]: LATER" });
+        }
+    }
+
     // 이것을 실패시키는 것: 정의 전체 대체에서 원래 참조를 버리기 또는 보존 목록 기록을 남기기.
     #[test]
     fn note_fallback_keeps_definition_layout() {
@@ -6607,7 +6664,8 @@ mod tests {
             tight: false,
         };
         let mut notes = FootnoteCollector::new();
-        let child = notes.add_footnote(vec![block("CHILD")], vec![Md::text("CHILD")], (0, 0));
+        let (child_slot, child) = notes.reserve(false, (0, 0));
+        notes.fill(child_slot, vec![block("CHILD")], vec![Md::text("CHILD")]);
         let path = hwpforge_core::node_path::CorePath::new(
             0,
             "paragraphs[0].runs[0].control.footnote.paragraphs[1]",
@@ -6616,10 +6674,11 @@ mod tests {
         list.lists.push(path.clone());
         let mut item = Md::text("ITEM");
         item.push(child);
-        let parent = notes.add_footnote(
+        let (parent_slot, parent) = notes.reserve(false, (0, 0));
+        notes.fill(
+            parent_slot,
             vec![block("| CELL |\n| --- |"), list, block("<div>INVALID</div>")],
             vec![Md::text("CELL"), item, Md::text("INVALID")],
-            (0, 0),
         );
         let mut blocks = vec![block(parent.as_str())];
         blocks.extend(notes.render_definitions());

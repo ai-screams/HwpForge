@@ -714,7 +714,7 @@ fn index_control(
     }
 }
 
-/// Only original text with ASCII spaces and tabs may disappear as an empty note.
+/// ASCII blank text and recursively empty notes may disappear as an empty note.
 fn empty_note(paragraphs: &[hwpforge_core::Paragraph]) -> bool {
     use hwpforge_core::RunContent;
     let blank = |text: &str| text.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
@@ -725,6 +725,13 @@ fn empty_note(paragraphs: &[hwpforge_core::Paragraph]) -> bool {
                 && paragraph.runs.iter().all(|run| match &run.content {
                     RunContent::Text(text) => blank(text),
                     RunContent::InlineText(text) => blank(&text.plain_text()),
+                    RunContent::Control(control) => match control.as_ref() {
+                        hwpforge_core::Control::Footnote { paragraphs, .. }
+                        | hwpforge_core::Control::Endnote { paragraphs, .. } => {
+                            empty_note(paragraphs)
+                        }
+                        _ => false,
+                    },
                     _ => false,
                 })
         })

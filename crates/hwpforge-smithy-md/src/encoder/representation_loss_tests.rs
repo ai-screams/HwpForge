@@ -250,6 +250,7 @@ fn container_cases() -> Vec<(&'static str, Run)> {
 // 이것을 실패시키는 것: 도형 기록·캡션 기록·묶음 진입 기록·메모 억제 중 하나를 제거하기.
 #[test]
 fn container_losses_keep_bytes_and_ownership() {
+    // 이것을 실패시키는 것: 참조한 중첩 자식 정의 채우기를 생략하기.
     let root = "paragraphs[0].runs[0]";
     for (name, run) in container_cases() {
         let (styled_text, lossy_text, styled_losses, lossy_losses) = match name {
@@ -397,13 +398,9 @@ fn container_losses_keep_bytes_and_ownership() {
                     ));
                 }
                 (
-                    "[^1]\n\n[^1]: (주: INNER)",
+                    "[^1]\n\n[^1]: [^2]\n\n[^2]: INNER",
                     "(footnote: (footnote: INNER))",
-                    vec![loss(
-                        "footnote",
-                        "container_flattened",
-                        "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
-                    )],
+                    vec![],
                     vec![both],
                 )
             }
@@ -718,18 +715,21 @@ fn nested_memo_occurrences_are_distinct_after_expansion() {
     );
 }
 
-// 이것을 실패시키는 것: 중첩 주석의 소속 기록을 빼거나 메모 안 주석까지 기록하기.
+// 이것을 실패시키는 것: 중첩 주석 배치 경고를 빼거나 메모 안 주석까지 등록하기.
 #[test]
 fn nested_footnotes_and_memo_notes_have_different_ownership() {
     let inner = || footnote(vec![body(vec![t("INNER")])]);
     let document = doc(vec![body(vec![ctrl(Control::endnote(vec![body(vec![inner()])]))])]);
     assert_eq!(
         MdEncoder::encode_styled(&document, &Styles).warnings,
-        vec![loss(
-            "footnote",
-            "container_flattened",
-            "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
-        )]
+        vec![MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: Some(CorePath::new(
+                0,
+                "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[0]"
+            )),
+            range: None
+        }]
     );
     let document = doc(vec![body(vec![memo(vec![body(vec![inner()])])])]);
     assert_eq!(MdEncoder::encode_styled(&document, &Styles).warnings, vec![]);
@@ -745,7 +745,7 @@ fn loss_alias_kind_mismatch_is_rejected() {
         .pair(&[(SourceId::Control(1), "equation")], &[(SourceId::Control(2), "field")]);
 }
 
-// 이것을 실패시키는 것: HTML 칸의 중첩 주석 소속 기록을 제거하기.
+// 이것을 실패시키는 것: HTML 칸의 중첩 주석 배치 경고를 제거하기.
 #[test]
 fn html_note_cells_report_nested_ownership() {
     let document =
@@ -754,9 +754,7 @@ fn html_note_cells_report_nested_ownership() {
         )])))])])])]);
     assert_eq!(MdEncoder::encode_styled(&document,
 &Styles).warnings,
-vec![loss("footnote",
-"container_flattened",
-"paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]")]);
+vec![MdWarning::PlacementIncompatible { construct: "nested_note", path: Some(CorePath::new(0,"paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[0]")), range: None }]);
 }
 
 // 이것을 실패시키는 것: 메모 본문에서 수식·도형·캡션·주석의 세부 손실을 생산하기.
@@ -1544,7 +1542,7 @@ fn note_contexts(
     ]
 }
 
-// 이것을 실패시키는 것: 빈 판정 제거, HTML 판정 누락, 메모·중첩 판정 확대.
+// 이것을 실패시키는 것: 빈 판정 제거, HTML 판정 누락, 중첩 빈 주석 생략 제외.
 #[test]
 fn empty_notes_skip_references_in_general_contexts() {
     for end in [false, true] {
@@ -1591,10 +1589,10 @@ fn empty_notes_skip_references_in_general_contexts() {
  "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")]),
 
                 (false,
- "footnote") => ("[^1]\n\n[^1]: BEFORE(주: )AFTER",
+ "footnote") => ("[^1]\n\n[^1]: BEFOREAFTER",
  "(footnote: BEFORE(footnote: )AFTER)",
  vec![loss("footnote",
- "container_flattened",
+ "empty_note",
  "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")],
  vec![MdWarning::RepresentationLost {
  kind: "footnote",
@@ -1607,10 +1605,10 @@ fn empty_notes_skip_references_in_general_contexts() {
 ]),
 
                 (false,
- "endnote") => ("[^e1]\n\n[^e1]: BEFORE(주: )AFTER",
+ "endnote") => ("[^e1]\n\n[^e1]: BEFOREAFTER",
  "(endnote: BEFORE(footnote: )AFTER)",
  vec![loss("footnote",
- "container_flattened",
+ "empty_note",
  "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[1]")],
  vec![loss("endnote",
  "container_flattened",
@@ -1749,10 +1747,10 @@ fn empty_notes_skip_references_in_general_contexts() {
  "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1]")]),
 
                 (true,
- "footnote") => ("[^1]\n\n[^1]: BEFORE(주: )AFTER",
+ "footnote") => ("[^1]\n\n[^1]: BEFOREAFTER",
  "(footnote: BEFORE(endnote: )AFTER)",
  vec![loss("endnote",
- "container_flattened",
+ "empty_note",
  "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")],
  vec![loss("footnote",
  "container_flattened",
@@ -1762,10 +1760,10 @@ fn empty_notes_skip_references_in_general_contexts() {
  "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[1]")]),
 
                 (true,
- "endnote") => ("[^e1]\n\n[^e1]: BEFORE(주: )AFTER",
+ "endnote") => ("[^e1]\n\n[^e1]: BEFOREAFTER",
  "(endnote: BEFORE(endnote: )AFTER)",
  vec![loss("endnote",
- "container_flattened",
+ "empty_note",
  "paragraphs[0].runs[0].control.endnote.paragraphs[0].runs[1]")],
  vec![MdWarning::RepresentationLost {
  kind: "endnote",
@@ -1948,7 +1946,7 @@ fn empty_note_depends_on_original_runs_and_breaks() {
     }
 }
 
-// 이것을 실패시키는 것: 판정을 trim 또는 렌더링 결과로 바꾸거나 메모·중첩 제외를 없애기.
+// 이것을 실패시키는 것: 판정을 trim으로 바꾸거나 빈 자식만 가진 부모를 생략하지 않기.
 #[test]
 fn nonempty_original_notes_and_inline_notes_keep_their_bytes() {
     for end in [false, true] {
@@ -2033,13 +2031,9 @@ fn nonempty_original_notes_and_inline_notes_keep_their_bytes() {
                     vec![loss("memo", "omitted", "paragraphs[0].runs[0]")],
                 ),
                 (false, "nested") => (
-                    "[^1]\n\n[^1]: (주: )",
+                    "",
                     "(footnote: (footnote: ))",
-                    vec![loss(
-                        "footnote",
-                        "container_flattened",
-                        "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
-                    )],
+                    vec![loss("footnote", "empty_note", "paragraphs[0].runs[0]")],
                     vec![MdWarning::RepresentationLost {
                         kind: "footnote",
                         reason: "container_flattened",
@@ -2130,13 +2124,9 @@ fn nonempty_original_notes_and_inline_notes_keep_their_bytes() {
                     vec![loss("memo", "omitted", "paragraphs[0].runs[0]")],
                 ),
                 (true, "nested") => (
-                    "[^1]\n\n[^1]: (주: )",
+                    "",
                     "(footnote: (endnote: ))",
-                    vec![loss(
-                        "endnote",
-                        "container_flattened",
-                        "paragraphs[0].runs[0].control.footnote.paragraphs[0].runs[0]",
-                    )],
+                    vec![loss("footnote", "empty_note", "paragraphs[0].runs[0]")],
                     vec![
                         loss("footnote", "container_flattened", "paragraphs[0].runs[0]"),
                         loss(
@@ -2260,5 +2250,25 @@ fn fallback_does_not_reinsert_omitted_empty_notes() {
                 )
             ]
         );
+    }
+}
+
+// 이것을 실패시키는 것: 자식 주석을 내용 검사 없이 항상 빈 것으로 보기.
+#[test]
+fn recursive_empty_notes_keep_content_and_break_boundaries() {
+    let child = |p| note(false, vec![p]);
+    let parent = |runs| vec![body(runs)];
+    assert!(super::empty_note(&parent(vec![child(body(vec![t(" \t")]))])));
+    assert!(!super::empty_note(&parent(vec![child(body(vec![])), t("X")])));
+    assert!(!super::empty_note(&parent(vec![child(body(vec![t("X")]))])));
+    for raw in ["\n", "\r"] {
+        assert!(!super::empty_note(&parent(vec![child(body(vec![t(raw)]))])));
+    }
+    let mut page = body(vec![]);
+    page.page_break = true;
+    let mut column = body(vec![]);
+    column.column_break = true;
+    for p in [page, column] {
+        assert!(!super::empty_note(&parent(vec![child(p)])));
     }
 }

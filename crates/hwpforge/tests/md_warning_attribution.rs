@@ -1428,3 +1428,47 @@ fn representation(kind: &'static str, reason: &'static str, path: &str) -> hwpfo
         range: None,
     }
 }
+
+// 이것을 실패시키는 것: 중첩 쓰기 배치 경고의 원래 Control 경로를 바깥 문단으로 바꾸기.
+#[test]
+fn nested_write_warnings_reach_ops_with_original_locations() {
+    use hwpforge::core::Control;
+    use hwpforge::hwpx::HwpxEncoder;
+    use hwpforge::md::{MdDecoder, MdWarning};
+    let (mut document, store, images) = md_cases::styled_seed();
+    let body = document.sections()[0].paragraphs[4].clone();
+    let cs = body.runs[0].char_shape_id;
+    let inner = Run::control(Control::endnote(vec![md_cases::text(&body, "INNER")]), cs);
+    let mut parent = md_cases::text(&body, "OUTER");
+    parent.runs.push(inner);
+    let mut host = md_cases::text(&body, "BODY");
+    host.runs.push(Run::control(Control::footnote(vec![parent]), cs));
+    document.sections_mut()[0].paragraphs = vec![host];
+    let bytes = HwpxEncoder::encode(&document.validate().unwrap(), &store, &images).unwrap();
+    let output = hwpforge::ops::to_md(&bytes, &Default::default()).unwrap();
+    let warnings: Vec<_> = output
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            hwpforge::ops::OpsWarning::Md(w @ MdWarning::PlacementIncompatible { .. }) => {
+                Some(w.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: Some(hwpforge::core::node_path::CorePath::new(
+                0,
+                "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[1]"
+            )),
+            range: None
+        }]
+    );
+    let info =
+        output.meta().warnings.into_iter().find(|w| w.code == "PLACEMENT_INCOMPATIBLE").unwrap();
+    assert!(info.message.contains("paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[1]"));
+    assert!(MdDecoder::decode_with_default(&output.markdown).is_ok());
+}
