@@ -2358,7 +2358,7 @@ pub struct HxSubList {
 ///
 /// Element order matches 한글's expected serialization:
 /// offset → orgSz → curSz → flip → rotationInfo → renderingInfo →
-/// imgRect → imgClip → inMargin → imgDim → img → sz → pos → outMargin → caption
+/// img → imgRect → imgClip → inMargin → imgDim → effects → sz → pos → outMargin → caption
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HxPic {
     // ── AbstractShapeObjectType attrs ──
@@ -2441,6 +2441,13 @@ pub struct HxPic {
         skip_serializing_if = "Option::is_none"
     )]
     pub rendering_info: Option<HxRenderingInfo>,
+    /// Image binary reference (uses `hc:` core namespace).
+    #[serde(
+        rename(serialize = "hc:img", deserialize = "img"),
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub img: Option<HxImg>,
     /// Image bounding rectangle (4 corner points).
     #[serde(
         rename(serialize = "hp:imgRect", deserialize = "imgRect"),
@@ -2469,13 +2476,13 @@ pub struct HxPic {
         skip_serializing_if = "Option::is_none"
     )]
     pub img_dim: Option<HxImgDim>,
-    /// Image binary reference (uses `hc:` core namespace).
+    /// Picture effects are read for loss reporting and written as an empty element.
     #[serde(
-        rename(serialize = "hc:img", deserialize = "img"),
+        rename(serialize = "hp:effects", deserialize = "effects"),
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub img: Option<HxImg>,
+    pub effects: Option<HxPicEffects>,
     /// Size specification.
     #[serde(
         rename(serialize = "hp:sz", deserialize = "sz"),
@@ -2508,17 +2515,13 @@ pub struct HxPic {
     /// Core keeps no picture border and the writer draws none.
     #[serde(rename(deserialize = "lineShape"), default, skip_serializing)]
     pub line_shape: Option<HxLineShape>,
-    /// `<hp:effects>` (shadow, glow, soft edge, reflection). Read only, to
-    /// judge a group picture: Core keeps none of them.
-    #[serde(rename(deserialize = "effects"), default, skip_serializing)]
-    pub effects: Option<HxPicEffects>,
 }
 
-/// `<hp:effects>` of a picture — only whether it has any child is read.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq)]
+/// `<hp:effects>` records children for loss reporting; the writer emits it empty.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HxPicEffects {
-    /// One entry per child element.
-    #[serde(rename = "$value", default)]
+    /// One entry per child element, retained only while reading.
+    #[serde(rename = "$value", default, skip_serializing)]
     pub items: Vec<HxAnyElement>,
 }
 
@@ -2992,6 +2995,21 @@ mod tests {
 
     fn parse_section(xml: &str) -> HxSection {
         quick_xml::de::from_str(xml).expect("failed to parse HxSection")
+    }
+
+    // 이것을 실패시키는 것: effects 의 읽기 전용 items 를 직렬화하기.
+    #[test]
+    fn picture_effects_omit_read_only_items_when_serialized() {
+        let picture = HxPic {
+            effects: Some(HxPicEffects { items: vec![HxAnyElement::Element] }),
+            ..Default::default()
+        };
+        let xml = quick_xml::se::to_string_with_root("hp:pic", &picture).unwrap();
+        let root = crate::test_support::xml::Element::parse(&xml);
+        let effects = root.child("hp:effects");
+        assert!(effects.attributes.is_empty());
+        assert!(effects.children.is_empty());
+        assert!(effects.text.is_empty());
     }
 
     #[test]

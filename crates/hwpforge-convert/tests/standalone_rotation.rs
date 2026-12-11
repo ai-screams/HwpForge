@@ -9,9 +9,9 @@ fn fixture(dir: &str, name: &str) -> Vec<u8> {
         .unwrap()
 }
 
-/// 원래 크기와 같은 curSz 축만 0 으로 쓰고 다른 패키지 값을 보존한다.
+/// 원래 크기와 같은 curSz 축 및 그림의 img·effects 순서만 기대값에 반영한다.
 /// 이것을 실패시키는 것: 이동량 0인 9종의 offset 외 속성·행렬·패키지 변경.
-/// 이것을 실패시키는 것: 공통 도형 curSz 에 표시 크기를 그대로 쓰기.
+/// 이것을 실패시키는 것: 공통 도형 curSz 에 표시 크기를 그대로 쓰기 / 그림 effects 직렬화를 끄기.
 #[test]
 fn zero_translation_nine_kinds_match_6a0e7d6f_bytes() {
     use std::io::Read;
@@ -63,6 +63,14 @@ fn zero_translation_nine_kinds_match_6a0e7d6f_bytes() {
         .unwrap()
         // 이 사각형은 표시 크기와 원래 크기가 두 축 모두 같다.
         .replace(r#"<hp:curSz width="9630" height="5212"/>"#, r#"<hp:curSz width="0" height="0"/>"#);
+    // 이 스냅샷의 그림 참조를 renderingInfo 뒤로 옮기고 그 옛 자리에 빈 effects 를 둔다.
+    // 그 밖의 XML 바이트와 ZIP part 는 예전 출력과 정확히 같아야 한다.
+    let image =
+        r#"<hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>"#;
+    let expected_section = expected_section.replace(image, "<hp:effects/>").replace(
+        "</hp:renderingInfo><hp:imgRect>",
+        &format!("</hp:renderingInfo>{image}<hp:imgRect>"),
+    );
     assert_eq!(
         actual_section, expected_section,
         "section bytes differ after unchanged curSz axes are zeroed"
