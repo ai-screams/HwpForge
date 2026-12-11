@@ -7769,3 +7769,16 @@ mod loss_evidence_tests {
         assert_eq!(evidence[0].warning, 0);
     }
 }
+
+#[cfg(test)]
+mod image_reference_tests {
+    use super::DecodeCtx;
+
+    // 이것을 실패시키는 것: image_key 의 빈 참조 거르기 삭제.
+    #[test]
+    fn empty_references_are_not_reported() {
+        let mut ctx = DecodeCtx::new(0);
+        assert_eq!(ctx.image_key(""), "BinData/");
+        assert!(ctx.image_references.is_empty());
+    }
+}

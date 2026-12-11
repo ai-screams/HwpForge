@@ -1647,6 +1647,52 @@ mod tests {
         }
     }
 
+    // 이것을 실패시키는 것: 참조마다 resolve_image_key 로 저장소를 훑기.
+    #[test]
+    fn missing_picture_checks_stay_linear() {
+        use hwpforge_core::{Image, Paragraph, Run};
+        use hwpforge_foundation::{CharShapeIndex, HwpUnit, ParaShapeIndex};
+        let measure = |n: usize| {
+            let mut images = ImageStore::new();
+            let mut runs = Vec::new();
+            for i in 0..n {
+                images.insert(format!("asset{i}.png"), b"unreadable".to_vec());
+                runs.push(Run::image(
+                    Image::from_path(
+                        format!("BinData/missing{i}.png"),
+                        HwpUnit::new(1000).unwrap(),
+                        HwpUnit::new(1000).unwrap(),
+                    ),
+                    CharShapeIndex::new(0),
+                ));
+            }
+            let mut doc = Document::new();
+            doc.add_section(Section::with_paragraphs(
+                vec![Paragraph::with_runs(runs, ParaShapeIndex::new(0))],
+                PageSettings::a4(),
+            ));
+            let bytes = crate::HwpxEncoder::encode(
+                &doc.validate().unwrap(),
+                &crate::style_store_for_preset("default").unwrap(),
+                &images,
+            )
+            .unwrap();
+            crate::work::WORK.with(|w| w.set(0));
+            let decoded = HwpxDecoder::decode(&bytes).unwrap();
+            assert_eq!(
+                decoded
+                    .warnings
+                    .iter()
+                    .filter(|w| matches!(w, DecodeWarning::ImageReferenceUnresolved { .. }))
+                    .count(),
+                n
+            );
+            crate::work::WORK.with(std::cell::Cell::get)
+        };
+        let (small, large) = (measure(100), measure(200));
+        assert!(large <= 2 * small + 32, "{small} -> {large} work units");
+    }
+
     /// Two sections owning master pages "A" and "B", encoded.
     fn two_master_pages() -> Vec<u8> {
         master_pages_doc(&[Some("A"), Some("B")])

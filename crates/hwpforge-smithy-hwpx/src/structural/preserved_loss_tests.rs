@@ -1031,3 +1031,18 @@ mod outline;
 
 #[path = "preserved_loss_single_section_tests.rs"]
 mod single_section;
+
+// 이것을 실패시키는 것: 빠진 그림 경고를 손실 경고 앞에 넣어 증거 색인 밀기.
+#[test]
+fn a_missing_picture_keeps_loss_evidence_in_place() {
+    let picture = picture("2", "").replace("binaryItemIDRef=\"\"", "binaryItemIDRef=\"missing\"");
+    let base = body_object(&carry_base(), "남음", &picture);
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    assert!(
+        matches!(decoded.warnings.last(), Some(crate::DecodeWarning::ImageReferenceUnresolved { reference, .. }) if reference == "missing")
+    );
+    succeeds(&base);
+    let out =
+        HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[TARGET]).unwrap();
+    assert_eq!(out.decode_warnings, decoded.warnings);
+}

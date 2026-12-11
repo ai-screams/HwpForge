@@ -7296,6 +7296,86 @@ mod group_tests {
         }
     }
 
+    // 이것을 실패시키는 것: 참조 기록을 재시도 때 되감는 경고 목록에 넣기.
+    #[test]
+    fn retried_groups_report_a_missing_picture_once() {
+        for take_retry in [false, true] {
+            for names in [vec!["missing"], vec!["missing", "other", "missing"]] {
+                let pictures = names
+                    .iter()
+                    .map(|name| pic((500, 500), &ri(ID, &[(ID, ID), (ID, ID)]), name, ""))
+                    .collect::<String>();
+                let group = if take_retry {
+                    let scale = [0.000200498, 0.0, 0.0, 0.0, 1.0, 0.0];
+                    let leaf = rect((5_000_000, 100), &ri(ID, &[(ID, ID), (scale, ID)]));
+                    container((2000, 200), &format!("{leaf}{pictures}"))
+                } else {
+                    container_with((1000, 1000), (800, 800), &ri(ID, &[(ID, ID)]), &pictures)
+                };
+                let doc = HwpxDecoder::decode(&package_with_group(&group)).unwrap();
+                let refs: Vec<_> = doc
+                    .warnings
+                    .iter()
+                    .filter_map(|w| match w {
+                        crate::DecodeWarning::ImageReferenceUnresolved { reference, .. } => {
+                            Some(reference.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    refs,
+                    if names.len() == 1 { vec!["missing"] } else { vec!["missing", "other"] }
+                );
+                let first = doc
+                    .warnings
+                    .iter()
+                    .position(|w| {
+                        matches!(w, crate::DecodeWarning::ImageReferenceUnresolved { .. })
+                    })
+                    .unwrap();
+                assert!(doc.warnings[first..]
+                    .iter()
+                    .all(|w| matches!(w, crate::DecodeWarning::ImageReferenceUnresolved { .. })));
+                assert!(lost_kinds(&doc.warnings).iter().any(|kind| kind
+                    == if take_retry { "object_original_size" } else { "shape_drawn_extent" }));
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 재사용한 중첩 묶음의 참조가 사라지거나 두 번 남기.
+    #[test]
+    fn a_reused_nested_group_reports_a_missing_picture_once() {
+        let picture = pic((500, 500), &ri(ID, &[(ID, ID), (ID, ID)]), "missing", "");
+        let inner = container_with((1000, 1000), (800, 800), &ri(ID, &[(ID, ID)]), &picture);
+        let text = format!(
+            r#"<hp:drawText lastWidth="0" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">{inner}</hp:run></hp:p></hp:subList></hp:drawText>"#
+        );
+        let carrier = polygon(
+            (500, 500),
+            &ri(ID, &[(ID, ID), (ID, ID)]),
+            &[(0, 0), (500, 0), (500, 500)],
+            &text,
+        );
+        let outer = container_with((1000, 1000), (800, 800), &ri(ID, &[(ID, ID)]), &carrier);
+        let doc = HwpxDecoder::decode(&package_with_group(&outer)).unwrap();
+        let refs: Vec<_> = doc
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                crate::DecodeWarning::ImageReferenceUnresolved { reference, .. } => {
+                    Some(reference.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refs, ["missing"]);
+        assert_eq!(
+            lost_kinds(&doc.warnings).iter().filter(|kind| *kind == "shape_drawn_extent").count(),
+            2
+        );
+    }
+
     /// The same through retries, both ways — each
     /// group keeps its first decode (`shape_drawn_extent`) or takes its
     /// retry (`object_original_size`) — with a lost group at the bottom:
