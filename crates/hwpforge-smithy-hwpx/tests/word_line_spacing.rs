@@ -138,7 +138,7 @@ fn word_line_spacing_rejects_unselected_characters_and_controls() {
         }
     }
 }
-// 이것을 실패시키는 것: 크기/family/높이 효과/끝 크기 검사 제거, 출력 끝 대신 원본 mark 조회, face 제외 복구.
+// 이것을 실패시키는 것: 같은 가족 크기 혼합 후보 제거, family/높이 효과/끝 크기 검사 제거, 출력 끝 대신 원본 mark 조회, face 제외 복구.
 #[test]
 fn word_line_spacing_run_and_end_mark_boundaries() {
     for case in 0..12 {
@@ -180,7 +180,7 @@ fn word_line_spacing_run_and_end_mark_boundaries() {
         }
         assert_eq!(
             values(&encode(d, &s).bytes),
-            [if [5, 6, 7, 8, 10, 11].contains(&case) { 87 } else { 100 }],
+            [if [0, 5, 6, 7, 8, 10, 11].contains(&case) { 87 } else { 100 }],
             "case {case}"
         );
     }
@@ -1656,4 +1656,57 @@ fn minimum_spacing_warnings_follow_document_order_in_cells() {
     let actual: Vec<_> =
         minimum_loss(&out).into_iter().map(|(part, path)| (part.to_owned(), path)).collect();
     assert_eq!(actual, expected);
+}
+
+// 이것을 실패시키는 것: 섞인 크기를 기존 identity로 대체해 정렬하거나 공유 원본 정의를 직접 수정, import 권한 복원.
+#[test]
+fn mixed_sizes_keep_shared_shapes_alignment_and_reencoding_contracts() {
+    let (mut d, mut s) = fixture("Cambria", 1100, 115., "small");
+    let p = &mut d.sections_mut()[0].paragraphs[0];
+    let small = p.runs[0].char_shape_id;
+    let big = supplier_shape(&mut s, small, "Cambria", 2000);
+    p.runs.push(Run::text("large", big));
+    p.end_char_shape = Some(big);
+    let mut other = p.clone();
+    other.runs[0].content = hwpforge_core::RunContent::Text("한글".into());
+    let mut uniform = p.clone();
+    uniform.runs = vec![Run::text("uniform", small)];
+    uniform.end_char_shape = Some(small);
+    d.sections_mut()[0].paragraphs.extend([other, uniform]);
+    let original = s.clone();
+    let original_doc = d.clone();
+    let out = encode(d.clone(), &s);
+    assert_eq!(s, original);
+    assert_eq!(d, original_doc);
+    assert!(out.warnings.is_empty());
+    assert_eq!(values(&out.bytes), [100, 115, 100]);
+    let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let section = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+    let ps = section.descendants("hp:p");
+    assert_ne!(ps[0].attr("paraPrIDRef"), ps[1].attr("paraPrIDRef"));
+    for (p, vertical) in ps.iter().zip(["BASELINE", "BASELINE", "BOTTOM"]) {
+        let shape = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|s| s.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(shape.child("hh:align").attr("vertical"), Some(vertical));
+        for branch in ["hp:case", "hp:default"] {
+            assert_eq!(
+                shape.child("hp:switch").child(branch).child("hh:lineSpacing").attr("unit"),
+                Some("HWPUNIT")
+            );
+        }
+    }
+    let restored: HwpxStyleStore =
+        serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    assert_eq!(values(&encode(d, &restored).bytes), [115, 115, 115]);
+    let decoded = hwpforge_smithy_hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let repeated = HwpxEncoder::encode(
+        &decoded.document.validate().unwrap(),
+        &decoded.style_store,
+        &ImageStore::new(),
+    )
+    .unwrap();
+    assert_eq!(values(&repeated), [100, 115, 100]);
 }

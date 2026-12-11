@@ -163,6 +163,33 @@ fn font<'a>(store: &'a HwpxStyleStore, lang: &str, index: usize) -> Option<&'a s
 fn latin_scalar(c: char) -> bool {
     matches!(c, ' '..='~' | '\n' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
 }
+// Kept separate from identity: size mixtures must not enter marker, minimum,
+// or vertical-alignment decisions that require one face and size.
+#[derive(Clone, Copy)]
+struct SizeFamily<'a> {
+    family: &'a str,
+    smallest: i32,
+    largest: i32,
+    metrics: crate::word_line_spacing::FontMetrics,
+}
+impl<'a> SizeFamily<'a> {
+    fn observe(
+        summary: &mut Option<Self>,
+        current: Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)>,
+    ) -> bool {
+        let Some((family, size, metrics)) = current else { return false };
+        if let Some(previous) = summary {
+            if previous.family != family {
+                return false;
+            }
+            previous.smallest = previous.smallest.min(size);
+            previous.largest = previous.largest.max(size);
+        } else {
+            *summary = Some(Self { family, smallest: size, largest: size, metrics });
+        }
+        true
+    }
+}
 pub(crate) struct TextFacts<'a> {
     pub(crate) text: String,
     pub(crate) all_text: bool,
@@ -170,6 +197,7 @@ pub(crate) struct TextFacts<'a> {
     pub(crate) latin_text: bool,
     pub(crate) identity: Option<(&'a str, i32, crate::word_line_spacing::FontMetrics)>,
     pub(crate) last_body: Option<&'a HwpxCharShape>,
+    size_family: Option<SizeFamily<'a>>,
     plain: bool,
     uniform: bool,
     all_scripts: bool,
@@ -178,6 +206,32 @@ impl<'a> TextFacts<'a> {
     #[cfg(test)]
     fn collect(p: &Paragraph, store: &'a HwpxStyleStore) -> Self {
         Self::collect_placed(p, store, None)
+    }
+    pub(crate) fn mixed_size_metrics(
+        &self,
+        p: &Paragraph,
+        store: &HwpxStyleStore,
+        end: Option<CharShapeIndex>,
+    ) -> Option<crate::word_line_spacing::FontMetrics> {
+        let summary = self.size_family?;
+        if summary.smallest == summary.largest
+            || !self.plain
+            || !self.latin_text
+            || !p.runs.iter().all(|run| matches!(run.content, RunContent::Text(_)))
+            || self.text.split('\n').any(|line| line.trim().is_empty())
+        {
+            return None;
+        }
+        let Tail::Text(last) = paragraph_tail(p) else { return None };
+        // Word ignores the paragraph mark's size on a line containing glyphs,
+        // while Hancom counts it. Require the emitted mark to match the final
+        // non-whitespace glyph run so it cannot introduce another line supplier.
+        if let Some(end) = end {
+            if store.char_shape(end).ok()? != store.char_shape(last).ok()? {
+                return None;
+            }
+        }
+        Some(summary.metrics)
     }
     fn collect_placed(
         p: &Paragraph,
@@ -219,6 +273,7 @@ impl<'a> TextFacts<'a> {
             latin_text,
             identity: None,
             last_body: None,
+            size_family: None,
             plain: true,
             uniform: true,
             all_scripts: true,
@@ -230,6 +285,7 @@ impl<'a> TextFacts<'a> {
                 projection.placements(&key).is_some()
             })
         });
+        let mut sizes_valid = true;
         let mut uniform = true;
         let mut face = None;
         let mut placed_latin = true;
@@ -239,6 +295,7 @@ impl<'a> TextFacts<'a> {
             }
             let Some(shape) = store.char_shape(run.char_shape_id).ok() else {
                 uniform = false;
+                sizes_valid = false;
                 continue;
             };
             facts.last_body = Some(shape);
@@ -262,6 +319,7 @@ impl<'a> TextFacts<'a> {
                     } else {
                         crate::word_line_spacing::text_shape(store, shape)
                     };
+                    sizes_valid &= SizeFamily::observe(&mut facts.size_family, current);
                     let eligible = if row.changed { current.is_some() } else { legacy_scalars };
                     // Eligibility follows each applied placement; source compatibility stays separate.
                     placed_latin &= eligible;
@@ -278,7 +336,9 @@ impl<'a> TextFacts<'a> {
                 continue;
             }
             placed_latin &= display_text(&run.content).unwrap().chars().all(latin_scalar);
-            let Some(current) = crate::word_line_spacing::text_shape(store, shape) else {
+            let current = crate::word_line_spacing::text_shape(store, shape);
+            sizes_valid &= SizeFamily::observe(&mut facts.size_family, current);
+            let Some(current) = current else {
                 uniform = false;
                 continue;
             };
@@ -304,6 +364,9 @@ impl<'a> TextFacts<'a> {
         }
         if placement.is_some() {
             facts.latin_text = placed_latin;
+        }
+        if !sizes_valid {
+            facts.size_family = None;
         }
         facts.uniform = uniform;
         if !uniform {
@@ -456,6 +519,11 @@ fn decide_placed(
             original
                 .and_then(|value| {
                     crate::word_line_spacing::candidate(p, store, &facts, output_end, value)
+                        .or_else(|| {
+                            crate::word_line_spacing::mixed_size_candidate(
+                                p, store, &facts, output_end, value,
+                            )
+                        })
                 })
                 .or_else(|| {
                     crate::word_line_spacing::minimum_candidate(p, store, &facts, output_end)
@@ -1344,6 +1412,23 @@ mod tests {
     use super::*;
     use hwpforge_core::Run;
     use hwpforge_foundation::*;
+    // 이것을 실패시키는 것: 크기 요약의 min/max/가족 검사를 제거하거나 기존 identity를 최대 크기로 덮어쓰기.
+    #[test]
+    fn mixed_sizes_summary_keeps_identity_and_ignores_empty_runs() {
+        let (mut p, mut s) = fixture();
+        p.end_char_shape = Some(CharShapeIndex::new(0));
+        let uniform = TextFacts::collect(&p, &s);
+        assert!(uniform.mixed_size_metrics(&p, &s, p.end_char_shape).is_none());
+        p.runs.push(Run::text("big", CharShapeIndex::new(1)));
+        p.end_char_shape = Some(CharShapeIndex::new(1));
+        p.runs.push(Run::text("", CharShapeIndex::new(999)));
+        let duplicate = s.push_char_shape(s.char_shape(CharShapeIndex::new(1)).unwrap().clone());
+        let facts = TextFacts::collect(&p, &s);
+        assert!(facts.identity.is_none());
+        assert!(facts.mixed_size_metrics(&p, &s, p.end_char_shape).is_some());
+        assert!(facts.mixed_size_metrics(&p, &s, None).is_some());
+        assert!(facts.mixed_size_metrics(&p, &s, Some(duplicate)).is_some());
+    }
     fn linked(text: &str, id: usize) -> Run {
         Run {
             content: RunContent::Control(Box::new(hwpforge_core::Control::Hyperlink {

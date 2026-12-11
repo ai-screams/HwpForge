@@ -8,7 +8,9 @@
 //! output percentage. Unnumbered paragraphs also support empty paragraphs and empty
 //! lines whose height the same face supplies. Leading block tables followed by
 //! non-whitespace text also qualify; their run formatting does not supply text
-//! identity. The correction is calibrated to the font versions measured with Hancom
+//! identity. Unnumbered regular text mixing only sizes within one measured Latin
+//! family uses the same ratio and retains BASELINE when each logical line has text
+//! and the emitted end mark matches its last glyph run. The correction is calibrated to the font versions measured with Hancom
 //! on macOS. Other font versions can produce spacing narrower than Word's. Text in another face typed later into a corrected
 //! empty paragraph retains the corrected percentage. Oversized number boxes can
 //! retain local baseline differences, and an oversized marker without end-mark
@@ -121,6 +123,33 @@ pub(crate) fn candidate(
     let (numerator, denominator) = metrics.ratio()?;
     let value = (original * numerator / denominator).round() as i32;
     (value != store.para_shape(p.para_shape_id).ok()?.line_spacing).then_some(value)
+}
+// Only unnumbered imported auto paragraphs reach this fallback. The ratio is
+// independent of size within one measured family, including after line wrapping.
+pub(crate) fn mixed_size_candidate(
+    p: &Paragraph,
+    store: &HwpxStyleStore,
+    facts: &crate::word_paragraph_mark::TextFacts<'_>,
+    end: Option<CharShapeIndex>,
+    original: f64,
+) -> Option<i32> {
+    let para = store.para_shape(p.para_shape_id).ok()?;
+    if original < 100.0 || para.vertical_align != "BASELINE" {
+        return None;
+    }
+    let metrics = facts.mixed_size_metrics(p, store, end)?;
+    let (word, hancom) = metrics.ratio()?;
+    mixed_percentage(original, word, hancom, para.line_spacing)
+}
+fn mixed_percentage(original: f64, word: f64, hancom: f64, current: i32) -> Option<i32> {
+    let q = (original * word / hancom).round();
+    let target = original * word;
+    // This range excludes nonfinite results too. Compare advances per em: both
+    // endpoint sizes scale the same errors, without choosing a maximum-size identity.
+    // Strict improvement also rejects unchanged percentages and rounding ties.
+    ((1.0..=f64::from(i32::MAX)).contains(&q)
+        && (q * hancom - target).abs() < (f64::from(current) * hancom - target).abs())
+    .then_some(q as i32)
 }
 // Auto and physical-minimum projections share the effective line suppliers.
 fn supplier(
@@ -290,6 +319,204 @@ mod tests {
     use crate::HwpxError;
     use hwpforge_core::{Document, LayoutProfile, RunContent, Validated};
     use std::borrow::Cow;
+    // 이것을 실패시키는 것: 유한 출력 범위/동일값/진행 오차 비악화 검사 제거.
+    #[test]
+    fn mixed_sizes_percentage_checks_output_range_and_progress() {
+        for (p, w, h, current) in [
+            (f64::NAN, 2401., 2754., 100),
+            (f64::INFINITY, 2401., 2754., 100),
+            (100., 0., 2754., 100),
+            (100., -1., 2754., 100),
+            (100., 2401., 0., 100),
+            (f64::from(i32::MAX), 2., 1., i32::MAX),
+            (100.4, 10000. / 100.4, 100., 100),
+            (100., 100.5, 100., 100),
+        ] {
+            assert_eq!(mixed_percentage(p, w, h, current), None, "{p}/{w}/{h}");
+        }
+        assert_eq!(mixed_percentage(115., 2401., 2754., 115), Some(100));
+    }
+    // 이것을 실패시키는 것: 크기 혼합 후보 제거, 가족별 비율/원래 실수 대신 최대 크기나 선반올림 사용.
+    #[test]
+    fn mixed_sizes_share_the_uniform_percentage_without_alignment() {
+        for (family, original, expected) in [
+            ("Cambria", 100_f64, 87),
+            ("Cambria", 108., 94),
+            ("Cambria", 115., 100),
+            ("Cambria", 114., 99),
+            ("Cambria", 241. / 240. * 100., 88),
+            ("Calibri", 100., 85),
+            ("Calibri", 108., 91),
+            ("Calibri", 115., 97),
+            ("Calibri", 117., 99),
+            ("Calibri", 118., 100),
+        ] {
+            for (small, large) in [(1100, 2000), (1, HwpUnit::MAX_VALUE)] {
+                for reverse in [false, true] {
+                    let (d, _) = fixture();
+                    let mut s = HwpxStyleStore::with_default_fonts(family);
+                    s.push_char_shape(HwpxCharShape::default());
+                    s.push_para_shape(HwpxParaShape { line_spacing: 100, ..Default::default() });
+                    s.para_shape_mut(ParaShapeIndex::new(0)).unwrap().line_spacing =
+                        original.round() as i32;
+                    s.imported_percentages.insert(0, original);
+                    s.char_shape_mut(CharShapeIndex::new(0)).unwrap().height =
+                        HwpUnit::new(small).unwrap();
+                    let mut shape = s.char_shape(CharShapeIndex::new(0)).unwrap().clone();
+                    shape.height = HwpUnit::new(large).unwrap();
+                    let big = s.push_char_shape(shape);
+                    let mut p = d.sections()[0].paragraphs[0].clone();
+                    p.runs = vec![
+                        Run::text("small\nsmall", CharShapeIndex::new(0)),
+                        Run::text("large", big),
+                    ];
+                    if reverse {
+                        p.runs.reverse();
+                    }
+                    p.end_char_shape = Some(p.runs.last().unwrap().char_shape_id);
+                    // Empty runs supply neither glyphs nor line height.
+                    p.runs.push(Run::text("", big));
+                    assert_eq!(
+                        candidate(&p, &s, d.layout_profile(), true),
+                        Some((0, expected)),
+                        "{family}/{original}/{small}/{reverse}"
+                    );
+                }
+            }
+        }
+    }
+    // 이것을 실패시키는 것: 끝 표시 동형/빈 줄/보통체/가족/문자/번호/auto/가져오기/scope 검사 삭제.
+    #[test]
+    fn mixed_sizes_reject_unsupported_suppliers_and_preserve_authority() {
+        for change in [
+            "mark_size",
+            "mark_face",
+            "mark_color",
+            "tail_space",
+            "empty_line",
+            "first_empty",
+            "last_empty",
+            "space_line",
+            "field",
+            "link",
+            "family",
+            "unknown",
+            "expanded",
+            "missing",
+            "bold",
+            "italic",
+            "zero",
+            "relative",
+            "offset",
+            "super",
+            "korean",
+            "tab",
+            "number",
+            "minimum",
+            "fixed",
+            "unaligned",
+            "below",
+            "provenance",
+            "scope",
+            "profile",
+            "uniform",
+        ] {
+            let (d, mut s) = fixture();
+            let body = CharShapeIndex::new(0);
+            let mut shape = s.char_shape(body).unwrap().clone();
+            shape.height = HwpUnit::new(2000).unwrap();
+            let big = s.push_char_shape(shape);
+            let mut p = d.sections()[0].paragraphs[0].clone();
+            p.runs = vec![Run::text("a", body), Run::text("b", big)];
+            p.end_char_shape = Some(big);
+            match change {
+                "mark_size" => p.end_char_shape = Some(body),
+                "mark_face" | "mark_color" => {
+                    let mut mark = s.char_shape(big).unwrap().clone();
+                    if change == "mark_face" {
+                        mark.bold = true;
+                    } else {
+                        mark.text_color = hwpforge_foundation::Color::from_rgb(1, 2, 3);
+                    }
+                    p.end_char_shape = Some(s.push_char_shape(mark));
+                }
+                "tail_space" => p.runs.push(Run::text(" ", big)),
+                "empty_line" => p.runs[0].content = RunContent::Text("a\n\nb".into()),
+                "first_empty" => p.runs[0].content = RunContent::Text("\na".into()),
+                "last_empty" => p.runs.push(Run::text("\n", big)),
+                "space_line" => p.runs[0].content = RunContent::Text("a\n \nb".into()),
+                "field" => p.runs.push(Run::control(hwpforge_core::Control::field("x"), big)),
+                "link" => p.runs.push(Run::control(
+                    hwpforge_core::Control::Hyperlink {
+                        url: "https://example.org".into(),
+                        text: "x".into(),
+                    },
+                    big,
+                )),
+                "family" | "unknown" => {
+                    s.push_font(crate::HwpxFont::new(
+                        1,
+                        if change == "family" { "Calibri" } else { "Arial" },
+                        "LATIN",
+                    ));
+                    let mut other = s.char_shape(big).unwrap().clone();
+                    other.font_ref.latin = FontIndex::new(1);
+                    let other = s.push_char_shape(other);
+                    p.runs.insert(1, Run::text("other", other));
+                }
+                "expanded" => {
+                    let mut replacement = HwpxStyleStore::with_default_fonts("Malgun Gothic");
+                    for shape in [s.char_shape(body).unwrap(), s.char_shape(big).unwrap()] {
+                        replacement.push_char_shape(shape.clone());
+                    }
+                    replacement.push_para_shape(s.para_shape(p.para_shape_id).unwrap().clone());
+                    replacement.imported_percentages.insert(0, 100.);
+                    s = replacement;
+                }
+                "missing" => p.runs.insert(1, Run::text("unknown shape", CharShapeIndex::new(999))),
+                "bold" => s.char_shape_mut(big).unwrap().bold = true,
+                "italic" => s.char_shape_mut(big).unwrap().italic = true,
+                "zero" => s.char_shape_mut(big).unwrap().height = HwpUnit::ZERO,
+                "relative" => s.char_shape_mut(big).unwrap().rel_sz = 99,
+                "offset" => s.char_shape_mut(big).unwrap().char_offset = 1,
+                "super" => {
+                    s.char_shape_mut(big).unwrap().vertical_position = VerticalPosition::Superscript
+                }
+                "korean" => p.runs[0].content = RunContent::Text("한글".into()),
+                "tab" => p.runs[0].content = RunContent::Text("a\tb".into()),
+                "number" => {
+                    s.para_shape_mut(p.para_shape_id).unwrap().heading_type =
+                        hwpforge_foundation::HeadingType::Number
+                }
+                "minimum" => {
+                    s.para_shape_mut(p.para_shape_id).unwrap().line_spacing_type =
+                        LineSpacingType::AtLeast;
+                    s.imported_atleast.insert(0, 100);
+                }
+                "fixed" => {
+                    s.para_shape_mut(p.para_shape_id).unwrap().line_spacing_type =
+                        LineSpacingType::Fixed
+                }
+                "unaligned" => {
+                    s.para_shape_mut(p.para_shape_id).unwrap().vertical_align = "TOP".into()
+                }
+                "below" => {
+                    s.imported_percentages.insert(0, 99.);
+                    s.para_shape_mut(p.para_shape_id).unwrap().line_spacing = 99;
+                }
+                "provenance" => s.imported_percentages.clear(),
+                "uniform" => {
+                    s.char_shape_mut(big).unwrap().height = s.char_shape(body).unwrap().height;
+                }
+                "scope" | "profile" => {}
+                _ => unreachable!(),
+            }
+            let profile =
+                if change == "profile" { LayoutProfile::Hancom } else { d.layout_profile() };
+            let expected = if change == "uniform" { Some((0, 87)) } else { None };
+            assert_eq!(candidate(&p, &s, profile, change != "scope"), expected, "{change}");
+        }
+    }
     // 이것을 실패시키는 것: base fast path의 최소값 권한 검사/제거 삭제, 파생 권한으로 편집 재보정.
     #[test]
     fn minimum_spacing_base_clears_authority_before_edits() {
@@ -446,7 +673,7 @@ mod tests {
     }
     use crate::{EncodeOptions, HwpxDecoder, HwpxEncoder, HwpxParaShape};
     use hwpforge_core::{ImageStore, PageSettings, Run, Section};
-    use hwpforge_foundation::{CharShapeIndex, FontIndex};
+    use hwpforge_foundation::{CharShapeIndex, FontIndex, HwpUnit};
     fn fixture() -> (Document<Validated>, HwpxStyleStore) {
         let mut s = HwpxStyleStore::with_default_fonts("Cambria");
         s.push_char_shape(HwpxCharShape::default());
