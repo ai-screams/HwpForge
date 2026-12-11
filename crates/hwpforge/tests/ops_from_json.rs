@@ -972,3 +972,30 @@ fn section_outline_selection_survives_json_and_missing_key_uses_first() {
         assert_eq!(outline_xml::outline_selection_values(&out.bytes)[0], "1");
     }
 }
+
+// 이것을 실패시키는 것: base 디코드 경고 필터에 빠진 그림 참조도 통과시키기.
+#[test]
+fn from_json_with_a_base_shows_only_the_write_side_warning() {
+    let base = fixtures::repo_fixture("images/f6-dangling-image.hwpx");
+    let mut value = to_json(&base, &ToJsonOptions::default()).unwrap().document;
+    let plain =
+        from_json(&value.to_string(), &FromJsonOptions::default().with_base(base.clone())).unwrap();
+    assert_eq!(plain.bytes, base);
+    assert_eq!(
+        plain.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+        0
+    );
+    assert_eq!(
+        value["document"]["sections"][0]["paragraphs"][2]["runs"][0]["content"]["Text"],
+        "끝 문단"
+    );
+    value["document"]["sections"][0]["paragraphs"][2]["runs"][0]["content"]["Text"] =
+        "바뀐 끝 문단".into();
+    let changed =
+        from_json(&value.to_string(), &FromJsonOptions::default().with_base(base)).unwrap();
+    assert_eq!(
+        changed.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+        1
+    );
+    assert_eq!(document::texts(&changed.bytes)[2], "바뀐 끝 문단");
+}

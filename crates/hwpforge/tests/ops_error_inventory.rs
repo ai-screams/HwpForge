@@ -324,6 +324,7 @@ const WARNING_MAPPING: Table = &[
             ("LayoutCacheDropped", "LAYOUT_CACHE_DROPPED"),
             ("ContentLost", "CONTENT_LOST"),
             ("BeginNumRepaired", "BEGIN_NUM_REPAIRED"),
+            ("ImageReferenceUnresolved", "IMAGE_REFERENCE_UNRESOLVED"),
         ],
     ),
     ("StructuralWarning", &[("IndexMarkRemoved", "INDEX_MARK_REMOVED")]),
@@ -986,6 +987,14 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
                 "BeginNumRepaired",
                 OpsWarning::Decode(DecodeWarning::BeginNumRepaired { axes: vec!["page"] }),
             ),
+            (
+                "ImageReferenceUnresolved",
+                OpsWarning::Decode(DecodeWarning::ImageReferenceUnresolved {
+                    part: "Contents/section0.xml".into(),
+                    location: "hc:img@binaryItemIDRef".into(),
+                    reference: "image2".into(),
+                }),
+            ),
         ],
     );
     all.insert(
@@ -1299,6 +1308,12 @@ fn decode_warning_samples_keep_old_output_and_never_fall_back() {
             DecodeWarning::LayoutCacheDropped { .. } => {
                 assert_eq!(info.code, "LAYOUT_CACHE_DROPPED");
                 assert_eq!(info.message, "layout cache dropped at section[0].para[0]: sample");
+            }
+            // 이것을 실패시키는 것: 빠진 그림 참조 Display 에서 자리를 빼기.
+            DecodeWarning::ImageReferenceUnresolved { .. } => {
+                assert_eq!(info.code, "IMAGE_REFERENCE_UNRESOLVED");
+                assert_eq!(info.message, "binaryItemIDRef \"image2\" at hc:img@binaryItemIDRef in Contents/section0.xml does not resolve to exactly one image in the input package");
+                assert_eq!(info.message, warning.to_string());
             }
             other => {
                 assert_eq!(info.code, other.code(), "{other:?}");

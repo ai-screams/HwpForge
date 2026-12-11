@@ -875,8 +875,9 @@ impl OpsWarning {
     /// `XML_FORBIDDEN_CHARS_REMOVED`, `IMAGE_EMBED_SKIPPED`, and
     /// `CONTENT_LOST` (decode or encode: input content the model or the
     /// output could not carry), `PACKAGE_ID_CONFLICT` (two `content.hpf`
-    /// items share one id), `IMAGE_REFERENCE_UNRESOLVED` (a
-    /// `binaryItemIDRef` that does not resolve to image or OLE data in the
+    /// items share one id), `IMAGE_REFERENCE_UNRESOLVED` (decode: a picture
+    /// `binaryItemIDRef` that does not resolve to one image in the input package;
+    /// encode: one that does not resolve to image or OLE data in the written
     /// package) and `BEGIN_NUM_REPAIRED` (a header start number of 0, written
     /// back as 1).
     /// `ASSET_DROPPED`
@@ -935,8 +936,8 @@ fn decode_warning_code(warning: &DecodeWarning) -> &'static str {
     }
 }
 
-// `DecodeWarning` has no `Display` impl, so the message is built here — the
-// same shape the CLI's `to-pdf` warning DTO prints.
+// The listed variants keep their previous output wording here; the rest
+// use `Display`.
 fn decode_warning_message(warning: &DecodeWarning) -> String {
     match warning {
         DecodeWarning::UnknownEnumValue { attribute, raw, fallback } => {

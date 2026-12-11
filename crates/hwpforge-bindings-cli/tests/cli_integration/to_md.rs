@@ -63,3 +63,24 @@ fn to_md_surfaces_layout_cache_dropped_decode_warning() {
     // no code (the `--json` assertion above is where the code shows up).
     assert!(text_stderr.contains("layout cache dropped"), "{text_stderr}");
 }
+
+// 이것을 실패시키는 것: CLI 경고 필터에서 Decode 갈래를 빼기.
+#[test]
+fn to_md_surfaces_a_missing_picture_warning() {
+    let input = fixture("images/f6-dangling-image.hwpx");
+    let tmp = test_tmp();
+    let (value, stderr, code) =
+        run_json(&["to-md", input.to_str().unwrap(), "-o", tmp.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    let mut keys: Vec<_> = value.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["images", "output", "status"]);
+    let warnings: Vec<serde_json::Value> = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["code"] == "IMAGE_REFERENCE_UNRESOLVED")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert_eq!(warnings[0]["status"], "warning");
+    assert!(!warnings[0]["message"].as_str().unwrap().is_empty());
+}

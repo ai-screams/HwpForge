@@ -524,6 +524,7 @@ pub enum EncodeWarning {
     /// 이 인코더가 쓰는 패키지만 검사한다 — 원본 패키지에 part 만 바꿔
     /// 쓰는 preserve 편집(`fill`·`patch`·구조 편집)은 새 참조도 manifest
     /// 항목도 만들지 않아 입력에 있던 것을 그대로 물려받는다.
+    /// 읽을 때의 같은 이름 경고는 [`crate::DecodeWarning::ImageReferenceUnresolved`] 이고 판정 대상은 입력 패키지다.
     ImageReferenceUnresolved {
         /// 참조가 있는 part 이름 (예: `Contents/header.xml`).
         part: String,
