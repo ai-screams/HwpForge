@@ -716,3 +716,74 @@ fn numbered_block_table_import() {
         assert_eq!(marker.child("hh:offset").attr("latin"), Some("0"));
     }
 }
+
+// 이것을 실패시키는 것: 크기 혼합 후보 제거/최대 크기 identity로 정렬, Word 칸 하한 재축소, 원본 registry 수정.
+#[test]
+fn mixed_sizes_preserve_word_geometry_and_source_definitions() {
+    for (line, percent, q, height) in [(240, 100., "87", "7035"), (276, 115., "100", "8088")] {
+        let font = "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='맑은 고딕'/>";
+        let paragraph = format!("<w:p><w:pPr><w:spacing w:before='0' w:after='0' w:line='{line}' w:lineRule='auto'/><w:rPr>{font}<w:sz w:val='40'/></w:rPr></w:pPr><w:r><w:rPr>{font}<w:sz w:val='22'/></w:rPr><w:t>a</w:t></w:r><w:r><w:rPr>{font}<w:sz w:val='40'/></w:rPr><w:t>Ag–</w:t><w:br/><w:t>Ag–</w:t><w:br/><w:t>Ag–</w:t></w:r></w:p>");
+        let source = docx::package_with_defaults(&format!("{paragraph}<w:tbl><w:tblGrid><w:gridCol w:w='4000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w='4000' w:type='dxa'/></w:tcPr>{paragraph}</w:tc></w:tr></w:tbl>"), "");
+        let imported = hwpforge::docx::decode_docx(&source).unwrap();
+        let registry = imported.registry.clone();
+        let original_doc = imported.document.clone();
+        let bridge = hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry_for_import(
+            &registry,
+            Default::default(),
+        )
+        .unwrap()
+        .value;
+        let store = bridge.style_store().clone();
+        let document =
+            bridge.rebind_draft_document(imported.document.clone()).unwrap().validate().unwrap();
+        let bytes =
+            hwpforge_smithy_hwpx::HwpxEncoder::encode(&document, &store, &imported.image_store)
+                .unwrap();
+        assert_eq!(registry, imported.registry);
+        assert_eq!(original_doc, imported.document);
+        assert_eq!(store, *bridge.style_store());
+        let p = &original_doc.sections()[0].paragraphs[0];
+        assert_eq!(registry.para_shapes[p.para_shape_id.get()].line_spacing_value, percent);
+        let out = convert_docx(&source).unwrap();
+        assert_eq!(bytes, out.bytes);
+        let h = tree(&bytes, "Contents/header.xml");
+        let section = tree(&bytes, "Contents/section0.xml");
+        let paragraphs: Vec<_> = section
+            .descendants("hp:p")
+            .into_iter()
+            .filter(|p| {
+                p.children
+                    .iter()
+                    .flat_map(|r| &r.children)
+                    .any(|t| t.name == "hp:t" && t.text == "a")
+            })
+            .collect();
+        assert_eq!(paragraphs.len(), 2);
+        for p in paragraphs {
+            let def = h
+                .descendants("hh:paraPr")
+                .into_iter()
+                .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+                .unwrap();
+            assert_eq!(def.child("hh:align").attr("vertical"), Some("BASELINE"));
+            for branch in ["hp:case", "hp:default"] {
+                let spacing = def.child("hp:switch").child(branch).child("hh:lineSpacing");
+                assert_eq!(
+                    (spacing.attr("type"), spacing.attr("value"), spacing.attr("unit")),
+                    (Some("PERCENT"), Some(q), Some("HWPUNIT"))
+                );
+            }
+        }
+        assert_eq!(section.descendants("hp:cellSz")[0].attr("height"), Some(height));
+        let before: Vec<_> = imported.warnings.iter().collect();
+        let after: Vec<_> = out
+            .warnings
+            .iter()
+            .map(|w| match w {
+                hwpforge::ops::OpsWarning::Docx(w) => w,
+                _ => panic!("unexpected encode warning"),
+            })
+            .collect();
+        assert_eq!(after, before);
+    }
+}

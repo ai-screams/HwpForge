@@ -735,3 +735,55 @@ fn minimum_spacing_reports_editing_loss_per_output_paragraph() {
         previous = Some((v, bytes));
     }
 }
+
+// 이것을 실패시키는 것: 크기 혼합 백분율 후보 제거, 세로 정렬 변경, CLI 경고/메타데이터 전달 변경.
+#[test]
+fn mixed_sizes_keep_baseline_spacing_and_cli_warning_order() {
+    use std::io::Read;
+    let tmp = test_tmp();
+    let input = tmp.join("mixed-sizes.docx");
+    let output = tmp.join("mixed-sizes.hwpx");
+    let font = "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/>";
+    let mut body = String::new();
+    for line in [240, 276] {
+        body.push_str(&format!("<w:p><w:pPr><w:spacing w:line='{line}' w:lineRule='auto'/><w:rPr>{font}<w:sz w:val='40'/></w:rPr></w:pPr><w:r><w:rPr>{font}<w:sz w:val='22'/></w:rPr><w:t>small</w:t></w:r><w:r><w:rPr>{font}<w:sz w:val='40'/></w:rPr><w:t>large</w:t></w:r></w:p>"));
+    }
+    let source = docx::package_with_defaults(&body, "");
+    std::fs::write(&input, &source).unwrap();
+    let facade = hwpforge::ops::convert_docx(&source).unwrap();
+    let (json, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{json} {stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(json, serde_json::to_value(facade.meta()).unwrap());
+    assert_eq!(
+        json["warnings"],
+        serde_json::json!([
+            {"code":"DOCX_PAGE_LAYOUT_APPROXIMATED","message":"Missing section page setting uses Core defaults","context":{"format":"docx","stage":"decode","part":"body.xml","location":"body#0","loss":"page_size","action":"use_defaults"}},
+            {"code":"DOCX_PAGE_LAYOUT_APPROXIMATED","message":"Missing section page setting uses Core defaults","context":{"format":"docx","stage":"decode","part":"body.xml","location":"body#0","loss":"page_margins","action":"use_defaults"}}
+        ])
+    );
+    let bytes = std::fs::read(&output).unwrap();
+    assert_eq!(bytes, facade.bytes);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let h = xml::Element::parse(&header);
+    let s = xml::Element::parse(&section);
+    let ps = s.descendants("hp:p");
+    assert_eq!(ps.len(), 2);
+    for (p, q) in ps.iter().zip(["87", "100"]) {
+        let def = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(def.child("hh:align").attr("vertical"), Some("BASELINE"));
+        for branch in ["hp:case", "hp:default"] {
+            let spacing = def.child("hp:switch").child(branch).child("hh:lineSpacing");
+            assert_eq!((spacing.attr("type"), spacing.attr("value")), (Some("PERCENT"), Some(q)));
+        }
+    }
+}

@@ -633,3 +633,39 @@ fn minimum_spacing_preserves_imported_semantics() {
         );
     }
 }
+
+// 이것을 실패시키는 것: 원본 auto 배수에 출력 비율을 미리 적용, Word 칸 하한을 다시 축소.
+#[test]
+fn mixed_sizes_preserve_source_multipliers_and_word_cell_minima() {
+    for (line, percent, height) in [(240, 100., 7035), (276, 115., 8088)] {
+        let paragraph = format!("<w:p><w:pPr><w:spacing w:line='{line}' w:lineRule='auto'/><w:rPr><w:sz w:val='40'/></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:sz w:val='40'/></w:rPr><w:t>Ag</w:t><w:br/><w:t>Ag</w:t><w:br/><w:t>Ag</w:t></w:r></w:p>");
+        let d = read(&defaults("Cambria", 22), &format!("{paragraph}<w:tbl><w:tblGrid><w:gridCol w:w='4000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w='4000' w:type='dxa'/></w:tcPr>{paragraph}</w:tc></w:tr></w:tbl>"));
+        let p = &d.document.sections()[0].paragraphs[0];
+        let shape = &d.registry.para_shapes[p.para_shape_id.get()];
+        assert_eq!(
+            (shape.line_spacing_type, shape.line_spacing_value),
+            (LineSpacingType::Percentage, percent)
+        );
+        let table = d.document.sections()[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .find_map(|r| match &r.content {
+                hwpforge_core::RunContent::Table(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        let cell = &table.rows[0].cells[0];
+        assert_eq!(table.rows[0].height.unwrap().as_i32(), height);
+        let p = &cell.paragraphs[0];
+        assert_eq!(d.registry.para_shapes[p.para_shape_id.get()].line_spacing_value, percent);
+        assert_eq!(
+            p.runs
+                .iter()
+                .map(|r| d.registry.char_shapes[r.char_shape_id.get()].size.as_i32())
+                .collect::<Vec<_>>(),
+            [1100, 2000]
+        );
+        assert_eq!(loss(&d, "mixed_font_line_height"), 1);
+    }
+}
