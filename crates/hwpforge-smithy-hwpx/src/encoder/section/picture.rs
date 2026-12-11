@@ -139,7 +139,10 @@ pub(crate) fn build_picture(
 
         offset: Some(HxOffset { x: 0, y: 0 }),
         org_sz: Some(HxSizeAttr { width: frame.original.0, height: frame.original.1 }),
-        cur_sz: Some(HxSizeAttr { width: w, height: h }),
+        cur_sz: Some(HxSizeAttr {
+            width: super::super::wire_rules::current_size_axis(w, frame.original.0),
+            height: super::super::wire_rules::current_size_axis(h, frame.original.1),
+        }),
         flip: Some(HxFlip { horizontal: 0, vertical: 0 }),
         rotation_info: Some(HxRotationInfo {
             angle: 0,

@@ -2413,7 +2413,7 @@ pub struct HxPic {
         skip_serializing_if = "Option::is_none"
     )]
     pub org_sz: Option<HxSizeAttr>,
-    /// Current display size.
+    /// Current size, with each axis zero when equal to the original size.
     #[serde(
         rename(serialize = "hp:curSz", deserialize = "curSz"),
         default,

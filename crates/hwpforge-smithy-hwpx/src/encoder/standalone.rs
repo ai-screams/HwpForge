@@ -51,8 +51,8 @@ pub(crate) fn plan(
         // Offset mirrors the translation actually emitted, never source metadata.
         offset: HxOffset { x: tx, y: ty },
         cur: HxSizeAttr {
-            width: if w == original.0 { 0 } else { w },
-            height: if h == original.1 { 0 } else { h },
+            width: super::wire_rules::current_size_axis(w, original.0),
+            height: super::wire_rules::current_size_axis(h, original.1),
         },
         flip: HxFlip { horizontal: u32::from(horizontal), vertical: u32::from(vertical) },
         rotation: HxRotationInfo {
