@@ -493,14 +493,7 @@ impl<'a> SourceLosses<'a> {
     fn warnings(self) -> impl Iterator<Item = MdWarning> {
         let omitted = self.omitted;
         self.groups.into_values().flatten().filter_map(move |mut group| {
-            group.paths.retain(|path| {
-                !path.relative().match_indices('.').any(|(i, _)| {
-                    omitted.contains(&hwpforge_core::node_path::CorePath::new(
-                        path.section(),
-                        &path.relative()[..i],
-                    ))
-                })
-            });
+            group.paths.retain(|path| !inside_omitted(&omitted, path));
             (!group.paths.is_empty()).then_some(MdWarning::RepresentationLost {
                 kind: group.kind,
                 reason: group.reason,
@@ -509,6 +502,30 @@ impl<'a> SourceLosses<'a> {
             })
         })
     }
+
+    /// A whole omitted carrier accounts for losses at its descendants.
+    /// 이것을 실패시키는 것: 생략 경로 필터를 RepresentationLost 에만 적용하기.
+    fn suppress_omitted_list_losses(&self, warnings: &mut Vec<MdWarning>) {
+        warnings.retain(|warning| match warning {
+            MdWarning::ListSemanticsLost { section, path, .. } => !inside_omitted(
+                &self.omitted,
+                &hwpforge_core::node_path::CorePath::new(*section, path),
+            ),
+            _ => true,
+        });
+    }
+}
+
+fn inside_omitted(
+    omitted: &std::collections::HashSet<hwpforge_core::node_path::CorePath>,
+    path: &hwpforge_core::node_path::CorePath,
+) -> bool {
+    path.relative().match_indices('.').any(|(i, _)| {
+        omitted.contains(&hwpforge_core::node_path::CorePath::new(
+            path.section(),
+            &path.relative()[..i],
+        ))
+    })
 }
 
 /// Original flow addresses supply paragraph and caption paths. Only groups and

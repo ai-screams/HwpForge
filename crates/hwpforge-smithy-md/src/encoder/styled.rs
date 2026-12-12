@@ -587,6 +587,7 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     };
     let (markdown, fell_back) = super::guard::checked(blocks, &allowed, &mut st.warnings);
     measures.report(fell_back, document, styles, &mut st.warnings);
+    st.links.suppress_omitted_list_losses(&mut st.warnings);
     st.warnings.extend(st.links.warnings());
     let mut reported = std::collections::HashSet::new();
     st.warnings.retain(|warning| match warning {
@@ -2495,7 +2496,9 @@ fn omit_empty_note(
     if ctx.in_comment || !super::empty_note(paragraphs) {
         return false;
     }
-    st.links.record(control, st.at, control.kind_name(), "empty_note");
+    let path = st.links.path(super::SourceId::Control(control as *const Control as usize), st.at);
+    st.links.omitted.insert(path.clone());
+    st.links.record_path(path, st.at, control.kind_name(), "empty_note");
     let at = st.note_at(control as *const Control as usize);
     st.note_marks.insert(at, Md::new());
     true

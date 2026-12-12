@@ -261,6 +261,7 @@ fn encode_body(
     if let Some(styles) = styles.filter(|_| report) {
         measures.report(fell_back, document, styles, warnings);
     }
+    state.links.suppress_omitted_list_losses(warnings);
     warnings.extend(state.links.warnings());
     markdown
 }
