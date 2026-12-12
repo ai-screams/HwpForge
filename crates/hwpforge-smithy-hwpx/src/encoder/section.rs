@@ -1869,7 +1869,7 @@ fn build_runs(
                     Control::Group { .. } => {
                         ledger.token(hwpforge_core::layout::WireTokenKind::Shape);
                         // Group (묶음 객체) → <hp:container>. Serde cannot
-                        // express the heterogeneous, z-ordered child shapes
+                        // express the heterogeneous child shapes, in stored order,
                         // inside the container, so we build the full fragment
                         // and inject it via the marker-substitution path
                         // (mirroring hyperlink/memo/chart).

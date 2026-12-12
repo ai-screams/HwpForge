@@ -1785,7 +1785,7 @@ fn encode_group_picture_xml(
 ///
 /// Layout mirrors the native fixture: container attributes, the shape-common
 /// block (`offset`/`orgSz`/`curSz`/`flip`/`rotationInfo`/`renderingInfo`),
-/// the child shapes in z-order (each with `groupLevel` = parent + 1), then
+/// the child shapes in stored order (each with `groupLevel` = parent + 1), then
 /// `sz`/`pos`/`outMargin`/`shapeComment`. Children carry absolute geometry —
 /// no rescaling (geometry stays in the `hc:` namespace, which the
 /// per-shape encoders already honor).
@@ -1867,7 +1867,7 @@ fn encode_group_at(
     common.push_str(&serialize_with_root(&sc.rotation_info, "hp:rotationInfo")?);
     common.push_str(&serialize_with_root(&sc.rendering_info, "hp:renderingInfo")?);
 
-    // Children in z-order, each at the next group level. `emitted_idx` only
+    // Children in stored order, each at the next group level. `emitted_idx` only
     // advances for children that actually produce XML — a dropped control
     // (Equation/EmbeddedChart/… — see `encode_group_child_xml`) is reported
     // at the index the next written child takes, so every warning's path

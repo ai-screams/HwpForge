@@ -2663,7 +2663,7 @@
               "type": "object",
               "properties": {
                 "children": {
-                  "description": "Child pictures and drawing objects, in z-order. May nest further\n`Group`s.",
+                  "description": "Child pictures and drawing objects in the order the document\nstores them, not sorted by stacking order (a child's stacking\norder is its placement's `z_order`, 0 when it has no placement).\nMay nest further `Group`s.",
                   "type": "array",
                   "items": {
                     "$ref": "#/$defs/GroupChild"
@@ -4333,7 +4333,7 @@
       "type": "string"
     },
     "GroupChild": {
-      "description": "One child of a [`Control::Group`](super::Control::Group) (묶음 개체), in\nz-order.\n\nA picture is an [`Image`], as in a run; every other child is a drawing\nshape [`Control`] (a nested group included).\n\nIn JSON a picture is `{\"Picture\": {…}}` and a shape is the shape's own\n[`Control`] form (`{\"Rect\": {…}}`), so group JSON written before\npictures could be group children reads unchanged.\n\n# Examples\n\n```\nuse hwpforge_core::control::{Control, GroupChild};\nuse hwpforge_core::image::{Image, ImageFormat};\nuse hwpforge_foundation::HwpUnit;\n\nlet w = HwpUnit::new(1000).unwrap();\nlet children = vec![\n    GroupChild::Picture(Image::new(\"BinData/image1.png\", w, w, ImageFormat::Png)),\n    GroupChild::Shape(Control::rect(w, w).unwrap()),\n];\nlet json = serde_json::to_string(&children).unwrap();\nassert!(json.starts_with(r#\"[{\"Picture\":{\"#));\nassert!(json.contains(r#\"{\"Rect\":{\"#));\nlet back: Vec<GroupChild> = serde_json::from_str(&json).unwrap();\nassert_eq!(back, children);\n```",
+      "description": "One child of a [`Control::Group`](super::Control::Group) (묶음 개체), kept\nin the order the document stores the children.\n\nA picture is an [`Image`], as in a run; every other child is a drawing\nshape [`Control`] (a nested group included).\n\nIn JSON a picture is `{\"Picture\": {…}}` and a shape is the shape's own\n[`Control`] form (`{\"Rect\": {…}}`), so group JSON written before\npictures could be group children reads unchanged.\n\n# Examples\n\n```\nuse hwpforge_core::control::{Control, GroupChild};\nuse hwpforge_core::image::{Image, ImageFormat};\nuse hwpforge_foundation::HwpUnit;\n\nlet w = HwpUnit::new(1000).unwrap();\nlet children = vec![\n    GroupChild::Picture(Image::new(\"BinData/image1.png\", w, w, ImageFormat::Png)),\n    GroupChild::Shape(Control::rect(w, w).unwrap()),\n];\nlet json = serde_json::to_string(&children).unwrap();\nassert!(json.starts_with(r#\"[{\"Picture\":{\"#));\nassert!(json.contains(r#\"{\"Rect\":{\"#));\nlet back: Vec<GroupChild> = serde_json::from_str(&json).unwrap();\nassert_eq!(back, children);\n```",
       "anyOf": [
         {
           "description": "A picture placed in the group. Its `placement` offset is relative to\nthe group's top-left corner, like a shape child's.",

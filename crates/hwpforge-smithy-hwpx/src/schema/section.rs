@@ -263,7 +263,7 @@ pub struct HxRun {
     /// All `<hp:container>` elements in this run (group / 묶음 객체).
     ///
     /// Serialization is NOT driven by this field — the encoder builds the
-    /// container fragment as raw XML (heterogeneous, z-ordered children that
+    /// container fragment as raw XML (heterogeneous children in stored order that
     /// serde cannot express) and injects it via marker substitution. This
     /// field exists for the decode side so a round-tripped `<hp:container>`
     /// deserializes back into a `Control::Group`.
