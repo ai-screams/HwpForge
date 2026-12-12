@@ -171,7 +171,8 @@ pub(crate) struct Resolver {
     #[cfg(test)]
     copied_font_bytes: usize,
 }
-type CharKey = ([FontKey; 3], i32, [bool; 3], u32, bool, Option<u32>, u8, usize);
+type CharKey =
+    ([FontKey; 3], i32, [bool; 3], u32, bool, Option<u32>, u8, usize, (i32, Option<i32>, bool));
 
 impl Resolver {
     pub(crate) fn exact_line_height(base: &Delta) -> Option<i64> {
@@ -808,14 +809,14 @@ impl Resolver {
         let (body_key, _, _) = self.char_key(&effective);
         let body_fonts = effective.char.line_fonts();
         if supported {
-            self.char_shape(&effective)?;
+            self.char_shape(&effective, part, w)?;
         }
         effective.overlay(&Delta { char: marker_char, ..Default::default() }, false);
         let (marker_key, _, collapsed) = self.char_key(&effective);
         let marker_fonts = effective.char.line_fonts();
         // Unsupported horizontal layouts still contribute to height and diagnostics,
         // but have no output character-shape reference.
-        let marker = if supported { Some(self.char_shape(&effective)?) } else { None };
+        let marker = if supported { Some(self.char_shape(&effective, part, w)?) } else { None };
         if collapsed {
             self.emit_marker(group, MarkerDiagnostic::Script, part, w)?;
         }
@@ -1199,7 +1200,7 @@ impl Resolver {
         }
         effective.overlay(direct, false);
         effective.overlay(&input.delta, false);
-        let mut result = self.char_shape(&effective)?;
+        let mut result = self.char_shape(&effective, part, w)?;
         result.reference_missing = input.style.is_some_and(|id| {
             !self.definitions.style(id).is_some_and(|s| s.kind == StyleKind::Character)
         });
@@ -1243,6 +1244,15 @@ impl Resolver {
             || c.size_cs.is_some_and(|v| v != size)
             || c.toggles[3].is_some_and(|v| v != bold)
             || c.toggles[4].is_some_and(|v| v != italic);
+        // Convert Word's t/20 pt to a percentage of the final size; Hancom applies
+        // that percentage to each glyph's advance, so narrow glyphs get less spacing.
+        // Round ties away from zero once, including values that become zero.
+        let numerator = i64::from(c.spacing.unwrap_or(0)) * 500;
+        let spacing =
+            (numerator.abs() + i64::from(size) / 2) / i64::from(size) * numerator.signum();
+        let spacing = (-50..=50).contains(&spacing).then_some(spacing as i32);
+        // Word writes zero when kerning is unchecked, including overrides of enabled styles.
+        let kerning = c.kern.is_some_and(|k| k > 0 && i64::from(size) >= i64::from(k) * 50);
         let key = (
             [family, latin.unwrap_or(family), east.unwrap_or(family)],
             size,
@@ -1252,10 +1262,16 @@ impl Resolver {
             c.highlight.flatten(),
             c.vertical.unwrap_or(0),
             0,
+            (c.ratio.unwrap_or(100), spacing, kerning),
         );
         (key, missing, collapsed)
     }
-    fn char_shape(&mut self, d: &Delta) -> Result<CharResult> {
+    fn char_shape(
+        &mut self,
+        d: &Delta,
+        part: &str,
+        w: &mut Vec<DocxWarning>,
+    ) -> Result<CharResult> {
         #[cfg(test)]
         {
             self.char_shape_calls += 1;
@@ -1312,6 +1328,21 @@ impl Resolver {
                 selection,
             });
         }
+        // Like unknown font metrics, report once per admitted key, not per use.
+        // Keep None in the intern key so a valid zero cannot hide a later loss.
+        // The final size is needed to check spacing; inherited spacing is already
+        // overwritten here, so unrepresentable results use Hancom's default zero.
+        if key.8 .1.is_none() {
+            warn(
+                w,
+                part,
+                "spacing",
+                Kind::UnsupportedAttribute,
+                "character_effect",
+                "ignore",
+                "Unsupported formatting property 'spacing'",
+            )?;
+        }
         self.admit_shape()?;
         self.admit_font_bytes(key.0.iter().map(|&k| self.definitions.fonts.name(k).len()).sum())?;
         self.admit_font_bytes(
@@ -1365,6 +1396,9 @@ impl Resolver {
             .collect::<Result<_>>()?;
         shape.bold = bold;
         shape.italic = italic;
+        shape.ratio = key.8 .0;
+        shape.spacing = key.8 .1.unwrap_or(0);
+        shape.use_kerning = key.8 .2;
         shape.color = color(key.3);
         shape.underline_type = if key.4 { UnderlineType::Bottom } else { UnderlineType::None };
         shape.strikeout_shape = if strike { StrikeoutShape::Solid } else { StrikeoutShape::None };

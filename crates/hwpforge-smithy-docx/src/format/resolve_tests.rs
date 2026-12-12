@@ -121,16 +121,16 @@ fn table_context_precedes_numbering_paragraph_character_and_direct() {
 fn intern_collision_verification_and_admission() {
     let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
     let plain = Delta::default();
-    let a = r.char_shape(&plain).unwrap().id;
+    let a = r.char_shape(&plain, "test", &mut vec![]).unwrap().id;
     // Place the wrong candidate into the real hash bucket before its correct candidate.
     let mut bold = plain.clone();
     bold.char.toggles[0] = Some(true);
-    let b = r.char_shape(&bold).unwrap().id;
+    let b = r.char_shape(&bold, "test", &mut vec![]).unwrap().id;
     let wrong = r.chars.values().flatten().find(|(_, id)| *id == b).copied().unwrap();
     for bucket in r.chars.values_mut() {
         bucket.insert(0, wrong);
     }
-    assert_eq!(r.char_shape(&plain).unwrap().id, a);
+    assert_eq!(r.char_shape(&plain, "test", &mut vec![]).unwrap().id, a);
     let p = r.para_shape(&plain).unwrap();
     let mut ind = plain.clone();
     ind.para.left = Some(100);
@@ -157,9 +157,15 @@ fn canonical_effective_values_share_shapes() {
     b.char.color = Some(0);
     b.para.line = Some(240);
     b.para.before = Some(0);
-    assert_eq!(r.char_shape(&a).unwrap().id, r.char_shape(&b).unwrap().id);
+    assert_eq!(
+        r.char_shape(&a, "test", &mut vec![]).unwrap().id,
+        r.char_shape(&b, "test", &mut vec![]).unwrap().id
+    );
     b.char.fonts[1] = Some(r.fallback_font);
-    assert_ne!(r.char_shape(&a).unwrap().id, r.char_shape(&b).unwrap().id);
+    assert_ne!(
+        r.char_shape(&a, "test", &mut vec![]).unwrap().id,
+        r.char_shape(&b, "test", &mut vec![]).unwrap().id
+    );
     assert_eq!(r.para_shape(&a).unwrap(), r.para_shape(&b).unwrap());
 }
 
@@ -262,7 +268,7 @@ fn key_bytes(value: &impl std::hash::Hash) -> usize {
     bytes.0
 }
 
-// 이것을 실패시키는 것: 정수 글꼴/스타일 키를 공유 문자열 해시로 복원, 문맥·표식 캐시 제거.
+// 이것을 실패시키는 것: 정수 글꼴/스타일 키를 공유 문자열 해시로 복원, 문맥·표식 캐시 제거, 폭 속성 세 필드를 Hash에서 누락.
 #[test]
 fn shared_identifiers_do_not_scale_with_references() {
     for length in [1024, 4096] {
@@ -322,8 +328,9 @@ fn shared_identifiers_do_not_scale_with_references() {
         );
         assert_eq!(key_bytes(&font_key), 8);
         assert_eq!(key_bytes(&r.default_paragraph.unwrap()), 8);
-        // Marker layout and its first-line spacing projection have fixed-size keys.
-        assert_eq!(key_bytes(&delta), 444);
+        // Width fields add three 8-byte Option<i32> None discriminants: a fixed
+        // 24 bytes independent of reference count for marker/layout keys.
+        assert_eq!(key_bytes(&delta), 468);
         for i in 0..16 {
             let input = r.run_input(delta.clone(), None).unwrap();
             let mut p = Paragraph::new(ParaShapeIndex::new(0));
@@ -396,7 +403,7 @@ fn context_and_combination_limits_precede_allocation() {
         Err(DocxError::Limit { resource: "format contexts", observed: 262145, limit: 262144, .. })
     ));
     r.contexts.clear();
-    let c = r.char_shape(&Delta::default()).unwrap();
+    let c = r.char_shape(&Delta::default(), "test", &mut vec![]).unwrap();
     for i in 0..262_144 {
         r.combinations.insert((i + 1, 0), c.clone());
     }
@@ -1031,14 +1038,14 @@ fn selection_cache_reuses_values_and_distinguishes_range_tables() {
     let b = r.definitions.fonts.intern("Ansi", "test", "font").unwrap();
     let e = r.definitions.fonts.intern("East", "test", "font").unwrap();
     d.char.fonts = [Some(a), Some(b), Some(e), None];
-    let first = r.char_shape(&d).unwrap().id;
+    let first = r.char_shape(&d, "test", &mut vec![]).unwrap().id;
     let bytes = r.owned_font_bytes;
     let patterns = r.selections.len();
-    assert_eq!(r.char_shape(&d).unwrap().id, first);
+    assert_eq!(r.char_shape(&d, "test", &mut vec![]).unwrap().id, first);
     assert_eq!(r.owned_font_bytes, bytes);
     assert_eq!(r.selections.len(), patterns);
     d.char.hint = Some(font_selection::Hint::EastAsia);
-    let second = r.char_shape(&d).unwrap().id;
+    let second = r.char_shape(&d, "test", &mut vec![]).unwrap().id;
     assert_ne!(first, second);
     let left = &r.registry.char_shapes[first.get()];
     let right = &r.registry.char_shapes[second.get()];
@@ -1049,14 +1056,14 @@ fn selection_cache_reuses_values_and_distinguishes_range_tables() {
     );
     // Different patterns with the same confirmed table share a value identity.
     d.char.languages[0] = Some(Rc::from("unused"));
-    assert_eq!(r.char_shape(&d).unwrap().id, second);
+    assert_eq!(r.char_shape(&d, "test", &mut vec![]).unwrap().id, second);
     let wrong = r.chars.values().flatten().find(|(_, id)| *id == second).copied().unwrap();
     for bucket in r.chars.values_mut() {
         bucket.insert(0, wrong);
     }
     d.char.hint = None;
     d.char.languages[0] = None;
-    assert_eq!(r.char_shape(&d).unwrap().id, first);
+    assert_eq!(r.char_shape(&d, "test", &mut vec![]).unwrap().id, first);
 }
 
 // 이것을 실패시키는 것: 경계·행·복사할 가족 문자열의 메모리 예산 중 하나를 생략하기.
@@ -1069,7 +1076,7 @@ fn selection_allocations_admit_boundaries_rows_and_family_copies() {
         r.owned_font_bytes = 64 * 1024 * 1024 - remaining;
         let patterns = r.selections.len();
         assert!(matches!(
-            r.char_shape(&d),
+            r.char_shape(&d, "test", &mut vec![]),
             Err(DocxError::Limit { resource: "materialized font bytes", .. })
         ));
         assert_eq!(r.selections.len(), patterns);
@@ -1079,14 +1086,14 @@ fn selection_allocations_admit_boundaries_rows_and_family_copies() {
     let mut d = Delta::default();
     d.char.fonts[3] = Some(key);
     d.char.cs = Some(true);
-    r.char_shape(&d).unwrap();
+    r.char_shape(&d, "test", &mut vec![]).unwrap();
     d.char.size = Some(1200);
     let base_bytes =
         r.char_key(&d).0 .0.iter().map(|&k| r.definitions.fonts.name(k).len()).sum::<usize>();
     r.owned_font_bytes = 64 * 1024 * 1024 - base_bytes;
     let count = r.registry.char_shapes.len();
     assert!(matches!(
-        r.char_shape(&d),
+        r.char_shape(&d, "test", &mut vec![]),
         Err(DocxError::Limit { resource: "materialized font bytes", .. })
     ));
     assert_eq!(r.registry.char_shapes.len(), count);
@@ -1097,7 +1104,7 @@ fn selection_allocations_admit_boundaries_rows_and_family_copies() {
 fn selection_pattern_limit_precedes_translation_but_allows_hits() {
     let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
     let d = Delta::default();
-    let id = r.char_shape(&d).unwrap().id;
+    let id = r.char_shape(&d, "test", &mut vec![]).unwrap().id;
     let (pattern, selection) =
         r.selections.iter().next().map(|(p, s)| (p.clone(), Rc::clone(s))).unwrap();
     for i in 0..MAX_SHAPES - r.selections.len() {
@@ -1105,11 +1112,11 @@ fn selection_pattern_limit_precedes_translation_but_allows_hits() {
         p.languages[0] = Some(Rc::from(format!("language-{i}")));
         r.selections.insert(p, Rc::clone(&selection));
     }
-    assert_eq!(r.char_shape(&d).unwrap().id, id);
+    assert_eq!(r.char_shape(&d, "test", &mut vec![]).unwrap().id, id);
     let mut fresh = d;
     fresh.char.languages[0] = Some(Rc::from("fresh"));
     assert!(matches!(
-        r.char_shape(&fresh),
+        r.char_shape(&fresh, "test", &mut vec![]),
         Err(DocxError::Limit { resource: "font selection patterns", .. })
     ));
 }
@@ -1159,7 +1166,7 @@ fn font_registration_preserves_projection_order_before_range_families() {
     for (i, name) in ["Ascii", "Ansi", "East", "Complex"].into_iter().enumerate() {
         d.char.fonts[i] = Some(r.definitions.fonts.intern(name, "test", "font").unwrap());
     }
-    let id = r.char_shape(&d).unwrap().id;
+    let id = r.char_shape(&d, "test", &mut vec![]).unwrap().id;
     let names: Vec<_> = r.registry.fonts[before..].iter().map(|font| font.as_str()).collect();
     assert_eq!(names, ["East", "Ansi", "Ascii"]);
     assert_eq!(r.registry.char_shapes[id.get()].font, "East");
@@ -1182,7 +1189,7 @@ fn script_forcing_properties_keep_explicit_boolean_values() {
         );
         let delta = d.defaults.clone();
         let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
-        let id = r.char_shape(&delta).unwrap().id;
+        let id = r.char_shape(&delta, "test", &mut vec![]).unwrap().id;
         let family = r.registry.char_shapes[id.get()]
             .font_ranges
             .iter()
@@ -1205,7 +1212,7 @@ fn script_forcing_properties_keep_explicit_boolean_values() {
             let d = definitions(&format!("<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Ascii' w:hAnsi='Ansi' w:eastAsia='East' w:cs='Complex'/><w:{property} w:val='{value}'/></w:rPr></w:rPrDefault></w:docDefaults>"));
             let delta = d.defaults.clone();
             let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
-            let id = r.char_shape(&delta).unwrap().id;
+            let id = r.char_shape(&delta, "test", &mut vec![]).unwrap().id;
             let family = r.registry.char_shapes[id.get()]
                 .font_ranges
                 .iter()
@@ -1259,8 +1266,8 @@ fn natural_height_reads_the_selected_family_without_changing_line_script() {
     let mut delta = Delta::default();
     delta.char.fonts = [Some(east), Some(latin), Some(east), None];
     delta.char.size = Some(1000);
-    let result = r.char_shape(&delta).unwrap();
-    let cached = r.char_shape(&delta).unwrap();
+    let result = r.char_shape(&delta, "test", &mut vec![]).unwrap();
+    let cached = r.char_shape(&delta, "test", &mut vec![]).unwrap();
     assert!(Rc::ptr_eq(&result.selection, &cached.selection));
     let mut line = LogicalLine::default();
     r.add_scalar_height(&mut line, &cached, 'A', false, "body", &mut vec![]).unwrap();
@@ -1294,7 +1301,7 @@ fn selected_height_requires_measured_coverage_and_regular_face() {
         delta.char.toggles[0] = Some(bold);
         delta.char.toggles[1] = Some(italic);
         delta.char.vertical = Some(vertical);
-        let mut result = r.char_shape(&delta).unwrap();
+        let mut result = r.char_shape(&delta, "test", &mut vec![]).unwrap();
         result.line_fonts = [Some(old), Some(old)];
         result.selection = Rc::new(Selection {
             rows: vec![SelectedRange {
@@ -1321,7 +1328,7 @@ fn unresolved_selection_keeps_the_existing_height_supplier() {
     let font = r.definitions.fonts.intern("Cambria", "test", "font").unwrap();
     let mut delta = Delta::default();
     delta.char.fonts = [Some(font); 4];
-    let mut result = r.char_shape(&delta).unwrap();
+    let mut result = r.char_shape(&delta, "test", &mut vec![]).unwrap();
     for rows in [
         vec![],
         vec![SelectedRange {
@@ -1367,7 +1374,7 @@ fn selected_glyph_height_follows_regular_cmap_coverage() {
     let mut delta = Delta::default();
     delta.char.fonts = [Some(old), Some(chosen), Some(old), None];
     delta.char.size = Some(1000);
-    let mut result = r.char_shape(&delta).unwrap();
+    let mut result = r.char_shape(&delta, "test", &mut vec![]).unwrap();
     result.line_fonts = [Some(old), Some(old)];
     for (scalar, expected) in [
         ('‒', (950.1953125, 222.16796875, true)),
@@ -1399,10 +1406,253 @@ fn forced_complex_font_keeps_hanja_height_unqualified() {
     delta.char.size = Some(1000);
     delta.char.size_cs = Some(1000);
     delta.char.cs = Some(true);
-    let result = r.char_shape(&delta).unwrap();
+    let result = r.char_shape(&delta, "test", &mut vec![]).unwrap();
     assert_eq!(font_selection::selected_family(&result.selection.rows, '漢'), Some(chosen));
     assert_eq!(result.line_fonts, [Some(old), Some(old)]);
     let mut line = LogicalLine::default();
     r.add_scalar_height(&mut line, &result, '漢', true, "body", &mut vec![]).unwrap();
     assert_eq!(line.height.components(true), (0.0, 0.0, false));
+}
+
+// 이것을 실패시키는 것: 폭 속성 overlay 생략, 크기 결정 전 자간/커닝 환산, 직접 문턱 override 생략.
+#[test]
+fn character_width_inherits_raw_values_until_final_size() {
+    let d = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/><w:w w:val='50'/><w:spacing w:val='20'/><w:kern w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='table' w:styleId='t'><w:rPr><w:w w:val='150'/><w:spacing w:val='-10'/><w:kern w:val='20'/></w:rPr></w:style><w:style w:type='paragraph' w:styleId='parent'><w:rPr><w:w w:val='120'/><w:spacing w:val='20'/><w:kern w:val='24'/></w:rPr></w:style><w:style w:type='paragraph' w:styleId='p'><w:basedOn w:val='parent'/><w:rPr><w:sz w:val='22'/></w:rPr></w:style><w:style w:type='character' w:styleId='c'><w:rPr><w:w w:val='80'/><w:spacing w:val='-10'/><w:kern w:val='22'/></w:rPr></w:style>");
+    let mut w = vec![];
+    let mut r = Resolver::new(d, false, &mut w).unwrap();
+    let t = r.definitions.style_key("t", "test", "style").unwrap();
+    let p = r.definitions.style_key("p", "test", "style").unwrap();
+    let c = r.definitions.style_key("c", "test", "style").unwrap();
+    let direct = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='40'/><w:w w:val='100'/><w:spacing w:val='0'/><w:kern w:val='42'/></w:rPr></w:rPrDefault></w:docDefaults>").defaults;
+    for (table, paragraph, character, delta, expected) in [
+        (None, None, None, Delta::default(), (50, 10, false)),
+        (Some(t), None, None, Delta::default(), (150, -5, true)),
+        (Some(t), Some(p), None, Delta::default(), (120, 9, false)),
+        (Some(t), Some(p), Some(c), Delta::default(), (80, -5, true)),
+        (Some(t), Some(p), Some(c), direct.clone(), (100, 0, false)),
+    ] {
+        let base = r.context(table, paragraph, &Delta::default(), "test", &mut w).unwrap();
+        let result = r
+            .character(
+                &base,
+                &Delta::default(),
+                &RunInput { style: character, delta },
+                "test",
+                &mut w,
+            )
+            .unwrap();
+        let shape = &r.registry.char_shapes[result.id.get()];
+        assert_eq!((shape.ratio, shape.spacing, shape.use_kerning), expected);
+    }
+    let mut size_only = Delta::default();
+    size_only.char.size = Some(2000);
+    let base = r.context(Some(t), Some(p), &Delta::default(), "test", &mut w).unwrap();
+    let result = r.character(&base, &size_only, &RunInput::default(), "test", &mut w).unwrap();
+    let shape = &r.registry.char_shapes[result.id.get()];
+    assert_eq!((shape.ratio, shape.spacing, shape.use_kerning), (120, 5, true));
+}
+
+// 이것을 실패시키는 것: 자간 절삭/음수 반올림 반전, 문턱의 >=를 >로 변경, kern=0 켬, 폭 최종값을 intern key에서 누락.
+#[test]
+fn character_width_rounding_thresholds_and_canonical_defaults() {
+    let mut r = Resolver::new(Definitions::default(), false, &mut vec![]).unwrap();
+    let plain = r
+        .character(&Delta::default(), &Delta::default(), &RunInput::default(), "test", &mut vec![])
+        .unwrap()
+        .id;
+    for (size, spacing, kern, ratio, expected) in [
+        ("20", "20", "22", "50", (50, 10, false)),
+        ("22", "20", "22", "150", (150, 9, true)),
+        ("40", "20", "22", "200", (200, 5, true)),
+        ("20", "-10", "0", "100", (100, -5, false)),
+        ("22", "-10", "24", "100", (100, -5, false)),
+        ("40", "-10", "42", "100", (100, -3, false)),
+        ("20", "1", "21", "100", (100, 1, false)),
+        ("20", "-1", "21", "100", (100, -1, false)),
+        ("22", "1", "23", "100", (100, 0, false)),
+        ("22", "-1", "23", "100", (100, 0, false)),
+        ("20", "100", "21", "100", (100, 50, false)),
+        ("20", "-100", "21", "100", (100, -50, false)),
+        ("20", "0", "21", "100", (100, 0, false)),
+    ] {
+        let d = definitions(&format!("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='{size}'/><w:w w:val='{ratio}'/><w:spacing w:val='{spacing}'/><w:kern w:val='{kern}'/></w:rPr></w:rPrDefault></w:docDefaults>")).defaults;
+        let result =
+            r.character(&d, &Delta::default(), &RunInput::default(), "test", &mut vec![]).unwrap();
+        let shape = &r.registry.char_shapes[result.id.get()];
+        assert_eq!(
+            (shape.ratio, shape.spacing, shape.use_kerning),
+            expected,
+            "{size}/{spacing}/{kern}/{ratio}"
+        );
+        let wrong = r.chars.values().flatten().find(|(_, id)| *id == plain).copied().unwrap();
+        for bucket in r.chars.values_mut() {
+            bucket.insert(0, wrong);
+        }
+        let cached =
+            r.character(&d, &Delta::default(), &RunInput::default(), "test", &mut vec![]).unwrap();
+        assert_eq!(cached.id, result.id);
+    }
+    let explicit = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/><w:w w:val='100'/><w:spacing w:val='0'/><w:kern w:val='21'/></w:rPr></w:rPrDefault></w:docDefaults>").defaults;
+    let result = r
+        .character(&explicit, &Delta::default(), &RunInput::default(), "test", &mut vec![])
+        .unwrap();
+    assert_eq!(result.id, plain);
+}
+
+// 이것을 실패시키는 것: 범위 밖 값 clamp/무경고 수용, 잘못된 숫자 기본값 수용, 잘못된 속성 이름/namespace 수용.
+#[test]
+fn character_width_invalid_values_keep_loss_warnings() {
+    for properties in [
+        "<w:w w:val='49'/><w:w w:val='201'/><w:w/><w:w w:val='oops'/>",
+        "<w:spacing w:val='101'/><w:kern w:val='-1'/><w:kern w:val='bad'/><w:spacing w:val='2147483648'/>",
+        "<w:spacing w:val='-101'/><w:kern/><w:spacing/><w:w w:val='100.5'/>",
+        "<w:w w:val='2147483647'/><w:spacing w:val='-2147483648'/><w:kern w:val='2147483648'/><w:w w:val='-2147483648'/>",
+    ] {
+        let mut d = Definitions::default();
+        let mut w = vec![];
+        let xml = format!("<w:styles xmlns:w='{}'><w:docDefaults><w:rPrDefault><w:rPr>{properties}</w:rPr></w:rPrDefault></w:docDefaults></w:styles>", W_NS.1);
+        d.read(xml.as_bytes(), "styles.xml", "styles", &mut crate::xml::TextBudget::default(), &mut w).unwrap();
+        let base = d.defaults.clone();
+        let mut r = Resolver::new(d, false, &mut w).unwrap();
+        let result = r.character(&base, &Delta::default(), &RunInput::default(), "styles.xml", &mut w).unwrap();
+        let shape = &r.registry.char_shapes[result.id.get()];
+        assert_eq!((shape.ratio, shape.spacing, shape.use_kerning), (100, 0, false));
+        assert_eq!(w.iter().map(|w| (w.code(), w.loss(), w.action(), w.count())).collect::<Vec<_>>(), [("DOCX_UNSUPPORTED_ATTRIBUTE", "character_effect", "ignore", 4)]);
+    }
+    let d = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:W w:val='150'/><w:Spacing w:val='20'/><w:Kern w:val='0'/><x:w xmlns:x='urn:other' w:val='150'/></w:rPr></w:rPrDefault></w:docDefaults>");
+    let base = d.defaults.clone();
+    let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
+    let result =
+        r.character(&base, &Delta::default(), &RunInput::default(), "test", &mut vec![]).unwrap();
+    let shape = &r.registry.char_shapes[result.id.get()];
+    assert_eq!((shape.ratio, shape.spacing, shape.use_kerning), (100, 0, false));
+}
+
+// 이것을 실패시키는 것: k > 0 가드 제거, run의 0을 지정 안 함으로 취급.
+#[test]
+fn character_width_zero_kerning_overrides_enabled_defaults() {
+    let d = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/><w:kern w:val='2'/></w:rPr></w:rPrDefault></w:docDefaults>");
+    let base = d.defaults.clone();
+    let mut r = Resolver::new(d, false, &mut vec![]).unwrap();
+    let enabled =
+        r.character(&base, &Delta::default(), &RunInput::default(), "body", &mut vec![]).unwrap();
+    assert!(r.registry.char_shapes[enabled.id.get()].use_kerning);
+    let direct = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:kern w:val='0'/></w:rPr></w:rPrDefault></w:docDefaults>").defaults;
+    let disabled = r
+        .character(
+            &base,
+            &Delta::default(),
+            &RunInput { delta: direct, style: None },
+            "body",
+            &mut vec![],
+        )
+        .unwrap();
+    assert!(!r.registry.char_shapes[disabled.id.get()].use_kerning);
+}
+
+// 이것을 실패시키는 것: % 접미사 미처리/반복 제거, 소수/공백 정규화, 다른 정수 속성까지 % 허용.
+#[test]
+fn character_width_percent_suffix_preserves_integer_validation_and_inheritance() {
+    for (value, expected, count) in [
+        ("90", 90, 0),
+        ("90%", 90, 0),
+        ("90%%", 150, 1),
+        ("90.0%", 150, 1),
+        (" 90%", 150, 1),
+        ("90 %", 150, 1),
+        ("90% ", 150, 1),
+        ("90.0", 150, 1),
+        ("90%\t", 150, 1),
+    ] {
+        let mut d = Definitions::default();
+        let mut warnings = vec![];
+        let xml = format!("<w:styles xmlns:w='{}'><w:docDefaults><w:rPrDefault><w:rPr><w:w w:val='150'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='character' w:styleId='width'><w:rPr><w:w w:val='{value}'/></w:rPr></w:style></w:styles>", W_NS.1);
+        d.read(
+            xml.as_bytes(),
+            "styles.xml",
+            "styles",
+            &mut crate::xml::TextBudget::default(),
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(warnings.iter().map(|w| w.count()).sum::<u64>(), count, "{value}");
+        let style = d.style_key("width", "test", "style").unwrap();
+        let base = d.defaults.clone();
+        let mut r = Resolver::new(d, false, &mut warnings).unwrap();
+        let result = r
+            .character(
+                &base,
+                &Delta::default(),
+                &RunInput { delta: Delta::default(), style: Some(style) },
+                "body",
+                &mut warnings,
+            )
+            .unwrap();
+        assert_eq!(r.registry.char_shapes[result.id.get()].ratio, expected, "{value}");
+    }
+    for property in ["spacing", "kern"] {
+        let mut d = Definitions::default();
+        let mut warnings = vec![];
+        let xml = format!("<w:styles xmlns:w='{}'><w:docDefaults><w:rPrDefault><w:rPr><w:{property} w:val='20%'/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>", W_NS.1);
+        d.read(
+            xml.as_bytes(),
+            "styles.xml",
+            "styles",
+            &mut crate::xml::TextBudget::default(),
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(warnings.iter().map(|w| w.count()).sum::<u64>(), 1);
+        assert_eq!((d.defaults.char.spacing, d.defaults.char.kern), (None, None));
+    }
+}
+
+// 이것을 실패시키는 것: intern 적중 전 경고, 범위 밖 자간을 유효한 0과 같은 키로 취급.
+#[test]
+fn character_width_spacing_loss_is_once_per_interned_shape_with_numbered_runs() {
+    let mut d = definitions("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/></w:rPr></w:rPrDefault></w:docDefaults>");
+    let xml = format!("<w:numbering xmlns:w='{}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:suff w:val='space'/></w:lvl></w:abstractNum><w:num w:numId='7'><w:abstractNumId w:val='1'/></w:num></w:numbering>", W_NS.1);
+    d.read(
+        xml.as_bytes(),
+        "numbering.xml",
+        "numbering",
+        &mut crate::xml::TextBudget::default(),
+        &mut vec![],
+    )
+    .unwrap();
+    let mut warnings = vec![];
+    let mut r = Resolver::new(d, false, &mut warnings).unwrap();
+    // A valid default encountered first must not hide a later spacing loss.
+    r.char_shape(&Delta::default(), "body", &mut warnings).unwrap();
+    let mut direct = Delta::default();
+    direct.char.spacing = Some(101);
+    direct.para.num_id = Some(7);
+    direct.para.level = Some(0);
+    for _ in 0..3 {
+        let mut paragraph = Paragraph::new(ParaShapeIndex::new(0));
+        for _ in 0..4 {
+            let input = r.run_input(direct.clone(), None).unwrap();
+            paragraph.add_run(hwpforge_core::Run::text("AV To", input));
+        }
+        let (resolved, _, number) = r
+            .finish(
+                (&mut paragraph, &[], None, &[], &[]),
+                None,
+                &direct,
+                Some((&direct, None)),
+                "body",
+                &mut warnings,
+            )
+            .unwrap();
+        assert!(number.is_some());
+        assert!(resolved.para.projected_marker.unwrap().char_shape.is_some());
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.loss() == "character_effect")
+                .map(|w| w.count())
+                .sum::<u64>(),
+            1
+        );
+    }
 }

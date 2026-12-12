@@ -105,6 +105,10 @@ pub(crate) struct CharDelta {
     rtl: Option<bool>,
     size: Option<i32>,
     size_cs: Option<i32>,
+    ratio: Option<i32>,
+    // Keep twips and half-point thresholds until the effective size is known.
+    spacing: Option<i32>,
+    kern: Option<i32>,
     // b, i, strike, bCs, iCs. None is not the same operation as false.
     toggles: [Option<bool>; 5],
     underline: Option<bool>,
@@ -188,7 +192,10 @@ impl Delta {
                 *a = b;
             }
         }
-        overwrite!(self.char, other.char, size, size_cs, underline, color, highlight, vertical);
+        overwrite!(
+            self.char, other.char, size, size_cs, ratio, spacing, kern, underline, color,
+            highlight, vertical
+        );
         overwrite!(
             self.para,
             other.para,

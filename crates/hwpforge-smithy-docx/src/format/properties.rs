@@ -145,6 +145,29 @@ pub(super) fn read_property(
                 d.char.size_cs = r.number("val", 50, 1)?;
                 Ok(())
             }),
+            "w" | "spacing" | "kern" => r.leaf(&["val"], |r| {
+                let value = attr(e, "val").and_then(|v| {
+                    let number = if name == "w" { v.strip_suffix('%').unwrap_or(v) } else { v };
+                    number.parse::<i32>().ok()
+                });
+                let value = value.filter(|v| match name {
+                    "w" => (50..=200).contains(v),
+                    "kern" => *v >= 0,
+                    _ => true,
+                });
+                if value.is_none() {
+                    // Invalid declarations remain unspecified, so an inherited value survives.
+                    // Spacing's output range can only be checked after resolving font size.
+                    // Unrepresentable width properties retain their original loss contract.
+                    r.unsupported("character_effect")?;
+                }
+                match name {
+                    "w" => d.char.ratio = value,
+                    "spacing" => d.char.spacing = value,
+                    _ => d.char.kern = value,
+                }
+                Ok(())
+            }),
             "u" => r.leaf(&["val"], |r| {
                 d.char.underline = match attr(e, "val").unwrap_or("single") {
                     "single" => Some(true),
@@ -259,8 +282,8 @@ pub(super) fn read_property(
                 }
                 Ok(())
             }),
-            "caps" | "smallCaps" | "w" | "spacing" | "kern" | "position" | "bdr" | "shd"
-            | "outline" | "shadow" | "emboss" | "imprint" | "dstrike" => {
+            "caps" | "smallCaps" | "position" | "bdr" | "shd" | "outline" | "shadow" | "emboss"
+            | "imprint" | "dstrike" => {
                 r.unsupported("character_effect")?;
                 Ok(PropertyState::Excluded)
             }
