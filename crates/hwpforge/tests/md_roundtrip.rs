@@ -452,21 +452,6 @@ mod known_differences {
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 일반 HTML 주석의 생략 성공은 별도로 검사하며, 그림·빈 줄 정의의 거부는 유지한다.
-    // 이것을 실패시키는 것: 그림 정의 또는 빈 줄 정의를 평문으로 바꾸기.
-    #[test]
-    fn comment_picture_and_line_break_definitions_are_rejected() {
-        let md = MdDecoder::decode_with_default("R[^a]\n\n[^a]: ![image](image.png)\n").unwrap();
-        assert!(first_decoded_note(&md)[0].runs.iter().any(|r| r.content.is_image()));
-        assert_read_error(
-            "R[^a]\n\n[^a]: <br>\n",
-            hwpforge::md::MdErrorCode::EmptyNoteDefinition,
-            "EmptyNoteDefinition { label: \"a\" }",
-            "break",
-        );
-    }
-
-    // 현재 동작을 고정하며 의도한 계약이 아니다.
     // 이것을 실패시키는 것: LF와 공백을 같은 것으로 비교하기.
     #[test]
     fn line_breaks_outside_cells_become_spaces() {
@@ -739,6 +724,20 @@ mod known_differences {
             assert_other_line_break(context, markdown, &paths);
         }
     }
+}
+
+// 정의 안 그림은 그림으로 읽고, `<br>`만 있는 정의는 빈 정의로 거부한다.
+// 이것을 실패시키는 것: 그림 정의 또는 빈 줄 정의를 평문으로 바꾸기.
+#[test]
+fn picture_definition_reads_and_line_break_definition_is_rejected() {
+    let md = MdDecoder::decode_with_default("R[^a]\n\n[^a]: ![image](image.png)\n").unwrap();
+    assert!(first_decoded_note(&md)[0].runs.iter().any(|r| r.content.is_image()));
+    assert_read_error(
+        "R[^a]\n\n[^a]: <br>\n",
+        hwpforge::md::MdErrorCode::EmptyNoteDefinition,
+        "EmptyNoteDefinition { label: \"a\" }",
+        "break",
+    );
 }
 
 fn assert_definition(

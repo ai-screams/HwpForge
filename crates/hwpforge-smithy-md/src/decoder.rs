@@ -3444,10 +3444,8 @@ text
     /// `<a href>` and `<img src alt>` take the Markdown link and picture
     /// paths: the same URL policy, a link's `<br>` in its text, the same
     /// picture; a link inside a link and a picture inside a picture fail,
-    /// and so does either without its target or in a note definition
-    /// (whose Markdown links and pictures fail too).
-    /// 이것을 실패시키는 것: 링크 안 링크 검사 삭제 · 그림 안 그림 검사 삭제 ·
-    /// 정의 안 거부 삭제.
+    /// and so does either without its target.
+    /// 이것을 실패시키는 것: 링크 안 링크 검사 삭제 · 그림 안 그림 검사 삭제.
     #[test]
     fn html_link_and_picture_take_the_markdown_paths() {
         let first = |md: &str| {
@@ -3580,7 +3578,7 @@ text
     /// The table grammar is the encoder's; each way out of it fails, and a
     /// span is 1 to 65535 written in digits, once.
     /// 이것을 실패시키는 것: 순서 검사 하나씩 삭제 · span 0·범위 밖 허용 · 칸 서식 닫힘 검사
-    /// 삭제 · 블록 끝에 열린 표 받기 · 인라인·정의 안 표 받기.
+    /// 삭제 · 블록 끝에 열린 표 받기 · 인라인 표 받기.
     #[test]
     fn html_table_grammar_is_the_encoders() {
         let table = |rows: &str| format!("<table>\n<tbody>\n{rows}\n</tbody>\n</table>");
