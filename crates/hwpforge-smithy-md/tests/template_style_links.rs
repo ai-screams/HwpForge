@@ -949,13 +949,11 @@ fn item_blocks_roundtrip_in_their_item() {
     }
 }
 
-/// Code-font text a list holds stays in its item in the styled view: a
-/// continuation in the list item's code font is a fence at its item's
-/// content column, a numbered item in a code font is its marker holding the
-/// fence; neither is reported lost, and what follows still joins the item.
-/// 이것을 실패시키는 것: 코드 글꼴 판정을 소유 항목 판정보다 먼저.
+/// A list style's own code font keeps ordinary text in its item, including
+/// continuations; it adds no code fence and loses no list semantics.
+/// 이것을 실패시키는 것: 스타일 기본 글꼴 비교 삭제.
 #[test]
-fn code_font_list_text_stays_in_its_item() {
+fn list_style_code_font_is_plain_item_text() {
     let code_font = |styles: &str| {
         Template::from_yaml(&format!(
             "meta:\n  name: mono\n  version: 1.0.0\n  extends: default\nstyles:\n{styles}"
@@ -963,26 +961,16 @@ fn code_font_list_text_stays_in_its_item() {
         .unwrap()
     };
     let font = "    char_shape:\n      font: D2Coding\n";
-    for (template, md, code, items) in [
-        (
-            code_font(&format!("  list_item:\n{font}")),
-            "1. parent\n\n   tail\n\n   more",
-            vec![("tail\n".to_string(), 1), ("more\n".to_string(), 1)],
-            vec![("parent".to_string(), 1, true, None)],
-        ),
-        (
-            code_font(&format!("  numbered_item:\n{font}")),
-            "1. x\n2. y",
-            vec![("x\n".to_string(), 1), ("y\n".to_string(), 1)],
-            vec![(String::new(), 1, true, None), (String::new(), 1, true, None)],
-        ),
+    for (template, md) in [
+        (code_font(&format!("  list_item:\n{font}")), "1. parent\n\n   tail\n\n   more"),
+        (code_font(&format!("  numbered_item:\n{font}")), "1. x\n2. y"),
     ] {
         let bytes = wire(md, &template, HancomStyleSet::Modern);
         let back = HwpxDecoder::decode(&bytes).unwrap();
         let lookup = HwpxStyleLookup::new(&back.style_store, &back.image_store);
         let out = MdEncoder::encode_styled(&back.document.validate().unwrap(), &lookup);
-        assert_eq!(parsed_blocks(&out.markdown).0, code, "{:?}", out.markdown);
-        assert_eq!(parsed_items(&out.markdown), items, "{:?}", out.markdown);
+        assert!(parsed_blocks(&out.markdown).0.is_empty(), "{:?}", out.markdown);
+        assert_eq!(parsed_items(&out.markdown), parsed_items(md), "{:?}", out.markdown);
         assert!(
             !out.warnings
                 .iter()

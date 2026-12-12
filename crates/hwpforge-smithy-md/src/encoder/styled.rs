@@ -664,7 +664,7 @@ fn render_paragraphs(
         // column for a continuation, at column 0 with no open item.
         // Only code-font text nothing holds joins the code lines.
         // 이것을 실패시키는 것: 코드 글꼴 continuation·항목을 코드 줄 모으기로
-        // (`code_font_list_text_stays_in_its_item`) · 일반 continuation 배치
+        // (`code_list_paragraph_stays_an_item`) · 일반 continuation 배치
         // (`item_blocks_roundtrip_in_their_item`).
         let code_level = list_format::code_continuation_level(paragraph, styles, flow.role);
         let text_level = list_format::continuation_level(paragraph, styles, flow.role);
@@ -700,7 +700,7 @@ fn render_paragraphs(
             let source = source(vec![super::guard::plain_text(&text)], vec![st.at]);
             blocks.push(Block { lists: Vec::new(), markdown, source, body: false, tight });
             as_item
-        // Code block detection: all text runs with code font.
+        // Code block detection relative to the paragraph style.
         // InlineText runs (inline-tab carry) fold to
         // their `\t`-bearing plain string.
         } else if code_font {
@@ -3405,7 +3405,9 @@ const CODE_FONTS: &[&str] = &[
     "Nanum Gothic Coding",
 ];
 
-/// Returns true if all text runs in the paragraph use a monospace/code font.
+/// Code-font text is a block only for the exact Markdown `code` role or
+/// when each run's font differs from the paragraph style's font. An unknown
+/// style font keeps the font-only fallback.
 fn is_code_paragraph(paragraph: &Paragraph, styles: &dyn StyleLookup) -> bool {
     // `carries_text()` matches both `Text(String)` and `InlineText(...)`
     // so a paragraph that picked up `InlineText` after the HWPX
@@ -3418,10 +3420,18 @@ fn is_code_paragraph(paragraph: &Paragraph, styles: &dyn StyleLookup) -> bool {
     if text_runs.is_empty() || !list_format::holds_only_text(paragraph) {
         return false;
     }
+    let code_style = paragraph.style_ref.and_then(|id| styles.style_name(id)) == Some("code");
+    let style_font = paragraph
+        .style_ref
+        .and_then(|id| styles.style_char_shape(id))
+        .and_then(|id| styles.char_font_name(id));
     text_runs.iter().all(|run| {
         styles
             .char_font_name(run.char_shape_id)
-            .map(|name| CODE_FONTS.iter().any(|cf| name.contains(cf)))
+            .map(|name| {
+                CODE_FONTS.iter().any(|cf| name.contains(cf))
+                    && (code_style || style_font.is_none_or(|base| name != base))
+            })
             .unwrap_or(false)
     })
 }
@@ -5047,6 +5057,33 @@ mod tests {
         let output = encode_styled(&doc, &styles);
         assert!(output.markdown.contains("```"), "expected code block markers");
         assert!(output.markdown.contains("let x = 1;"));
+    }
+
+    // 이것을 실패시키는 것: 스타일 글꼴을 모를 때 false 로 반환.
+    #[test]
+    fn code_font_falls_back_when_the_style_font_is_unknown() {
+        struct UnknownBase(Option<CharShapeIndex>);
+        impl StyleLookup for UnknownBase {
+            fn char_font_name(&self, id: CharShapeIndex) -> Option<&str> {
+                (id.get() == 1).then_some("D2Coding")
+            }
+            fn style_char_shape(&self, _id: StyleRef) -> Option<CharShapeIndex> {
+                self.0
+            }
+        }
+        for style_ref in [None, Some(StyleRef::new(0))] {
+            for base_shape in [None, Some(CharShapeIndex::new(0))] {
+                let mut p = Paragraph::with_runs(
+                    vec![Run::text("code", CharShapeIndex::new(1))],
+                    ParaShapeIndex::new(0),
+                );
+                p.style_ref = style_ref;
+                assert_eq!(
+                    encode_styled(&validated_document(vec![p]), &UnknownBase(base_shape)).markdown,
+                    "```\ncode\n```"
+                );
+            }
+        }
     }
 
     #[test]
