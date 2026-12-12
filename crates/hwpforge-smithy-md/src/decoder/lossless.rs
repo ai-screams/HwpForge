@@ -100,7 +100,7 @@ pub(super) fn decode_lossless_sections(content: &str) -> MdResult<Vec<Section>> 
 enum OpenNode {
     Section(SectionNode),
     Paragraph(ParagraphNode),
-    Table(TableNode),
+    Table(Box<TableNode>),
     Row(RowNode),
     Cell(CellNode),
     Span(SpanNode),
@@ -151,6 +151,7 @@ struct ParagraphNode {
 
 #[derive(Debug)]
 struct TableNode {
+    placement: Option<hwpforge_core::placement::ObjectPlacement>,
     char_shape_id: CharShapeIndex,
     frame: hwpforge_core::ObjectFrame,
     rows: Vec<TableRow>,
@@ -250,7 +251,7 @@ fn parse_start_tag(start: &BytesStart<'_>, stack: &[OpenNode]) -> MdResult<OpenN
             para_shape_id: parse_para_index_attr(start, "p", "data-para-shape")?,
             runs: Vec::new(),
         })),
-        "table" => Ok(OpenNode::Table(parse_table_node(start)?)),
+        "table" => Ok(OpenNode::Table(Box::new(parse_table_node(start)?))),
         "tr" => Ok(OpenNode::Row(RowNode {
             is_header: parse_flag_attr(start, "tr", g::ROW_HEADER)?,
             cells: Vec::new(),
@@ -535,6 +536,10 @@ fn attach_closed_node(
             let mut core_table =
                 Table::new(rows).with_no_adjust(table.no_adjust).with_cell_zones(table.cell_zones);
             core_table.frame = table.frame;
+            // 이것을 실패시키는 것: 읽은 배치 부착 삭제(`a_table_round_trips_its_placement`).
+            if let Some(placement) = table.placement {
+                core_table = core_table.with_placement(placement);
+            }
             if let Some(width) = table.width {
                 core_table = core_table.with_width(width);
             }
@@ -1048,48 +1053,7 @@ impl Attrs {
     /// 부호 없는 offset 파싱(`group_round_trips_every_field`,
     /// `object_attribute_grammar_errors`).
     fn placement(&self) -> MdResult<Option<hwpforge_core::placement::ObjectPlacement>> {
-        let has_margin = self.all_or_none(&g::OUT_MARGIN)?;
-        if !self.all_or_none(&g::PLACE)? {
-            if has_margin {
-                return Err(MdError::LosslessMissingAttribute {
-                    element: self.element,
-                    attribute: g::TEXT_WRAP,
-                });
-            }
-            // 이것을 실패시키는 것: PLACE 없는 쌓임 순서 허용
-            // (`z_order_requires_a_placement_and_a_signed_integer`).
-            if self.get(g::Z_ORDER).is_some() {
-                return Err(MdError::LosslessMissingAttribute {
-                    element: self.element,
-                    attribute: g::TEXT_WRAP,
-                });
-            }
-            return Ok(None);
-        }
-        let mut p = hwpforge_core::placement::ObjectPlacement::legacy_inline_defaults();
-        p.text_wrap = self.spelled(g::TEXT_WRAP, g::text_wrap_from)?;
-        p.text_flow = self.spelled(g::TEXT_FLOW, g::text_flow_from)?;
-        p.treat_as_char = self.flag(g::TREAT_AS_CHAR)?;
-        p.flow_with_text = self.flag(g::FLOW_WITH_TEXT)?;
-        p.allow_overlap = self.flag(g::ALLOW_OVERLAP)?;
-        p.vert_rel_to = self.spelled(g::VERT_REL_TO, g::rel_to_from)?;
-        p.horz_rel_to = self.spelled(g::HORZ_REL_TO, g::rel_to_from)?;
-        p.vert_offset = self.unit(g::VERT_OFFSET)?;
-        p.horz_offset = self.unit(g::HORZ_OFFSET)?;
-        p.vert_align = self.spelled(g::VERT_ALIGN, g::vert_align_from)?;
-        p.horz_align = self.spelled(g::HORZ_ALIGN, g::horz_align_from)?;
-        p.affect_line_spacing = self.flag(g::AFFECT_LINE_SPACING)?;
-        p.hold_anchor_and_so = self.flag(g::HOLD_ANCHOR)?;
-        if has_margin {
-            p.out_margin = Some(hwpforge_core::table::TableMargin {
-                left: self.unit(g::OUT_MARGIN[0])?,
-                right: self.unit(g::OUT_MARGIN[1])?,
-                top: self.unit(g::OUT_MARGIN[2])?,
-                bottom: self.unit(g::OUT_MARGIN[3])?,
-            });
-        }
-        let z = self.optional(g::Z_ORDER, |v| v.parse::<i32>().ok())?.unwrap_or(0);
-        Ok(Some(p.with_z_order(z)))
+        placement_from(self.element, |name| Ok(self.get(name).map(str::to_owned)))
     }
 
     fn optional<T>(
@@ -1244,6 +1208,63 @@ impl Attrs {
             })
             .transpose()
     }
+}
+
+/// Reads placement through a name lookup so open table attributes and closed
+/// object attributes use the same value readers and completeness checks.
+/// 이것을 실패시키는 것: 조회한 쌓임 순서 버리기(`objects_round_trip_their_z_order`).
+fn placement_from(
+    element: &'static str,
+    mut get: impl FnMut(&'static str) -> MdResult<Option<String>>,
+) -> MdResult<Option<hwpforge_core::placement::ObjectPlacement>> {
+    let mut attrs = Attrs { element, values: std::collections::BTreeMap::new() };
+    for name in g::PLACE.into_iter().chain(g::PLACE_MM).chain([g::Z_ORDER]).chain(g::OUT_MARGIN) {
+        if let Some(value) = get(name)? {
+            attrs.values.insert(name, value);
+        }
+    }
+    let has_margin = attrs.all_or_none(&g::OUT_MARGIN)?;
+    if !attrs.all_or_none(&g::PLACE)? {
+        if has_margin {
+            return Err(MdError::LosslessMissingAttribute {
+                element: attrs.element,
+                attribute: g::TEXT_WRAP,
+            });
+        }
+        // 이것을 실패시키는 것: PLACE 없는 쌓임 순서 허용
+        // (`z_order_requires_a_placement_and_a_signed_integer`).
+        if attrs.get(g::Z_ORDER).is_some() {
+            return Err(MdError::LosslessMissingAttribute {
+                element: attrs.element,
+                attribute: g::TEXT_WRAP,
+            });
+        }
+        return Ok(None);
+    }
+    let mut p = hwpforge_core::placement::ObjectPlacement::legacy_inline_defaults();
+    p.text_wrap = attrs.spelled(g::TEXT_WRAP, g::text_wrap_from)?;
+    p.text_flow = attrs.spelled(g::TEXT_FLOW, g::text_flow_from)?;
+    p.treat_as_char = attrs.flag(g::TREAT_AS_CHAR)?;
+    p.flow_with_text = attrs.flag(g::FLOW_WITH_TEXT)?;
+    p.allow_overlap = attrs.flag(g::ALLOW_OVERLAP)?;
+    p.vert_rel_to = attrs.spelled(g::VERT_REL_TO, g::rel_to_from)?;
+    p.horz_rel_to = attrs.spelled(g::HORZ_REL_TO, g::rel_to_from)?;
+    p.vert_offset = attrs.unit(g::VERT_OFFSET)?;
+    p.horz_offset = attrs.unit(g::HORZ_OFFSET)?;
+    p.vert_align = attrs.spelled(g::VERT_ALIGN, g::vert_align_from)?;
+    p.horz_align = attrs.spelled(g::HORZ_ALIGN, g::horz_align_from)?;
+    p.affect_line_spacing = attrs.flag(g::AFFECT_LINE_SPACING)?;
+    p.hold_anchor_and_so = attrs.flag(g::HOLD_ANCHOR)?;
+    if has_margin {
+        p.out_margin = Some(hwpforge_core::table::TableMargin {
+            left: attrs.unit(g::OUT_MARGIN[0])?,
+            right: attrs.unit(g::OUT_MARGIN[1])?,
+            top: attrs.unit(g::OUT_MARGIN[2])?,
+            bottom: attrs.unit(g::OUT_MARGIN[3])?,
+        });
+    }
+    let z = attrs.optional(g::Z_ORDER, |v| v.parse::<i32>().ok())?.unwrap_or(0);
+    Ok(Some(p.with_z_order(z)))
 }
 
 /// `<group>`: CS·BOX·FRAME·PLACE·ID.
@@ -1428,6 +1449,16 @@ fn parse_section_node(start: &BytesStart<'_>) -> MdResult<SectionNode> {
 
 fn parse_table_node(start: &BytesStart<'_>) -> MdResult<TableNode> {
     Ok(TableNode {
+        // Only placement is inspected here; unknown table attributes stay open.
+        // 이것을 실패시키는 것: 표 전체를 닫힌 문법으로 · OUTMARGIN도 조회
+        // (`tables_written_before_placement_still_read`, `a_table_ignores_out_margin_attributes`).
+        placement: placement_from("table", |name| {
+            if g::OUT_MARGIN.contains(&name) {
+                Ok(None)
+            } else {
+                unique_attr(start, "table", name)
+            }
+        })?,
         frame: parse_frame_attrs(start, "table", false)?,
         char_shape_id: parse_index_attr(start, "table", "data-char-shape")?,
         rows: Vec::new(),
