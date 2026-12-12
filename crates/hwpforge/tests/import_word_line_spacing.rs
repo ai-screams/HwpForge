@@ -489,7 +489,7 @@ fn latin_letters_share_spacing_and_alignment() {
         assert_eq!(p.descendants("hp:t")[0].text, text);
     }
 }
-// 이것을 실패시키는 것: 단일 identity 수집에서 서로 다른 본문 글꼴을 무시.
+// 이것을 실패시키는 것: 단일 identity 수집에서 서로 다른 본문 글꼴을 무시하거나 폭 제한 혼합 후보를 생략.
 #[test]
 fn latin_letters_keep_uniform_identity() {
     let base = latin_source("Cambria", "Cambria", &["Ref"]);
@@ -506,7 +506,7 @@ fn latin_letters_keep_uniform_identity() {
         .unwrap()
         .replace("</w:p>", &format!("{extra}</w:p>"));
     let out = convert_docx(&docx::package_with_defaults(&body, "")).unwrap();
-    latin_output(&out.bytes, &[("150", "BASELINE")], &["Cambria", "Calibri"]);
+    latin_output(&out.bytes, &[("127", "BASELINE")], &["Cambria", "Calibri"]);
     let s = tree(&out.bytes, "Contents/section0.xml");
     let runs = s.child("hp:p").descendants("hp:t");
     assert_eq!(runs[0].text, "Ref");
@@ -786,4 +786,119 @@ fn mixed_sizes_preserve_word_geometry_and_source_definitions() {
             .collect();
         assert_eq!(after, before);
     }
+}
+
+// 이것을 실패시키는 것: 폭 제한 혼합 후보 생략, 비기본 폭 허용, 칸 하한 재축소, 원본/경고 변경.
+#[test]
+fn bounded_mixed_text_import_preserves_source_minima_and_losses() {
+    let latin =
+        "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='40'/>";
+    let korean = "<w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='18'/>";
+    for (effect, q) in [
+        ("", "87"),
+        ("<w:spacing w:val='1'/>", "87"),
+        ("<w:w w:val='120'/>", "100"),
+        ("<w:spacing w:val='20'/>", "100"),
+        ("<w:kern w:val='2'/>", "100"),
+        ("<w:caps/>", "87"),
+        ("<w:fitText w:val='4000' w:id='1'/>", "87"),
+    ] {
+        for (wire, want, minimum) in
+            [(240, q, "7035"), (276, if q == "87" { "100" } else { "115" }, "8088")]
+        {
+            let pair = format!("<w:r><w:rPr>{latin}{effect}</w:rPr><w:t xml:space='preserve'>Abc </w:t></w:r><w:r><w:rPr>{korean}</w:rPr><w:t>가나다</w:t></w:r>");
+            let paragraph = format!("<w:p><w:pPr><w:spacing w:line='{wire}' w:lineRule='auto' w:before='0' w:after='0'/><w:rPr>{korean}</w:rPr></w:pPr>{pair}<w:r><w:br/></w:r>{pair}<w:r><w:br/></w:r>{pair}</w:p>");
+            let table = format!("<w:tbl><w:tblPr><w:tblBorders><w:top w:val='nil'/><w:left w:val='nil'/><w:bottom w:val='nil'/><w:right w:val='nil'/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w='8000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w='8000' w:type='dxa'/></w:tcPr>{paragraph}</w:tc></w:tr></w:tbl>");
+            let source = docx::package_with_defaults(&format!("{paragraph}{table}"), "");
+            let imported = hwpforge::docx::decode_docx(&source).unwrap();
+            let original_doc = imported.document.clone();
+            let original_registry = imported.registry.clone();
+            let bridge = hwpforge_smithy_hwpx::HwpxRegistryBridge::from_registry_for_import(
+                &imported.registry,
+                Default::default(),
+            )
+            .unwrap()
+            .value;
+            let rebound = bridge
+                .rebind_draft_document(imported.document.clone())
+                .unwrap()
+                .validate()
+                .unwrap();
+            let encoded = hwpforge_smithy_hwpx::HwpxEncoder::encode(
+                &rebound,
+                bridge.style_store(),
+                &imported.image_store,
+            )
+            .unwrap();
+            let out = convert_docx(&source).unwrap();
+            assert_eq!(encoded, out.bytes);
+            assert_eq!(imported.document, original_doc);
+            assert_eq!(imported.registry, original_registry);
+            let h = tree(&out.bytes, "Contents/header.xml");
+            let section = tree(&out.bytes, "Contents/section0.xml");
+            let ps: Vec<_> = section
+                .descendants("hp:p")
+                .into_iter()
+                .filter(|p| {
+                    p.children
+                        .iter()
+                        .flat_map(|r| &r.children)
+                        .any(|t| t.name == "hp:t" && t.text == "Abc ")
+                })
+                .collect();
+            assert_eq!(ps.len(), 2);
+            for p in ps {
+                let para = h
+                    .descendants("hh:paraPr")
+                    .into_iter()
+                    .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+                    .unwrap();
+                assert_eq!(para.child("hh:align").attr("vertical"), Some("BASELINE"));
+                for branch in ["hp:case", "hp:default"] {
+                    let spacing = para.child("hp:switch").child(branch).child("hh:lineSpacing");
+                    assert_eq!(
+                        (spacing.attr("type"), spacing.attr("value"), spacing.attr("unit")),
+                        (Some("PERCENT"), Some(want), Some("HWPUNIT")),
+                        "{effect}/{wire}"
+                    );
+                }
+            }
+            assert_eq!(section.descendants("hp:cellSz")[0].attr("height"), Some(minimum));
+            let after: Vec<_> = out
+                .warnings
+                .iter()
+                .map(|w| match w {
+                    hwpforge::ops::OpsWarning::Docx(w) => w,
+                    _ => panic!("unexpected encode warning"),
+                })
+                .collect();
+            assert_eq!(after, imported.warnings.iter().collect::<Vec<_>>());
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 이미 계산된 테두리 여백을 읽지 않고 원본 칸 여백이나 불명 비용을 사용.
+#[test]
+fn bounded_mixed_text_uses_projected_border_margins() {
+    let latin =
+        "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='40'/>";
+    let korean = "<w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='18'/>";
+    let p = format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='auto'/><w:rPr>{korean}</w:rPr></w:pPr><w:r><w:rPr>{latin}</w:rPr><w:t xml:space='preserve'>Abc </w:t></w:r><w:r><w:rPr>{korean}</w:rPr><w:t>가나다</w:t></w:r></w:p>");
+    let body = docx::border_space_table(4, false)
+        .replace("<w:gridCol w:w='2000'/>", "<w:gridCol w:w='4000'/>")
+        .replace("<w:p><w:r><w:t>ASCII</w:t></w:r></w:p>", &p);
+    let out = convert_docx(&docx::package_with_defaults(&body, "")).unwrap();
+    let h = tree(&out.bytes, "Contents/header.xml");
+    let section = tree(&out.bytes, "Contents/section0.xml");
+    let p = section.descendants("hp:tc")[0].child("hp:subList").child("hp:p");
+    let para = h
+        .descendants("hh:paraPr")
+        .into_iter()
+        .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+        .unwrap();
+    for line in para.descendants("hh:lineSpacing") {
+        assert_eq!(line.attr("value"), Some("87"));
+    }
+    let margin = section.descendants("hp:cellMargin")[0];
+    assert_eq!((margin.attr("left"), margin.attr("right")), (Some("565"), Some("515")));
 }

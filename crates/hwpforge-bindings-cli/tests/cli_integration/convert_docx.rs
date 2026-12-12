@@ -840,3 +840,55 @@ fn character_width_formatting_preserves_wire_values_and_warning_counts() {
         assert_eq!(shape.child("hh:spacing").attr(language), Some("9"));
     }
 }
+
+// 이것을 실패시키는 것: 폭 제한 혼합 후보 제거, CLI 경고 순서나 BASELINE/백분율 전달 변경.
+#[test]
+fn bounded_mixed_text_cli_preserves_spacing_and_warning_order() {
+    use std::io::Read;
+    let tmp = test_tmp();
+    let input = tmp.join("mixed-text.docx");
+    let output = tmp.join("mixed-text.hwpx");
+    let latin =
+        "<w:rFonts w:ascii='Cambria' w:hAnsi='Cambria' w:eastAsia='Cambria'/><w:sz w:val='40'/>";
+    let korean = "<w:rFonts w:ascii='맑은 고딕' w:hAnsi='맑은 고딕' w:eastAsia='맑은 고딕'/><w:sz w:val='18'/>";
+    let mut body = String::new();
+    for effect in ["<w:spacing w:val='1'/>", "<w:w w:val='120'/>"] {
+        body.push_str(&format!("<w:p><w:pPr><w:spacing w:line='240' w:lineRule='auto'/><w:rPr>{korean}</w:rPr></w:pPr><w:r><w:rPr>{latin}{effect}</w:rPr><w:t xml:space='preserve'>Abc </w:t></w:r><w:r><w:rPr>{korean}</w:rPr><w:t>가나다</w:t></w:r></w:p>"));
+    }
+    let source = docx::package_with_defaults(&body, "");
+    std::fs::write(&input, &source).unwrap();
+    let facade = hwpforge::ops::convert_docx(&source).unwrap();
+    let (json, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{json} {stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(json, serde_json::to_value(facade.meta()).unwrap());
+    assert_eq!(
+        json["warnings"],
+        serde_json::json!([
+            {"code":"DOCX_PAGE_LAYOUT_APPROXIMATED","message":"Missing section page setting uses Core defaults","context":{"format":"docx","stage":"decode","part":"body.xml","location":"body#0","loss":"page_size","action":"use_defaults"}},
+            {"code":"DOCX_PAGE_LAYOUT_APPROXIMATED","message":"Missing section page setting uses Core defaults","context":{"format":"docx","stage":"decode","part":"body.xml","location":"body#0","loss":"page_margins","action":"use_defaults"}}
+        ])
+    );
+    let bytes = std::fs::read(&output).unwrap();
+    assert_eq!(bytes, facade.bytes);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let (h, s) = (xml::Element::parse(&header), xml::Element::parse(&section));
+    let paragraphs = s.descendants("hp:p");
+    assert_eq!(paragraphs.len(), 2);
+    for (p, q) in paragraphs.iter().zip(["87", "100"]) {
+        let def = h
+            .descendants("hh:paraPr")
+            .into_iter()
+            .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+            .unwrap();
+        assert_eq!(def.child("hh:align").attr("vertical"), Some("BASELINE"));
+        for spacing in def.descendants("hh:lineSpacing") {
+            assert_eq!(spacing.attr("value"), Some(q));
+        }
+    }
+}
