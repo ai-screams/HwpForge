@@ -24,17 +24,12 @@ use crate::schema::section::{Hwp5ShapeComponentGeometry, Hwp5ShapePoint};
 /// `CtrlHeader` 속성 word via [`super::image_placement_from_wire`], which now
 /// byte-grounds the full placement.
 ///
-/// An inline (`treat_as_char`, bit0=1) shape collapses to `None` so the encoder
-/// emits the legacy inline placement. A floating shape (bit0=0) carries the
-/// axes decoded from the shared `gso ` CtrlHeader word (표 70):
-/// `vertRelTo`/`horzRelTo`/`textWrap`/`textFlow`/`flowWithText`/`allowOverlap`
-/// plus the signed `(x, y)` offset — no longer the previous anchor/wrap
-/// convention. A Hancom-saved HWP5/HWPX pair containing a floating
-/// `<hp:rect>` 글상자 (`vertRelTo=PARA`, `horzRelTo=PAGE`, `textWrap=SQUARE`)
-/// is the byte-comparison gate.
-///
-/// `warnings` carries the byte-ground fail-closed diagnostics (unknown
-/// `relTo`/`wrap` bits) emitted by [`super::object_placement_from_ctrl_properties`].
+/// Both inline and floating shapes carry the source anchors, alignment,
+/// offsets and flags. Only a placement equal to
+/// [`ObjectPlacement::legacy_inline_defaults`] folds to `None`: inline,
+/// paragraph anchors, zero offsets, no flow/overlap and no outer margin.
+/// Inline wrapping is TopAndBottom, as in Hancom-saved HWP5/HWPX pairs.
+/// `warnings` carries unknown anchor/alignment/floating-wrap diagnostics.
 pub(super) fn shape_placement(
     geometry: &Hwp5ShapeComponentGeometry,
     ctrl_properties: u32,
@@ -881,7 +876,7 @@ mod tests {
     // ── placement derivation ─────────────────────────────────
 
     #[test]
-    fn shape_placement_collapses_inline_and_byte_grounds_floating_axes() {
+    fn shape_placement_folds_only_default_and_preserves_wire_axes() {
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
             outer_margin: [0; 4],
             x: 1_234,
@@ -889,9 +884,13 @@ mod tests {
             width: 8_000,
             height: 6_000,
         };
-        // bit0=1 (글자처럼 취급) → inline default → None (offset intentionally
-        // dropped for an inline shape).
-        assert!(shape_placement(&geometry, 0x1, &mut Vec::new()).is_none());
+        // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
+        let inline = shape_placement(&geometry, 0x1, &mut Vec::new()).expect("carried placement");
+        assert!(inline.treat_as_char);
+        assert_eq!(inline.vert_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(inline.horz_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(inline.horz_offset.as_i32(), 1234);
+        assert_eq!(inline.vert_offset.as_i32(), 5678);
         // bit0=0, 나머지 축 비트 전부 0 → 부유 배치가 Paper/Paper/Square 로
         // 디코드되고 CtrlHeader 오프셋을 싣는다 (바이트-그라운드).
         let zeroed = shape_placement(&geometry, 0x0, &mut Vec::new()).expect("floating placement");
@@ -912,9 +911,30 @@ mod tests {
         assert_eq!(real.text_wrap, ObjectTextWrap::Square);
         assert!(!real.flow_with_text);
         assert!(real.allow_overlap);
-        // bit0 이 여전히 inline/None collapse 를 지배한다 (다른 비트 무관).
+        // 정의되지 않은 값도 경고와 함께 배치를 싣는다.
         assert!(shape_placement(&geometry, 0xFFFF_FFFE, &mut Vec::new()).is_some());
-        assert!(shape_placement(&geometry, 0xFFFF_FFFF, &mut Vec::new()).is_none());
+        assert!(shape_placement(&geometry, 0xFFFF_FFFF, &mut Vec::new()).is_some());
+    }
+
+    // 이것을 실패시키는 것: 접기 비교를 지워 늘 Some 을 반환하기.
+    #[test]
+    fn shape_placement_folds_inline_paragraph_default() {
+        let geometry = Hwp5ShapeComponentGeometry { x: 0, y: 0, ..zero_geometry() };
+        assert!(shape_placement(&geometry, 0x0060_0311, &mut Vec::new()).is_none());
+        assert!(shape_placement(&geometry, 0x0000_0311, &mut Vec::new()).is_none());
+    }
+
+    // 이것을 실패시키는 것: 글자처럼 취급의 flow 를 버리기.
+    #[test]
+    fn shape_placement_keeps_inline_flow_without_offset() {
+        let geometry = Hwp5ShapeComponentGeometry { x: 0, y: 0, ..zero_geometry() };
+        let placement =
+            shape_placement(&geometry, 0x0029_a311, &mut Vec::new()).expect("flow placement");
+        assert!(placement.treat_as_char);
+        assert!(placement.flow_with_text);
+        assert_eq!(placement.vert_rel_to, ObjectRelativeTo::Para);
+        assert_eq!(placement.horz_rel_to, ObjectRelativeTo::Para);
+        assert_eq!(placement.text_wrap, ObjectTextWrap::TopAndBottom);
     }
 
     #[test]

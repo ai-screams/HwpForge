@@ -936,22 +936,22 @@ value 2(CENTER) byte-identical 확인.
 관례 Flow=Paper/InFrontOfText·TextBox=Para/Square 로 채웠음). 비트 배치는
 아래 native fixture 바이트로 검증:
 
-| bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                                   |
-| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | 글자처럼 취급 (treatAsChar)  | `1` → `treat_as_char`=true = `legacy_inline_defaults` (도형 `None`-collapse·이미지 inline). `0`(부유) 일 때만 아래 축 디코드       |
-| 2     | affectLSpacing (줄간격 영향) | treatAsChar=1 일 때만 유의 — **Core 미carry**                                                                                      |
-| 3-4   | vertRelTo                    | `vert_rel_to`: `0`=Paper `1`=Page `2`=Para (`3` 미정의 → Paper)                                                                    |
-| 5-7   | vertAlign (세로 배열)        | `vert_align`: `0`=Top `1`=Center `2`=Bottom(한컴 짝으로 확인), `3`=Inside `4`=Outside 는 스펙 순서로 읽고 경고, `5`–`7` 경고 + Top |
-| 8-9   | horzRelTo                    | `horz_rel_to`: `0`=Paper `1`=Page `2`=Column `3`=Para                                                                              |
-| 10-12 | horzAlign (가로 배열)        | `horz_align`: `0`=Left `1`=Center `2`=Right `3`=Inside `4`=Outside(한컴 짝으로 확인), `5`–`7` 경고 + Left                          |
-| 13    | flowWithText                 | `flow_with_text`: vertRelTo=Para 일 때만 유의, 그 외 false                                                                         |
-| 14    | allowOverlap                 | `allow_overlap`: flowWithText=1 이면 강제 false (표 70 규약)                                                                       |
-| 15-17 | widthRelTo                   | **Core 미carry**                                                                                                                   |
-| 18-19 | heightRelTo                  | **Core 미carry**                                                                                                                   |
-| 20    | protect (크기 보호)          | vertRelTo=Para 일 때만 — **Core 미carry**                                                                                          |
-| 21-23 | textWrap                     | `text_wrap`: `0`=Square `1`=TopAndBottom `2`=BehindText `3`=InFrontOfText — 한컴 4값 (스펙 6값 아님, 아래). `4`–`7` → Square       |
-| 24-25 | textFlow                     | `text_flow`: `0`=BothSides `1`=LeftOnly `2`=RightOnly `3`=LargestOnly (wrap=Square 일 때만)                                        |
-| 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                           |
+| bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                                                                                        |
+| ----- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | 글자처럼 취급 (treatAsChar)  | `treat_as_char` 에 그대로 싣는다. 글자처럼 취급이어도 아래 기준·정렬·오프셋·플래그를 읽는다                                                                                             |
+| 2     | affectLSpacing (줄간격 영향) | treatAsChar=1 일 때만 유의 — **Core 미carry**                                                                                                                                           |
+| 3-4   | vertRelTo                    | `vert_rel_to`: `0`=Paper `1`=Page `2`=Para (`3` 미정의 → Paper)                                                                                                                         |
+| 5-7   | vertAlign (세로 배열)        | `vert_align`: `0`=Top `1`=Center `2`=Bottom(한컴 짝으로 확인), `3`=Inside `4`=Outside 는 스펙 순서로 읽고 경고, `5`–`7` 경고 + Top                                                      |
+| 8-9   | horzRelTo                    | `horz_rel_to`: `0`=Paper `1`=Page `2`=Column `3`=Para                                                                                                                                   |
+| 10-12 | horzAlign (가로 배열)        | `horz_align`: `0`=Left `1`=Center `2`=Right `3`=Inside `4`=Outside(한컴 짝으로 확인), `5`–`7` 경고 + Left                                                                               |
+| 13    | flowWithText                 | `flow_with_text`: 기준·글자처럼 취급과 무관하게 bit 13 그대로                                                                                                                           |
+| 14    | allowOverlap                 | `allow_overlap`: flowWithText·기준·글자처럼 취급과 무관하게 bit 14 그대로                                                                                                               |
+| 15-17 | widthRelTo                   | **Core 미carry**                                                                                                                                                                        |
+| 18-19 | heightRelTo                  | **Core 미carry**                                                                                                                                                                        |
+| 20    | protect (크기 보호)          | vertRelTo=Para 일 때만 — **Core 미carry**                                                                                                                                               |
+| 21-23 | textWrap                     | `text_wrap`: `0`=Square `1`=TopAndBottom `2`=BehindText `3`=InFrontOfText — 한컴 4값 (스펙 6값 아님, 아래). `4`–`7` → 경고 + Square. 글자처럼 취급이면 비트 무시·경고 없이 TopAndBottom |
+| 24-25 | textFlow                     | `text_flow`: `0`=BothSides `1`=LeftOnly `2`=RightOnly `3`=LargestOnly (wrap=Square·Tight·Through 일 때만, 글자처럼 취급은 BothSides)                                                    |
+| 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                                                                                |
 
 - **오프셋** (속성 DWORD 직후 `[8..12]` vertOffset · `[12..16]` horzOffset)
   은 이미 `read_i32` (signed) — 실제 문서에 음수 실재(문단 위 돌출), u32 로
@@ -975,15 +975,19 @@ value 2(CENTER) byte-identical 확인.
   1/4/5 = 실재하지 않는 값이라 미매핑 arm 이 갭이 아닌 사례), 런타임
   불가능값 출현의 무음 정규화는 warning-first / no-fake-support
   ("unknown semantic 을 조용히 임의 기본값으로 정규화 금지") 위반이다.
-- `align`(5-7·10-12)·`width/heightRelTo`(15-19)·`protect`(20)·
+- `width/heightRelTo`(15-19)·`protect`(20)·
   `numbering`(26-28) 은 Core `ObjectPlacement` 가 carry 하지 않으므로 무시한다.
+
+도형은 모든 필드가 `legacy_inline_defaults` 와 같을 때만 `None` 으로 접고,
+그림은 늘 배치를 싣는다. 한컴은 글자처럼 취급 개체도 기준·오프셋·bit 13·14 를
+그대로 쓰며, 감싸기만 `TOP_AND_BOTTOM` 으로 쓴다.
 
 **바이트 검증 (native `.hwp` 속성 word ↔ 한컴 `.hwpx` 쌍 `<hp:pos>`/`textWrap`)**:
 
 | fixture               | attr word    | 디코드 (실측 일치)                                                                           |
 | --------------------- | ------------ | -------------------------------------------------------------------------------------------- |
 | 떠 있는 글상자 (rect) | `0x040a4110` | treatAsChar=0·vertRelTo=PARA·horzRelTo=PAGE·wrap=SQUARE·overlap=1·flow=0·vOff=2834·hOff=8503 |
-| 원점에 배치한 그림    | `0x040a2310` | treatAsChar=0·vertRelTo=PARA·horzRelTo=PARA·wrap=SQUARE·flow=1→overlap 강제 0·off (0,0)      |
+| 원점에 배치한 그림    | `0x040a2310` | treatAsChar=0·vertRelTo=PARA·horzRelTo=PARA·wrap=SQUARE·flow=1·overlap=0(bit 14=0)·off (0,0) |
 
 두 fixture 모두 native `.hwp` 디코드 == companion `.hwpx` 디코드 (전-축
 parity, `crates/hwpforge-convert/src/tests.rs`).

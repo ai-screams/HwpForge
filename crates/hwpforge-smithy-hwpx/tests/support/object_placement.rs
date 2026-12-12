@@ -1,7 +1,7 @@
 #[path = "package.rs"]
 mod package;
 #[path = "xml.rs"]
-mod xml;
+pub(super) mod xml;
 
 pub(super) fn section_xml(bytes: &[u8]) -> String {
     package::section_xml(bytes)

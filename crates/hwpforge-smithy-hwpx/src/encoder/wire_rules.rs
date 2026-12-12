@@ -90,6 +90,16 @@ pub(crate) fn rotation_angle(rotation: Option<f32>) -> i32 {
     rotation.unwrap_or(0.0).rem_euclid(360.0).round() as i32
 }
 
+/// A current-size axis is zero when its original axis already describes it.
+// 이것을 실패시키는 것: 같음 비교를 >= 로 바꾸기 / 늘 현재 크기를 쓰기.
+pub(crate) fn current_size_axis(current: i32, original: i32) -> i32 {
+    if current == original {
+        0
+    } else {
+        current
+    }
+}
+
 /// Keep six decimal places, including signed zero, for matrix coefficients.
 pub(crate) fn decimal_coefficient(value: f64) -> String {
     format!("{value:.6}")
@@ -141,6 +151,16 @@ pub(crate) fn win_brush_attributes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 비교를 >= 로 바꾸기 / 늘 현재 크기를 돌려주기.
+    #[test]
+    fn current_size_axis_only_elides_equal_values() {
+        for (current, original, expected) in
+            [(100, 100, 0), (100, 80, 100), (0, 0, 0), (-5, -5, 0), (100, -100, 100)]
+        {
+            assert_eq!(current_size_axis(current, original), expected);
+        }
+    }
 
     fn head(num_format: NumberFormatType, level: u32, text: &str) -> ParaHead {
         ParaHead { start: 1, level, num_format, text: text.into(), checkable: false }

@@ -4,13 +4,8 @@
 //! variant.
 
 use super::*;
+use crate::schema::section::HxPicEffects;
 
-/// Builds `HxTable` from a Core `Table`.
-///
-/// Populates all attributes and sub-elements required by 한글:
-/// `hp:sz`, `hp:pos`, `hp:outMargin`, `hp:inMargin`, plus full
-/// attribute set on `<hp:tbl>`.
-///
 /// Builds `HxPic` from a Core `Image` with complete shape structure.
 ///
 /// The `BinData/` prefix and file extension are stripped from the path
@@ -19,8 +14,8 @@ use super::*;
 /// convention where `binaryItemIDRef` is a logical name without extension.
 ///
 /// Generates all required sub-elements (offset, orgSz, curSz, flip,
-/// rotationInfo, renderingInfo, imgRect, imgClip, inMargin, imgDim,
-/// img, sz, pos, outMargin) to match 한글's expected structure.
+/// rotationInfo, renderingInfo, img, imgRect, imgClip, inMargin, imgDim,
+/// effects, sz, pos, outMargin) to match 한글's expected structure.
 pub(crate) fn build_picture(
     img: &Image,
     as_group_child: bool,
@@ -139,7 +134,10 @@ pub(crate) fn build_picture(
 
         offset: Some(HxOffset { x: 0, y: 0 }),
         org_sz: Some(HxSizeAttr { width: frame.original.0, height: frame.original.1 }),
-        cur_sz: Some(HxSizeAttr { width: w, height: h }),
+        cur_sz: Some(HxSizeAttr {
+            width: super::super::wire_rules::current_size_axis(w, frame.original.0),
+            height: super::super::wire_rules::current_size_axis(h, frame.original.1),
+        }),
         flip: Some(HxFlip { horizontal: 0, vertical: 0 }),
         rotation_info: Some(HxRotationInfo {
             angle: 0,
@@ -185,7 +183,7 @@ pub(crate) fn build_picture(
             .map(|c| build_hx_caption(c, bw, hyperlink_entries, options, sink))
             .transpose()?,
         line_shape: None,
-        effects: None,
+        effects: Some(HxPicEffects::default()),
     };
     if let Some(p) = standalone {
         hx.offset = Some(p.offset);
