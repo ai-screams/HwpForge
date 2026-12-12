@@ -18,11 +18,11 @@ name = "hwpforge-mcp"
 path = "src/main.rs"
 
 [dependencies]
-hwpforge = { path = "../hwpforge", version = "0.20.4", features = ["ops"] }
-hwpforge-core = { path = "../hwpforge-core", version = "0.20.4" }
-hwpforge-foundation = { path = "../hwpforge-foundation", version = "0.20.4" }
-hwpforge-smithy-hwpx = { path = "../hwpforge-smithy-hwpx", version = "0.20.4", features = ["schemars"] }
-hwpforge-smithy-md = { path = "../hwpforge-smithy-md", version = "0.20.4" }
+hwpforge = { path = "../hwpforge", version = "0.21.0", features = ["ops"] }
+hwpforge-core = { path = "../hwpforge-core", version = "0.21.0" }
+hwpforge-foundation = { path = "../hwpforge-foundation", version = "0.21.0" }
+hwpforge-smithy-hwpx = { path = "../hwpforge-smithy-hwpx", version = "0.21.0", features = ["schemars"] }
+hwpforge-smithy-md = { path = "../hwpforge-smithy-md", version = "0.21.0" }
 # >=2.0 fixes RUSTSEC advisory GHSA-89vp-x53w-74fx (MCP Host-header validation in <1.4.0); tracks Dependabot #90
 # >=3.6 bounds one stdin line (DEFAULT_MAX_LINE_LENGTH); 3.4/3.5 read lines with unbounded `read_until`
 # >=3.12.1 answers a newline-terminated over-limit request line with Invalid Request when its id and method are recoverable from the first 8 KiB (or the limit, if smaller); 3.6–3.12.0 send no reply
