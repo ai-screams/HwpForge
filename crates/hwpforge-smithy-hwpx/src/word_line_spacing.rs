@@ -17,6 +17,7 @@
 //! replacement can retain a repeated advance difference. Distinct source ascii/hAnsi
 //! fonts remain subject to the importer's script-format approximation warning;
 //! matching the collapsed Latin slot does not guarantee matching Word's effective fonts.
+pub(crate) mod bounded;
 use crate::{HwpxCharShape, HwpxResult, HwpxStyleStore, PathSeg};
 use hwpforge_core::Paragraph;
 use hwpforge_foundation::{CharShapeIndex, LineSpacingType, ParaShapeIndex, VerticalPosition};
@@ -51,6 +52,13 @@ pub(crate) struct MeasuredFont {
     pub(crate) height: Option<FontMetrics>,
     pub(crate) marker_width: bool,
 }
+// Measured regular faces, in em/2048: space, digit, upper, lower, punctuation,
+// Latin-1 letters, Hangul. Latin letters use the larger upper/lower advance.
+const WIDTH_BOUNDS: [[u64; 7]; 3] = [
+    [1024, 1134, 1887, 1887, 1822, 1774, 0],
+    [1024, 1038, 1822, 1822, 1831, 1583, 0],
+    [1024, 1128, 1953, 1953, 2006, 1797, 2048],
+];
 pub(crate) fn measured_font(family: &str) -> MeasuredFont {
     let (height, marker_width) = match family {
         "Cambria" => {

@@ -2673,7 +2673,7 @@ pub(crate) fn generate_instid() -> String {
 }
 
 /// Default inner cell margin (left/right: 510 ≈ 1.8mm, top/bottom: 141 ≈ 0.5mm).
-const DEFAULT_CELL_MARGIN: HxTableMargin =
+pub(crate) const DEFAULT_CELL_MARGIN: HxTableMargin =
     HxTableMargin { left: 510, right: 510, top: 141, bottom: 141 };
 
 /// Default outer table margin (283 ≈ 1mm on all sides).

@@ -263,7 +263,8 @@ fn word_line_spacing_shared_definitions_and_table_cells() {
         vec![only_cells.sections()[0].paragraphs.last().unwrap().clone()];
     assert_eq!(values(&encode(only_cells, &s).bytes), [87, 87, 85]);
     let out = encode(d, &s);
-    assert_eq!(values(&out.bytes), [100, 87, 87, 85, 100, 100, 87, 87, 85]);
+    // 이것을 실패시키는 것: 폭 제한 Cambria/Calibri 혼합 후보를 생략.
+    assert_eq!(values(&out.bytes), [100, 87, 87, 85, 85, 100, 87, 87, 85]);
     let h = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
     assert_eq!(h.descendants("hh:paraPr").len(), s.para_shape_count() + 2);
     assert_eq!(
@@ -1709,4 +1710,385 @@ fn mixed_sizes_keep_shared_shapes_alignment_and_reencoding_contracts() {
     )
     .unwrap();
     assert_eq!(values(&repeated), [100, 115, 100]);
+}
+
+fn bounded_mixed_fixture() -> (Document<Draft>, HwpxStyleStore) {
+    let (mut doc, mut store) = fixture("Cambria", 2000, 100., "Abc ");
+    let mut small = store.char_shape(CharShapeIndex::new(0)).unwrap().clone();
+    small.height = HwpUnit::new(900).unwrap();
+    small.font_ref.latin = hwpforge_foundation::FontIndex::new(0);
+    let id = store.push_char_shape(small);
+    let p = &mut doc.sections_mut()[0].paragraphs[0];
+    p.runs.push(Run::text("가나다", id));
+    p.end_char_shape = Some(id);
+    (doc, store)
+}
+// 이것을 실패시키는 것: 서로 다른 측정 가족의 폭 제한 후보를 생략.
+#[test]
+fn bounded_mixed_text_changes_only_spacing() {
+    let (doc, store) = bounded_mixed_fixture();
+    let original = doc.sections()[0].paragraphs[0].para_shape_id;
+    let out = encode(doc, &store);
+    assert_eq!(values(&out.bytes), [87]);
+    let header = xml::Element::parse(&package::part(&out.bytes, "Contents/header.xml"));
+    let section = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+    let p = section.child("hp:p");
+    let para = header
+        .descendants("hh:paraPr")
+        .into_iter()
+        .find(|d| d.attr("id") == p.attr("paraPrIDRef"))
+        .unwrap();
+    assert_eq!(para.child("hh:align").attr("vertical"), Some("BASELINE"));
+    assert_eq!(store.para_shape(original).unwrap().line_spacing, 100);
+}
+
+// 이것을 실패시키는 것: 폭 여유/75%의 등호/글자별 올림/자간 양자화 여유 생략.
+#[test]
+fn bounded_mixed_text_width_threshold_and_emitted_margins() {
+    for (width, expected) in [(12511, 100), (12512, 87), (12513, 87)] {
+        for (left, right, gutter, indent) in [(0, 0, 0, 0), (10, 20, 30, 40), (0, 0, 0, -40)] {
+            let (mut doc, mut store) = bounded_mixed_fixture();
+            let section = &mut doc.sections_mut()[0];
+            let page = &mut section.page_settings;
+            page.width =
+                HwpUnit::new(width + 2 * left + 2 * right + gutter + indent.max(0)).unwrap();
+            page.margin_left = HwpUnit::new(left).unwrap();
+            page.margin_right = HwpUnit::new(right).unwrap();
+            page.gutter = HwpUnit::new(gutter).unwrap();
+            let para = store.para_shape_mut(section.paragraphs[0].para_shape_id).unwrap();
+            para.margin_left =
+                hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(left).unwrap());
+            para.margin_right =
+                hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(right).unwrap());
+            para.indent =
+                hwpforge_core::ParagraphMeasure::from_hwp_unit(HwpUnit::new(indent).unwrap());
+            assert_eq!(values(&encode(doc, &store).bytes), [expected], "{width}/{indent}");
+        }
+    }
+}
+// 이것을 실패시키는 것: 비기본 출력 글자 모양/실제 테두리 정의 검사를 생략.
+#[test]
+fn bounded_mixed_text_rejects_nondefault_shapes() {
+    use hwpforge_foundation::*;
+    let changes: &[fn(&mut hwpforge_smithy_hwpx::HwpxCharShape)] = &[
+        |s| s.ratio = 101,
+        |s| s.spacing = 1,
+        |s| s.use_kerning = true,
+        |s| s.bold = true,
+        |s| s.italic = true,
+        |s| s.rel_sz = 99,
+        |s| s.char_offset = 1,
+        |s| s.vertical_position = VerticalPosition::Superscript,
+        |s| s.shade_color = Some(Color::BLACK),
+        |s| s.underline_type = UnderlineType::Bottom,
+        |s| s.strikeout_shape = StrikeoutShape::Solid,
+        |s| s.outline_type = OutlineType::Solid,
+        |s| s.height = HwpUnit::ZERO,
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let (doc, mut store) = bounded_mixed_fixture();
+        let id = doc.sections()[0].paragraphs[0].runs[1].char_shape_id;
+        change(store.char_shape_mut(id).unwrap());
+        assert_eq!(values(&encode(doc, &store).bytes), [100], "shape {index}");
+    }
+    let (doc, mut store) = bounded_mixed_fixture();
+    let mut border = store.border_fill(2).unwrap().clone();
+    border.left.line_type = "SOLID".into();
+    let border = store.push_border_fill(border);
+    for run in &doc.sections()[0].paragraphs[0].runs {
+        store.char_shape_mut(run.char_shape_id).unwrap().border_fill_id = Some(border);
+    }
+    assert_eq!(values(&encode(doc, &store).bytes), [100]);
+}
+// 이것을 실패시키는 것: 마지막 조각 공급자 대신 마지막 run/문단 전체/ID만 비교.
+#[test]
+fn bounded_mixed_text_end_shapes_and_nonempty_fragments() {
+    for (kind, expected) in [
+        ("last", 87),
+        ("represented", 87),
+        ("equal-id", 87),
+        ("larger", 100),
+        ("outside", 100),
+        ("empty", 100),
+        ("trailing", 100),
+    ] {
+        let (mut doc, mut store) = bounded_mixed_fixture();
+        let p = &mut doc.sections_mut()[0].paragraphs[0];
+        let big = p.runs[0].char_shape_id;
+        let small = p.runs[1].char_shape_id;
+        match kind {
+            "represented" => p.end_char_shape = Some(big),
+            "equal-id" => {
+                p.end_char_shape =
+                    Some(store.push_char_shape(store.char_shape(small).unwrap().clone()))
+            }
+            "larger" => {
+                let mut mark = store.char_shape(big).unwrap().clone();
+                mark.height = HwpUnit::new(2400).unwrap();
+                p.end_char_shape = Some(store.push_char_shape(mark));
+            }
+            "outside" => {
+                p.runs.push(Run::text("\n", small));
+                for (text, id) in [("Abc ", big), ("가나다", small)] {
+                    let mut half = store.char_shape(id).unwrap().clone();
+                    half.height = HwpUnit::new(half.height.as_i32() / 2).unwrap();
+                    let half = store.push_char_shape(half);
+                    p.runs.push(Run::text(text, half));
+                }
+                p.end_char_shape = Some(big);
+            }
+            "empty" => p.runs.push(Run::text("\n\nAbc", big)),
+            "trailing" => p.runs.push(Run::text("\n", small)),
+            _ => {}
+        }
+        assert_eq!(values(&encode(doc, &store).bytes), [expected], "{kind}");
+    }
+}
+// 이것을 실패시키는 것: 범위 밖 scalar/ß/탭/field/control를 일반 글자로 허용.
+#[test]
+fn bounded_mixed_text_scalar_and_content_boundaries() {
+    for (text, expected) in [
+        ("AZazÀÖØÞàöøÿ ", 87),
+        ("iI ", 87),
+        ("ß ", 100),
+        ("× ", 100),
+        ("÷ ", 100),
+        ("\u{bf} ", 100),
+        ("\u{100} ", 100),
+        ("a\t ", 100),
+        ("a\r ", 100),
+        ("a\u{301} ", 100),
+        ("😀 ", 100),
+    ] {
+        let (mut doc, store) = bounded_mixed_fixture();
+        doc.sections_mut()[0].paragraphs[0].runs[0].content =
+            hwpforge_core::RunContent::Text(text.into());
+        assert_eq!(values(&encode(doc, &store).bytes), [expected], "{text:?}");
+    }
+    for field in [false, true] {
+        let (mut doc, store) = bounded_mixed_fixture();
+        let p = &mut doc.sections_mut()[0].paragraphs[0];
+        p.runs[0].content = if field {
+            hwpforge_core::RunContent::Control(Box::new(hwpforge_core::Control::Hyperlink {
+                text: "Abc ".into(),
+                url: "https://example.org".into(),
+            }))
+        } else {
+            hwpforge_core::RunContent::Control(Box::new(hwpforge_core::Control::Field {
+                field_type: hwpforge_foundation::FieldType::ClickHere,
+                hint_text: None,
+                help_text: None,
+                name: None,
+                display_text: "Abc ".into(),
+            }))
+        };
+        assert_eq!(values(&encode(doc, &store).bytes), [100]);
+    }
+}
+
+// 이것을 실패시키는 것: 본문/칸 폭 혼동, 적용 여백 대신 휴면 여백 사용, 감싸기/병합/중첩/칸 줄 정책 제외 생략.
+#[test]
+fn bounded_mixed_text_uses_final_cell_width_and_flow() {
+    use hwpforge_core::{table::TableMargin, Table, TableCell, TableRow};
+    for (kind, expected) in [
+        ("plain", 87),
+        ("unknown-border", 100),
+        ("zones", 100),
+        ("cell-spacing", 100),
+        ("narrow", 100),
+        ("margin", 100),
+        ("dormant", 87),
+        ("wrap", 100),
+        ("merge", 100),
+        ("squeeze", 100),
+        ("nested", 100),
+    ] {
+        let (mut doc, store) = bounded_mixed_fixture();
+        let p = doc.sections()[0].paragraphs[0].clone();
+        let mut cell = TableCell::new(vec![p.clone()], HwpUnit::new(14000).unwrap());
+        let zero = TableMargin::default();
+        cell.margin = Some(zero);
+        match kind {
+            "narrow" => cell.width = HwpUnit::new(12511).unwrap(),
+            "margin" => {
+                cell.margin = Some(TableMargin {
+                    left: HwpUnit::new(1000).unwrap(),
+                    right: HwpUnit::new(1000).unwrap(),
+                    ..zero
+                })
+            }
+            "dormant" => {
+                cell.margin = None;
+                cell.dormant_margin =
+                    Some(TableMargin { left: HwpUnit::new(10000).unwrap(), ..zero });
+            }
+            "merge" => cell.col_span = 2,
+            "squeeze" => cell.line_wrap = hwpforge_core::table::CellLineWrap::Squeeze,
+            "nested" => {
+                let inner =
+                    Table::new(vec![TableRow::new(vec![cell.clone()])]).with_border_fill_id(2);
+                cell.paragraphs = vec![Paragraph::with_runs(
+                    vec![Run::table(inner, p.runs[0].char_shape_id)],
+                    p.para_shape_id,
+                )];
+            }
+            _ => {}
+        }
+        let mut table = Table::new(vec![TableRow::new(vec![cell])]);
+        table.border_fill_id = Some(if kind == "unknown-border" { 3 } else { 2 });
+        if kind == "cell-spacing" {
+            table.cell_spacing = Some(HwpUnit::new(10).unwrap());
+        }
+        table.in_margin = Some(zero);
+        if kind == "zones" {
+            table.cell_zones.push(hwpforge_core::table::CellZone::new(0, 0, 0, 0, 2));
+        }
+        if kind == "wrap" {
+            let mut placement = hwpforge_core::ObjectPlacement::legacy_inline_defaults();
+            placement.text_wrap = hwpforge_core::ObjectTextWrap::Square;
+            table.placement = Some(placement);
+        }
+        doc.sections_mut()[0].paragraphs = vec![Paragraph::with_runs(
+            vec![Run::table(table, p.runs[0].char_shape_id)],
+            p.para_shape_id,
+        )];
+        let out = encode(doc, &store);
+        assert_eq!(*values(&out.bytes).last().unwrap(), expected, "{kind}");
+        let section = xml::Element::parse(&package::part(&out.bytes, "Contents/section0.xml"));
+        assert_eq!(section.descendants("hp:cellSz").last().unwrap().attr("height"), Some("0"));
+    }
+}
+// 이것을 실패시키는 것: 문단/구역 기본값 검사, 직접 인접 자동 간격 검사, 기존 가져오기 권한 또는 대상별 파생을 생략.
+#[test]
+fn bounded_mixed_text_preserves_scope_authority_and_shared_definitions() {
+    for kind in [
+        "shared",
+        "json",
+        "native",
+        "vertical",
+        "columns",
+        "page-border",
+        "multiple",
+        "border",
+        "align",
+        "condense",
+        "linewrap",
+        "snap",
+        "char-unit",
+        "adjacent",
+    ] {
+        let (mut doc, mut store) = bounded_mixed_fixture();
+        let p = doc.sections()[0].paragraphs[0].clone();
+        let para = store.para_shape_mut(p.para_shape_id).unwrap();
+        match kind {
+            "shared" => {
+                let mut q = p.clone();
+                q.runs[0].content = hwpforge_core::RunContent::Text("A ".repeat(200));
+                doc.sections_mut()[0].paragraphs.push(q);
+            }
+            "json" => {
+                store = serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap()
+            }
+            "native" => doc.set_layout_profile(LayoutProfile::default()),
+            "multiple" => doc.add_section(doc.sections()[0].clone()),
+            "page-border" => {
+                doc.sections_mut()[0].page_border_fills = Some(vec![Default::default()])
+            }
+            "vertical" => {
+                doc.sections_mut()[0].text_direction = hwpforge_foundation::TextDirection::Vertical
+            }
+            "columns" => {
+                doc.sections_mut()[0].column_settings = Some(
+                    hwpforge_core::ColumnSettings::equal_columns(2, HwpUnit::new(1000).unwrap())
+                        .unwrap(),
+                )
+            }
+            "border" => para.border_fill_id = Some(hwpforge_foundation::BorderFillIndex::new(1)),
+            "align" => para.alignment = hwpforge_foundation::Alignment::Justify,
+            "condense" => para.condense = 1,
+            "linewrap" => para.line_wrap = "KEEP".into(),
+            "snap" => para.snap_to_grid = false,
+            "char-unit" => {
+                para.indent = hwpforge_core::ParagraphMeasure::from_char_count(
+                    hwpforge_core::CharCount::from_ticks(1),
+                )
+            }
+            "adjacent" => {
+                doc.sections_mut()[0].paragraphs[0].runs[0].content =
+                    hwpforge_core::RunContent::Text("Abc".into())
+            }
+            _ => unreachable!(),
+        }
+        let out = encode(doc, &store);
+        let expected: &[i32] = if kind == "shared" { &[87, 100] } else { &[100] };
+        assert_eq!(values(&out.bytes), expected, "{kind}");
+    }
+}
+
+// 이것을 실패시키는 것: 실제 글꼴 배치 대신 원본 LATIN 참조로 폭/높이/끝 표시를 판단.
+#[test]
+fn bounded_mixed_text_measures_applied_font_placement() {
+    use hwpforge_blueprint::style::FontFamilyRange;
+    for split in [false, true] {
+        let mut registry: StyleRegistry = serde_json::from_value(serde_json::json!({"fonts":["맑은 고딕","Cambria","Calibri"],"char_shapes":[],"para_shapes":[],"style_entries":{}})).unwrap();
+        let mut c = PartialCharShape::default();
+        c.font = Some("맑은 고딕".into());
+        c.size = Some(HwpUnit::new(2000).unwrap());
+        let mut big = c.resolve("big").unwrap();
+        big.font_ranges = if split {
+            vec![
+                FontFamilyRange::new(0x20, 0x62, "Cambria".into()).unwrap(),
+                FontFamilyRange::new(0x63, 0x7e, "Calibri".into()).unwrap(),
+            ]
+        } else {
+            vec![FontFamilyRange::new(0x20, 0x7e, "Cambria".into()).unwrap()]
+        };
+        c.size = Some(HwpUnit::new(900).unwrap());
+        registry.char_shapes.extend([big, c.resolve("small").unwrap()]);
+        let mut para = ParaShape::default();
+        para.line_spacing_value = 100.;
+        registry.para_shapes.push(para);
+        let mut p = Paragraph::with_runs(
+            vec![
+                Run::text(if split { "Ab c " } else { "Abc " }, CharShapeIndex::new(0)),
+                Run::text("가나다", CharShapeIndex::new(1)),
+            ],
+            ParaShapeIndex::new(0),
+        );
+        p.end_char_shape = Some(CharShapeIndex::new(1));
+        let mut doc = Document::new();
+        doc.set_layout_profile(LayoutProfile::WordCompatible);
+        doc.add_section(Section::with_paragraphs(vec![p], PageSettings::a4()));
+        let bridge = HwpxRegistryBridge::from_registry_for_import(&registry, Default::default())
+            .unwrap()
+            .value;
+        let doc = bridge.rebind_draft_document(doc).unwrap();
+        assert_eq!(values(&encode(doc, bridge.style_store()).bytes), [if split { 85 } else { 87 }]);
+    }
+}
+// 이것을 실패시키는 것: 머리말/바탕쪽의 불명 감싸기를 검사하지 않음.
+#[test]
+fn bounded_mixed_text_rejects_ancillary_wrapping() {
+    for master in [false, true] {
+        let (mut doc, store) = bounded_mixed_fixture();
+        let mut p = doc.sections()[0].paragraphs[0].clone();
+        p.runs[0].content =
+            hwpforge_core::RunContent::Control(Box::new(hwpforge_core::Control::Hyperlink {
+                text: "Abc ".into(),
+                url: "https://example.org".into(),
+            }));
+        if master {
+            doc.sections_mut()[0].master_pages = Some(vec![hwpforge_core::MasterPage::new(
+                hwpforge_foundation::ApplyPageType::Both,
+                vec![p],
+            )]);
+        } else {
+            doc.sections_mut()[0].headers.push(hwpforge_core::HeaderFooter::new(
+                vec![p],
+                hwpforge_foundation::ApplyPageType::Both,
+            ));
+        }
+        let expected: &[i32] = if master { &[100] } else { &[100, 100] };
+        assert_eq!(values(&encode(doc, &store).bytes), expected);
+    }
 }

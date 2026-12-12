@@ -941,10 +941,21 @@ pub(crate) fn prepare<'a>(
 ) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection)> {
     prepare_placed(document, store, None)
 }
+#[cfg(test)]
 pub(crate) fn prepare_placed<'a>(
     document: &Document<Validated>,
     store: &'a HwpxStyleStore,
     fonts: Option<&crate::font_placement::Projection>,
+) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection)> {
+    let tables = crate::word_table_border_space::prepare(document, store)?;
+    prepare_placed_with_tables(document, store, fonts, &tables)
+}
+/// Prepares paragraph changes from the final font and cell-margin output plans.
+pub(crate) fn prepare_placed_with_tables<'a>(
+    document: &Document<Validated>,
+    store: &'a HwpxStyleStore,
+    fonts: Option<&crate::font_placement::Projection>,
+    tables: &crate::word_table_border_space::Projection,
 ) -> HwpxResult<(Cow<'a, HwpxStyleStore>, Projection)> {
     let mut result = Projection::default();
     if let Some(fonts) = fonts {
@@ -1010,7 +1021,7 @@ pub(crate) fn prepare_placed<'a>(
         } else {
             None
         };
-        let decision = decide_placed(
+        let mut decision = decide_placed(
             p,
             store,
             document.layout_profile(),
@@ -1018,6 +1029,21 @@ pub(crate) fn prepare_placed<'a>(
             admission,
             fonts.map(|fonts| (fonts, path.as_slice())),
         )?;
+        // Keep the uniform, size-only, numbered, and alignment decisions intact.
+        // The bounded fallback contributes only spacing after their decision is complete.
+        if decision.spacing.is_none() {
+            decision.spacing =
+                crate::word_line_spacing::bounded::available(document, p, &path, store, tables)
+                    .and_then(|width| {
+                        crate::word_line_spacing::bounded::candidate(
+                            p,
+                            store,
+                            decision.output_end,
+                            width,
+                            fonts.map(|fonts| (fonts, path.as_slice())),
+                        )
+                    });
+        }
         if let Some(prepared) = decision.requirement.clone() {
             requirement = Some(prepared);
         }

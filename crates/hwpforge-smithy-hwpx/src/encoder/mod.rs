@@ -1608,10 +1608,11 @@ impl HwpxEncoder {
         let table_projection = crate::word_table_border_space::prepare(document, style_store)?;
         let table_changed = table_projection.changed;
         let (mut marker_store, mut paragraph_mark_projection) =
-            crate::word_paragraph_mark::prepare_placed(
+            crate::word_paragraph_mark::prepare_placed_with_tables(
                 document,
                 style_store,
                 Some(&font_projection),
+                &table_projection,
             )?;
         let font_changed = font_projection.changed();
         if font_changed {

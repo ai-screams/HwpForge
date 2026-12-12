@@ -41,6 +41,28 @@ fn invalid(detail: impl ToString) -> HwpxError {
     HwpxError::InvalidStructure { detail: detail.to_string() }
 }
 impl Projection {
+    /// Returns applied margins without consuming the emission ledger. Unknown border costs fail closed.
+    pub(crate) fn width_margin(
+        &self,
+        path: &[PathSeg],
+        slot: Slot,
+        table: &Table,
+        store: &HwpxStyleStore,
+    ) -> Option<Option<TableMargin>> {
+        if let Some(plan) = self.tables.get(path) {
+            return Some(Some(*plan.margins.get(&slot)?));
+        }
+        let cell = table.rows.get(slot.0)?.cells.get(slot.1)?;
+        let id = cell
+            .border_fill_id
+            .or(table.border_fill_id)
+            .unwrap_or(crate::encoder::section::TABLE_BORDER_FILL_ID);
+        if widths(store, id).ok()?.iter().any(|width| *width != Some(0)) {
+            return None;
+        }
+        // Dormant cell values are emitted with hasMargin=0 and do not override inMargin.
+        Some(cell.margin.or(table.in_margin))
+    }
     pub(crate) fn begin_table(&mut self, key: &[PathSeg]) -> HwpxResult<()> {
         if self.candidates.contains(key) && !self.visited.insert(key.to_vec()) {
             return Err(invalid("Table emitted more than once"));
