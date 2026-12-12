@@ -524,3 +524,57 @@ fn ancillary_section_number_settings_keep_wire_start_zero_and_cached_fallbacks()
         );
     }
 }
+
+// 이것을 실패시키는 것: 폭 값을 출력 글자 모양에서 누락, 서로 다른 폭 모양 합치기, 지원 속성 손실 경고 유지 또는 잔여 경고 삭제, 커닝의 k > 0 가드 제거.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn character_width_formatting_reaches_hwpx_and_reduces_only_supported_losses() {
+    use std::io::Read;
+    let bytes = docx::package_with_defaults(
+        "<w:p><w:r><w:rPr><w:w w:val='50'/><w:spacing w:val='20'/><w:kern w:val='20'/><w:caps/></w:rPr><w:t>WIDTH-NARROW AV To</w:t></w:r><w:r><w:rPr><w:sz w:val='22'/><w:w w:val='150'/><w:spacing w:val='-10'/><w:kern w:val='24'/><w:smallCaps/></w:rPr><w:t>WIDTH-WIDE AV To</w:t></w:r><w:r><w:rPr><w:sz w:val='40'/><w:spacing w:val='-10'/><w:kern w:val='0'/></w:rPr><w:t>WIDTH-ROUND AV To</w:t></w:r></w:p>",
+        "",
+    );
+    let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+    let source = hwpforge::docx::decode_docx(&bytes).unwrap();
+    assert_eq!(
+        source
+            .warnings
+            .iter()
+            .map(|w| (w.code(), w.loss(), w.action(), w.count()))
+            .collect::<Vec<_>>(),
+        [
+            ("DOCX_UNSUPPORTED_ATTRIBUTE", "character_effect", "ignore", 2),
+            ("DOCX_PAGE_LAYOUT_APPROXIMATED", "page_size", "use_defaults", 1),
+            ("DOCX_PAGE_LAYOUT_APPROXIMATED", "page_margins", "use_defaults", 1)
+        ]
+    );
+    let mut zip = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let header = xml::Element::parse(&header);
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let section = xml::Element::parse(&section);
+    let runs: Vec<_> = section
+        .descendants("hp:run")
+        .into_iter()
+        .filter(|r| r.children.iter().any(|c| c.name == "hp:t"))
+        .collect();
+    assert_eq!(runs.len(), 3);
+    for (run, (text, height, ratio, spacing, kern)) in runs.iter().zip([
+        ("WIDTH-NARROW AV To", "1000", "50", "10", "1"),
+        ("WIDTH-WIDE AV To", "1100", "150", "-5", "0"),
+        ("WIDTH-ROUND AV To", "2000", "100", "-3", "0"),
+    ]) {
+        assert_eq!(run.child("hp:t").text, text);
+        let id = run.attr("charPrIDRef").unwrap();
+        let shape =
+            header.descendants("hh:charPr").into_iter().find(|s| s.attr("id") == Some(id)).unwrap();
+        assert_eq!(shape.attr("height"), Some(height));
+        assert_eq!(shape.attr("useKerning"), Some(kern));
+        for language in ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"] {
+            assert_eq!(shape.child("hh:ratio").attr(language), Some(ratio));
+            assert_eq!(shape.child("hh:spacing").attr(language), Some(spacing));
+        }
+    }
+}

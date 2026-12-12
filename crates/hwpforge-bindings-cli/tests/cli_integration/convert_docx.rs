@@ -787,3 +787,56 @@ fn mixed_sizes_keep_baseline_spacing_and_cli_warning_order() {
         }
     }
 }
+
+// 이것을 실패시키는 것: CLI 폭 속성 유실, 지원 속성 경고 유지, 남은 character_effect count 변경.
+#[test]
+fn character_width_formatting_preserves_wire_values_and_warning_counts() {
+    use std::io::{Cursor, Read};
+    let tmp = test_tmp();
+    let input = tmp.join("width.docx");
+    let output = tmp.join("width.hwpx");
+    std::fs::write(&input, docx::package_with_defaults("<w:p><w:r><w:rPr><w:sz w:val='22'/><w:w w:val='150'/><w:spacing w:val='20'/><w:kern w:val='22'/><w:caps/><w:smallCaps/></w:rPr><w:t>WIDTH AV To</w:t></w:r></w:p>", "")).unwrap();
+    let (value, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0, "{value} {stderr}");
+    assert_eq!(stderr, "");
+    let warnings = value["warnings"].as_array().unwrap();
+    assert_eq!(
+        warnings
+            .iter()
+            .map(|w| (
+                w["code"].as_str().unwrap(),
+                w["context"]["loss"].as_str().unwrap(),
+                w["context"]["action"].as_str().unwrap(),
+                w["context"]["count"].as_u64().unwrap_or(1)
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("DOCX_UNSUPPORTED_ATTRIBUTE", "character_effect", "ignore", 2),
+            ("DOCX_PAGE_LAYOUT_APPROXIMATED", "page_size", "use_defaults", 1),
+            ("DOCX_PAGE_LAYOUT_APPROXIMATED", "page_margins", "use_defaults", 1)
+        ]
+    );
+    let bytes = std::fs::read(&output).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+    let header = xml::Element::parse(&header);
+    let mut section = String::new();
+    zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+    let section = xml::Element::parse(&section);
+    let run = section
+        .descendants("hp:run")
+        .into_iter()
+        .find(|r| r.children.iter().any(|t| t.name == "hp:t" && t.text == "WIDTH AV To"))
+        .unwrap();
+    let id = run.attr("charPrIDRef").unwrap();
+    let shape =
+        header.descendants("hh:charPr").into_iter().find(|s| s.attr("id") == Some(id)).unwrap();
+    assert_eq!(shape.attr("height"), Some("1100"));
+    assert_eq!(shape.attr("useKerning"), Some("1"));
+    for language in ["hangul", "latin", "hanja", "japanese", "other", "symbol", "user"] {
+        assert_eq!(shape.child("hh:ratio").attr(language), Some("150"));
+        assert_eq!(shape.child("hh:spacing").attr(language), Some("9"));
+    }
+}
