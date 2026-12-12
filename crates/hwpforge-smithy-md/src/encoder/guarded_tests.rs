@@ -1588,19 +1588,39 @@ fn one_warning_per_paragraph() {
 }
 
 /// Many paragraphs written as plain text, each its own warning: whether a
-/// paragraph is reported is looked up, not searched for. Each falls back at
-/// the Body check (`1` + `. x` makes a list), the cheapest way there, so the
-/// search a mutation adds stands out from the drawing.
+/// paragraph is reported is looked up, not searched for. The blocks go to
+/// [`checked`] itself, each from its own paragraph and falling back at the
+/// Body check (`1. x` makes a list), so only the check is timed and the
+/// search a mutation adds stands out from it. Timing the whole styled view
+/// would also time how each paragraph is drawn.
 /// 이것을 실패시키는 것: 경고 목록을 처음부터 찾기.
 #[test]
 #[cfg_attr(coverage, ignore = "fixed time bound; the coverage build is instrumented")]
 fn many_fallbacks_are_linear() {
-    let listed = || body(vec![t("1"), compose(". x")]);
-    let doc = doc((0..N_FALLBACKS).map(|_| listed()).collect());
+    let destinations = std::collections::HashSet::new();
+    let allowed = Allowed {
+        tags: super::guard::STYLED_TAGS,
+        destinations: &destinations,
+        decoder_structure: true,
+    };
+    let listed = |paragraph| Block {
+        lists: Vec::new(),
+        markdown: "1. x".into(),
+        source: Some(Source {
+            prefix: String::new(),
+            texts: vec!["1\\. x".into()],
+            at: vec![(0, paragraph)],
+        }),
+        body: true,
+        tight: false,
+    };
+    let blocks = (0..N_FALLBACKS).map(listed).collect();
+    let mut warnings = Vec::new();
     let started = std::time::Instant::now();
-    let (_, fallbacks) = styled(&doc);
+    let (_, fell_back) = checked(blocks, &allowed, &mut warnings);
     assert!(started.elapsed() < LINEAR_BOUND, "{:?}", started.elapsed());
-    assert_eq!(fallbacks, N_FALLBACKS);
+    assert_eq!(fell_back.len(), N_FALLBACKS);
+    assert_eq!(warnings.len(), N_FALLBACKS);
 }
 
 const N_FALLBACKS: usize = 250_000;
@@ -1617,7 +1637,8 @@ const N_FALLBACKS: usize = 250_000;
 /// - `emphasis_writer_is_linear`: 200,000 empty paragraphs 0.047 s /
 ///   12.6 s; 150,000 text, `!` and link 0.40 s / 11.9 s
 /// - `backslash_links_are_linear`: 100,000 links 0.055 s / 16.6 s
-/// - `many_fallbacks_are_linear`: 250,000 paragraphs 0.33 s / 14.0 s
+/// - `many_fallbacks_are_linear`: 250,000 blocks given to `checked` 0.12 s /
+///   22.5 s (one test thread; 2026-12-13)
 /// - `empty_pieces_after_text_are_linear`: 100,000 pieces 0.030 s / 16.0 s
 /// - `math_check_is_linear`: 300,000 marks 0.14 s / 10.6 s
 /// - `colliding_pictures_take_linear_time`: 8,192 pictures 0.047 s / 19.5 s
