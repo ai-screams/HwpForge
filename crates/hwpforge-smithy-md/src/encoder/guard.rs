@@ -364,7 +364,7 @@ pub(crate) fn deep_text(
     styled: bool,
 ) -> String {
     let mut out = Vec::new();
-    walk(&paragraph.runs, depth, WalkMode::Draw(styled), &mut None, false, &mut out, &mut || {});
+    walk(&paragraph.runs, depth, styled, &mut None, false, &mut out, &mut || {});
     out.into_iter()
         .map(|p| match p {
             Fallback::Text(t) => t,
@@ -392,15 +392,7 @@ pub(crate) fn fallback_markdown(
         .iter()
         .map(|p| {
             let mut out = Vec::new();
-            walk(
-                &p.runs,
-                depth,
-                WalkMode::Draw(styled),
-                &mut Some(&mut *keeper),
-                false,
-                &mut out,
-                &mut || {},
-            );
+            walk(&p.runs, depth, styled, &mut Some(&mut *keeper), false, &mut out, &mut || {});
             if let Some(Fallback::Text(t)) = out.first_mut() {
                 *t = t.trim_start().to_string();
             }
@@ -432,13 +424,8 @@ pub(crate) fn note_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
         }
     }
     let mut order = Order(Vec::new());
-    walk(runs, 0, WalkMode::Draw(true), &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
+    walk(runs, 0, true, &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
     order.0
-}
-
-#[derive(Clone, Copy)]
-enum WalkMode {
-    Draw(bool),
 }
 
 /// Occurrence identity ignores rendering depth and memo bodies. Memo expansion
@@ -567,14 +554,13 @@ fn push_text(out: &mut Vec<Fallback>, text: &str) {
 fn walk(
     runs: &[hwpforge_core::Run],
     depth: usize,
-    mode: WalkMode,
+    styled: bool,
     keeper: &mut Option<&mut dyn Keeper>,
     memo: bool,
     out: &mut Vec<Fallback>,
     visit: &mut impl FnMut(),
 ) {
     visit();
-    let styled = matches!(mode, WalkMode::Draw(true));
     use hwpforge_core::Control;
     // Nested paragraphs (their runs), a space between them and before them.
     let mut paras = |out: &mut Vec<Fallback>,
@@ -591,7 +577,7 @@ fn walk(
         for p in ps {
             // Each paragraph walked on its own, as a separate string before.
             let mut sub = Vec::new();
-            walk(p, inner, mode, keeper, memo, &mut sub, visit);
+            walk(p, inner, styled, keeper, memo, &mut sub, visit);
             if !out.is_empty() {
                 push_text(out, " ");
             }
@@ -1108,15 +1094,7 @@ mod tests {
             for depth in [0, 1, 31, 32] {
                 let mut visits = 0;
                 let mut parts = Vec::new();
-                walk(
-                    &p.runs,
-                    depth,
-                    WalkMode::Draw(true),
-                    &mut None,
-                    false,
-                    &mut parts,
-                    &mut || visits += 1,
-                );
+                walk(&p.runs, depth, true, &mut None, false, &mut parts, &mut || visits += 1);
                 let raw: String = parts
                     .into_iter()
                     .map(|p| match p {
