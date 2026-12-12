@@ -1056,6 +1056,14 @@ impl Attrs {
                     attribute: g::TEXT_WRAP,
                 });
             }
+            // 이것을 실패시키는 것: PLACE 없는 쌓임 순서 허용
+            // (`z_order_requires_a_placement_and_a_signed_integer`).
+            if self.get(g::Z_ORDER).is_some() {
+                return Err(MdError::LosslessMissingAttribute {
+                    element: self.element,
+                    attribute: g::TEXT_WRAP,
+                });
+            }
             return Ok(None);
         }
         let mut p = hwpforge_core::placement::ObjectPlacement::legacy_inline_defaults();
@@ -1080,7 +1088,8 @@ impl Attrs {
                 bottom: self.unit(g::OUT_MARGIN[3])?,
             });
         }
-        Ok(Some(p))
+        let z = self.optional(g::Z_ORDER, |v| v.parse::<i32>().ok())?.unwrap_or(0);
+        Ok(Some(p.with_z_order(z)))
     }
 
     fn optional<T>(

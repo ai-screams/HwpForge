@@ -508,6 +508,11 @@ fn place_attrs(placement: Option<&ObjectPlacement>) -> MdResult<String> {
             out.push_str(&format!(" {name}=\"{}\"", v.as_i32()));
         }
     }
+    // 이것을 실패시키는 것: 방출 삭제 · 0도 방출(`objects_round_trip_their_z_order`,
+    // `zero_z_order_writes_no_attribute`).
+    if p.z_order != 0 {
+        out.push_str(&format!(" {}=\"{}\"", g::Z_ORDER, p.z_order));
+    }
     Ok(out)
 }
 
