@@ -1370,17 +1370,17 @@ characters (HWPX `treatAsChar="1"`) were observed.
 
 `CTRL_HEADER` payload:
 
-| Offset     | Width   | Field                                                                                     | Status                                          |
-| ---------- | ------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                                                      | confirmed                                       |
-| `[4..8]`   | u32     | property word in the common object layout (§22.5); `0x002A6211` and `0x002A6311` observed | bits 8–9 confirmed; other fields one value each |
-| `[8..16]`  | 2 × u32 | 0 observed                                                                                | unverified, not read                            |
-| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                                            | confirmed                                       |
-| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                                          | confirmed for one observed height               |
-| `[24..28]` | u32     | small integers observed (0–5); not the tab order (below)                                  | unverified, not read                            |
-| `[28..36]` | 8 bytes | 0 observed                                                                                | unverified, not read                            |
-| `[36..40]` | u32     | differs per form; observed consecutive within a document                                  | unverified, not read                            |
-| `[40..48]` | 8 bytes | 0 observed                                                                                | unverified, not read                            |
+| Offset     | Width   | Field                                                                                                                     | Status                                          |
+| ---------- | ------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                                                                                      | confirmed                                       |
+| `[4..8]`   | u32     | property word in the common object layout (§22.5); `0x002A6211` and `0x002A6311` observed                                 | bits 8–9 confirmed; other fields one value each |
+| `[8..16]`  | 2 × u32 | 0 observed                                                                                                                | unverified, not read                            |
+| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                                                                            | confirmed                                       |
+| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                                                                          | confirmed for one observed height               |
+| `[24..28]` | i32     | stacking order, equal to HWPX `zOrder`; larger is drawn on top, equal values follow file order; always 0 on a group child | confirmed / read                                |
+| `[28..36]` | 8 bytes | 0 observed                                                                                                                | unverified, not read                            |
+| `[36..40]` | u32     | differs per form; observed consecutive within a document                                                                  | unverified, not read                            |
+| `[40..48]` | 8 bytes | 0 observed                                                                                                                | unverified, not read                            |
 
 The two observed property words differ in bit 8 only. The word follows the
 common object property layout of §22.5: bits 8–9 are `horzRelTo`, 2
@@ -1392,7 +1392,7 @@ treatAsChar 1, vertRelTo 2 (`PARA`), vertAlign and horzAlign 0 (`TOP`,
 with one value only. Bits 21–23 read 1 (`TopAndBottom` in §22.5); HWPX form
 elements carry no `textWrap`, so that field has no companion value.
 
-`[24..28]` is not the tab order. In one document it reads 0, 1, 2, 3, 4, 5
+`[24..28]` is the stacking order shared by common object headers, not the tab order. In one document it reads 0, 1, 2, 3, 4, 5
 in record order while the companion's `tabOrder` values are 2, 3, 4, 5, 6,
 1; in another it is 0 for six forms whose `tabOrder` values are 1, 1, 2, 2,
 3, 4.
@@ -1492,7 +1492,7 @@ control slot (§8) whose ctrl id is `gso`. The observed record lengths are 160,
 | ------------- | -------- | -------------------------------------------------------------------- | ------------------------------ |
 | `[4..8]`      | u32      | common object property word; `0x040A2210` observed                   | observed values only           |
 | `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                      | confirmed                      |
-| `[24..28]`    | u32      | equal to HWPX `zOrder`; 1 observed                                   | observed values only           |
+| `[24..28]`    | i32      | stacking order (same field as the common object header)              | confirmed / read               |
 | `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                      | confirmed                      |
 | `[44..46]`    | u16      | L, length of the object description in UTF-16 code units             | confirmed; one length observed |
 | `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included | confirmed; one string observed |

@@ -1706,6 +1706,7 @@ mod tests {
                         standalone_render: None,
                         ctrl_id: 0x6773_6F20,
                         geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                            z_order: 0,
                             outer_margin: [0; 4],
                             x: 0,
                             y: 0,
@@ -1802,6 +1803,7 @@ mod tests {
                     controls: vec![Hwp5Control::OleObject(Hwp5OleObjectControl {
                         ctrl_id: 0x6773_6F20,
                         geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                            z_order: 0,
                             outer_margin: [0; 4],
                             x: 10,
                             y: 20,
@@ -1884,6 +1886,7 @@ mod tests {
                     controls: vec![Hwp5Control::OleObject(Hwp5OleObjectControl {
                         ctrl_id: 0x6773_6F20,
                         geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                            z_order: 0,
                             outer_margin: [0; 4],
                             x: 10,
                             y: 20,
@@ -1974,6 +1977,7 @@ mod tests {
                         look: None,
                         ctrl_id: 0x6773_6F20,
                         geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                            z_order: 0,
                             outer_margin: [0; 4],
                             x: 10,
                             y: 20,

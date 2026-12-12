@@ -1286,13 +1286,17 @@ fn table_placement_from_wire(
     .with_horz_offset(HwpUnit::new(wire.x).unwrap_or(HwpUnit::ZERO))
     .with_vert_align(vert_align_from_bits(wire.vert_align_bits, warnings))
     .with_horz_align(horz_align_from_bits(wire.horz_align_bits, warnings));
-    let default = ObjectPlacement::new(
+    (placement != table_default_placement()).then_some(placement)
+}
+
+/// The placement represented by an absent table placement.
+fn table_default_placement() -> ObjectPlacement {
+    ObjectPlacement::new(
         ObjectTextWrap::TopAndBottom,
         ObjectRelativeTo::Para,
         ObjectRelativeTo::Column,
     )
-    .with_flow_with_text(true);
-    (placement != default).then_some(placement)
+    .with_flow_with_text(true)
 }
 
 fn checked_vert_relative_to(bits: u32, warnings: &mut Vec<Hwp5Warning>) -> ObjectRelativeTo {
@@ -1447,6 +1451,7 @@ fn image_placement_from_wire(
     let mut placement =
         object_placement_from_ctrl_properties(ctrl_properties, geometry.x, geometry.y, warnings);
     placement.out_margin = shapes::outer_margin(geometry, warnings);
+    placement.z_order = geometry.z_order;
     placement
 }
 
@@ -4238,7 +4243,11 @@ fn project_ole_object_run(
                     ole_bytes: payload.ole_bytes,
                     width,
                     height,
-                    placement: offset_placement(ole.geometry.x, ole.geometry.y),
+                    placement: shapes::with_z_order(
+                        offset_placement(ole.geometry.x, ole.geometry.y),
+                        ole.geometry.z_order,
+                        ObjectPlacement::legacy_inline_defaults,
+                    ),
                 },
                 CharShapeIndex::new(0),
             ))
@@ -4640,7 +4649,11 @@ fn project_text_art_run(text_art: &Hwp5TextArtControl, warnings: &mut Vec<Hwp5Wa
         char_spacing: ta.char_spacing,
         width,
         height,
-        placement: offset_placement(text_art.geometry.x, text_art.geometry.y),
+        placement: shapes::with_z_order(
+            offset_placement(text_art.geometry.x, text_art.geometry.y),
+            text_art.geometry.z_order,
+            ObjectPlacement::legacy_inline_defaults,
+        ),
         fill_color: None,
         inst_id,
     };
@@ -5066,7 +5079,11 @@ fn apply_table_projection_metadata(
     // 표 자신의 CtrlHeader 속성 word·오프셋 → `Table::placement`.
     if let Some(ctrl) = &table.ctrl {
         let wire = parse_object_placement_wire(ctrl.properties, ctrl.geometry.x, ctrl.geometry.y);
-        core_table.placement = table_placement_from_wire(&wire, warnings);
+        core_table.placement = shapes::with_z_order(
+            table_placement_from_wire(&wire, warnings),
+            ctrl.geometry.z_order,
+            table_default_placement,
+        );
         // the size lock (bit 20). 이것을 실패시키는 것: 읽지 않기
         // (`size_lock_is_carried`).
         core_table.frame.size_protect =
@@ -5320,6 +5337,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 10,
                 y: 20,
@@ -5351,6 +5369,7 @@ mod tests {
         let art = |original: Option<(u32, u32)>, properties: u32| Hwp5TextArtControl {
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -5396,6 +5415,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -5424,6 +5444,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6375,6 +6396,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6458,6 +6480,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6519,6 +6542,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6579,6 +6603,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6666,6 +6691,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6689,6 +6715,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 50,
                 y: 60,
@@ -6778,6 +6805,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6832,6 +6860,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6898,6 +6927,7 @@ mod tests {
                 standalone_render: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -6967,6 +6997,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -7025,6 +7056,7 @@ mod tests {
         // 속성 word bit0=0 → 부유. relTo/wrap/flow/overlap 이 실비트로
         // 디코드된다 (이전 Flow 관례 Paper/Paper/InFrontOfText 폐기).
         let zero_origin = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 0,
             y: 0,
@@ -7065,6 +7097,7 @@ mod tests {
         // 오프셋은 signed CtrlHeader 필드를 그대로 싣는다 (음수 포함 —
         // corpus 의 문단 위 돌출 offset).
         let neg = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: -1_234,
             y: -5_678,
@@ -7085,6 +7118,7 @@ mod tests {
     fn image_placement_from_wire_inline_preserves_axes_and_offsets() {
         // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
         let non_zero = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 1_234,
             y: 5_678,
@@ -7128,6 +7162,7 @@ mod tests {
         // 배치는 속성 word 로만 결정된다 — Flow/TextBox context 는 더
         // 이상 축을 바꾸지 않는다 (이전 TextBox 관례 Para/Square 폐기).
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 8_503,
             y: 2_834,
@@ -7165,6 +7200,7 @@ mod tests {
         // 인라인 이미지(bit0=1)는 이제 TextBox 컨텍스트에서도 inline 으로
         // 판정된다 (구 테스트 `..._textbox_context_ignores_bit` 대체).
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 0,
             y: 0,
@@ -7277,6 +7313,7 @@ mod tests {
     #[test]
     fn inline_image_preserves_horizontal_offset_and_flow() {
         let geometry = Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 3344,
             y: 0,
@@ -7638,6 +7675,7 @@ mod tests {
                 standalone_render: None,
                 ctrl_id: id(b"gso "),
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -7925,6 +7963,7 @@ mod tests {
                 outer_margin: None,
                 properties,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x,
                     y,
@@ -7969,6 +8008,7 @@ mod tests {
                 standalone_render: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -8854,6 +8894,7 @@ mod tests {
                 look: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 9_884,
                     y: 11_980,
@@ -8905,6 +8946,7 @@ mod tests {
                 list_header_properties: None,
                 text_margin: None,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 17_804,
                     y: 13_900,
@@ -8961,6 +9003,7 @@ mod tests {
                 look: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 13_200,
                     y: 14_280,
@@ -9376,6 +9419,7 @@ mod tests {
         Hwp5Control::OleObject(Hwp5OleObjectControl {
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -9521,6 +9565,7 @@ mod tests {
                 look: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -9730,6 +9775,7 @@ mod shape_style_tests {
             look: Some(look(0, 1, colour_fill(0x00DC_AF86, Hwp5FillPatternKind::None))),
             ctrl_id: 0,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -9778,6 +9824,7 @@ mod shape_style_tests {
                 standalone_render: None,
                 ctrl_id: 0,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
