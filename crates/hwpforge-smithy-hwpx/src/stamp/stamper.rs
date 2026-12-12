@@ -1209,6 +1209,7 @@ fn with_geometry_of(mut b: Control, a: &Control, group_child: bool) -> Control {
             match (pa.as_ref(), pb.as_mut()) {
                 (Some(p), Some(q))
                     if group_child
+                        && p.z_order != 0
                         && p.z_order == q.z_order
                         && ((is_group_child_origin_form(p) && is_group_child_form(q))
                             || (is_group_child_form(p) && is_group_child_origin_form(q))) =>
@@ -2124,6 +2125,16 @@ mod tests {
             assert!(admission_compare(&a, &b).is_err());
             assert!(admission_compare(&b, &a).is_err());
         }
+    }
+
+    // 이것을 실패시키는 것: 원점 Some과 자식 틀 Some 비교의 z != 0 조건 삭제.
+    #[test]
+    fn admission_refuses_an_explicit_inline_group_child_without_a_z_order() {
+        let a =
+            group_with_placement(Some(hwpforge_core::ObjectPlacement::legacy_inline_defaults()));
+        let b = group_with_placement(Some(child_placement(0)));
+        assert!(admission_compare(&a, &b).is_err());
+        assert!(admission_compare(&b, &a).is_err());
     }
 
     // 이것을 실패시키는 것: 원점 비교의 z 동등 검사 삭제 / 오프셋 복사 때 z도 복사.
