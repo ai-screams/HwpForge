@@ -1,14 +1,18 @@
 //! `ops::from_json` — building a package from an exported JSON document.
 #![cfg(feature = "ops-hwpx")]
 
+#[path = "support/document.rs"]
+mod document;
 #[path = "support/fixtures.rs"]
 mod fixtures;
-#[path = "support/style_references.rs"]
-mod style_references;
-
-use fixtures::hwpx_fixture as fixture;
 #[path = "support/json.rs"]
 mod json;
+#[path = "support/style_references.rs"]
+mod style_references;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml_tree;
+
+use fixtures::hwpx_fixture as fixture;
 use hwpforge::foundation::diagnostics::OpsCode;
 use hwpforge::ops::exchange::{from_json, to_json, FromJsonOptions, ToJsonOptions};
 use json::{corrupt_first_address, key_set as keys};
@@ -955,7 +959,7 @@ fn normal_heading_note_generation_preserves_number_and_title() {
     let out = from_json(&document_with_a_heading_footnote(), &FromJsonOptions::default()).unwrap();
     assert!(!out.bytes.is_empty());
     assert!(out.meta().warnings.is_empty());
-    let root = note_xml::Element::parse(&note_package::section_xml(&out.bytes));
+    let root = xml_tree::Element::parse(&note_package::section_xml(&out.bytes));
     assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
     let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
     let note = read.document.sections()[0].paragraphs[0]
@@ -969,5 +973,52 @@ fn normal_heading_note_generation_preserves_number_and_title() {
 }
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 mod note_package;
-#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod note_xml;
+
+// 이것을 실패시키는 것: 구역 선택 직렬화 생략, 인코더가 선택을 버림, base에서 빠진 선택을 물려받음.
+#[test]
+fn section_outline_selection_survives_json_and_missing_key_uses_first() {
+    let bytes = document::outline_selections();
+    let exported = to_json(&bytes, &ToJsonOptions::default()).unwrap();
+    let value = exported.document;
+    assert_eq!(value["document"]["sections"][0]["outline_numbering"], 1);
+    assert_eq!(
+        value["document"]["sections"][1].get("outline_numbering"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(value["document"]["sections"][2].get("outline_numbering").is_none());
+    let out = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap();
+    assert_eq!(xml_tree::outline_selection_values(&out.bytes), ["2", "0", "1"]);
+    let mut absent = value;
+    absent["document"]["sections"][0].as_object_mut().unwrap().remove("outline_numbering");
+    for options in [FromJsonOptions::default(), FromJsonOptions::default().with_base(bytes)] {
+        let out = from_json(&absent.to_string(), &options).unwrap();
+        assert_eq!(xml_tree::outline_selection_values(&out.bytes)[0], "1");
+    }
+}
+
+// 이것을 실패시키는 것: base 디코드 경고 필터에 빠진 그림 참조도 통과시키기.
+#[test]
+fn from_json_with_a_base_shows_only_the_write_side_warning() {
+    let base = fixtures::repo_fixture("images/f6-dangling-image.hwpx");
+    let mut value = to_json(&base, &ToJsonOptions::default()).unwrap().document;
+    let plain =
+        from_json(&value.to_string(), &FromJsonOptions::default().with_base(base.clone())).unwrap();
+    assert_eq!(plain.bytes, base);
+    assert_eq!(
+        plain.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+        0
+    );
+    assert_eq!(
+        value["document"]["sections"][0]["paragraphs"][2]["runs"][0]["content"]["Text"],
+        "끝 문단"
+    );
+    value["document"]["sections"][0]["paragraphs"][2]["runs"][0]["content"]["Text"] =
+        "바뀐 끝 문단".into();
+    let changed =
+        from_json(&value.to_string(), &FromJsonOptions::default().with_base(base)).unwrap();
+    assert_eq!(
+        changed.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+        1
+    );
+    assert_eq!(document::texts(&changed.bytes)[2], "바뀐 끝 문단");
+}

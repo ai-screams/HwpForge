@@ -4,6 +4,9 @@
 mod document;
 #[path = "support/fixtures.rs"]
 mod fixtures;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml_tree;
+
 use fixtures::{hwpx_fixture as fixture, warning_fixture};
 use hwpforge::core::control::Control;
 use hwpforge::core::{Document, ImageStore, PageSettings, Paragraph, Run, Section};
@@ -571,7 +574,7 @@ fn normal_heading_document() -> Vec<u8> {
 fn normal_heading_note_edit_preserves_number_title_and_text() {
     let out = restyle(&normal_heading_document(), &RestyleOptions::default().with_preset("modern"))
         .unwrap();
-    let root = note_xml::Element::parse(&note_package::section_xml(&out.bytes));
+    let root = xml_tree::Element::parse(&note_package::section_xml(&out.bytes));
     assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
     let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
     let note = read.document.sections()[0].paragraphs[0]
@@ -583,5 +586,11 @@ fn normal_heading_note_edit_preserves_number_title_and_text() {
     assert_eq!(paragraphs[0].heading_level, Some(1));
     assert_eq!(paragraphs[0].text_content(), "제목 각주");
 }
-#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod note_xml;
+
+// 이것을 실패시키는 것: 경고 없이 첫 번호 정의로 선택을 바꿈.
+#[test]
+fn section_outline_selection_survives_restyle() {
+    let bytes = document::outline_selections();
+    let out = restyle(&bytes, &RestyleOptions::default().with_preset("modern")).unwrap();
+    assert_eq!(xml_tree::outline_selection_values(&out.bytes), ["2", "0", "1"]);
+}

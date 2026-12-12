@@ -417,7 +417,8 @@ fn inspect_decoded_hwp5_intermediate(
         intermediate;
     let mut warnings = warnings;
 
-    let (document, projection_warnings) = projection::project_to_core(sections)?;
+    let (document, projection_warnings) =
+        projection::project_to_core_with_numbering_count(sections, doc_info.numberings.len())?;
     warnings.extend(projection_warnings);
 
     let sections = summarize_sections(&document);
@@ -642,8 +643,13 @@ pub(crate) fn decode_hwp5_with_images_with_budget_limit(
     let (image_assets, budget) = join_hwp5_image_assets(bytes, &intermediate, budget_limit)?;
     let mut warnings = intermediate.warnings;
     let metadata = intermediate.metadata;
-    let (mut document, image_store, proj_warnings) =
-        projection::project_to_core_with_images(intermediate.sections, &image_assets, budget)?;
+    let numbering_count = intermediate.doc_info.numberings.len();
+    let (mut document, image_store, proj_warnings) = projection::project_to_core_with_images(
+        intermediate.sections,
+        numbering_count,
+        &image_assets,
+        budget,
+    )?;
     document.set_metadata(metadata);
     projection::fill_memo_create_times(&mut document);
     warnings.extend(proj_warnings);
@@ -738,12 +744,14 @@ pub(crate) fn decode_hwp5_to_core_with_budget_limit(
     // the projected Core Document so a downstream encoder emits a populated
     // `<opf:metadata>` block.
     let metadata = intermediate.metadata;
+    let numbering_count = intermediate.doc_info.numberings.len();
 
     let style_store = style_store::Hwp5StyleStore::from_doc_info(&intermediate.doc_info);
 
     let (mut document, mut image_store, proj_warnings) =
         projection::project_to_core_with_images_and_ole(
             intermediate.sections,
+            numbering_count,
             &image_assets,
             &ole_assets,
             budget,

@@ -88,3 +88,15 @@ fn empty_input_is_a_decode_failure() {
 
     assert_eq!(err.code(), OpsCode::DecodeFailed, "{err}");
 }
+
+// 이것을 실패시키는 것: 하류 코드 위임 갈래가 빠진 그림 경고의 코드를 바꾸기.
+#[test]
+fn validate_reports_a_missing_picture() {
+    let out = validate(&fixtures::repo_fixture("images/f6-dangling-image.hwpx")).unwrap();
+    assert!(out.ok);
+    assert!(out.errors.is_empty());
+    assert_eq!(
+        out.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+        1
+    );
+}

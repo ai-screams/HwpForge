@@ -242,6 +242,11 @@ fn build_image_fill_brush_xml(fill: &HwpxImageFill) -> String {
     )
 }
 
+/// Numbering definitions actually emitted, including the generated default.
+pub(super) fn emitted_numbering_count(store: &HwpxStyleStore) -> usize {
+    store.numbering_count().max(1)
+}
+
 /// Builds `<hh:numberings>` XML from the store's numbering definitions.
 ///
 /// If no numberings exist in the store, emits the default 10-level outline
@@ -250,13 +255,13 @@ fn build_image_fill_brush_xml(fill: &HwpxImageFill) -> String {
 ///
 /// `charPrIDRef="4294967295"` (u32::MAX) means "no override / use default".
 fn build_numberings_xml(store: &HwpxStyleStore) -> String {
+    let count = emitted_numbering_count(store);
     let numberings: Vec<NumberingDef> = if store.numbering_count() == 0 {
         vec![NumberingDef::default_outline()]
     } else {
         store.iter_numberings().cloned().collect()
     };
 
-    let count = numberings.len();
     let mut xml = format!(r#"<hh:numberings itemCnt="{count}">"#);
     for (index, ndef) in numberings.iter().enumerate() {
         xml.push_str(&format!(r#"<hh:numbering id="{}" start="{}">"#, ndef.id, ndef.start));

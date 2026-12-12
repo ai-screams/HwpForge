@@ -1,16 +1,21 @@
 //! `ops::edit::set_cell` — the regenerating, grid-addressed cell edit.
 #![cfg(feature = "ops-hwpx")]
+
 #[path = "../../hwpforge-smithy-hwpx/tests/support/encoding.rs"]
 mod cell_encoding;
-
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod cell_package;
 #[path = "support/document.rs"]
 mod document;
-use document::{encode, text_para, unresolved_image_document};
 #[path = "support/fixtures.rs"]
 mod fixtures;
-use fixtures::warning_fixture;
 #[path = "support/json.rs"]
 mod json;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml_tree;
+
+use document::{encode, text_para, unresolved_image_document};
+use fixtures::warning_fixture;
 use hwpforge::core::control::Control;
 use hwpforge::core::run::Run;
 use hwpforge::core::table::grid::GridCoord;
@@ -377,9 +382,6 @@ fn decode_warnings_reach_the_set_cell_output() {
     assert_eq!(out.results.len(), 1, "the edit itself still happened");
 }
 
-#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
-mod cell_package;
-
 // 이것을 실패시키는 것: 한 슬롯 칸도 재인코드하여 누락 그림 참조로 거부하기.
 #[test]
 fn set_cell_preserves_unedited_wire_without_reencoding() {
@@ -401,7 +403,7 @@ fn normal_heading_note_edit_preserves_number_title_and_text() {
         set_cell(&base, &SetCellOptions::default().with_table(0).with_at("0,0").with_text("새 값"))
             .unwrap();
     assert_eq!(cell_texts(&out.bytes), ["새 값"]);
-    let root = note_xml::Element::parse(&cell_package::section_xml(&out.bytes));
+    let root = xml_tree::Element::parse(&cell_package::section_xml(&out.bytes));
     assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
     let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
     let note = read.document.sections()[0].paragraphs[0]
@@ -413,5 +415,16 @@ fn normal_heading_note_edit_preserves_number_title_and_text() {
     assert_eq!(paragraphs[0].heading_level, Some(1));
     assert_eq!(paragraphs[0].text_content(), "제목 각주");
 }
-#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod note_xml;
+
+// 이것을 실패시키는 것: 인코더가 구역 선택 대신 1을 출력(시험 입력도 같은 인코더로 만든다).
+// 칸 편집 명령의 출력이 구역마다 다른 선택을 그대로 담는지 명령 단위로 고정한다.
+#[test]
+fn section_outline_selection_survives_set_cell() {
+    let bytes = document::outline_selections();
+    let out = set_cell(
+        &bytes,
+        &SetCellOptions::default().with_table(0).with_at("0,1").with_text("edited"),
+    )
+    .unwrap();
+    assert_eq!(xml_tree::outline_selection_values(&out.bytes), ["2", "0", "1"]);
+}

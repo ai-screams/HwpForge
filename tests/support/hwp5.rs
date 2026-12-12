@@ -2,6 +2,11 @@ use std::io::Write;
 
 /// Build a minimal valid CFB file with FileHeader + DocInfo + Section0.
 pub fn make_test_cfb(doc_info: &[u8], section0: &[u8]) -> Vec<u8> {
+    make_test_cfb_sections(doc_info, &[section0])
+}
+
+/// Build a minimal valid CFB file with numbered BodyText section streams.
+pub fn make_test_cfb_sections(doc_info: &[u8], sections: &[&[u8]]) -> Vec<u8> {
     let cursor = std::io::Cursor::new(Vec::new());
     let mut comp = cfb::CompoundFile::create(cursor).unwrap();
 
@@ -20,11 +25,12 @@ pub fn make_test_cfb(doc_info: &[u8], section0: &[u8]) -> Vec<u8> {
     stream.write_all(doc_info).unwrap();
     drop(stream);
 
-    // BodyText/Section0
+    // BodyText sections in document order.
     comp.create_storage("/BodyText").unwrap();
-    let mut stream = comp.create_stream("/BodyText/Section0").unwrap();
-    stream.write_all(section0).unwrap();
-    drop(stream);
+    for (index, section) in sections.iter().enumerate() {
+        let mut stream = comp.create_stream(format!("/BodyText/Section{index}")).unwrap();
+        stream.write_all(section).unwrap();
+    }
 
     comp.into_inner().into_inner()
 }

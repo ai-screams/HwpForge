@@ -43,7 +43,7 @@ use hwpforge_core::Control;
 use hwpforge_core::ObjectId;
 use hwpforge_core::PageSettings;
 use hwpforge_foundation::{
-    BookmarkType, BorderLineType, CharShapeIndex, Color, HwpUnit, NumberFormatType,
+    BookmarkType, BorderLineType, CharShapeIndex, Color, HwpUnit, NumberFormatType, NumberingIndex,
     PageNumberPosition, ParaShapeIndex, RefContentType, RefType, StyleRef, VerticalAlign,
 };
 
@@ -225,11 +225,22 @@ enum ActiveField {
 /// Project decoded HWP5 sections into a Core `Document<Draft>`.
 ///
 /// Returns the document and any warnings accumulated during projection.
+#[cfg(test)]
 pub(crate) fn project_to_core(
     sections: Vec<SectionResult>,
 ) -> Hwp5Result<(Document<Draft>, Vec<Hwp5Warning>)> {
+    project_to_core_with_numbering_count(sections, 0)
+}
+
+/// Project decoded HWP5 sections into Core using the source DocInfo numbering
+/// slot count, including slots that failed to parse.
+pub(crate) fn project_to_core_with_numbering_count(
+    sections: Vec<SectionResult>,
+    numbering_count: usize,
+) -> Hwp5Result<(Document<Draft>, Vec<Hwp5Warning>)> {
     let (document, _image_store, warnings) = project_to_core_internal(
         sections,
+        numbering_count,
         None,
         None,
         DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
@@ -239,13 +250,15 @@ pub(crate) fn project_to_core(
 
 /// Project decoded HWP5 sections into Core with the current image support enabled.
 ///
+/// `numbering_count` is the source DocInfo numbering slot count, including failed slots.
 /// `budget` is the document decompression budget left by the image join.
 pub(crate) fn project_to_core_with_images(
     sections: Vec<SectionResult>,
+    numbering_count: usize,
     image_assets: &Hwp5JoinedImageAssetPlan,
     budget: DecompressBudget,
 ) -> Hwp5Result<(Document<Draft>, ImageStore, Vec<Hwp5Warning>)> {
-    project_to_core_internal(sections, Some(image_assets), None, budget)
+    project_to_core_internal(sections, numbering_count, Some(image_assets), None, budget)
 }
 
 /// Project decoded HWP5 sections into Core with both image and OLE asset plans.
@@ -254,19 +267,28 @@ pub(crate) fn project_to_core_with_images(
 /// chart payload extraction from `/BinData/BIN*.OLE` entries and emit
 /// [`hwpforge_core::Control::EmbeddedChart`] runs (carry).
 ///
+/// `numbering_count` is the source DocInfo numbering slot count, including failed slots.
 /// `budget` is the document decompression budget left by the OLE join; every
 /// chart extraction is charged to it, and exhausting it fails the document.
 pub(crate) fn project_to_core_with_images_and_ole(
     sections: Vec<SectionResult>,
+    numbering_count: usize,
     image_assets: &Hwp5JoinedImageAssetPlan,
     ole_assets: &Hwp5OleAssetPlan,
     budget: DecompressBudget,
 ) -> Hwp5Result<(Document<Draft>, ImageStore, Vec<Hwp5Warning>)> {
-    project_to_core_internal(sections, Some(image_assets), Some(ole_assets), budget)
+    project_to_core_internal(
+        sections,
+        numbering_count,
+        Some(image_assets),
+        Some(ole_assets),
+        budget,
+    )
 }
 
 fn project_to_core_internal(
     sections: Vec<SectionResult>,
+    numbering_count: usize,
     image_assets: Option<&Hwp5JoinedImageAssetPlan>,
     ole_assets: Option<&Hwp5OleAssetPlan>,
     budget: DecompressBudget,
@@ -288,6 +310,21 @@ fn project_to_core_internal(
             .unwrap_or_else(PageSettings::a4);
 
         let mut section = Section::new(page_settings);
+        if let Some(id) = section_result.section_def_outline_numbering {
+            section.outline_numbering = match usize::from(id) {
+                0 => None,
+                position if position <= numbering_count => Some(NumberingIndex::new(position - 1)),
+                _ => {
+                    all_warnings.push(Hwp5Warning::ParserFallback {
+                        subject: Hwp5Warning::OUTLINE_SHAPE_SUBJECT,
+                        reason: format!(
+                            "section {section_index}: original numbering {id} names no numbering definition (the source has {numbering_count}); the first numbering definition is selected"
+                        ),
+                    });
+                    Some(NumberingIndex::new(0))
+                }
+            };
+        }
         // Carry only confirmed section semantics; unknown numbering settings
         // continue with a warning rather than inventing restart behavior.
         if let Some(properties) = section_result.section_def_properties {
@@ -5681,11 +5718,69 @@ mod tests {
             page_def,
             section_def_properties: None,
             section_def_start_numbers: None,
+            section_def_outline_numbering: None,
             section_def_line_numbers: None,
             page_border_fills: Vec::new(),
             column_def: None,
             warnings: vec![],
         }
+    }
+
+    #[test]
+    fn section_outline_selection_uses_the_source_numbering_slot_count() {
+        // 이것을 실패시키는 것: 범위 검사 삭제, 위치의 1 차감 누락, 0 선택 변경,
+        // 상한의 등호 삭제 또는 필드가 없는 구역의 기본 선택 제거.
+        for (count, id, expected, warning_count) in [
+            (3, Some(0), None, 0),
+            (3, Some(1), Some(0), 0),
+            (3, Some(3), Some(2), 0),
+            (3, Some(4), Some(0), 1),
+            (0, Some(1), Some(0), 1),
+            (0, Some(0), None, 0),
+            (3, None, Some(0), 0),
+        ] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(0);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+            section.section_def_outline_numbering = id;
+            let (doc, warnings) =
+                project_to_core_with_numbering_count(vec![section], count).unwrap();
+            assert_eq!(
+                doc.sections()[0].outline_numbering,
+                expected.map(NumberingIndex::new),
+                "{count}/{id:?}"
+            );
+            assert_eq!(warnings.len(), warning_count, "{count}/{id:?}: {warnings:?}");
+            for warning in &warnings {
+                let Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", reason } =
+                    warning
+                else {
+                    panic!("unexpected warning: {warning:?}");
+                };
+                assert!(reason.contains(&format!("original numbering {}", id.unwrap())));
+                assert!(reason.contains(&format!("source has {count}")));
+                assert!(reason.contains("first numbering definition"));
+            }
+        }
+    }
+
+    #[test]
+    fn each_section_keeps_its_own_outline_selection() {
+        // 이것을 실패시키는 것: 첫 구역의 선택만 모든 구역에 반영.
+        let sections = [1, 3, 0]
+            .map(|id| {
+                let mut section = make_section(vec![], None);
+                section.section_def_outline_numbering = Some(id);
+                section
+            })
+            .to_vec();
+        let (doc, warnings) = project_to_core_with_numbering_count(sections, 3).unwrap();
+        assert_eq!(
+            doc.sections().iter().map(|s| s.outline_numbering).collect::<Vec<_>>(),
+            [Some(NumberingIndex::new(0)), Some(NumberingIndex::new(2)), None]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     fn image_plan<'a>(
@@ -6276,6 +6371,7 @@ mod tests {
             page_def: None,
             section_def_properties: None,
             section_def_start_numbers: None,
+            section_def_outline_numbering: None,
             section_def_line_numbers: None,
             page_border_fills: Vec::new(),
             column_def: None,
@@ -6331,6 +6427,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6407,6 +6504,7 @@ mod tests {
             image_plan([(1, "BIN0001.png", Hwp5SemanticImageFormat::Png, vec![0x89, 0x50])]);
         let (document, _, _) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6472,6 +6570,7 @@ mod tests {
             image_plan([(1, "BIN0001.png", Hwp5SemanticImageFormat::Png, vec![0x89, 0x50])]);
         let (document, _, _) = project_to_core_with_images(
             vec![make_section(vec![paragraph], None)],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6551,6 +6650,7 @@ mod tests {
 
         let (document, image_store, _) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6643,6 +6743,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6719,6 +6820,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_plan([]),
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6780,6 +6882,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6844,6 +6947,7 @@ mod tests {
             );
             let (document, _, warnings) = project_to_core_with_images(
                 vec![section],
+                0,
                 &assets,
                 DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
             )
@@ -6907,6 +7011,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -7816,6 +7921,7 @@ mod tests {
             );
             let (document, _, _) = project_to_core_with_images(
                 vec![section],
+                0,
                 &assets,
                 DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
             )
@@ -9223,6 +9329,7 @@ mod tests {
     ) -> Hwp5Result<(Document<Draft>, ImageStore, Vec<Hwp5Warning>)> {
         project_to_core_with_images_and_ole(
             sections,
+            0,
             &image_plan([]),
             &chart_ole_plan(ole_ids),
             DecompressBudget::new(budget_max),

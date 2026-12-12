@@ -1289,7 +1289,7 @@ All multi-byte values below are little-endian.
 | Offset     | Width | Field                                                                 | Status                                    |
 | ---------- | ----- | --------------------------------------------------------------------- | ----------------------------------------- |
 | `[4..8]`   | u32   | property word (bits below)                                            | confirmed                                 |
-| `[18..20]` | u16   | outline numbering id                                                  | confirmed; existing warning when > 1      |
+| `[18..20]` | u16   | outline numbering id                                                  | confirmed; carried                        |
 | `[20..22]` | u16   | page start number                                                     | confirmed                                 |
 | `[22..24]` | u16   | picture start number                                                  | confirmed                                 |
 | `[24..26]` | u16   | table start number                                                    | confirmed                                 |
@@ -1316,6 +1316,15 @@ length rather than version and reads line numbers only when `[38..47]` is
 complete. Shorter variants lack these fields; their length alone is not
 corruption. The first `secd` owns all captured settings, even when it lacks a
 tail and a later record has one.
+
+The outline numbering id is the one-based position of a numbering record in
+DocInfo; 0 selects none. Projection carries 0 as no selection and an id up to the
+number of numbering records (records that failed to parse included) as that
+definition. A larger id selects the first definition with a
+`section.outlineShapeIDRef` warning. An owning first `secd` of 8–19 bytes keeps the
+default selection, the first definition. The HWPX conversion writes a numbering
+record that failed to parse as the default outline definition, so positions in the
+output equal positions in the source.
 
 `Section.line_number_shape` is populated only when bit 24 is set or at least
 one of the four tail values is nonzero. `restartType` stays unchanged,

@@ -58,7 +58,7 @@ hwpforge fill form.hwp --set name=홍길동 -o form.filled.hwpx --json
 
 읽기 명령은 변환 경고를 보고합니다. 편집 5개 명령은 의미 손실이 있으면 쓰기 전에 `HWP5_CONVERSION_LOSS`로 거부합니다. 거부된 경고를 확인한 뒤 `--accept-conversion-loss`로 변환 손실을 명시적으로 허용합니다. 이 옵션은 편집 자체의 admission 검사나 인코드 의미 손실 거부(`ENCODE_SEMANTIC_LOSS`)를 해제하지 않습니다.
 
-글꼴 분류 정보(`style.font.type_info`)와 메모 모양 정의(`header.memo_shape_definition`)의 생략은 정책상 비손실이며 경고는 남습니다. 시각적으로 차이가 없다는 보장은 아닙니다. 조판 캐시 생략도 의미 손실 거부 대상이 아닙니다. 개요 번호 모양 참조(`section.outlineShapeIDRef`), 변경 추적 정의, 중첩 구역 설정, 언어별 장평, 자동 간격과 미분류 경고는 손실로 취급합니다.
+글꼴 분류 정보(`style.font.type_info`)와 메모 모양 정의(`header.memo_shape_definition`)의 생략은 정책상 비손실이며 경고는 남습니다. 시각적으로 차이가 없다는 보장은 아닙니다. 조판 캐시 생략도 의미 손실 거부 대상이 아닙니다. 구역이 고른 개요 번호 정의는 변환 결과에 그대로 옮깁니다. 원본에 없는 번호 정의를 고른 구역의 선택(`section.outlineShapeIDRef`), 변경 추적 정의, 중첩 구역 설정, 언어별 장평, 자동 간격과 미분류 경고는 손실로 취급합니다.
 
 ### 변환 메타데이터
 

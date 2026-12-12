@@ -796,66 +796,7 @@ impl<'source> DerivedFacts<'source> {
         Ok(DerivedEffects { facts: self, effects, affected_tables, flow, kinds, page_restart })
     }
 }
-#[cfg(test)]
-thread_local! {pub(crate) static OUTLINE_BATCHES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
-
 impl DerivedEffects<'_, '_> {
-    /// Selection loss is safe only outside every edited section, with a wholly plain deletion batch.
-    pub(crate) fn check_section_outline_losses(
-        &self,
-        decoded: &crate::HwpxDocument,
-        locations: &[(usize, Range<usize>, [u8; 32])],
-    ) -> HwpxResult<()> {
-        #[cfg(test)]
-        OUTLINE_BATCHES.with(|count| count.set(count.get() + 1));
-        use crate::decoder::source_map::section_property_origin;
-        use sha2::Digest;
-        let parts: HashMap<_, _> = self
-            .facts
-            .parts
-            .iter()
-            .filter_map(|part| {
-                crate::work::tick();
-                part.section.map(|section| (section, part))
-            })
-            .collect();
-        let mut seen = BTreeSet::new();
-        for (section, span, digest) in locations {
-            require(seen.insert(section))?;
-            require(!self.effects.contains_key(section))?;
-            let part = parts.get(section).ok_or_else(invalid)?;
-            let id = part.element_at(span.start)?;
-            let element = &part.source.elements()[id];
-            require(element.outer() == *span)?;
-            require(
-                <[u8; 32]>::from(sha2::Sha256::digest(
-                    part.xml.as_bytes().get(span.clone()).ok_or_else(invalid)?,
-                )) == *digest,
-            )?;
-            crate::work::tick_n(part.source.elements().len());
-            require(section_property_origin(&part.xml, &part.source) == Some(id))?;
-            let owner = part
-                .source
-                .element(element.parent())
-                .and_then(|run| part.source.element(run.parent()))
-                .ok_or_else(invalid)?;
-            let map = part.map.ok_or_else(invalid)?;
-            require(
-                map.paragraphs
-                    .iter()
-                    .filter(|p| {
-                        crate::work::tick();
-                        p.outer == owner.outer()
-                    })
-                    .count()
-                    == 1,
-            )?;
-        }
-        // Intentional second heading check: outline-loss acceptance stays sound on its own,
-        // even though every preserving delete runs the same check again afterwards.
-        self.check_deleted_plain_headings(decoded)
-    }
-
     pub(crate) fn check_deleted_plain_headings(
         &self,
         decoded: &crate::HwpxDocument,

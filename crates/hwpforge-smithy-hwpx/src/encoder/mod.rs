@@ -523,6 +523,7 @@ pub enum EncodeWarning {
     /// 이 인코더가 쓰는 패키지만 검사한다 — 원본 패키지에 part 만 바꿔
     /// 쓰는 preserve 편집(`fill`·`patch`·구조 편집)은 새 참조도 manifest
     /// 항목도 만들지 않아 입력에 있던 것을 그대로 물려받는다.
+    /// 읽을 때의 같은 이름 경고는 [`crate::DecodeWarning::ImageReferenceUnresolved`] 이고 판정 대상은 입력 패키지다.
     ImageReferenceUnresolved {
         /// 참조가 있는 part 이름 (예: `Contents/header.xml`).
         part: String,
@@ -1437,6 +1438,19 @@ impl HwpxEncoder {
         references.validate(style_store, true)?;
         let border_ids = 1..=style_store.border_fill_count() as u32;
         crate::header_references::HeaderReferences::validate_body_borders(document, border_ids)?;
+        // Check what the header emits: even an empty store emits one default definition.
+        let count = header::emitted_numbering_count(style_store);
+        for section in document.sections() {
+            if let Some(index) = section.outline_numbering {
+                if index.get() >= count {
+                    return Err(HwpxError::IndexOutOfBounds {
+                        kind: "numbering definition",
+                        index: index.get() as u32,
+                        max: count as u32,
+                    });
+                }
+            }
+        }
         let mut context = section::DocumentEncodeContext::for_document(document, image_store);
         context.references = Some(references);
         // Core already follows the decoder's manifest-resolved spine order.

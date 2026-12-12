@@ -1792,20 +1792,18 @@ mod tests {
         "#;
 
         let parsed = parse_section(xml, 0, &HashMap::new()).unwrap();
-        let section = Section {
-            paragraphs: parsed.paragraphs,
-            page_settings: parsed.page_settings.unwrap_or_default(),
-            headers: parsed.headers,
-            footers: parsed.footers,
-            page_number: parsed.page_number,
-            column_settings: parsed.column_settings,
-            visibility: parsed.visibility,
-            line_number_shape: parsed.line_number_shape,
-            page_border_fills: parsed.page_border_fills,
-            master_pages: None,
-            begin_num: parsed.begin_num,
-            text_direction: parsed.text_direction,
-        };
+        let mut section =
+            Section::with_paragraphs(parsed.paragraphs, parsed.page_settings.unwrap_or_default());
+        section.headers = parsed.headers;
+        section.footers = parsed.footers;
+        section.page_number = parsed.page_number;
+        section.column_settings = parsed.column_settings;
+        section.visibility = parsed.visibility;
+        section.line_number_shape = parsed.line_number_shape;
+        section.page_border_fills = parsed.page_border_fills;
+        section.begin_num = parsed.begin_num;
+        section.text_direction = parsed.text_direction;
+        section.outline_numbering = parsed.outline_numbering;
 
         let preservation =
             build_section_preservation(xml, "Contents/section0.xml", &section).unwrap();
@@ -1819,20 +1817,19 @@ mod tests {
     }
 
     fn section_from_parsed(parsed: crate::decoder::section::SectionParseResult) -> Section {
-        Section {
-            paragraphs: parsed.paragraphs,
-            page_settings: parsed.page_settings.unwrap_or_default(),
-            headers: parsed.headers,
-            footers: parsed.footers,
-            page_number: parsed.page_number,
-            column_settings: parsed.column_settings,
-            visibility: parsed.visibility,
-            line_number_shape: parsed.line_number_shape,
-            page_border_fills: parsed.page_border_fills,
-            master_pages: None,
-            begin_num: parsed.begin_num,
-            text_direction: parsed.text_direction,
-        }
+        let mut section =
+            Section::with_paragraphs(parsed.paragraphs, parsed.page_settings.unwrap_or_default());
+        section.headers = parsed.headers;
+        section.footers = parsed.footers;
+        section.page_number = parsed.page_number;
+        section.column_settings = parsed.column_settings;
+        section.visibility = parsed.visibility;
+        section.line_number_shape = parsed.line_number_shape;
+        section.page_border_fills = parsed.page_border_fills;
+        section.begin_num = parsed.begin_num;
+        section.text_direction = parsed.text_direction;
+        section.outline_numbering = parsed.outline_numbering;
+        section
     }
 
     const NESTED_FOOTER_TABLE: &str = r#"
@@ -1963,20 +1960,18 @@ mod tests {
         "#;
 
         let parsed = parse_section(xml, 0, &HashMap::new()).unwrap();
-        let section = Section {
-            paragraphs: parsed.paragraphs,
-            page_settings: parsed.page_settings.unwrap_or_default(),
-            headers: parsed.headers,
-            footers: parsed.footers,
-            page_number: parsed.page_number,
-            column_settings: parsed.column_settings,
-            visibility: parsed.visibility,
-            line_number_shape: parsed.line_number_shape,
-            page_border_fills: parsed.page_border_fills,
-            master_pages: None,
-            begin_num: parsed.begin_num,
-            text_direction: parsed.text_direction,
-        };
+        let mut section =
+            Section::with_paragraphs(parsed.paragraphs, parsed.page_settings.unwrap_or_default());
+        section.headers = parsed.headers;
+        section.footers = parsed.footers;
+        section.page_number = parsed.page_number;
+        section.column_settings = parsed.column_settings;
+        section.visibility = parsed.visibility;
+        section.line_number_shape = parsed.line_number_shape;
+        section.page_border_fills = parsed.page_border_fills;
+        section.begin_num = parsed.begin_num;
+        section.text_direction = parsed.text_direction;
+        section.outline_numbering = parsed.outline_numbering;
 
         let preservation =
             build_section_preservation(xml, "Contents/section0.xml", &section).unwrap();

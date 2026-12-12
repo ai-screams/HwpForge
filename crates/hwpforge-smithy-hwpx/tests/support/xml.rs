@@ -137,3 +137,35 @@ impl Element {
         }
     }
 }
+
+/// The raw `hp:secPr@outlineShapeIDRef` value of every `Contents/section<N>.xml`
+/// part, ordered by the number `N` instead of the archive order.
+///
+/// Panics when a section part has no `hp:secPr` or no selection attribute, or
+/// when two parts carry the same section number.
+pub(crate) fn outline_selection_values(bytes: &[u8]) -> Vec<String> {
+    use std::io::{Cursor, Read};
+    let mut package = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut selections = std::collections::BTreeMap::new();
+    for index in 0..package.len() {
+        let mut entry = package.by_index(index).expect("entry");
+        let section = entry
+            .name()
+            .expect("entry name")
+            .strip_prefix("Contents/section")
+            .and_then(|name| name.strip_suffix(".xml"))
+            .and_then(|index| index.parse::<usize>().ok());
+        if let Some(section) = section {
+            let mut xml = String::new();
+            entry.read_to_string(&mut xml).expect("section XML");
+            let tree = Element::parse(&xml);
+            let selection = tree
+                .find("hp:secPr")
+                .attr("outlineShapeIDRef")
+                .expect("outline selection")
+                .to_owned();
+            assert!(selections.insert(section, selection).is_none());
+        }
+    }
+    selections.into_values().collect()
+}

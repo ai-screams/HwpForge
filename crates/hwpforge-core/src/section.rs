@@ -22,7 +22,8 @@
 //! ```
 
 use hwpforge_foundation::{
-    ApplyPageType, HwpUnit, NumberFormatType, PageNumberPosition, ShowMode, TextDirection,
+    ApplyPageType, HwpUnit, NumberFormatType, NumberingIndex, PageNumberPosition, ShowMode,
+    TextDirection,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -607,6 +608,9 @@ impl std::fmt::Display for PageNumber {
 
 /// A document section: paragraphs + page geometry.
 ///
+/// This struct is `#[non_exhaustive]`, so outside this crate build it with
+/// [`Section::new`] or [`Section::with_paragraphs`], then set its fields instead of using a literal.
+///
 /// # Examples
 ///
 /// ```
@@ -621,6 +625,7 @@ impl std::fmt::Display for PageNumber {
 /// );
 /// assert_eq!(section.paragraph_count(), 1);
 /// ```
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Section {
     /// Ordered paragraphs in this section.
@@ -670,9 +675,32 @@ pub struct Section {
     /// Defaults to [`TextDirection::Horizontal`] (가로쓰기).
     #[serde(default)]
     pub text_direction: TextDirection,
+    /// Numbering definition the outline paragraphs of this section use.
+    ///
+    /// A zero-based position in the document's numbering definitions (the same
+    /// position a numbered paragraph list refers to), or `None` when the section
+    /// selects no definition. New sections use the first definition. `None`
+    /// keeps a source document that selects none; how such a section renders is
+    /// not specified. In JSON an absent key means the first definition and
+    /// `null` means `None`.
+    #[serde(
+        default = "Section::first_outline_numbering",
+        skip_serializing_if = "Section::is_first_outline_numbering"
+    )]
+    // Retain the schema default even though serde omits the first selection.
+    #[schemars(!skip_serializing_if)]
+    pub outline_numbering: Option<NumberingIndex>,
 }
 
 impl Section {
+    fn first_outline_numbering() -> Option<NumberingIndex> {
+        Some(NumberingIndex::new(0))
+    }
+
+    fn is_first_outline_numbering(value: &Option<NumberingIndex>) -> bool {
+        *value == Self::first_outline_numbering()
+    }
+
     /// Checks this section's maximum semantic nesting depth without recursion.
     ///
     /// Tables, images, shapes, groups, notes, memos and field starts cost one;
@@ -797,6 +825,7 @@ impl Section {
             master_pages: None,
             begin_num: None,
             text_direction: TextDirection::Horizontal,
+            outline_numbering: Self::first_outline_numbering(),
         }
     }
 
@@ -830,6 +859,7 @@ impl Section {
             master_pages: None,
             begin_num: None,
             text_direction: TextDirection::Horizontal,
+            outline_numbering: Self::first_outline_numbering(),
         }
     }
 
@@ -1347,5 +1377,48 @@ mod tests {
         let from_all_pages = HeaderFooter::all_pages(paras.clone());
         let from_new = HeaderFooter::new(paras, ApplyPageType::Both);
         assert_eq!(from_all_pages, from_new);
+    }
+    // 이것을 실패시키는 것: 생성자가 첫 번호 정의 선택을 버림.
+    #[test]
+    fn new_sections_select_first_outline_numbering() {
+        for section in [
+            Section::new(PageSettings::a4()),
+            Section::with_paragraphs(Vec::new(), PageSettings::a4()),
+        ] {
+            assert_eq!(
+                section.outline_numbering,
+                Some(hwpforge_foundation::NumberingIndex::new(0))
+            );
+        }
+    }
+
+    // 이것을 실패시키는 것: 생략한 선택을 None으로 읽음, null을 생략함.
+    #[test]
+    fn outline_numbering_json_has_one_representation_per_selection() {
+        use hwpforge_foundation::NumberingIndex;
+        let base = serde_json::to_value(Section::new(PageSettings::a4())).unwrap();
+        for (value, expected) in [
+            (None, Some(NumberingIndex::new(0))),
+            (Some(serde_json::Value::Null), None),
+            (Some(serde_json::json!(0)), Some(NumberingIndex::new(0))),
+            (Some(serde_json::json!(2)), Some(NumberingIndex::new(2))),
+        ] {
+            let mut value_base = base.clone();
+            value_base.as_object_mut().unwrap().remove("outline_numbering");
+            if let Some(value) = value {
+                value_base["outline_numbering"] = value;
+            }
+            let section: Section = serde_json::from_value(value_base).unwrap();
+            assert_eq!(section.outline_numbering, expected);
+            let json = serde_json::to_value(&section).unwrap();
+            match expected {
+                Some(index) if index.get() == 0 => {
+                    assert!(!json.as_object().unwrap().contains_key("outline_numbering"))
+                }
+                None => assert_eq!(json.get("outline_numbering"), Some(&serde_json::Value::Null)),
+                Some(index) => assert_eq!(json["outline_numbering"], index.get()),
+            }
+            assert_eq!(serde_json::from_value::<Section>(json).unwrap(), section);
+        }
     }
 }

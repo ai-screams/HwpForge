@@ -114,7 +114,8 @@ pub enum Hwp5Warning {
 impl Hwp5Warning {
     /// Font classification metadata omitted from the converted style definitions.
     pub const FONT_TYPE_INFO_SUBJECT: &'static str = "style.font.type_info";
-    /// Section outline definition reference omitted from projection.
+    /// Section outline numbering selection that names no numbering definition of
+    /// the source; the first definition is selected.
     pub const OUTLINE_SHAPE_SUBJECT: &'static str = "section.outlineShapeIDRef";
     /// Memo shape definition omitted from projection.
     pub const MEMO_SHAPE_DEFINITION_SUBJECT: &'static str = "header.memo_shape_definition";
@@ -275,11 +276,13 @@ impl Hwp5Decoder {
             crate::join_hwp5_image_assets(bytes, &intermediate, budget_limit)?;
         let mut warnings = intermediate.warnings;
         let metadata = intermediate.metadata;
+        let numbering_count = intermediate.doc_info.numberings.len();
 
         // Projection — HWP5 IR → Core Document
         let (mut document, image_store, proj_warnings) =
             crate::projection::project_to_core_with_images(
                 intermediate.sections,
+                numbering_count,
                 &image_assets,
                 budget,
             )?;
@@ -409,6 +412,65 @@ mod tests {
         info.extend(make_record(0x19, 0, &[0; 42]));
         info.extend(make_record(0x1a, 0, &[0; 14]));
         info
+    }
+
+    #[test]
+    fn public_decoders_share_outline_selection_bounds_including_failed_slots() {
+        // 이것을 실패시키는 것: 진입점의 원본 칸 수 누락 또는 성공한 정의만 세기.
+        use hwpforge_foundation::NumberingIndex;
+        let mut info = minimal_doc_info();
+        for _ in 0..3 {
+            info.extend(make_record(0x17, 0, &[0; 4]));
+        }
+        let mut inspection_counts = Vec::new();
+        for (id, expected, warning_count) in
+            [(0u16, None, 0), (1, Some(0), 0), (3, Some(2), 0), (4, Some(0), 1)]
+        {
+            let mut header = vec![0; 22];
+            header[..4].copy_from_slice(&1u32.to_le_bytes());
+            let mut secd = vec![0; 47];
+            secd[..4].copy_from_slice(&u32::from_be_bytes(*b"secd").to_le_bytes());
+            secd[18..20].copy_from_slice(&id.to_le_bytes());
+            let section = [
+                make_record(66, 0, &header),
+                make_record(67, 1, &u16::from(b'A').to_le_bytes()),
+                make_record(71, 1, &secd),
+            ]
+            .concat();
+            let bytes = make_test_cfb(&info, &section);
+            let decoded = Hwp5Decoder::decode(&bytes).unwrap();
+            let images = crate::decode_hwp5_with_images(&bytes).unwrap();
+            let core = crate::decode_hwp5_to_core(&bytes).unwrap();
+            for (document, warnings) in [
+                (decoded.document, decoded.warnings),
+                (images.document, images.warnings),
+                (core.document, core.warnings),
+            ] {
+                assert_eq!(
+                    document.sections()[0].outline_numbering,
+                    expected.map(NumberingIndex::new),
+                    "{id}"
+                );
+                assert_eq!(
+                    warnings
+                        .iter()
+                        .filter(|w| matches!(
+                            w,
+                            Hwp5Warning::ParserFallback {
+                                subject: "section.outlineShapeIDRef",
+                                ..
+                            }
+                        ))
+                        .count(),
+                    warning_count,
+                    "{id}: {warnings:?}"
+                );
+            }
+            inspection_counts.push(crate::inspect_hwp5(&bytes).unwrap().warning_count);
+        }
+        assert_eq!(inspection_counts[0], inspection_counts[1]);
+        assert_eq!(inspection_counts[1], inspection_counts[2]);
+        assert_eq!(inspection_counts[3], inspection_counts[1] + 1);
     }
 
     #[test]
