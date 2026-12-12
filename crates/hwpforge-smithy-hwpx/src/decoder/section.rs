@@ -1791,7 +1791,11 @@ fn convert_table(hx: &HxTable, depth: usize, ctx: &mut DecodeCtx) -> HwpxResult<
         saved_sz_height,
         table_pos_is_default_flow(hx.pos.as_ref()),
     ));
-    if let Some(placement) = decode_table_placement(hx, ctx) {
+    if let Some(placement) = super::shapes::with_z_order(
+        decode_table_placement(hx, ctx),
+        hx.z_order,
+        crate::encoder::table_default_placement,
+    ) {
         table = table.with_placement(placement);
     }
     // the size lock. 이것을 실패시키는 것: 읽지 않기
@@ -2066,6 +2070,7 @@ pub(crate) fn convert_picture(
         decode_image_placement(hx, ctx),
         hx.out_margin.as_ref(),
     )?;
+    let placement = placement.map(|p| p.with_z_order(hx.z_order));
 
     let mut image: Image = Image::new(path, width, height, format);
     if let Some(value) = caption {

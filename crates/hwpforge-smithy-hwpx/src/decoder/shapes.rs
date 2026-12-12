@@ -824,6 +824,7 @@ pub(crate) fn decode_textbox(
         decode_object_placement(rect.pos.as_ref(), &rect.text_wrap, &rect.text_flow, ctx),
         rect.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, rect.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let caption = rect
         .caption
@@ -949,6 +950,7 @@ pub(crate) fn decode_line(
         decode_object_placement(line.pos.as_ref(), &line.text_wrap, &line.text_flow, ctx),
         line.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, line.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let mut control = Control::Line {
         frame: hwpforge_core::ObjectFrame::new(),
@@ -1041,6 +1043,8 @@ pub(crate) fn decode_ellipse(
         decode_object_placement(ellipse.pos.as_ref(), &ellipse.text_wrap, &ellipse.text_flow, ctx),
         ellipse.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, ellipse.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let mut control = Control::Ellipse {
         frame: hwpforge_core::ObjectFrame::new(),
@@ -1123,6 +1127,8 @@ pub(crate) fn decode_polygon(
         decode_object_placement(polygon.pos.as_ref(), &polygon.text_wrap, &polygon.text_flow, ctx),
         polygon.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, polygon.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let mut control = Control::Polygon {
         frame: hwpforge_core::ObjectFrame::new(),
@@ -1532,6 +1538,8 @@ pub(crate) fn decode_arc(
         decode_object_placement(ellipse.pos.as_ref(), &ellipse.text_wrap, &ellipse.text_flow, ctx),
         ellipse.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, ellipse.z_order, ObjectPlacement::legacy_inline_defaults);
     let caption = ellipse
         .caption
         .as_ref()
@@ -1624,6 +1632,7 @@ pub(crate) fn decode_curve(
         decode_object_placement(curve.pos.as_ref(), &curve.text_wrap, &curve.text_flow, ctx),
         curve.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, curve.z_order, ObjectPlacement::legacy_inline_defaults);
     let caption = curve
         .caption
         .as_ref()
@@ -1694,6 +1703,8 @@ pub(crate) fn decode_textart(
             .with_vert_offset(HwpUnit::new(oy).unwrap_or(HwpUnit::ZERO));
         (candidate != ObjectPlacement::legacy_inline_defaults()).then_some(candidate)
     };
+    let placement =
+        with_z_order(placement, text_art.z_order, ObjectPlacement::legacy_inline_defaults);
     let inst_id =
         text_art.instid.parse::<u64>().ok().filter(|v| *v != 0).map(hwpforge_core::ObjectId::new);
     let pr = text_art.textart_pr.clone().unwrap_or_default();
@@ -1851,6 +1862,7 @@ pub(crate) fn decode_connect_line(
         decode_object_placement(cl.pos.as_ref(), &cl.text_wrap, &cl.text_flow, ctx),
         cl.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, cl.z_order, ObjectPlacement::legacy_inline_defaults);
     let caption = cl
         .caption
         .as_ref()
@@ -2410,6 +2422,8 @@ fn decode_container_once(
         ),
         container.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, container.z_order, ObjectPlacement::legacy_inline_defaults);
     Ok(Some(Run {
         content: RunContent::Control(Box::new(Control::Group {
             frame: group_frame(container, (width, height), true, ctx),
@@ -2815,7 +2829,11 @@ fn decode_group_picture(
     }
     image.width = HwpUnit::new(fold.width()).unwrap_or(HwpUnit::ZERO);
     image.height = HwpUnit::new(fold.height()).unwrap_or(HwpUnit::ZERO);
-    image.placement = group_child_placement(fold.offset().0, fold.offset().1);
+    image.placement = with_z_order(
+        group_child_placement(fold.offset().0, fold.offset().1),
+        pic.z_order,
+        ObjectPlacement::legacy_inline_defaults,
+    );
     // the original box is judged against the FINAL
     // displayed size, once the chain has scaled the picture. `convert_picture`
     // judged it against a provisional size (`orgSz` itself when there is no
@@ -2959,7 +2977,11 @@ fn decode_nested_container(
         children,
         width: HwpUnit::new(w).unwrap_or(HwpUnit::ZERO),
         height: HwpUnit::new(h).unwrap_or(HwpUnit::ZERO),
-        placement: group_child_placement(x, y),
+        placement: with_z_order(
+            group_child_placement(x, y),
+            nested.z_order,
+            ObjectPlacement::legacy_inline_defaults,
+        ),
         inst_id: container_inst_id(nested),
     }))
 }
@@ -3051,7 +3073,12 @@ fn shift_child(child: &mut GroupChild, dx: i32, dy: i32) {
     };
     let (x, y) =
         placement.as_ref().map_or((0, 0), |p| (p.horz_offset.as_i32(), p.vert_offset.as_i32()));
-    *placement = group_child_placement(x + dx, y + dy);
+    let z = placement.as_ref().map_or(0, |p| p.z_order);
+    *placement = with_z_order(
+        group_child_placement(x + dx, y + dy),
+        z,
+        ObjectPlacement::legacy_inline_defaults,
+    );
 }
 
 /// Whether `container` or a group under it has a child Core cannot carry
@@ -3327,6 +3354,19 @@ fn report_shape_text_margin(
                 fallback: "283",
             });
         }
+    }
+}
+
+/// Attaches stacking order after all placement folding and margins are settled.
+pub(super) fn with_z_order(
+    placement: Option<ObjectPlacement>,
+    z: i32,
+    none_means: fn() -> ObjectPlacement,
+) -> Option<ObjectPlacement> {
+    if z == 0 {
+        placement
+    } else {
+        Some(placement.unwrap_or_else(none_means).with_z_order(z))
     }
 }
 

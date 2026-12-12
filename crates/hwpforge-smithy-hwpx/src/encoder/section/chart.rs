@@ -38,6 +38,7 @@ pub(super) fn build_embedded_chart_run_xml(
     height: i32,
     horz_offset: i32,
     vert_offset: i32,
+    z_order: i32,
 ) -> String {
     // The `id` attributes are render-time instance identifiers; they only
     // need to be unique within the document and stay below i32::MAX (the
@@ -50,7 +51,7 @@ pub(super) fn build_embedded_chart_run_xml(
             r#"<hp:switch>"#,
             // ── <hp:case> with the OOXML chart reference ────────────────
             r#"<hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/ooxmlchart">"#,
-            r#"<hp:chart id="{id}" zOrder="0" numberingType="PICTURE" "#,
+            r#"<hp:chart id="{id}" zOrder="{z_order}" numberingType="PICTURE" "#,
             r#"textWrap="SQUARE" textFlow="BOTH_SIDES" lock="0" "#,
             r#"dropcapstyle="{dropcap}" chartIDRef="{chart_ref}">"#,
             r#"<hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/>"#,
@@ -62,7 +63,7 @@ pub(super) fn build_embedded_chart_run_xml(
             r#"</hp:case>"#,
             // ── <hp:default> with the OLE fallback ──────────────────────
             r#"<hp:default>"#,
-            r#"<hp:ole id="{id}" zOrder="0" numberingType="PICTURE" "#,
+            r#"<hp:ole id="{id}" zOrder="{z_order}" numberingType="PICTURE" "#,
             r#"textWrap="SQUARE" textFlow="BOTH_SIDES" lock="0" "#,
             r#"dropcapstyle="{dropcap}" href="" groupLevel="0" instid="0" "#,
             r#"objectType="UNKNOWN" binaryItemIDRef="{ole}" hasMoniker="0" "#,
@@ -105,6 +106,7 @@ pub(super) fn build_embedded_chart_run_xml(
             crate::encoder::wire_rules::IDENTITY
         ),
         dropcap = crate::encoder::wire_rules::DEFAULT_DROP_CAP,
+        z_order = z_order,
         cpr = char_pr_id_ref,
         id = shared_id,
         chart_ref = chart_ref,

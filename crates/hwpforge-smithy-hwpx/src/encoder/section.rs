@@ -1454,6 +1454,7 @@ fn build_runs(
                             height.as_i32(),
                             chart_horz_offset,
                             chart_vert_offset,
+                            super::shapes::placement_z_order(placement.as_ref()),
                         );
                         let marker_run_xml =
                             super::wire_rules::placeholder_run_key(char_pr_id_ref, &marker);

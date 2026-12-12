@@ -117,7 +117,7 @@ pub(crate) fn build_picture(
         // Image.inst_id 가 있으면 사용 (한컴 native 의 instance ID),
         // 없으면 sequential fallback.
         id: super::super::object_ids::core_or_drawn("picture", img.inst_id),
-        z_order: 0,
+        z_order: super::super::shapes::placement_z_order(img.placement.as_ref()),
         numbering_type: "PICTURE".to_string(),
         text_wrap: placement
             .map(|value| value.text_wrap.as_hwpx_str().into_owned())

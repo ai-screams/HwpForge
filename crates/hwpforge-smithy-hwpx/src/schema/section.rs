@@ -561,6 +561,9 @@ impl<'de> serde::Deserialize<'de> for HxRun {
 /// brush, and the `<hp:textartPr>` typography sub-element.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq)]
 pub struct HxTextArt {
+    /// Stacking order among overlapping objects.
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Displayed text content.
     #[serde(rename = "@text", default)]
     pub text: String,
@@ -683,6 +686,8 @@ fn textart_default_char_spacing() -> i32 {
 /// not needed by the decoder and are skipped.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct HxContainer {
+    /// Stacking order among overlapping objects.
+    pub z_order: i32,
     /// Group nesting level (`0` = outermost).
     pub group_level: u32,
     /// Instance identifier (mirrors HWP5 / Core `inst_id`).
@@ -825,6 +830,8 @@ impl<'de> serde::Deserialize<'de> for HxContainer {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct HxContainerDe {
+            #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+            z_order: i32,
             #[serde(rename = "@groupLevel", default)]
             group_level: u32,
             #[serde(rename = "@instid", default)]
@@ -842,6 +849,7 @@ impl<'de> serde::Deserialize<'de> for HxContainer {
         use HxContainerChildKind as K;
         let de = HxContainerDe::deserialize(deserializer)?;
         let mut c = HxContainer {
+            z_order: de.z_order,
             group_level: de.group_level,
             instid: de.instid,
             text_wrap: de.text_wrap,
@@ -1995,8 +2003,8 @@ pub struct HxTable {
     // ── Attributes ──
     #[serde(rename = "@id", default)]
     pub id: String,
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
     #[serde(rename = "@textWrap", default)]
@@ -2366,8 +2374,8 @@ pub struct HxPic {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type: NONE, PICTURE, TABLE, EQUATION.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -2760,8 +2768,8 @@ pub struct HxEquation {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type: NONE, EQUATION, etc.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -2890,8 +2898,8 @@ pub struct HxChart {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type (typically "PICTURE" for charts).
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
