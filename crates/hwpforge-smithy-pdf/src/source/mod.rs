@@ -5276,6 +5276,43 @@ mod tests {
         );
     }
 
+    // 이것을 실패시키는 것: 기본 배치 비교에서 z를 0으로 두지 않기.
+    #[test]
+    fn a_default_flow_table_is_admitted_whatever_its_stacking_order() {
+        use hwpforge_core::placement::{ObjectPlacement, ObjectRelativeTo, ObjectTextWrap};
+        let p = ObjectPlacement::new(
+            ObjectTextWrap::TopAndBottom,
+            ObjectRelativeTo::Para,
+            ObjectRelativeTo::Column,
+        )
+        .with_flow_with_text(true)
+        .with_z_order(5);
+        let table = one_cell_cached_table().with_placement(p);
+        assert!(table::placement_is_default_flow(&table));
+        assert!(replay(&doc_of(vec![table_host(table, 0)]), &PdfOptions::default()).is_ok());
+    }
+
+    // 이것을 실패시키는 것: 기본 배치 비교를 항상 true로 바꾸기.
+    #[test]
+    fn a_table_off_the_default_flow_is_refused_with_a_stacking_order_too() {
+        use hwpforge_core::placement::{ObjectPlacement, ObjectRelativeTo, ObjectTextWrap};
+        let p = ObjectPlacement::new(
+            ObjectTextWrap::TopAndBottom,
+            ObjectRelativeTo::Para,
+            ObjectRelativeTo::Column,
+        )
+        .with_flow_with_text(true)
+        .with_z_order(5)
+        .with_horz_offset(HwpUnit::new(100).unwrap());
+        let table = one_cell_cached_table().with_placement(p);
+        assert!(!table::placement_is_default_flow(&table));
+        let err = replay(&doc_of(vec![table_host(table, 0)]), &PdfOptions::default()).unwrap_err();
+        assert!(matches!(
+            err,
+            PdfError::UnsupportedContent { kind: "non-default table position", .. }
+        ));
+    }
+
     #[test]
     fn table_profile_violations_are_rejected() {
         use hwpforge_core::table::TableLayoutCache;
