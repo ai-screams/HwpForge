@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/v0.20.4...v0.21.0) - 2026-12-12
+
+### Added
+
+- *(hwpx)* warn when a picture reference resolves to no image on read ([#402](https://github.com/ai-screams/HwpForge/pull/402))
+
+- *(core)* **BREAKING** carry each section's outline numbering selection ([#400](https://github.com/ai-screams/HwpForge/pull/400))
+
+
+### Fixed
+
+- *(hwpx)* preserve legacy headers and reject lossy unversioned patches ([#392](https://github.com/ai-screams/HwpForge/pull/392))
+
+- *(hwpx)* refuse a patch or fill whose header rewrite would drop unread content ([#389](https://github.com/ai-screams/HwpForge/pull/389))
+
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/v0.20.3...v0.20.4) - 2026-12-03
 
 ### Added
