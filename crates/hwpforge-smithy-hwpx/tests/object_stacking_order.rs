@@ -223,17 +223,22 @@ fn a_table_without_pos_keeps_its_wrap_and_its_z_order() {
     }
 }
 // 이것을 실패시키는 것: 묶음 그림·중첩 묶음 z 부착 삭제 / 기하 접기의 z 보존 삭제.
+// 이것을 실패시키는 것: 묶음 글맵시의 z 읽기 부착 삭제 /
+// 쓰기 값을 0으로 고정.
 #[test]
 fn group_children_round_trip_their_z_order_at_and_off_the_corner() {
     for x in [0, 20] {
         let mut rect = shapes().remove(0).1;
         *placement(&mut rect) = Some(at(x, 7));
+        let mut textart = art();
+        *placement(&mut textart) = Some(at(x, 7));
         let mut image = picture();
         image.placement = Some(at(x, 7));
         let mut nested = group(vec![GroupChild::Shape(Control::rect(u(8000), u(6000)).unwrap())]);
         *placement(&mut nested) = Some(at(x, 7));
         for (tag, child) in [
             ("hp:rect", GroupChild::Shape(rect)),
+            ("hp:textart", GroupChild::Shape(textart)),
             ("hp:pic", GroupChild::Picture(image)),
             ("hp:container", GroupChild::Shape(nested)),
         ] {
@@ -512,9 +517,21 @@ fn an_embedded_chart_reads_back_with_a_placement_warning() {
     assert_eq!(w.part(), Some("Contents/section0.xml"));
     assert_eq!(w.location().as_deref(), Some("Contents/section0.xml:section[0].para[0].run[1]"));
     assert!(!w.is_content_loss());
-    let reason="stored zOrder, wrap, position or margin differs from the fixed floating placement a chart is written with";
+    let reason = concat!(
+        "stored zOrder, wrap, position or margin differs from the fixed floating placement ",
+        "a chart is written with",
+    );
     assert_eq!(w.message(), format!("chart placement not carried: {reason}"));
-    assert_eq!(w.to_string(),format!("chart placement not carried at Contents/section0.xml:section[0].para[0].run[1]: {reason}"));
+    assert_eq!(
+        w.to_string(),
+        format!(
+            concat!(
+                "chart placement not carried at Contents/section0.xml:",
+                "section[0].para[0].run[1]: {}",
+            ),
+            reason,
+        )
+    );
 }
 // 이것을 실패시키는 것: 차트 비교를 z만 보게 하기 / pos·sz·outMargin 비교 생략.
 #[test]
@@ -678,7 +695,16 @@ fn a_preserved_loss_after_a_placement_warning_still_matches_its_evidence() {
     let back = HwpxDecoder::decode(&bytes).unwrap();
     assert_eq!(placement_warnings(&back).len(), 1);
     let warning = back.warnings.iter().position(|w| w.code() == "PLACEMENT_NOT_CARRIED").unwrap();
-    let loss=back.warnings.iter().position(|w|matches!(w,hwpforge_smithy_hwpx::DecodeWarning::ContentLost{kind,..} if kind=="group_child_picture")).unwrap();
+    let loss = back
+        .warnings
+        .iter()
+        .position(|w| {
+            matches!(w,
+                hwpforge_smithy_hwpx::DecodeWarning::ContentLost { kind, .. }
+                if kind == "group_child_picture"
+            )
+        })
+        .unwrap();
     assert!(warning < loss, "{:?}", back.warnings);
     let before = package::section_xml(&bytes);
     let span = before.rfind("<hp:p ").unwrap()..before.rfind("</hp:p>").unwrap() + "</hp:p>".len();

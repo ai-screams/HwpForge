@@ -40,6 +40,12 @@ use crate::schema::section::{
 /// legitimate document.
 pub(crate) const MAX_NESTING_DEPTH: usize = hwpforge_core::MAX_NESTING_DEPTH;
 
+/// Why a chart's stored placement is replaced when written.
+const CHART_PLACEMENT_NOT_CARRIED_REASON: &str = concat!(
+    "stored zOrder, wrap, position or margin differs from the fixed floating placement ",
+    "a chart is written with",
+);
+
 fn decode_table_page_break(value: &str) -> HwpxResult<TablePageBreak> {
     match value {
         "" | "CELL" => Ok(TablePageBreak::Cell),
@@ -295,7 +301,10 @@ pub(crate) fn parse_section_with_references(
                                 if !crate::encoder::section::chart_placement_is_what_the_writer_stores(hx_chart) {
                                     ctx.enter(super::PathSeg::BodyParagraph(para_idx));
                                     ctx.enter(super::PathSeg::Run(run_idx));
-                                    ctx.placement_not_carried("chart", "stored zOrder, wrap, position or margin differs from the fixed floating placement a chart is written with");
+                                    ctx.placement_not_carried(
+                                        "chart",
+                                        CHART_PLACEMENT_NOT_CARRIED_REASON,
+                                    );
                                     ctx.leave();
                                     ctx.leave();
                                 }
