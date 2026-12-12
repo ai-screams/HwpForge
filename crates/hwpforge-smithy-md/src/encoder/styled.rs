@@ -720,10 +720,10 @@ fn render_paragraphs(
             let continuation = list_format::continuation_level(paragraph, styles, flow.role)
                 .is_some_and(|level| lists.resume_continuation(level));
             let fills_item = lists.fills_empty_item(paragraph);
-            let inline = flow.role.is_some()
+            let note_text = flow.role.is_some() && note_inline(paragraph, flow.ctx);
+            let inline = note_text
                 && !continuation
-                && matches!(classify_paragraph(paragraph, styles), ParaKind::Body)
-                && note_inline(paragraph, flow.ctx);
+                && matches!(classify_paragraph(paragraph, styles), ParaKind::Body);
             let (markdown, drawn) = if inline {
                 let rendered = paragraph_text_styled_in_view(
                     paragraph,
@@ -733,45 +733,17 @@ fn render_paragraphs(
                     Some(EmphasisView::Note { first: blocks.is_empty() }),
                 )
                 .layout(|s| s.trim().to_string());
-                let definition = |text: &Md| {
-                    if blocks.is_empty() {
-                        render_definition("note", std::slice::from_ref(text))
-                    } else {
-                        render_definition("note", &[Md::text("BEFORE"), text.clone()])
-                    }
-                };
-                let candidate = definition(&rendered);
-                let structure = super::guard::definition_structure(&candidate);
-                let markdown =
-                    if structure || (!rendered.is_empty() && st.note_read.rejects(&candidate)) {
-                        let plain =
-                            fallback(std::slice::from_ref(paragraph), flow.ctx.depth, st).remove(0);
-                        let candidate = definition(&plain);
-                        // Text that reads as a block is always written as plain
-                        // text. Text that only fails to read back keeps its
-                        // formatting when the plain text would fail as well.
-                        // 이것을 실패시키는 것: 블록으로 읽히는 글에도 원래 출력을
-                        // 유지하기(`unreadable_block_note_text_is_still_plain`).
-                        if !structure
-                            && (super::guard::definition_structure(&candidate)
-                                || st.note_read.rejects(&candidate))
-                        {
-                            rendered
-                        } else {
-                            super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
-                            plain
-                        }
-                    } else {
-                        rendered
-                    };
-                (markdown.into_string(), Drawn::Body)
+                (rendered.into_string(), Drawn::Body)
             } else {
                 encode_paragraph_styled(paragraph, styles, st, lists, continuation, flow.ctx)
             };
             if !markdown.trim().is_empty() {
                 resumed = continuation && !fills_item;
                 one_paragraph = !markdown.contains("\n\n");
-                let text = fallback(std::slice::from_ref(paragraph), 0, st).remove(0).into_string();
+                // Note fallback shares the inline renderer's container depth, including its cutoff.
+                let depth = if flow.role.is_some() { flow.ctx.depth } else { 0 };
+                let text =
+                    fallback(std::slice::from_ref(paragraph), depth, st).remove(0).into_string();
                 // A continuation is its own block (`join` writes the same
                 // blank line before it as appending did), so it can fall
                 // back alone and a Body block's check never sees it.
@@ -788,6 +760,62 @@ fn render_paragraphs(
                 };
                 let body = if flow.role.is_some() { inline } else { drawn == Drawn::Body };
                 let tight = lists.take_tight();
+                let markdown = if note_text {
+                    let context = if continuation || drawn == Drawn::Item {
+                        lists.context(drawn == Drawn::Item)
+                    } else {
+                        String::new()
+                    };
+                    let candidate = |text: &Md| {
+                        let block = Block {
+                            lists: Vec::new(),
+                            markdown: format!("{context}{}", text.as_str()),
+                            source: None,
+                            body,
+                            tight,
+                        };
+                        if blocks.is_empty() || !context.is_empty() {
+                            render_note_definition("note", &[block])
+                        } else {
+                            render_note_definition(
+                                "note",
+                                &[
+                                    Block {
+                                        lists: Vec::new(),
+                                        markdown: "BEFORE".into(),
+                                        source: None,
+                                        body: true,
+                                        tight: false,
+                                    },
+                                    block,
+                                ],
+                            )
+                        }
+                    };
+                    let plain = |_: &mut State<'_>| {
+                        let placed = match (continuation, drawn) {
+                            (true, _) => lists.continuation_text(&text),
+                            (false, Drawn::Item) => lists.item_text(&text),
+                            (false, Drawn::Heading(level)) => {
+                                format!("{} {}", "#".repeat(level as usize), heading_text(&text))
+                            }
+                            _ => text.clone(),
+                        };
+                        Md::new().layout(|_| placed)
+                    };
+                    checked_note_text(
+                        Md::new().layout(|_| markdown),
+                        plain,
+                        candidate,
+                        inline,
+                        true,
+                        st,
+                    )
+                    .0
+                    .into_string()
+                } else {
+                    markdown
+                };
                 let source = source(vec![text], vec![st.at]);
                 blocks.push(Block { lists: Vec::new(), markdown, source, body, tight });
             }
@@ -830,6 +858,36 @@ fn render_paragraphs(
     blocks
 }
 
+/// Checks the completed placement and applies the existing plain-text policy.
+/// Intentional list/block syntax is retained by the caller's candidate layout.
+/// 이것을 실패시키는 것: 목록·이어지는 문단을 되읽기 검사에서 제외하기.
+fn checked_note_text(
+    rendered: Md,
+    plain: impl FnOnce(&mut State<'_>) -> Md,
+    candidate: impl Fn(&Md) -> String,
+    text_only: bool,
+    read: bool,
+    st: &mut State<'_>,
+) -> (Md, bool) {
+    let definition = candidate(&rendered);
+    let structure = text_only && super::guard::definition_structure(&definition);
+    if !structure && (!read || rendered.is_empty() || !st.note_read.rejects(&definition)) {
+        return (rendered, false);
+    }
+    let plain = plain(st);
+    let definition = candidate(&plain);
+    // Structural text always becomes plain; for a read failure retain the
+    // original formatting if the replacement would also fail to read.
+    if !structure
+        && ((text_only && super::guard::definition_structure(&definition))
+            || st.note_read.rejects(&definition))
+    {
+        return (rendered, false);
+    }
+    super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+    (plain, true)
+}
+
 /// What a top-level paragraph was drawn as, told by the branch that drew it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drawn {
@@ -840,7 +898,9 @@ enum Drawn {
     Item,
     /// A one-table or one-picture paragraph that is not a list item.
     Block,
-    /// A heading or a continuation's text.
+    /// A heading at the level selected by its renderer.
+    Heading(u8),
+    /// A continuation's text.
     Other,
 }
 
@@ -916,7 +976,10 @@ fn encode_paragraph_styled(
             if heading_text.is_empty() {
                 return (String::new(), Drawn::Other);
             }
-            format!("{} {}", "#".repeat(level as usize), heading_text)
+            return (
+                format!("{} {}", "#".repeat(level as usize), heading_text),
+                Drawn::Heading(level),
+            );
         }
         ParaKind::ListItem { kind, level, checked, .. } => {
             let content = list_text(paragraph, comments_after_text(text.trim()), st);
@@ -1093,7 +1156,7 @@ fn paragraph_text_styled_in_view(
         let mut line = Line::default();
         guarded_runs(paragraph, styles, st, ctx, &mut line, false);
         if ctx.note_depth > 0 {
-            line.guard_note_text(ctx, st);
+            line.guard_note_text(ctx, st, !note_inline(paragraph, ctx));
         }
         return line.finish(ctx);
     }
@@ -1631,7 +1694,7 @@ impl Line {
     }
 
     /// Checks text between intentional blocks without flattening those blocks.
-    fn guard_note_text(&mut self, ctx: Ctx, st: &mut State<'_>) {
+    fn guard_note_text(&mut self, ctx: Ctx, st: &mut State<'_>, read: bool) {
         fn plain(items: &[Item], out: &mut Vec<super::guard::Fallback>) {
             for item in items {
                 match item {
@@ -1658,31 +1721,38 @@ impl Line {
                 return;
             }
             let rendered = part.clone().finish(ctx);
-            let candidate = Block {
-                lists: Vec::new(),
-                markdown: rendered.into_string(),
-                source: None,
-                body: false,
-                tight: false,
+            let mut raw = Vec::new();
+            plain(&part.items, &mut raw);
+            let replacement = Md::plain_parts(&raw);
+            let candidate = |text: &Md| {
+                render_note_definition(
+                    "note",
+                    &[Block {
+                        lists: Vec::new(),
+                        markdown: text.as_str().to_string(),
+                        source: None,
+                        body: false,
+                        tight: false,
+                    }],
+                )
             };
-            if super::guard::definition_structure(&render_note_definition("note", &[candidate])) {
-                let mut raw = Vec::new();
-                plain(&part.items, &mut raw);
-                output.raw(Md::plain_parts(&raw));
-                super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
-                part.items.clear();
-            } else {
+            let (checked, fell_back) =
+                checked_note_text(rendered, |_| replacement, candidate, true, read, st);
+            if !fell_back {
                 output.append(std::mem::take(part));
+            } else {
+                output.raw(checked);
+                part.items.clear();
             }
         };
         let mut part = Line::default();
         let mut output = Line::default();
         for mut item in std::mem::take(&mut self.items) {
             match &mut item {
-                Item::Joined(line) => line.guard_note_text(ctx, st),
+                Item::Joined(line) => line.guard_note_text(ctx, st, read),
                 Item::ShapeText(parts) => {
                     for line in parts {
-                        line.guard_note_text(ctx, st);
+                        line.guard_note_text(ctx, st, read);
                     }
                 }
                 _ => {}
@@ -3258,11 +3328,38 @@ fn styled_caption(
     for p in &caption.paragraphs {
         let t = paragraph_text_styled_in_view(p, styles, st, ctx, view);
         if !t.as_str().trim().is_empty() {
+            let t = t.layout(|t| comments_after_text(&t));
+            let t = if ctx.note_depth > 0 && !ctx.in_comment && !ctx.cell && note_inline(p, ctx) {
+                checked_note_caption(
+                    t,
+                    |st| fallback(std::slice::from_ref(p), ctx.depth, st).remove(0),
+                    st,
+                )
+            } else {
+                t
+            };
             out.push_syntax("\n\n");
-            out.push(t.layout(|t| comments_after_text(&t)));
+            out.push(t);
         }
     }
     out
+}
+
+/// A note caption's replacement uses the same comment placement as its styled text.
+fn checked_note_caption(
+    rendered: Md,
+    plain: impl FnOnce(&mut State<'_>) -> Md,
+    st: &mut State<'_>,
+) -> Md {
+    checked_note_text(
+        rendered,
+        |st| plain(st).layout(|text| comments_after_text(&text)),
+        |text| render_definition("note", &[Md::text("BEFORE"), text.clone()]),
+        true,
+        true,
+        st,
+    )
+    .0
 }
 
 /// [`styled_caption`] inside an HTML table cell: the caption's paragraphs
@@ -5538,6 +5635,57 @@ mod tests {
         let (c, m) = ("<!-- chart -->", "<!-- memo: m -->");
         assert_eq!(comments_after_text(&format!("{c} a\n{m}\nb")), format!("a\nb{c}{m}"));
         assert_eq!(comments_after_text(&format!("{c}{m}")), format!("{c}{m}"));
+    }
+
+    // 이것을 실패시키는 것: 캡션 대체 글의 메모 처리를 빼기.
+    #[test]
+    fn note_caption_fallback_moves_retained_memo_after_text() {
+        let mut st = State::new();
+        let styles = MockStyles::new();
+        let comment = memo(
+            &[para(vec![Run::text("M", CharShapeIndex::new(0))])],
+            &styles,
+            &mut st,
+            Ctx::default(),
+        );
+        let mut rendered = comment.clone();
+        rendered.push(Md::tag("u", false));
+        rendered.push(Md::text("A\n\nB"));
+        rendered.push(Md::tag("u", true));
+        let rendered = rendered.layout(|text| comments_after_text(&text));
+        // The Core fallback flattens memo bodies; exercise the placement
+        // contract also with an already-rendered memo retained as syntax.
+        let out = checked_note_caption(
+            rendered,
+            |_| {
+                let mut plain = comment;
+                plain.push(Md::text("A  B"));
+                plain
+            },
+            &mut st,
+        );
+        assert_eq!(out.as_str(), "A  B<!-- memo: M -->");
+        assert_eq!(st.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+        // The caption is inside an intentional block, whose final placement
+        // does not apply Body comment layout a second time.
+        let input = format!(
+            "R[^1]\n\n{}",
+            render_note_definition(
+                "1",
+                &[Block {
+                    lists: Vec::new(),
+                    markdown: format!("| CELL |\n| --- |\n\n{out}"),
+                    source: None,
+                    body: false,
+                    tight: false,
+                }],
+            )
+        );
+        let read = crate::MdDecoder::decode_with_default(&input).unwrap();
+        let control =
+            read.document.sections()[0].paragraphs[0].runs[1].content.as_control().unwrap();
+        let Control::Footnote { paragraphs, .. } = control else { panic!("expected note") };
+        assert_eq!(paragraphs[1].text_content(), "A  B");
     }
 
     // --- Memo body is one well-formed comment ---

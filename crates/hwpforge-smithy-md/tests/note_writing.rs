@@ -934,6 +934,225 @@ fn note_formatting_across_blank_lines_falls_back_to_text() {
     }
 }
 
+// 이것을 실패시키는 것: Body && !continuation 만 검사하기 · 대체 글의 항목 표지 제거.
+#[test]
+fn note_list_formatting_across_blank_lines_falls_back_inside_its_item() {
+    use hwpforge_core::ParagraphListRef;
+    use hwpforge_smithy_hwpx::{HwpxRegistryBridge, HwpxStyleLookup};
+    use hwpforge_smithy_md::MdWarning;
+    let mut failures = Vec::new();
+    for label in ["a", "e1"] {
+        for (place, prefix) in [
+            ("bullet", "- "),
+            ("number", "1. "),
+            ("check", "- [x] "),
+            ("continuation", "- HEAD\n\n      "),
+        ] {
+            for tag in ["u", "sup", "sub"] {
+                let input = format!("R[^{label}]\n\n[^{label}]: {prefix}<{tag}>A<br><br>B</{tag}>");
+                let read = MdDecoder::decode_with_default(&input).unwrap();
+                let bridge = HwpxRegistryBridge::from_registry(&read.style_registry).unwrap();
+                let doc = bridge.rebind_draft_document(read.document).unwrap().validate().unwrap();
+                let images = hwpforge_core::ImageStore::new();
+                let out = MdEncoder::encode_styled(
+                    &doc,
+                    &HwpxStyleLookup::new(bridge.style_store(), &images),
+                );
+                let case = format!("{label}/{place}/{tag}");
+                let again = match MdDecoder::decode_with_default(&out.markdown) {
+                    Ok(again) => again,
+                    Err(error) => {
+                        failures.push(format!("{case}: {error}; {:?}", out.markdown));
+                        continue;
+                    }
+                };
+                let ps = find_note(&again.document.sections()[0].paragraphs).unwrap();
+                let texts: Vec<_> = ps.iter().map(Paragraph::text_content).collect();
+                let expected =
+                    if place == "continuation" { vec!["HEAD", "A  B"] } else { vec!["A  B"] };
+                assert_eq!(texts, expected, "{case}");
+                let list = again.style_registry.para_shape(ps[0].para_shape_id).unwrap().list;
+                assert!(
+                    match place {
+                        "number" => matches!(list, Some(ParagraphListRef::Number { level: 0, .. })),
+                        "check" => matches!(
+                            list,
+                            Some(ParagraphListRef::CheckBullet { level: 0, checked: true, .. })
+                        ),
+                        _ => matches!(list, Some(ParagraphListRef::Bullet { level: 0, .. })),
+                    },
+                    "{case}: {list:?}"
+                );
+                if place == "continuation" {
+                    let name = if label == "a" {
+                        "__hwpforge_md_footnote_list_continuation_level_0"
+                    } else {
+                        "__hwpforge_md_endnote_list_continuation_level_0"
+                    };
+                    assert_eq!(
+                        ps[1].para_shape_id,
+                        again.style_registry.get_style(name).unwrap().para_shape_id,
+                        "{case}"
+                    );
+                }
+                assert_eq!(
+                    out.warnings
+                        .iter()
+                        .filter(|w| matches!(
+                            w,
+                            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }
+                        ))
+                        .count(),
+                    1,
+                    "{case}"
+                );
+                assert_eq!(
+                    out.warnings.len(),
+                    if place == "continuation" { 2 } else { 1 },
+                    "{case}: {:?}",
+                    out.warnings
+                );
+                if place == "continuation" {
+                    assert!(
+                        matches!(&out.warnings[1], MdWarning::ParagraphMeasureLost { field, .. } if field == "margin_left"),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+// 이것을 실패시키는 것: 검사 후보의 열린 목록 문맥을 비우기,
+// 대체 글에서 항목 표지·들여쓰기를 버리기.
+#[test]
+fn nested_note_list_fallback_keeps_ancestors_and_markers() {
+    use hwpforge_core::ParagraphListRef;
+    for label in ["1", "e1"] {
+        for marker in ["- ", "1. ", "- [ ] "] {
+            for continuation in [false, true] {
+                let tail = if continuation {
+                    format!("HEAD\n\n{}", " ".repeat(if marker == "1. " { 10 } else { 9 }))
+                } else {
+                    String::new()
+                };
+                let out = write_markdown(
+                    &format!(
+                    "R[^{label}]\n\n[^{label}]: 1. PARENT\n       {marker}{tail}<u>A<br><br>B</u>"
+                ),
+                    0,
+                );
+                let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+                let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+                assert_eq!(ps.last().unwrap().text_content(), "A  B");
+                if continuation {
+                    let name = if label == "1" {
+                        "__hwpforge_md_footnote_list_continuation_level_1"
+                    } else {
+                        "__hwpforge_md_endnote_list_continuation_level_1"
+                    };
+                    assert_eq!(
+                        ps.last().unwrap().para_shape_id,
+                        read.style_registry.get_style(name).unwrap().para_shape_id
+                    );
+                }
+                let child = read.style_registry.para_shape(ps[1].para_shape_id).unwrap().list;
+                assert!(
+                    match marker {
+                        "1. " => matches!(child, Some(ParagraphListRef::Number { level: 1, .. })),
+                        "- [ ] " => matches!(
+                            child,
+                            Some(ParagraphListRef::CheckBullet { level: 1, checked: false, .. })
+                        ),
+                        _ => matches!(child, Some(ParagraphListRef::Bullet { level: 1, .. })),
+                    },
+                    "{child:?}: {}",
+                    out.markdown
+                );
+                assert_eq!(
+                    out.warnings
+                        .iter()
+                        .filter(|w| matches!(
+                            w,
+                            hwpforge_smithy_md::MdWarning::MarkupWrittenAsText { .. }
+                        ))
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 의도한 블록 사이 글 또는 캡션을 되읽기 검사에서 빼기.
+#[test]
+fn note_block_fragments_and_captions_use_the_text_fallback() {
+    use hwpforge_foundation::UnderlineType;
+    struct Formatted;
+    impl StyleLookup for Formatted {
+        fn char_underline(&self, id: CharShapeIndex) -> Option<UnderlineType> {
+            (id.get() == 1).then_some(UnderlineType::Bottom)
+        }
+        fn char_superscript(&self, id: CharShapeIndex) -> Option<bool> {
+            Some(id.get() == 2)
+        }
+        fn char_subscript(&self, id: CharShapeIndex) -> Option<bool> {
+            Some(id.get() == 3)
+        }
+    }
+    for end in [false, true] {
+        for id in 1..=3 {
+            let formatted = || Run::text("A\n\nB", CharShapeIndex::new(id));
+            let mut captioned = table();
+            let RunContent::Table(t) = &mut captioned.content else { unreachable!() };
+            t.caption = Some(hwpforge_core::caption::Caption::new(
+                vec![para(vec![formatted()])],
+                hwpforge_core::caption::CaptionSide::Bottom,
+            ));
+            let shape = Run::control(
+                Control::text_box(vec![para(vec![formatted()])], u(1000), u(1000)),
+                CharShapeIndex::new(0),
+            );
+            for (place, runs) in [
+                ("after_table", vec![table(), formatted()]),
+                ("before_table", vec![formatted(), table()]),
+                ("shape", vec![shape]),
+                ("caption", vec![captioned]),
+            ] {
+                let input = document::doc(vec![text("R"), note_run(end, vec![para(runs)])])
+                    .validate()
+                    .unwrap();
+                let out = MdEncoder::encode_styled(&input, &Formatted);
+                let read = MdDecoder::decode_with_default(&out.markdown)
+                    .unwrap_or_else(|e| panic!("{end}/{id}/{place}: {e}: {}", out.markdown));
+                let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+                assert!(
+                    ps.iter().any(|p| p.text_content() == "A  B"),
+                    "{end}/{id}/{place}: {}",
+                    out.markdown
+                );
+                let mut tables = 0;
+                for p in ps {
+                    p.for_each_table(|_| tables += 1);
+                }
+                assert_eq!(tables, usize::from(place != "shape"));
+                assert_eq!(
+                    out.warnings
+                        .iter()
+                        .filter(|w| matches!(
+                            w,
+                            hwpforge_smithy_md::MdWarning::MarkupWrittenAsText { .. }
+                        ))
+                        .count(),
+                    1,
+                    "{end}/{id}/{place}"
+                );
+            }
+        }
+    }
+}
+
 // 이것을 실패시키는 것: 빈 중첩 주석의 인라인 복귀·예약 회수를 지우기,
 // 내부 손실보다 뒤에 경고를 넣기, 빈 문단까지 되읽기 검사하기,
 // 본문·GFM 칸·HTML 칸 중 한 진입의 등록 호출을 지우기.
@@ -1068,3 +1287,82 @@ fn heading_notes_roundtrip_without_number_text_or_spaces() {
 mod note_package;
 #[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
 mod note_xml;
+
+// 이것을 실패시키는 것: 제목 대체에서 렌더러가 고른 표지를 빼거나 수준을 3으로 고정하기.
+#[test]
+fn note_heading_fallback_keeps_its_level() {
+    use hwpforge_core::ParagraphListRef;
+    use hwpforge_smithy_md::MdWarning;
+    // The input fits the note budget. Moving the underlined leading space
+    // outside its tags adds a decoded run, so only the styled candidate fails.
+    // The length is tied to the note expansion budget (8,388,608): if that
+    // budget changes, resize the text so the styled candidate still fails.
+    let raw = "x".repeat(8_388_400);
+    for (label, level) in [("1", 1), ("e1", 3), ("1", 6)] {
+        let marker = "#".repeat(level as usize);
+        let input = format!("R[^{label}]\n\n[^{label}]: {marker} {raw}<u> A</u>");
+        let out = write_markdown(&input, 0);
+        assert!(out.markdown.starts_with(&format!("R[^{label}]\n\n[^{label}]: {marker} ")));
+        assert!(out.markdown.ends_with(" A"));
+        let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+        let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+        assert_eq!(ps.len(), 1);
+        let text = ps[0].text_content();
+        assert_eq!(text.len(), raw.len() + 2);
+        assert!(text.ends_with(" A"));
+        assert!(text.bytes().take(raw.len()).all(|b| b == b'x'));
+        assert_eq!(
+            read.style_registry.para_shape(ps[0].para_shape_id).unwrap().list,
+            Some(ParagraphListRef::Outline { level: level - 1 })
+        );
+        assert_eq!(
+            out.warnings
+                .iter()
+                .filter(|w| matches!(w, MdWarning::MarkupWrittenAsText { .. }))
+                .count(),
+            1
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 메모가 든 캡션의 되읽기 검사·평문 대체를 빼기.
+#[test]
+fn note_caption_with_memo_falls_back_to_text() {
+    use hwpforge_foundation::UnderlineType;
+    struct Underlined;
+    impl StyleLookup for Underlined {
+        fn char_underline(&self, id: CharShapeIndex) -> Option<UnderlineType> {
+            (id.get() == 1).then_some(UnderlineType::Bottom)
+        }
+    }
+    for end in [false, true] {
+        let mut captioned = table();
+        let RunContent::Table(t) = &mut captioned.content else { unreachable!() };
+        t.caption = Some(hwpforge_core::caption::Caption::new(
+            vec![para(vec![
+                Run::control(Control::memo(vec![para(vec![text("M")])]), CharShapeIndex::new(0)),
+                Run::text("A\n\nB", CharShapeIndex::new(1)),
+            ])],
+            Default::default(),
+        ));
+        let input = document::doc(vec![text("R"), note_run(end, vec![para(vec![captioned])])])
+            .validate()
+            .unwrap();
+        let out = MdEncoder::encode_styled(&input, &Underlined);
+        let read = MdDecoder::decode_with_default(&out.markdown).unwrap();
+        let ps = find_note(&read.document.sections()[0].paragraphs).unwrap();
+        assert!(ps.iter().any(|p| p.text_content() == "MA  B"), "{}", out.markdown);
+        let mut tables = 0;
+        for p in ps {
+            p.for_each_table(|_| tables += 1);
+        }
+        assert_eq!(tables, 1);
+        assert_eq!(
+            out.warnings
+                .iter()
+                .filter(|w| matches!(w, hwpforge_smithy_md::MdWarning::MarkupWrittenAsText { .. }))
+                .count(),
+            1
+        );
+    }
+}
