@@ -963,7 +963,7 @@
           ]
         },
         "z_order": {
-          "description": "Stacking order among overlapping objects: the larger value is drawn\non top, equal values follow document order. `0` is the default for\nnewly built objects; give a new object its own value to put it above\nexisting objects whose values are 1 or more.\nHWPX `zOrder`, HWP5 object header bytes 24–28. Written to HWPX as a\nsigned decimal; a negative value has not been checked against Hancom.\nA group child read from HWP5 always has 0. Equations and\n`Control::Chart` have no placement and are written with 0.",
+          "description": "Stacking order among overlapping objects: the larger value is drawn\non top, equal values follow document order. `0` is the default for\nnewly built objects; give a new object its own value to put it above\nexisting objects whose values are 1 or more.\nHWPX `zOrder`, HWP5 object header bytes 24–28. Written to HWPX as a\nsigned decimal; a negative value has not been checked against Hancom.\nA group child read from HWP5 always has 0. Equations and\n`Control::Chart` have no placement and are written with 0.\nObjects without a placement are written with order 0, so a picture\nwithout a placement has nowhere to carry a nonzero order.",
           "type": "integer",
           "format": "int32"
         }

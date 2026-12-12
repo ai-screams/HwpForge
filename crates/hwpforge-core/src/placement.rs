@@ -107,6 +107,8 @@ pub struct ObjectPlacement {
     /// signed decimal; a negative value has not been checked against Hancom.
     /// A group child read from HWP5 always has 0. Equations and
     /// `Control::Chart` have no placement and are written with 0.
+    /// Objects without a placement are written with order 0, so a picture
+    /// without a placement has nowhere to carry a nonzero order.
     #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub z_order: i32,
 }
