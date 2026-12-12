@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Improve percentage spacing for eligible imported unnumbered mixed text using measured regular fonts and bounded output widths. Explicit line fragments must require the same ratio; BASELINE alignment is retained. Omitted source width or layout effects can leave different line counts that this correction does not restore. Height changes across fragments add together, baseline and pagination differences can remain, and editing text, fonts or cell widths can invalidate eligibility.
+
 - 가져온 번호 없는 auto 문단 중 원래 배수가 100% 이상이고 같은 측정 Latin 글꼴의 보통체 크기만 섞인 일부 문단의 백분율 줄 간격을 보정하고 BASELINE 정렬을 유지한다.
 
 - 공개 registry bridge로 문서 참조를 다시 매길 때 메모 표시 대상 run과 글자겹침 참조도 store 번호로 바꾼다. 글자겹침에 store 번호를 직접 넣던 호출자는 registry 번호를 넣어야 하며, 출력 대상의 번호가 registry 범위를 벗어나면 기존 `IndexOutOfBounds`로 거부한다.

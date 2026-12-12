@@ -55,7 +55,7 @@ Warnings preserve first-occurrence order and aggregate by code, loss and action.
 
 See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples, font placement limits and layout differences.
 
-The decoder preserves Word's original auto line-spacing multiplier and run sizes; see the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html#자동-줄-간격) for output behavior.
+The decoder preserves Word's original auto line-spacing multiplier and run sizes. HWPX output can approximate eligible unnumbered mixed text with measured fonts, default character width effects and bounded output widths. Explicit line fragments must require the same ratio. Omitted source width or layout effects can leave different line counts; the correction does not restore them. Height changes across fragments add together, and baseline or pagination differences can remain. Editing text, fonts or cell widths can invalidate these conditions; see the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html#자동-줄-간격) for the supported conditions and limits.
 
 The decoder preserves Word's original minimum line-spacing rule and value.
 
