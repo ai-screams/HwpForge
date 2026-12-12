@@ -125,7 +125,7 @@ jobs:
           echo "Cargo.lock sha256: \`$(sha256sum Cargo.lock | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the shared lockfile
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-cargo-lock
           path: Cargo.lock
@@ -212,7 +212,7 @@ jobs:
         run: cross build --release --locked -p hwpforge-bindings-mcp --target ${{ matrix.target }}
 
       - name: Upload binary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-mcp-${{ matrix.npm-suffix }}
           path: target/${{ matrix.target }}/release/hwpforge-mcp${{ matrix.bin-ext }}
