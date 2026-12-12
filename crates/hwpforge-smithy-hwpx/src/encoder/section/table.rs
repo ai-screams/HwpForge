@@ -89,7 +89,7 @@ pub(super) fn build_table(
     let placement = table.placement.clone().unwrap_or_else(table_default_placement);
     Ok(HxTable {
         id,
-        z_order: 0,
+        z_order: super::super::shapes::placement_z_order(table.placement.as_ref()),
         numbering_type: "TABLE".to_string(),
         text_wrap: placement.text_wrap.as_hwpx_str().into_owned(),
         text_flow: placement.text_flow.as_hwpx_str().into_owned(),

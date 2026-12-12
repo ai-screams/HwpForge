@@ -2588,7 +2588,7 @@ mod tests {
         );
     }
 
-    /// WS: a group is drawn as its children in z-order in the body and in a
+    /// WS: a group is drawn as its children in stored order in the body and in a
     /// table cell — picture links, a text box's text, nothing for a rectangle
     /// or an equation, a nested group's picture; the same traversal applies
     /// inside a text box.

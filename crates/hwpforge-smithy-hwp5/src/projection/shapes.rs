@@ -35,13 +35,31 @@ pub(super) fn shape_placement(
     ctrl_properties: u32,
     warnings: &mut Vec<Hwp5Warning>,
 ) -> Option<ObjectPlacement> {
-    let placement = super::image_placement_from_wire(
+    let mut placement = super::image_placement_from_wire(
         geometry,
         super::ImageProjectionContext::Flow,
         ctrl_properties,
         warnings,
     );
-    (placement != ObjectPlacement::legacy_inline_defaults()).then_some(placement)
+    // Compare the established placement default before attaching stacking order.
+    let z_order = std::mem::take(&mut placement.z_order);
+    with_z_order(
+        (placement != ObjectPlacement::legacy_inline_defaults()).then_some(placement),
+        z_order,
+        ObjectPlacement::legacy_inline_defaults,
+    )
+}
+
+/// Attaches stacking order after placement folding, using the caller's default.
+pub(super) fn with_z_order(
+    placement: Option<ObjectPlacement>,
+    z_order: i32,
+    none_means: fn() -> ObjectPlacement,
+) -> Option<ObjectPlacement> {
+    if z_order == 0 {
+        return placement;
+    }
+    Some(placement.unwrap_or_else(none_means).with_z_order(z_order))
 }
 
 /// The object's outer margin from its `CtrlHeader` bytes 28–36: `None`
@@ -659,6 +677,7 @@ mod tests {
 
     fn zero_geometry() -> crate::schema::section::Hwp5ShapeComponentGeometry {
         crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             x: 0,
             y: 0,
             width: 100,
@@ -682,6 +701,7 @@ mod tests {
             list_header_properties: None,
             text_margin: None,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 0,
                 y: 0,
                 width: 850,
@@ -736,6 +756,7 @@ mod tests {
             look: None,
             ctrl_id: 0,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 0,
                 y: 0,
                 width: 2000,
@@ -757,6 +778,7 @@ mod tests {
             look: None,
             ctrl_id: 0,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 0,
                 y: 0,
                 width: 200,
@@ -878,6 +900,7 @@ mod tests {
     #[test]
     fn shape_placement_folds_only_default_and_preserves_wire_axes() {
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 1_234,
             y: 5_678,

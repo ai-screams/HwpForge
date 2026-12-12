@@ -76,6 +76,11 @@ pub(crate) struct ShapeCommon {
     pub shadow: HxShadow,
 }
 
+/// Stacking order written for an object without changing its geometry.
+pub(crate) fn placement_z_order(p: Option<&ObjectPlacement>) -> i32 {
+    p.map_or(0, |p| p.z_order)
+}
+
 /// `<hp:*>` `numberingType` for a shape.
 ///
 /// `None` (the historical inline default) and an inline (`treat_as_char`)
@@ -533,7 +538,7 @@ pub(crate) fn encode_textbox_to_rect(
 
     Ok(HxRect {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -623,7 +628,7 @@ pub(crate) fn encode_rect_to_hx(
 
     Ok(HxRect {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -692,7 +697,7 @@ pub(crate) fn encode_line_to_hx(
 
     Ok(HxLine {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -812,7 +817,7 @@ pub(crate) fn encode_ellipse_to_hx(
     Ok(HxEllipse {
         axis_endpoints: false,
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -924,7 +929,7 @@ pub(crate) fn encode_polygon_to_hx(
 
     Ok(HxPolygon {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1023,7 +1028,7 @@ pub(crate) fn encode_arc_to_hx(
             Control::Arc { definition: hwpforge_core::control::ArcDefinition::AxisEndpoints, .. }
         ),
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1134,7 +1139,7 @@ pub(crate) fn encode_curve_to_hx(
 
     Ok(HxCurve {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1227,7 +1232,7 @@ pub(crate) fn encode_connect_line_to_hx(
 
     Ok(HxConnectLine {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1337,6 +1342,7 @@ fn set_group_child_offset(xml: &str, x: i32, y: i32) -> String {
 /// at zero for the group encoder to fill in.
 pub(crate) fn encode_text_art_to_xml(ctrl: &Control, as_group_child: bool) -> HwpxResult<String> {
     let (
+        z,
         text,
         shape,
         font_name,
@@ -1376,6 +1382,7 @@ pub(crate) fn encode_text_art_to_xml(ctrl: &Control, as_group_child: bool) -> Hw
                 .map(|p| (p.horz_offset.as_i32(), p.vert_offset.as_i32()))
                 .unwrap_or((0, 0));
             (
+                placement_z_order(placement.as_ref()),
                 text,
                 shape,
                 font_name,
@@ -1428,7 +1435,7 @@ pub(crate) fn encode_text_art_to_xml(ctrl: &Control, as_group_child: bool) -> Hw
     };
 
     Ok(format!(
-        r##"<hp:textart id="{id}" zOrder="0" numberingType="{numbering}" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="0" instid="{instid}" text="{text}"><hp:offset x="{hx}" y="{vy}"/><hp:orgSz width="{org_w}" height="{org_h}"/><hp:curSz width="{cur_w}" height="{cur_h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{center_x}" centerY="{center_y}" rotateimage="1"/><hp:renderingInfo>{trans}{scale}{rot}</hp:renderingInfo><hp:lineShape color="#000000" width="0" style="NONE" endCap="ROUND" headStyle="NORMAL" tailStyle="NORMAL" headfill="0" tailfill="0" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="INNER" alpha="0"/><hc:fillBrush><hc:winBrush {brush}/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>{points}<hp:textartPr fontName="{font_name}" fontStyle="{font_style}" fontType="TTF" textShape="{shape}" lineSpacing="{line_spacing}" charSpacing="{char_spacing}" align="{align}"><hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/></hp:textartPr>{placement}<hp:outMargin left="56" right="56" top="0" bottom="0"/><hp:shapeComment>글맵시</hp:shapeComment></hp:textart>"##,
+        r##"<hp:textart id="{id}" zOrder="{z}" numberingType="{numbering}" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="0" instid="{instid}" text="{text}"><hp:offset x="{hx}" y="{vy}"/><hp:orgSz width="{org_w}" height="{org_h}"/><hp:curSz width="{cur_w}" height="{cur_h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{center_x}" centerY="{center_y}" rotateimage="1"/><hp:renderingInfo>{trans}{scale}{rot}</hp:renderingInfo><hp:lineShape color="#000000" width="0" style="NONE" endCap="ROUND" headStyle="NORMAL" tailStyle="NORMAL" headfill="0" tailfill="0" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="INNER" alpha="0"/><hc:fillBrush><hc:winBrush {brush}/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>{points}<hp:textartPr fontName="{font_name}" fontStyle="{font_style}" fontType="TTF" textShape="{shape}" lineSpacing="{line_spacing}" charSpacing="{char_spacing}" align="{align}"><hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/></hp:textartPr>{placement}<hp:outMargin left="56" right="56" top="0" bottom="0"/><hp:shapeComment>글맵시</hp:shapeComment></hp:textart>"##,
         dropcap = crate::encoder::wire_rules::DEFAULT_DROP_CAP,
         id = id,
         instid = instid,
@@ -1778,7 +1785,7 @@ fn encode_group_picture_xml(
 ///
 /// Layout mirrors the native fixture: container attributes, the shape-common
 /// block (`offset`/`orgSz`/`curSz`/`flip`/`rotationInfo`/`renderingInfo`),
-/// the child shapes in z-order (each with `groupLevel` = parent + 1), then
+/// the child shapes in stored order (each with `groupLevel` = parent + 1), then
 /// `sz`/`pos`/`outMargin`/`shapeComment`. Children carry absolute geometry —
 /// no rescaling (geometry stays in the `hc:` namespace, which the
 /// per-shape encoders already honor).
@@ -1860,7 +1867,7 @@ fn encode_group_at(
     common.push_str(&serialize_with_root(&sc.rotation_info, "hp:rotationInfo")?);
     common.push_str(&serialize_with_root(&sc.rendering_info, "hp:renderingInfo")?);
 
-    // Children in z-order, each at the next group level. `emitted_idx` only
+    // Children in stored order, each at the next group level. `emitted_idx` only
     // advances for children that actually produce XML — a dropped control
     // (Equation/EmbeddedChart/… — see `encode_group_child_xml`) is reported
     // at the index the next written child takes, so every warning's path
@@ -1923,8 +1930,9 @@ fn encode_group_at(
     let id = generate_instid();
     let instid = super::object_ids::core_or_drawn_at(id_slot, "group", inst_id);
     Ok(format!(
-        r#"<hp:container id="{id}" zOrder="0" numberingType="{numbering}" textWrap="{wrap}" textFlow="{flow}" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="{group_level}" instid="{instid}">{common}{children_xml}{sz}{pos}{out_margin}{shape_comment}</hp:container>"#,
+        r#"<hp:container id="{id}" zOrder="{z}" numberingType="{numbering}" textWrap="{wrap}" textFlow="{flow}" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="{group_level}" instid="{instid}">{common}{children_xml}{sz}{pos}{out_margin}{shape_comment}</hp:container>"#,
         dropcap = crate::encoder::wire_rules::DEFAULT_DROP_CAP,
+        z = placement_z_order(placement),
         numbering = shape_numbering_type(placement),
         wrap = shape_text_wrap(placement),
         flow = shape_text_flow(placement),

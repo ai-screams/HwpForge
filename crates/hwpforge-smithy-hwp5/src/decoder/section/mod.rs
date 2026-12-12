@@ -2166,6 +2166,7 @@ impl BodyTextParserState {
             // eqed instance_id at data[36..40] (audited).
             let geometry = Hwp5ShapeComponentGeometry::parse_from_ctrl_header(&record.data)
                 .unwrap_or(Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     x: 0,
                     y: 0,
                     width: 0,
@@ -6683,6 +6684,7 @@ pub(crate) mod tests {
     #[test]
     fn inline_gso_with_picture_and_ole_stays_unknown() {
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 10,
             y: 20,
@@ -6705,6 +6707,7 @@ pub(crate) mod tests {
     #[test]
     fn nested_subtree_gso_with_picture_and_ole_stays_unknown() {
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 10,
             y: 20,
@@ -6732,6 +6735,7 @@ pub(crate) mod tests {
             saw_shape_component: true,
             saw_shape_rectangle: false,
             geometry: Some(crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 1,
                 y: 2,
@@ -6808,4 +6812,7 @@ pub(crate) mod tests {
         }
     }
     include!("host_tests.rs");
+    mod stacking_order_tests {
+        include!("stacking_order_tests.rs");
+    }
 }

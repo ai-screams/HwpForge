@@ -39,6 +39,7 @@
 //! imports) so the dependency direction stays one-way.
 
 mod chart;
+pub(crate) use chart::chart_placement_is_what_the_writer_stores;
 mod equation;
 mod field;
 pub(crate) use field::{ref_content_type_wire_code, ref_type_wire_code};
@@ -1454,6 +1455,7 @@ fn build_runs(
                             height.as_i32(),
                             chart_horz_offset,
                             chart_vert_offset,
+                            super::shapes::placement_z_order(placement.as_ref()),
                         );
                         let marker_run_xml =
                             super::wire_rules::placeholder_run_key(char_pr_id_ref, &marker);
@@ -1867,7 +1869,7 @@ fn build_runs(
                     Control::Group { .. } => {
                         ledger.token(hwpforge_core::layout::WireTokenKind::Shape);
                         // Group (묶음 객체) → <hp:container>. Serde cannot
-                        // express the heterogeneous, z-ordered child shapes
+                        // express the heterogeneous child shapes, in stored order,
                         // inside the container, so we build the full fragment
                         // and inject it via the marker-substitution path
                         // (mirroring hyperlink/memo/chart).
