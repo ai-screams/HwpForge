@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.4...hwpforge-smithy-md-v0.21.0) - 2026-12-12
+
+### Changed
+
+- updated the following local packages: hwpforge-core, hwpforge-smithy-hwpx, hwpforge-blueprint, hwpforge-foundation
+
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.3...hwpforge-smithy-md-v0.20.4) - 2026-12-03
 
 ### Changed

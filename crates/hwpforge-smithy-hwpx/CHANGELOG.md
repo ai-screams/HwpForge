@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.4...hwpforge-smithy-hwpx-v0.21.0) - 2026-12-12
+
+### Added
+
+- *(hwpx)* warn when a picture reference resolves to no image on read ([#402](https://github.com/ai-screams/HwpForge/pull/402))
+
+- *(core)* **BREAKING** carry each section's outline numbering selection ([#400](https://github.com/ai-screams/HwpForge/pull/400))
+
+
+### Documentation
+
+- state what the read projection leaves out and record HWP5 form objects ([#380](https://github.com/ai-screams/HwpForge/pull/380))
+
+
+### Fixed
+
+- *(hwpx)* keep the stored placement of inline objects and write pictures the way Hancom does ([#403](https://github.com/ai-screams/HwpForge/pull/403))
+
+- *(hwpx)* preserve legacy headers and reject lossy unversioned patches ([#392](https://github.com/ai-screams/HwpForge/pull/392))
+
+- *(hwpx)* refuse a patch or fill whose header rewrite would drop unread content ([#389](https://github.com/ai-screams/HwpForge/pull/389))
+
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.3...hwpforge-smithy-hwpx-v0.20.4) - 2026-12-03
 
 한컴이 저장한 HWPX의 글자 선 모양과 줄 번호 값을 한컴이 그리는 모양·저장하는 값에 맞춰 읽고 쓰는 릴리스다. 새 공개 API는 없고, 기존 디코더 경고를 한 자리에서 새로 낸다.

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.4...hwpforge-bindings-mcp-v0.21.0) - 2026-12-12
+
+### Documentation
+
+- state what the read projection leaves out and record HWP5 form objects ([#380](https://github.com/ai-screams/HwpForge/pull/380))
+
+
+### Fixed
+
+- *(hwpx)* preserve legacy headers and reject lossy unversioned patches ([#392](https://github.com/ai-screams/HwpForge/pull/392))
+
+- *(hwpx)* refuse a patch or fill whose header rewrite would drop unread content ([#389](https://github.com/ai-screams/HwpForge/pull/389))
+
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.3...hwpforge-bindings-mcp-v0.20.4) - 2026-12-03
 
 ### Changed
