@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Preserve character width scaling, rounded character spacing and size-dependent kerning in effective character styles.
+  Word's fixed character spacing is converted to an integer percentage of the final font size. Hancom applies that percentage to each character's own advance: full-width Hangul matches Word within rounding error, while narrow Latin letters and digits expand or contract less, in the same direction. Lines with many Latin letters or digits can differ from Word in length and wrapping.
+
 ### Documentation
 
 - Prepared the crate README, package metadata and public API guidance for first publication; documented current image, hyperlink and header/footer import limits.
