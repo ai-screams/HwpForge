@@ -518,8 +518,8 @@ fn an_embedded_chart_reads_back_with_a_placement_warning() {
     assert_eq!(w.location().as_deref(), Some("Contents/section0.xml:section[0].para[0].run[1]"));
     assert!(!w.is_content_loss());
     let reason = concat!(
-        "stored zOrder, wrap, position or margin differs from the fixed floating placement ",
-        "a chart is written with",
+        "stored zOrder, wrap, position, margin, size basis or protection, lock, numbering ",
+        "or drop cap differs from the fixed values a chart is written with",
     );
     assert_eq!(w.message(), format!("chart placement not carried: {reason}"));
     assert_eq!(

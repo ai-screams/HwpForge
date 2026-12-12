@@ -42,8 +42,8 @@ pub(crate) const MAX_NESTING_DEPTH: usize = hwpforge_core::MAX_NESTING_DEPTH;
 
 /// Why a chart's stored placement is replaced when written.
 const CHART_PLACEMENT_NOT_CARRIED_REASON: &str = concat!(
-    "stored zOrder, wrap, position or margin differs from the fixed floating placement ",
-    "a chart is written with",
+    "stored zOrder, wrap, position, margin, size basis or protection, lock, numbering ",
+    "or drop cap differs from the fixed values a chart is written with",
 );
 
 fn decode_table_page_break(value: &str) -> HwpxResult<TablePageBreak> {
