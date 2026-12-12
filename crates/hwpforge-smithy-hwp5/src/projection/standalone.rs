@@ -222,6 +222,7 @@ mod tests {
             })),
             ctrl_id: 0,
             geometry: Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 0,
                 y: 0,
                 width: 100,
@@ -264,6 +265,7 @@ mod tests {
             })),
             ctrl_id: 0,
             geometry: Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 0,
                 y: 0,
                 width: 100,
@@ -308,6 +310,7 @@ mod tests {
                 })),
                 ctrl_id: 0,
                 geometry: Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     x: 0,
                     y: 0,
                     width: 70,

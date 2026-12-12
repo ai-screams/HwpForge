@@ -1990,6 +1990,19 @@ fn defining_points_mut(control: &mut Control) -> Vec<&mut ShapePoint> {
     }
 }
 
+/// Carries an object's stacking order across a geometry replacement.
+fn keep_z_order(
+    old: &Option<ObjectPlacement>,
+    new: Option<ObjectPlacement>,
+) -> Option<ObjectPlacement> {
+    let z = old.as_ref().map_or(0, |p| p.z_order);
+    if z == 0 {
+        new
+    } else {
+        Some(new.unwrap_or_else(ObjectPlacement::legacy_inline_defaults).with_z_order(z))
+    }
+}
+
 fn set_box(control: &mut Control, w: i32, h: i32, (x, y): (i32, i32)) {
     let new_placement = group_child_placement(x, y);
     let (width, height) = match control {
@@ -2003,7 +2016,7 @@ fn set_box(control: &mut Control, w: i32, h: i32, (x, y): (i32, i32)) {
         | Control::Line { width, height, placement, .. }
         | Control::TextArt { width, height, placement, .. }
         | Control::EmbeddedChart { width, height, placement, .. } => {
-            *placement = new_placement;
+            *placement = keep_z_order(placement, new_placement);
             (width, height)
         }
         Control::Equation { width, height, .. } => (width, height),
@@ -2465,3 +2478,38 @@ pub fn group_bounds(corners: impl IntoIterator<Item = (f64, f64)>) -> Option<Bou
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stacking_order_tests {
+    use super::*;
+
+    // 이것을 실패시키는 것: set_box의 z 재부착 삭제 / z=0에도 Some 만들기.
+    #[test]
+    fn moving_a_group_child_keeps_its_stacking_order() {
+        for (old_x, new_x) in [(0, 20), (20, 0), (0, 0)] {
+            for z in [0, 7] {
+                let mut rect =
+                    Control::rect(HwpUnit::new(100).unwrap(), HwpUnit::new(50).unwrap()).unwrap();
+                if let Control::Rect { placement, .. } = &mut rect {
+                    *placement = Some(
+                        group_child_placement(old_x, 0)
+                            .unwrap_or_else(ObjectPlacement::legacy_inline_defaults)
+                            .with_z_order(z),
+                    );
+                }
+                let map = ShapeTransform::from_matrix([1.0, 0.0, f64::from(new_x), 0.0, 1.0, 0.0]);
+                let FoldOutcome::Kept { control, .. } =
+                    fold_group_child(rect, &FoldInput::new(map, (100.0, 50.0), (0.0, 0.0)))
+                else {
+                    panic!("rectangle dropped")
+                };
+                let Control::Rect { placement, .. } = control.as_ref() else { unreachable!() };
+                assert_eq!(placement.as_ref().map_or(0, |p| p.z_order), z);
+                assert_eq!(placement_offset(placement.as_ref()), (new_x, 0));
+                if z == 0 && new_x == 0 {
+                    assert!(placement.is_none());
+                }
+            }
+        }
+    }
+}

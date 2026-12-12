@@ -4724,7 +4724,7 @@ mod tests {
         Run::table(Table::new(vec![TableRow::new(vec![cell])]), CharShapeIndex::new(0))
     }
 
-    /// A group is drawn as its children in z-order, at the place it stands,
+    /// A group is drawn as its children in stored order, at the place it stands,
     /// like consecutive runs: a picture link (with its bytes), a text box's
     /// text right after it, an equation, a nested group's picture.
     ///

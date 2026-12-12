@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::Control;
 use crate::image::Image;
 
-/// One child of a [`Control::Group`](super::Control::Group) (묶음 개체), in
-/// z-order.
+/// One child of a [`Control::Group`](super::Control::Group) (묶음 개체), kept
+/// in the order the document stores the children.
 ///
 /// A picture is an [`Image`], as in a run; every other child is a drawing
 /// shape [`Control`] (a nested group included).

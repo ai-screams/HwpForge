@@ -924,7 +924,7 @@
       ]
     },
     "ObjectPlacement": {
-      "description": "Optional object-placement metadata for a floating drawing object.\n\nMirrors the HWPX `<hp:pos>` block (anchor references + offsets +\ntreat-as-char / overlap / flow flags) together with the owning shape's\n`textWrap`/`textFlow` attributes.\n\n[`ObjectPlacement::legacy_inline_defaults`] is the canonical \"plain inline\nobject\" value: an image or shape that behaves like a character with no\nfloating offset. Decoders collapse a placement equal to this default back\nto `None`, so the encoder's untouched legacy path emits the historical\ninline bytes (mirrors the `Option<ShapeStyle>` collapse pattern in the\nHWPX shape-style decoder).\n\nOffsets are signed: Hancom persists negative offsets in HWPX `hp:pos`\nas **u32 wrap-around decimal strings** (e.g. `horzOffset=\"4294965029\"`\n= −2267, dialog-authored fixture measurement), and in HWP5 as plain\nsigned `i32`. Codecs must round-trip both encodings losslessly.\n\nThe struct is `#[non_exhaustive]`: build one with [`ObjectPlacement::new`]\n(or [`ObjectPlacement::legacy_inline_defaults`]) and the `with_*`\nbuilders; fields stay public for reading and in-place edits.",
+      "description": "Optional object-placement metadata for a floating drawing object.\n\nMirrors the HWPX `<hp:pos>` block (anchor references + offsets +\ntreat-as-char / overlap / flow flags) together with the owning shape's\n`textWrap`/`textFlow` attributes.\n\n[`ObjectPlacement::legacy_inline_defaults`] is the canonical \"plain inline\nobject\" value: an image or shape that behaves like a character with no\nfloating offset. Decoders collapse a placement equal to this default back\nto `None`, so the encoder's untouched legacy path emits the historical\ninline bytes (mirrors the `Option<ShapeStyle>` collapse pattern in the\nHWPX shape-style decoder). A nonzero stacking order keeps it `Some`.\n\nOffsets are signed: Hancom persists negative offsets in HWPX `hp:pos`\nas **u32 wrap-around decimal strings** (e.g. `horzOffset=\"4294965029\"`\n= −2267, dialog-authored fixture measurement), and in HWP5 as plain\nsigned `i32`. Codecs must round-trip both encodings losslessly.\n\nThe struct is `#[non_exhaustive]`: build one with [`ObjectPlacement::new`]\n(or [`ObjectPlacement::legacy_inline_defaults`]) and the `with_*`\nbuilders; fields stay public for reading and in-place edits.",
       "type": "object",
       "properties": {
         "text_wrap": {
@@ -993,6 +993,11 @@
               "type": "null"
             }
           ]
+        },
+        "z_order": {
+          "description": "Stacking order among overlapping objects: the larger value is drawn\non top, equal values follow document order. `0` is the default for\nnewly built objects; give a new object its own value to put it above\nexisting objects whose values are 1 or more.\nHWPX `zOrder`, HWP5 object header bytes 24–28. Written to HWPX as a\nsigned decimal; a negative value has not been checked against Hancom.\nA group child read from HWP5 always has 0. Equations and\n`Control::Chart` have no placement and are written with 0.\nObjects without a placement are written with order 0, so a picture\nwithout a placement has nowhere to carry a nonzero order.",
+          "type": "integer",
+          "format": "int32"
         }
       },
       "required": [
@@ -2658,7 +2663,7 @@
               "type": "object",
               "properties": {
                 "children": {
-                  "description": "Child pictures and drawing objects, in z-order. May nest further\n`Group`s.",
+                  "description": "Child pictures and drawing objects in the order the document\nstores them, not sorted by stacking order (a child's stacking\norder is its placement's `z_order`, 0 when it has no placement).\nMay nest further `Group`s.",
                   "type": "array",
                   "items": {
                     "$ref": "#/$defs/GroupChild"
@@ -4328,7 +4333,7 @@
       "type": "string"
     },
     "GroupChild": {
-      "description": "One child of a [`Control::Group`](super::Control::Group) (묶음 개체), in\nz-order.\n\nA picture is an [`Image`], as in a run; every other child is a drawing\nshape [`Control`] (a nested group included).\n\nIn JSON a picture is `{\"Picture\": {…}}` and a shape is the shape's own\n[`Control`] form (`{\"Rect\": {…}}`), so group JSON written before\npictures could be group children reads unchanged.\n\n# Examples\n\n```\nuse hwpforge_core::control::{Control, GroupChild};\nuse hwpforge_core::image::{Image, ImageFormat};\nuse hwpforge_foundation::HwpUnit;\n\nlet w = HwpUnit::new(1000).unwrap();\nlet children = vec![\n    GroupChild::Picture(Image::new(\"BinData/image1.png\", w, w, ImageFormat::Png)),\n    GroupChild::Shape(Control::rect(w, w).unwrap()),\n];\nlet json = serde_json::to_string(&children).unwrap();\nassert!(json.starts_with(r#\"[{\"Picture\":{\"#));\nassert!(json.contains(r#\"{\"Rect\":{\"#));\nlet back: Vec<GroupChild> = serde_json::from_str(&json).unwrap();\nassert_eq!(back, children);\n```",
+      "description": "One child of a [`Control::Group`](super::Control::Group) (묶음 개체), kept\nin the order the document stores the children.\n\nA picture is an [`Image`], as in a run; every other child is a drawing\nshape [`Control`] (a nested group included).\n\nIn JSON a picture is `{\"Picture\": {…}}` and a shape is the shape's own\n[`Control`] form (`{\"Rect\": {…}}`), so group JSON written before\npictures could be group children reads unchanged.\n\n# Examples\n\n```\nuse hwpforge_core::control::{Control, GroupChild};\nuse hwpforge_core::image::{Image, ImageFormat};\nuse hwpforge_foundation::HwpUnit;\n\nlet w = HwpUnit::new(1000).unwrap();\nlet children = vec![\n    GroupChild::Picture(Image::new(\"BinData/image1.png\", w, w, ImageFormat::Png)),\n    GroupChild::Shape(Control::rect(w, w).unwrap()),\n];\nlet json = serde_json::to_string(&children).unwrap();\nassert!(json.starts_with(r#\"[{\"Picture\":{\"#));\nassert!(json.contains(r#\"{\"Rect\":{\"#));\nlet back: Vec<GroupChild> = serde_json::from_str(&json).unwrap();\nassert_eq!(back, children);\n```",
       "anyOf": [
         {
           "description": "A picture placed in the group. Its `placement` offset is relative to\nthe group's top-left corner, like a shape child's.",

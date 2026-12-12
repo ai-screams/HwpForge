@@ -426,7 +426,7 @@ pub(crate) enum Part<'a> {
 }
 
 /// The runs of a paragraph as the readable views draw them: a group run
-/// (묶음) stands for its children in z-order — a picture child as a
+/// (묶음) stands for its children in stored order — a picture child as a
 /// picture, a shape child as that control, a nested group recursively —
 /// each with the group run's char shape. Everything is borrowed (no
 /// subtree is copied) and nested groups are walked with an explicit stack:
@@ -489,7 +489,7 @@ mod spread_tests {
     use hwpforge_core::{ObjectFrame, Run};
     use hwpforge_foundation::{CharShapeIndex, HwpUnit};
 
-    /// Group children come out in z-order, each borrowed from the tree
+    /// Group children come out in stored order, each borrowed from the tree
     /// itself (the same address — nothing is copied), nested groups walked
     /// without recursion; a run that is not a group comes out as it is.
     ///

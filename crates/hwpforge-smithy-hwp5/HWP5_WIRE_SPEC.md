@@ -956,6 +956,14 @@ value 2(CENTER) byte-identical 확인.
 - **오프셋** (속성 DWORD 직후 `[8..12]` vertOffset · `[12..16]` horzOffset)
   은 이미 `read_i32` (signed) — 실제 문서에 음수 실재(문단 위 돌출), u32 로
   읽지 말 것 (기존 디코드 정상, 정정 불요).
+- **쌓임 순서** (`[24..28]`, i32) 는 HWPX `zOrder` 와 같은 값이다. 큰 값이
+  위에 그려지고 같은 값은 파일 순서를 따른다. `parse_from_ctrl_header`
+  (schema/section.rs)가 헤더가 28바이트 이상일 때 읽어 Core
+  `ObjectPlacement.z_order` 에 싣고, 24바이트 헤더는 0 으로 둔다. 묶음
+  자식의 기하는 구성 요소 레코드에서 오므로 이 값을 읽지 않고 0 으로 둔다.
+  근거: 한컴에서 겹친 사각형 셋 가운데 하나를 맨 앞으로, 하나를 맨 뒤로
+  보내 저장한 `.hwp` 의 세 `gso` 헤더 `[24..28]` 이 2·1·0 으로 HWPX 짝의
+  `zOrder` 와 같았고, 개체의 파일 순서는 바뀌지 않았다.
 - **textWrap 은 한컴 4값이다**: 공식 스펙 rev1.3 표 70 은
   6값(Square·Tight·Through·TopAndBottom·
   BehindText·InFrontOfText) 순서로 읽지만, 한컴 저장본은 `0` 어울림·`1`
@@ -1370,17 +1378,17 @@ characters (HWPX `treatAsChar="1"`) were observed.
 
 `CTRL_HEADER` payload:
 
-| Offset     | Width   | Field                                                                                     | Status                                          |
-| ---------- | ------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                                                      | confirmed                                       |
-| `[4..8]`   | u32     | property word in the common object layout (§22.5); `0x002A6211` and `0x002A6311` observed | bits 8–9 confirmed; other fields one value each |
-| `[8..16]`  | 2 × u32 | 0 observed                                                                                | unverified, not read                            |
-| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                                            | confirmed                                       |
-| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                                          | confirmed for one observed height               |
-| `[24..28]` | u32     | small integers observed (0–5); not the tab order (below)                                  | unverified, not read                            |
-| `[28..36]` | 8 bytes | 0 observed                                                                                | unverified, not read                            |
-| `[36..40]` | u32     | differs per form; observed consecutive within a document                                  | unverified, not read                            |
-| `[40..48]` | 8 bytes | 0 observed                                                                                | unverified, not read                            |
+| Offset     | Width   | Field                                                                                                             | Status                                                                     |
+| ---------- | ------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                                                                              | confirmed                                                                  |
+| `[4..8]`   | u32     | property word in the common object layout (§22.5); `0x002A6211` and `0x002A6311` observed                         | bits 8–9 confirmed; other fields one value each                            |
+| `[8..16]`  | 2 × u32 | 0 observed                                                                                                        | unverified, not read                                                       |
+| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                                                                    | confirmed                                                                  |
+| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                                                                  | confirmed for one observed height                                          |
+| `[24..28]` | i32     | stacking-order slot of the common object header (§22.5); small integers observed (0–5); not the tab order (below) | not read (forms are not decoded); not compared with the HWPX form `zOrder` |
+| `[28..36]` | 8 bytes | 0 observed                                                                                                        | unverified, not read                                                       |
+| `[36..40]` | u32     | differs per form; observed consecutive within a document                                                          | unverified, not read                                                       |
+| `[40..48]` | 8 bytes | 0 observed                                                                                                        | unverified, not read                                                       |
 
 The two observed property words differ in bit 8 only. The word follows the
 common object property layout of §22.5: bits 8–9 are `horzRelTo`, 2
@@ -1392,7 +1400,8 @@ treatAsChar 1, vertRelTo 2 (`PARA`), vertAlign and horzAlign 0 (`TOP`,
 with one value only. Bits 21–23 read 1 (`TopAndBottom` in §22.5); HWPX form
 elements carry no `textWrap`, so that field has no companion value.
 
-`[24..28]` is not the tab order. In one document it reads 0, 1, 2, 3, 4, 5
+`[24..28]` sits where the common object header keeps the stacking order
+(§22.5); it is not the tab order. In one document it reads 0, 1, 2, 3, 4, 5
 in record order while the companion's `tabOrder` values are 2, 3, 4, 5, 6,
 1; in another it is 0 for six forms whose `tabOrder` values are 1, 1, 2, 2,
 3, 4.
@@ -1488,14 +1497,14 @@ control slot (§8) whose ctrl id is `gso`. The observed record lengths are 160,
 
 `CTRL_HEADER` payload, only the fields compared with the HWPX companion:
 
-| Offset        | Width    | Field                                                                | Status                         |
-| ------------- | -------- | -------------------------------------------------------------------- | ------------------------------ |
-| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                   | observed values only           |
-| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                      | confirmed                      |
-| `[24..28]`    | u32      | equal to HWPX `zOrder`; 1 observed                                   | observed values only           |
-| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                      | confirmed                      |
-| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units             | confirmed; one length observed |
-| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included | confirmed; one string observed |
+| Offset        | Width    | Field                                                                                      | Status                                                          |
+| ------------- | -------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                                         | observed values only                                            |
+| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                                            | confirmed                                                       |
+| `[24..28]`    | i32      | stacking order, the common object header field (§22.5); equal to HWPX `zOrder`, 1 observed | not carried: these objects are dropped (a chart OLE carries it) |
+| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                                            | confirmed                                                       |
+| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units                                   | confirmed; one length observed                                  |
+| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included                       | confirmed; one string observed                                  |
 
 `SHAPE_COMPONENT` (`0x4C`) payload. The type tag is written twice:
 

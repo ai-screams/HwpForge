@@ -1,7 +1,7 @@
 #[path = "encoding.rs"]
 mod encoding;
 #[path = "package.rs"]
-mod package;
+pub(super) mod package;
 #[path = "xml.rs"]
 pub(super) mod xml;
 

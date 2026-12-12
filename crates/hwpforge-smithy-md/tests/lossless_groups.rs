@@ -64,7 +64,7 @@ fn group(
 
 /// A group with every field set, pictures with every field set and none
 /// set, a nested group, an empty group and an outer margin of zeros (kept
-/// apart from no margin) comes back equal, children in z-order.
+/// apart from no margin) comes back equal, children in stored order.
 ///
 /// 이것을 실패시키는 것: PLACE 방출 삭제 · PLACE 읽기 삭제 · `inst_id` 삭제 ·
 /// 중첩 갈래 삭제 · hyperlink 삭제 · `data-format-raw` 삭제(`BIN0001` → `bin0001`) ·

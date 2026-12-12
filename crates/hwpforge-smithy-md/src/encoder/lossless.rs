@@ -286,6 +286,15 @@ fn encode_field_boundary(
 
 fn encode_table(table: &Table, char_shape_id: usize) -> MdResult<String> {
     let mut out = format!("<table data-char-shape=\"{}\"", char_shape_id);
+    // A table owns its outer margin separately from its placement.
+    // 이것을 실패시키는 것: 배치 방출 삭제 · 사본의 여백 비우기 삭제
+    // (`a_table_round_trips_its_placement`).
+    let placement = table.placement.as_ref().map(|p| {
+        let mut p = p.clone();
+        p.out_margin = None;
+        p
+    });
+    out.push_str(&place_attrs(placement.as_ref())?);
     // A table keeps only its size lock (it has no original box — validate).
     // 이것을 실패시키는 것: 표 잠금 방출을 지우기(`table_size_lock_round_trips`).
     if table.frame.size_protect {
@@ -507,6 +516,11 @@ fn place_attrs(placement: Option<&ObjectPlacement>) -> MdResult<String> {
         for (name, v) in g::OUT_MARGIN.iter().zip([m.left, m.right, m.top, m.bottom]) {
             out.push_str(&format!(" {name}=\"{}\"", v.as_i32()));
         }
+    }
+    // 이것을 실패시키는 것: 방출 삭제 · 0도 방출(`objects_round_trip_their_z_order`,
+    // `zero_z_order_writes_no_attribute`).
+    if p.z_order != 0 {
+        out.push_str(&format!(" {}=\"{}\"", g::Z_ORDER, p.z_order));
     }
     Ok(out)
 }

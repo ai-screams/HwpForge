@@ -7,7 +7,7 @@ pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> &'a str {
 }
 
 /// Mixed content in source order; element indices address `Element::children`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Content {
     Text(String),
     Child(usize),
@@ -15,7 +15,7 @@ pub(crate) enum Content {
 
 /// Small parsed tree for wire assertions: exact qualified names, decoded
 /// attribute values (absence stays None), ordered children, and text.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Element {
     pub name: String,
     pub attributes: std::collections::BTreeMap<String, String>,

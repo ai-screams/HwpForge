@@ -1207,6 +1207,15 @@ fn with_geometry_of(mut b: Control, a: &Control, group_child: bool) -> Control {
         }
         if let (Some(pa), Some(pb)) = (place_a, place_b) {
             match (pa.as_ref(), pb.as_mut()) {
+                (Some(p), Some(q))
+                    if group_child
+                        && p.z_order != 0
+                        && p.z_order == q.z_order
+                        && ((is_group_child_origin_form(p) && is_group_child_form(q))
+                            || (is_group_child_form(p) && is_group_child_origin_form(q))) =>
+                {
+                    *pb = Some(p.clone());
+                }
                 (Some(pa), Some(pb)) => {
                     pb.horz_offset = pa.horz_offset;
                     pb.vert_offset = pa.vert_offset;
@@ -1216,8 +1225,10 @@ fn with_geometry_of(mut b: Control, a: &Control, group_child: bool) -> Control {
                 // only for a group's own children, may stand for a zero
                 // offset: outside a group `None` is an inline shape, which
                 // never equals a floating one.
-                (None, Some(q)) if group_child && is_group_child_form(q) => *pb = None,
-                (Some(p), None) if group_child && is_group_child_form(p) => {
+                (None, Some(q)) if group_child && is_group_child_form(q) && q.z_order == 0 => {
+                    *pb = None
+                }
+                (Some(p), None) if group_child && is_group_child_form(p) && p.z_order == 0 => {
                     *pb = Some(p.clone());
                 }
                 _ => {}
@@ -1239,6 +1250,11 @@ fn with_geometry_of(mut b: Control, a: &Control, group_child: bool) -> Control {
         }
     }
     b
+}
+
+/// An origin child with only a carried stacking order has the inline default form.
+fn is_group_child_origin_form(p: &hwpforge_core::placement::ObjectPlacement) -> bool {
+    p.clone().with_z_order(0) == hwpforge_core::placement::ObjectPlacement::legacy_inline_defaults()
 }
 
 /// The placement the group decoders give a child away from its parent's
@@ -2044,6 +2060,104 @@ mod tests {
         place(&mut a, None);
         place(&mut b, Some(1));
         admission_compare(&a, &b).unwrap();
+    }
+
+    fn group_with_placement(p: Option<hwpforge_core::ObjectPlacement>) -> HwpxDocument {
+        let mut doc = doc_with_text("x");
+        let mut rect = Control::rect(
+            hwpforge_foundation::HwpUnit::new(1000).unwrap(),
+            hwpforge_foundation::HwpUnit::new(500).unwrap(),
+        )
+        .unwrap();
+        if let Control::Rect { placement, .. } = &mut rect {
+            *placement = p;
+        }
+        let group = Control::Group {
+            frame: hwpforge_core::ObjectFrame::new(),
+            children: vec![hwpforge_core::control::GroupChild::Shape(rect)],
+            width: hwpforge_foundation::HwpUnit::new(1000).unwrap(),
+            height: hwpforge_foundation::HwpUnit::new(500).unwrap(),
+            placement: None,
+            inst_id: None,
+        };
+        doc.document.sections_mut()[0].paragraphs[0]
+            .runs
+            .push(Run::control(group, hwpforge_foundation::CharShapeIndex::new(0)));
+        doc
+    }
+
+    fn child_placement(z: i32) -> hwpforge_core::ObjectPlacement {
+        use hwpforge_core::{ObjectPlacement, ObjectRelativeTo, ObjectTextWrap};
+        ObjectPlacement::new(
+            ObjectTextWrap::InFrontOfText,
+            ObjectRelativeTo::Paper,
+            ObjectRelativeTo::Paper,
+        )
+        .with_allow_overlap(true)
+        .with_horz_offset(hwpforge_foundation::HwpUnit::new(1).unwrap())
+        .with_z_order(z)
+    }
+
+    // 이것을 실패시키는 것: 원점 Some과 자식 틀 Some을 맞추는 갈래 삭제.
+    #[test]
+    fn admission_matches_a_group_child_at_the_corner_with_a_z_order() {
+        let a = group_with_placement(Some(
+            hwpforge_core::ObjectPlacement::legacy_inline_defaults().with_z_order(7),
+        ));
+        let b = group_with_placement(Some(child_placement(7)));
+        admission_compare(&a, &b).unwrap();
+        admission_compare(&b, &a).unwrap();
+        // 이것을 실패시키는 것: 묶음 자식 가드 또는 양쪽 배치 형태 검사 삭제.
+        let origin = hwpforge_core::ObjectPlacement::legacy_inline_defaults().with_z_order(7);
+        assert!(admission_compare(
+            &doc_with_rect(Some(origin.clone())),
+            &doc_with_rect(Some(child_placement(7)))
+        )
+        .is_err());
+        let wrong_origin = origin.with_allow_overlap(true);
+        let wrong_child = child_placement(7).with_allow_overlap(false);
+        for (p, q) in [
+            (wrong_origin, child_placement(7)),
+            (hwpforge_core::ObjectPlacement::legacy_inline_defaults().with_z_order(7), wrong_child),
+        ] {
+            let a = group_with_placement(Some(p));
+            let b = group_with_placement(Some(q));
+            assert!(admission_compare(&a, &b).is_err());
+            assert!(admission_compare(&b, &a).is_err());
+        }
+    }
+
+    // 이것을 실패시키는 것: 원점 Some과 자식 틀 Some 비교의 z != 0 조건 삭제.
+    #[test]
+    fn admission_refuses_an_explicit_inline_group_child_without_a_z_order() {
+        let a =
+            group_with_placement(Some(hwpforge_core::ObjectPlacement::legacy_inline_defaults()));
+        let b = group_with_placement(Some(child_placement(0)));
+        assert!(admission_compare(&a, &b).is_err());
+        assert!(admission_compare(&b, &a).is_err());
+    }
+
+    // 이것을 실패시키는 것: 원점 비교의 z 동등 검사 삭제 / 오프셋 복사 때 z도 복사.
+    #[test]
+    fn admission_refuses_a_group_child_whose_z_order_changed() {
+        let a = group_with_placement(Some(
+            hwpforge_core::ObjectPlacement::legacy_inline_defaults().with_z_order(7),
+        ));
+        let b = group_with_placement(Some(child_placement(8)));
+        assert!(admission_compare(&a, &b).is_err());
+        assert!(admission_compare(&b, &a).is_err());
+        let a = group_with_placement(Some(child_placement(7)));
+        assert!(admission_compare(&a, &b).is_err());
+        assert!(admission_compare(&b, &a).is_err());
+    }
+
+    // 이것을 실패시키는 것: None/Some 양쪽 갈래의 z == 0 가드 삭제(각각).
+    #[test]
+    fn admission_refuses_a_group_child_that_gained_or_lost_a_z_order() {
+        let a = group_with_placement(None);
+        let b = group_with_placement(Some(child_placement(7)));
+        assert!(admission_compare(&a, &b).is_err());
+        assert!(admission_compare(&b, &a).is_err());
     }
 
     fn doc_with_rect(placement: Option<hwpforge_core::placement::ObjectPlacement>) -> HwpxDocument {
