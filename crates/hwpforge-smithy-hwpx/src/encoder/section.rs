@@ -39,6 +39,7 @@
 //! imports) so the dependency direction stays one-way.
 
 mod chart;
+pub(crate) use chart::chart_placement_is_what_the_writer_stores;
 mod equation;
 mod field;
 pub(crate) use field::{ref_content_type_wire_code, ref_type_wire_code};

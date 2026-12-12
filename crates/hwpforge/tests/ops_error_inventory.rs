@@ -325,6 +325,7 @@ const WARNING_MAPPING: Table = &[
             ("ContentLost", "CONTENT_LOST"),
             ("BeginNumRepaired", "BEGIN_NUM_REPAIRED"),
             ("ImageReferenceUnresolved", "IMAGE_REFERENCE_UNRESOLVED"),
+            ("PlacementNotCarried", "PLACEMENT_NOT_CARRIED"),
         ],
     ),
     ("StructuralWarning", &[("IndexMarkRemoved", "INDEX_MARK_REMOVED")]),
@@ -993,6 +994,15 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
                     part: "Contents/section0.xml".into(),
                     location: "hc:img@binaryItemIDRef".into(),
                     reference: "image2".into(),
+                }),
+            ),
+            (
+                "PlacementNotCarried",
+                OpsWarning::Decode(DecodeWarning::PlacementNotCarried {
+                    part: "Contents/section0.xml".into(),
+                    path: path(),
+                    element: "chart",
+                    reason: "sample".into(),
                 }),
             ),
         ],

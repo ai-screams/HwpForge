@@ -292,6 +292,13 @@ pub(crate) fn parse_section_with_references(
                     if let Some(case) = &switch.case {
                         if let Some(hx_chart) = &case.chart {
                             if let Some(run) = decode_chart(hx_chart, char_shape_id, chart_xmls)? {
+                                if !crate::encoder::section::chart_placement_is_what_the_writer_stores(hx_chart) {
+                                    ctx.enter(super::PathSeg::BodyParagraph(para_idx));
+                                    ctx.enter(super::PathSeg::Run(run_idx));
+                                    ctx.placement_not_carried("chart", "stored zOrder, wrap, position or margin differs from the fixed floating placement a chart is written with");
+                                    ctx.leave();
+                                    ctx.leave();
+                                }
                                 para.runs.push(run);
                             } else {
                                 // The run conversion left this chart to this
@@ -532,6 +539,20 @@ impl DecodeCtx {
                 "element inside a run is not carried by Core",
             );
         }
+    }
+
+    /// Reports a stored placement that the writer replaces without losing content.
+    pub(crate) fn placement_not_carried(
+        &mut self,
+        element: &'static str,
+        reason: impl Into<String>,
+    ) {
+        self.warnings.push(super::DecodeWarning::PlacementNotCarried {
+            part: self.part.clone(),
+            path: super::ParagraphPath(self.path.clone()),
+            element,
+            reason: reason.into(),
+        });
     }
 
     /// 현재 자리에 [`DecodeWarning::ContentLost`](super::DecodeWarning::ContentLost)
@@ -2070,6 +2091,12 @@ pub(crate) fn convert_picture(
         decode_image_placement(hx, ctx),
         hx.out_margin.as_ref(),
     )?;
+    if placement.is_none() && hx.z_order != 0 && !ctx.is_direct_group_child() {
+        ctx.placement_not_carried(
+            "pic",
+            format!("zOrder {} on a picture without hp:pos; it is written as 0", hx.z_order),
+        );
+    }
     let placement = placement.map(|p| p.with_z_order(hx.z_order));
 
     let mut image: Image = Image::new(path, width, height, format);

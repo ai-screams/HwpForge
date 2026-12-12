@@ -327,6 +327,20 @@ pub enum DecodeWarning {
         /// 입력에 있던 그림 참조 값.
         reference: String,
     },
+    /// 저장된 배치를 Core에 싣지 못하고 고정 배치나 0으로 다시 쓴다.
+    /// 본문 최상위 차트의 저장 배치(zOrder·감싸기·위치·바깥 여백)가
+    /// 차트를 쓸 때의 고정 배치와 다를 때, `<hp:pos>`가 없는 최상위 그림의
+    /// zOrder가 0이 아닐 때 알린다. 문서 내용을 잃지 않으므로 편집을 막지 않는다.
+    PlacementNotCarried {
+        /// 입력 패키지 part (`Contents/section0.xml`).
+        part: String,
+        /// 그 개체가 든 문단 경로.
+        path: ParagraphPath,
+        /// 요소 이름: `"chart"` 또는 `"pic"`.
+        element: &'static str,
+        /// 무엇을 잃고 어떻게 쓰이는지.
+        reason: String,
+    },
 }
 
 impl DecodeWarning {
@@ -356,6 +370,7 @@ impl DecodeWarning {
             Self::UnknownEnumValue { .. } => "UNKNOWN_ENUM_VALUE",
             Self::LayoutCacheDropped { .. } => "LAYOUT_CACHE_DROPPED",
             Self::ContentLost { .. } => "CONTENT_LOST",
+            Self::PlacementNotCarried { .. } => "PLACEMENT_NOT_CARRIED",
             Self::InvalidFieldBoundary { .. } => "INVALID_FIELD_BOUNDARY",
             Self::UnclosedFieldBoundary { .. } => "UNCLOSED_FIELD_BOUNDARY",
             Self::BeginNumRepaired { .. } => "BEGIN_NUM_REPAIRED",
@@ -388,6 +403,7 @@ impl DecodeWarning {
         match self {
             Self::UnknownEnumValue { .. } | Self::LayoutCacheDropped { .. } => None,
             Self::ContentLost { part, .. }
+            | Self::PlacementNotCarried { part, .. }
             | Self::InactiveHeaderReference { part, .. }
             | Self::InvalidFieldBoundary { part, .. }
             | Self::UnclosedFieldBoundary { part, .. }
@@ -425,7 +441,9 @@ impl DecodeWarning {
             Self::InactiveHeaderReference { part, kind, .. } => Some(format!("{part}:{kind}")),
             Self::UnknownEnumValue { attribute, .. } => Some((*attribute).to_string()),
             Self::LayoutCacheDropped { path, .. } => Some(path.to_string()),
-            Self::ContentLost { part, path, .. } => Some(format!("{part}:{path}")),
+            Self::ContentLost { part, path, .. } | Self::PlacementNotCarried { part, path, .. } => {
+                Some(format!("{part}:{path}"))
+            }
             Self::InvalidFieldBoundary { part, .. } | Self::UnclosedFieldBoundary { part, .. } => {
                 Some(part.clone())
             }
@@ -469,6 +487,9 @@ impl DecodeWarning {
             Self::ParagraphMeasureNormalized { reason, .. } => reason.clone(),
             Self::LayoutCacheDropped { reason, .. } => format!("layout cache dropped: {reason}"),
             Self::ContentLost { kind, reason, .. } => format!("{kind} lost: {reason}"),
+            Self::PlacementNotCarried { element, reason, .. } => {
+                format!("{element} placement not carried: {reason}")
+            }
             Self::InvalidFieldBoundary { reason, .. }
             | Self::UnclosedFieldBoundary { reason, .. } => reason.clone(),
             Self::BeginNumRepaired { axes } => {
@@ -510,7 +531,8 @@ impl DecodeWarning {
             | Self::ParagraphMeasureNormalized { .. }
             | Self::BeginNumRepaired { .. }
             | Self::UnclosedFieldBoundary { .. }
-            | Self::ImageReferenceUnresolved { .. } => false,
+            | Self::ImageReferenceUnresolved { .. }
+            | Self::PlacementNotCarried { .. } => false,
             Self::ContentLost { .. } | Self::InvalidFieldBoundary { .. } => true,
         }
     }
@@ -536,6 +558,9 @@ impl std::fmt::Display for DecodeWarning {
             }
             Self::LayoutCacheDropped { path, reason } => {
                 write!(f, "layout cache dropped at {path}: {reason}")
+            }
+            Self::PlacementNotCarried { part, path, element, reason } => {
+                write!(f, "{element} placement not carried at {part}:{path}: {reason}")
             }
             Self::ContentLost { part, path, kind, reason } => {
                 write!(f, "{kind} lost at {part}:{path}: {reason}")
@@ -683,6 +708,12 @@ pub mod warning_samples {
                 location: "hc:img@binaryItemIDRef".into(),
                 reference: "image2".into(),
             },
+            DecodeWarning::PlacementNotCarried {
+                part: "Contents/section0.xml".into(),
+                path: path(),
+                element: "chart",
+                reason: "sample".into(),
+            },
         ];
         for sample in &samples {
             // 와일드카드 금지 — 새 변형은 여기서 컴파일 오류가 나고,
@@ -696,7 +727,8 @@ pub mod warning_samples {
                 | DecodeWarning::BeginNumRepaired { .. }
                 | DecodeWarning::InvalidFieldBoundary { .. }
                 | DecodeWarning::UnclosedFieldBoundary { .. }
-                | DecodeWarning::ImageReferenceUnresolved { .. } => {}
+                | DecodeWarning::ImageReferenceUnresolved { .. }
+                | DecodeWarning::PlacementNotCarried { .. } => {}
             }
         }
         samples
@@ -2994,6 +3026,7 @@ mod warning_accessor_tests {
                 "INVALID_FIELD_BOUNDARY",
                 "LAYOUT_CACHE_DROPPED",
                 "PARAGRAPH_MEASURE_NORMALIZED",
+                "PLACEMENT_NOT_CARRIED",
                 "UNCLOSED_FIELD_BOUNDARY",
                 "UNKNOWN_ENUM_VALUE"
             ]

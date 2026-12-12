@@ -168,7 +168,16 @@ fn each_object_kind_round_trips_its_z_order() {
     assert_eq!(run_z(&mut t.rows[0].cells[0].paragraphs[0].runs[0]), Some(7));
 }
 fn embedded_chart() -> Control {
-    Control::EmbeddedChart { chart_xml:r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>s</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>a</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.into(), ole_bytes:vec![0;16],width:u(8000),height:u(6000),placement:Some(table_default().with_z_order(7)) }
+    let bytes = encode(ctrl(plain_chart()));
+    let xml = tree(&bytes);
+    let chart_xml = package::part(&bytes, xml.find("hp:chart").attr("chartIDRef").unwrap());
+    Control::EmbeddedChart {
+        chart_xml,
+        ole_bytes: vec![0; 16],
+        width: u(8000),
+        height: u(6000),
+        placement: Some(table_default().with_z_order(7)),
+    }
 }
 // 이것을 실패시키는 것: chart 또는 ole 문자열 한쪽의 z를 0으로.
 #[test]
@@ -476,4 +485,210 @@ fn a_patch_from_json_without_z_order_is_refused_on_a_document_that_has_one() {
         Some(&preservation)
     )
     .is_err());
+}
+fn plain_chart() -> Control {
+    use hwpforge_core::chart::{ChartData, ChartType};
+    Control::chart(ChartType::Column, ChartData::category(&["a"], &[("s", &[1.0])]))
+}
+fn placement_warnings(
+    doc: &hwpforge_smithy_hwpx::HwpxDocument,
+) -> Vec<&hwpforge_smithy_hwpx::DecodeWarning> {
+    doc.warnings.iter().filter(|w| w.code() == "PLACEMENT_NOT_CARRIED").collect()
+}
+// 이것을 실패시키는 것: 차트 기대 배치를 SQUARE로 바꾸기 / id·chartIDRef 정규화 삭제.
+#[test]
+fn a_plain_chart_reads_back_without_a_placement_warning() {
+    let back = HwpxDecoder::decode(&encode(ctrl(plain_chart()))).unwrap();
+    assert!(placement_warnings(&back).is_empty(), "{:?}", back.warnings);
+}
+// 이것을 실패시키는 것: 차트 경고 발행 삭제 / 문단·run 경로 진입 삭제 / 경고 접근자에서 위치 누락.
+#[test]
+fn an_embedded_chart_reads_back_with_a_placement_warning() {
+    let back = HwpxDecoder::decode(&encode(ctrl(embedded_chart()))).unwrap();
+    let warnings = placement_warnings(&back);
+    assert_eq!(warnings.len(), 1);
+    let w = warnings[0];
+    assert_eq!(w.code(), "PLACEMENT_NOT_CARRIED");
+    assert_eq!(w.part(), Some("Contents/section0.xml"));
+    assert_eq!(w.location().as_deref(), Some("Contents/section0.xml:section[0].para[0].run[1]"));
+    assert!(!w.is_content_loss());
+    let reason="stored zOrder, wrap, position or margin differs from the fixed floating placement a chart is written with";
+    assert_eq!(w.message(), format!("chart placement not carried: {reason}"));
+    assert_eq!(w.to_string(),format!("chart placement not carried at Contents/section0.xml:section[0].para[0].run[1]: {reason}"));
+}
+// 이것을 실패시키는 것: 차트 비교를 z만 보게 하기 / pos·sz·outMargin 비교 생략.
+#[test]
+fn each_stored_chart_placement_value_is_reported_alone() {
+    let base = encode(ctrl(plain_chart()));
+    for (from, to) in [
+        ("zOrder=\"0\"", "zOrder=\"2\""),
+        ("textWrap=\"TOP_AND_BOTTOM\"", "textWrap=\"SQUARE\""),
+        ("textFlow=\"BOTH_SIDES\"", "textFlow=\"LEFT_ONLY\""),
+        ("treatAsChar=\"0\"", "treatAsChar=\"1\""),
+        ("flowWithText=\"1\"", "flowWithText=\"0\""),
+        ("vertRelTo=\"PARA\"", "vertRelTo=\"PAPER\""),
+        ("horzRelTo=\"COLUMN\"", "horzRelTo=\"PAPER\""),
+        ("vertAlign=\"TOP\"", "vertAlign=\"CENTER\""),
+        ("horzAlign=\"LEFT\"", "horzAlign=\"RIGHT\""),
+        ("vertOffset=\"0\"", "vertOffset=\"10\""),
+        ("horzOffset=\"0\"", "horzOffset=\"10\""),
+        ("<hp:outMargin left=\"0\"", "<hp:outMargin left=\"10\""),
+        ("affectLSpacing=\"0\"", "affectLSpacing=\"1\""),
+        ("allowOverlap=\"0\"", "allowOverlap=\"1\""),
+        ("holdAnchorAndSO=\"0\"", "holdAnchorAndSO=\"1\""),
+        ("numberingType=\"PICTURE\"", "numberingType=\"NONE\""),
+        ("lock=\"0\"", "lock=\"1\""),
+        ("dropcapstyle=\"None\"", "dropcapstyle=\"DoubleLine\""),
+        ("widthRelTo=\"ABSOLUTE\"", "widthRelTo=\"PAPER\""),
+        ("heightRelTo=\"ABSOLUTE\"", "heightRelTo=\"PAPER\""),
+        ("protect=\"0\"", "protect=\"1\""),
+        ("right=\"0\"", "right=\"10\""),
+        ("top=\"0\"", "top=\"10\""),
+        ("bottom=\"0\"", "bottom=\"10\""),
+    ] {
+        let back = HwpxDecoder::decode(&package::splice(&base, from, to)).unwrap();
+        assert_eq!(placement_warnings(&back).len(), 1, "{from}: {:?}", back.warnings);
+    }
+    for child in ["hp:sz", "hp:pos", "hp:outMargin"] {
+        let back = HwpxDecoder::decode(&without(&base, "hp:chart", child)).unwrap();
+        assert_eq!(placement_warnings(&back).len(), 1, "{child}");
+    }
+}
+fn encode_paragraphs(paragraphs: Vec<Paragraph>) -> Vec<u8> {
+    let mut doc = hwpforge_core::Document::new();
+    doc.add_section(hwpforge_core::Section::with_paragraphs(
+        paragraphs,
+        hwpforge_core::PageSettings::a4(),
+    ));
+    let mut images = hwpforge_core::ImageStore::new();
+    images.insert("swatch.png", vec![0x89, b'P', b'N', b'G']);
+    HwpxEncoder::encode(
+        &doc.validate().unwrap(),
+        &hwpforge_smithy_hwpx::style_store_for_preset("default").unwrap(),
+        &images,
+    )
+    .unwrap()
+}
+// 이것을 실패시키는 것: 차트 고정 배치 비교에서 z만 무시하기.
+#[test]
+fn a_chart_above_a_shape_is_reported_and_the_shape_keeps_its_z_order() {
+    let rect = runs(Some(1)).remove(0).1;
+    let bytes = encode_paragraphs(vec![para(vec![rect, ctrl(plain_chart())])]);
+    let bytes = package::splice(&bytes, "zOrder=\"0\"", "zOrder=\"2\"");
+    assert_eq!(tree(&bytes).find("hp:rect").attr("zOrder"), Some("1"));
+    assert_eq!(tree(&bytes).find("hp:chart").attr("zOrder"), Some("2"));
+    let mut back = HwpxDecoder::decode(&bytes).unwrap();
+    assert_eq!(placement_warnings(&back).len(), 1);
+    assert_eq!(
+        placement_warnings(&back)[0].location().as_deref(),
+        Some("Contents/section0.xml:section[0].para[0].run[2]")
+    );
+    assert_eq!(run_z(&mut back.document.sections_mut()[0].paragraphs[0].runs[0]), Some(1));
+}
+// 이것을 실패시키는 것: z != 0 가드 삭제 / None 검사 삭제 / 직접 자식 판정을 깊이 판정으로 변경.
+#[test]
+fn a_picture_without_pos_reports_its_z_order_once() {
+    for z in [0, 6] {
+        let mut image = picture();
+        image.placement = Some(ObjectPlacement::legacy_inline_defaults().with_z_order(z));
+        let base = encode(Run::image(image, CharShapeIndex::new(0)));
+        assert!(placement_warnings(&HwpxDecoder::decode(&base).unwrap()).is_empty());
+        let back = HwpxDecoder::decode(&without(&base, "hp:pic", "hp:pos")).unwrap();
+        let warnings = placement_warnings(&back);
+        assert_eq!(warnings.len(), usize::from(z != 0));
+        if z != 0 {
+            assert!(
+                matches!(warnings[0],hwpforge_smithy_hwpx::DecodeWarning::PlacementNotCarried{element:"pic",reason,..} if reason=="zOrder 6 on a picture without hp:pos; it is written as 0")
+            );
+        }
+        let margin = package::splice(
+            &without(&base, "hp:pic", "hp:pos"),
+            "<hp:outMargin left=\"0\"",
+            "<hp:outMargin left=\"10\"",
+        );
+        assert!(placement_warnings(&HwpxDecoder::decode(&margin).unwrap()).is_empty());
+    }
+    let mut image = picture();
+    image.placement = Some(at(0, 7));
+    let bytes = encode(ctrl(group(vec![GroupChild::Picture(image)])));
+    let mut back = HwpxDecoder::decode(&bytes).unwrap();
+    assert!(placement_warnings(&back).is_empty());
+    let RunContent::Control(c) = &mut back.document.sections_mut()[0].paragraphs[0].runs[0].content
+    else {
+        panic!()
+    };
+    let Control::Group { children, .. } = c.as_mut() else { panic!() };
+    let GroupChild::Picture(i) = &children[0] else { panic!() };
+    assert_eq!(i.placement.as_ref().unwrap().z_order, 7);
+    let mut image = picture();
+    image.placement = Some(ObjectPlacement::legacy_inline_defaults().with_z_order(6));
+    let tb = Control::text_box(
+        vec![para(vec![Run::image(image, CharShapeIndex::new(0))])],
+        u(8000),
+        u(6000),
+    );
+    let bytes = encode(ctrl(group(vec![GroupChild::Shape(tb)])));
+    let back = HwpxDecoder::decode(&without(&bytes, "hp:pic", "hp:pos")).unwrap();
+    assert_eq!(placement_warnings(&back).len(), 1, "{:?}", back.warnings);
+}
+fn editable_chart() -> Vec<u8> {
+    encode_paragraphs(vec![
+        para(vec![ctrl(embedded_chart())]),
+        para(vec![Run::text("( )", CharShapeIndex::new(0))]),
+        para(vec![Run::text("delete", CharShapeIndex::new(0))]),
+    ])
+}
+// 이것을 실패시키는 것: 새 경고를 is_content_loss에서 true로 판정하기.
+#[test]
+fn the_placement_warning_does_not_block_editing() {
+    use hwpforge_smithy_hwpx::stamp::{HwpxStamper, StampAction, StampSpec};
+    let bytes = editable_chart();
+    let back = HwpxDecoder::decode(&bytes).unwrap();
+    assert_eq!(placement_warnings(&back).len(), 1);
+    let specs: Vec<_> = HwpxStamper::plan_bytes_v2(&bytes)
+        .unwrap()
+        .text
+        .into_iter()
+        .map(|c| StampSpec {
+            section: c.section,
+            path: c.path,
+            span: c.span,
+            marker: c.marker,
+            action: StampAction::Field { name: "value".into(), hint: None },
+        })
+        .collect();
+    assert_eq!(specs.len(), 1);
+    HwpxStamper::stamp(&bytes, &specs).unwrap();
+    let out = hwpforge_smithy_hwpx::HwpxStructuralEditor::delete_paragraphs(
+        &bytes,
+        &[hwpforge_smithy_hwpx::ParagraphLocator { section: 0, index: 2 }],
+    )
+    .unwrap();
+    assert_eq!(HwpxDecoder::decode(&out).unwrap().document.sections()[0].paragraphs.len(), 2);
+}
+// 이것을 실패시키는 것: placement 경고를 본문 디코드 뒤에 몰아 넣어 손실 증거의 경고 인덱스 틀리게 하기.
+#[test]
+fn a_preserved_loss_after_a_placement_warning_still_matches_its_evidence() {
+    let bytes = encode_paragraphs(vec![
+        para(vec![ctrl(embedded_chart())]),
+        para(vec![ctrl(group(vec![GroupChild::Picture(picture())]))]),
+        para(vec![Run::text("delete", CharShapeIndex::new(0))]),
+    ]);
+    let bytes = package::splice(&bytes, "bright=\"0\"", "bright=\"10\"");
+    let back = HwpxDecoder::decode(&bytes).unwrap();
+    assert_eq!(placement_warnings(&back).len(), 1);
+    let warning = back.warnings.iter().position(|w| w.code() == "PLACEMENT_NOT_CARRIED").unwrap();
+    let loss=back.warnings.iter().position(|w|matches!(w,hwpforge_smithy_hwpx::DecodeWarning::ContentLost{kind,..} if kind=="group_child_picture")).unwrap();
+    assert!(warning < loss, "{:?}", back.warnings);
+    let before = package::section_xml(&bytes);
+    let span = before.rfind("<hp:p ").unwrap()..before.rfind("</hp:p>").unwrap() + "</hp:p>".len();
+    let out = hwpforge_smithy_hwpx::HwpxStructuralEditor::delete_paragraphs(
+        &bytes,
+        &[hwpforge_smithy_hwpx::ParagraphLocator { section: 0, index: 2 }],
+    )
+    .unwrap();
+    assert_eq!(
+        package::section_xml(&out),
+        format!("{}{}", &before[..span.start], &before[span.end..])
+    );
 }

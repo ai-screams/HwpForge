@@ -959,6 +959,12 @@
           "shape": "struct",
           "cfg": [],
           "discriminant": null
+        },
+        {
+          "name": "PlacementNotCarried",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
         }
       ]
     },
