@@ -1125,7 +1125,7 @@ mod tests {
     }
 
     fn geo(x: i32, y: i32, width: u32, height: u32) -> Hwp5ShapeComponentGeometry {
-        Hwp5ShapeComponentGeometry { x, y, width, height, outer_margin: [0; 4] }
+        Hwp5ShapeComponentGeometry { x, y, width, height, z_order: 0, outer_margin: [0; 4] }
     }
 
     fn child(control: Hwp5Control, render: Result<Hwp5ShapeRender, String>) -> Hwp5GroupChild {

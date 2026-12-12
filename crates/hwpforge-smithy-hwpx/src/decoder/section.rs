@@ -40,6 +40,12 @@ use crate::schema::section::{
 /// legitimate document.
 pub(crate) const MAX_NESTING_DEPTH: usize = hwpforge_core::MAX_NESTING_DEPTH;
 
+/// Why a chart's stored placement is replaced when written.
+const CHART_PLACEMENT_NOT_CARRIED_REASON: &str = concat!(
+    "stored zOrder, wrap, position, margin, size basis or protection, lock, numbering ",
+    "or drop cap differs from the fixed values a chart is written with",
+);
+
 fn decode_table_page_break(value: &str) -> HwpxResult<TablePageBreak> {
     match value {
         "" | "CELL" => Ok(TablePageBreak::Cell),
@@ -292,6 +298,16 @@ pub(crate) fn parse_section_with_references(
                     if let Some(case) = &switch.case {
                         if let Some(hx_chart) = &case.chart {
                             if let Some(run) = decode_chart(hx_chart, char_shape_id, chart_xmls)? {
+                                if !crate::encoder::section::chart_placement_is_what_the_writer_stores(hx_chart) {
+                                    ctx.enter(super::PathSeg::BodyParagraph(para_idx));
+                                    ctx.enter(super::PathSeg::Run(run_idx));
+                                    ctx.placement_not_carried(
+                                        "chart",
+                                        CHART_PLACEMENT_NOT_CARRIED_REASON,
+                                    );
+                                    ctx.leave();
+                                    ctx.leave();
+                                }
                                 para.runs.push(run);
                             } else {
                                 // The run conversion left this chart to this
@@ -532,6 +548,20 @@ impl DecodeCtx {
                 "element inside a run is not carried by Core",
             );
         }
+    }
+
+    /// Reports a stored placement that the writer replaces without losing content.
+    pub(crate) fn placement_not_carried(
+        &mut self,
+        element: &'static str,
+        reason: impl Into<String>,
+    ) {
+        self.warnings.push(super::DecodeWarning::PlacementNotCarried {
+            part: self.part.clone(),
+            path: super::ParagraphPath(self.path.clone()),
+            element,
+            reason: reason.into(),
+        });
     }
 
     /// 현재 자리에 [`DecodeWarning::ContentLost`](super::DecodeWarning::ContentLost)
@@ -1791,7 +1821,11 @@ fn convert_table(hx: &HxTable, depth: usize, ctx: &mut DecodeCtx) -> HwpxResult<
         saved_sz_height,
         table_pos_is_default_flow(hx.pos.as_ref()),
     ));
-    if let Some(placement) = decode_table_placement(hx, ctx) {
+    if let Some(placement) = super::shapes::with_z_order(
+        decode_table_placement(hx, ctx),
+        hx.z_order,
+        crate::encoder::table_default_placement,
+    ) {
         table = table.with_placement(placement);
     }
     // the size lock. 이것을 실패시키는 것: 읽지 않기
@@ -2066,6 +2100,13 @@ pub(crate) fn convert_picture(
         decode_image_placement(hx, ctx),
         hx.out_margin.as_ref(),
     )?;
+    if placement.is_none() && hx.z_order != 0 && !ctx.is_direct_group_child() {
+        ctx.placement_not_carried(
+            "pic",
+            format!("zOrder {} on a picture without hp:pos; it is written as 0", hx.z_order),
+        );
+    }
+    let placement = placement.map(|p| p.with_z_order(hx.z_order));
 
     let mut image: Image = Image::new(path, width, height, format);
     if let Some(value) = caption {

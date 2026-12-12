@@ -679,6 +679,9 @@ pub(crate) struct Hwp5ShapeComponentGeometry {
     pub width: u32,
     /// Object height in HWPUNIT.
     pub height: u32,
+    /// Stacking order from the object's `CtrlHeader` bytes 24–28; zero
+    /// for headers shorter than 28 bytes and group-child components.
+    pub z_order: i32,
     /// Outer margin (left, right, top, bottom) from bytes 28–36 of the
     /// object's `CtrlHeader`; zeros when the header is shorter or the
     /// geometry comes from elsewhere (a group child's component).
@@ -707,10 +710,11 @@ impl Hwp5ShapeComponentGeometry {
         let x = cur.read_i32::<LittleEndian>()?;
         let width = cur.read_u32::<LittleEndian>()?;
         let height = cur.read_u32::<LittleEndian>()?;
+        let z_order = data.get(24..28).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         let outer_margin = data.get(28..36).map_or([0; 4], |b| {
             std::array::from_fn(|i| i16::from_le_bytes([b[2 * i], b[2 * i + 1]]))
         });
-        Ok(Self { x, y, width, height, outer_margin })
+        Ok(Self { x, y, width, height, z_order, outer_margin })
     }
 
     /// Minimum `ShapeComponent` (`0x4C`) payload to recover child geometry.
@@ -750,7 +754,7 @@ impl Hwp5ShapeComponentGeometry {
         let _flags = cur.read_u32::<LittleEndian>()?;
         let width = cur.read_u32::<LittleEndian>()?;
         let height = cur.read_u32::<LittleEndian>()?;
-        Ok(Self { x, y, width, height, outer_margin: [0; 4] })
+        Ok(Self { x, y, width, height, z_order: 0, outer_margin: [0; 4] })
     }
 }
 
@@ -4083,6 +4087,24 @@ mod tests {
     // Hwp5ShapeComponentGeometry
     // -----------------------------------------------------------------------
 
+    /// 이것을 실패시키는 것: 최소 헤더 길이를 28로 / z를 0으로 / 부호 없이 읽기.
+    #[test]
+    fn a_24_byte_object_header_reads_with_zero_z_order() {
+        for len in 24..28 {
+            let geometry =
+                Hwp5ShapeComponentGeometry::parse_from_ctrl_header(&vec![0; len]).unwrap();
+            assert_eq!(geometry.z_order, 0, "length {len}");
+        }
+        for len in [28, 36] {
+            for z in [7i32, -1, i32::MIN, i32::MAX] {
+                let mut data = vec![0; len];
+                data[24..28].copy_from_slice(&z.to_le_bytes());
+                let geometry = Hwp5ShapeComponentGeometry::parse_from_ctrl_header(&data).unwrap();
+                assert_eq!(geometry.z_order, z, "length {len}");
+            }
+        }
+    }
+
     #[test]
     fn shape_component_geometry_parses_signed_offsets_and_size() {
         let mut data = vec![0u8; 24];
@@ -4096,6 +4118,7 @@ mod tests {
         assert_eq!(
             geometry,
             Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 1440,
                 y: -720,
                 width: 28_800,
@@ -4130,6 +4153,7 @@ mod tests {
         assert_eq!(
             geometry,
             Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 x: 17_360,
                 y: 0,
                 width: 6998,
