@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 /// floating offset. Decoders collapse a placement equal to this default back
 /// to `None`, so the encoder's untouched legacy path emits the historical
 /// inline bytes (mirrors the `Option<ShapeStyle>` collapse pattern in the
-/// HWPX shape-style decoder).
+/// HWPX shape-style decoder). A nonzero stacking order keeps it `Some`.
 ///
 /// Offsets are signed: Hancom persists negative offsets in HWPX `hp:pos`
 /// as **u32 wrap-around decimal strings** (e.g. `horzOffset="4294965029"`
@@ -99,6 +99,21 @@ pub struct ObjectPlacement {
     /// does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_margin: Option<crate::table::TableMargin>,
+    /// Stacking order among overlapping objects: the larger value is drawn
+    /// on top, equal values follow document order. `0` is the default for
+    /// newly built objects; give a new object its own value to put it above
+    /// existing objects whose values are 1 or more.
+    /// HWPX `zOrder`, HWP5 object header bytes 24–28. Written to HWPX as a
+    /// signed decimal; a negative value has not been checked against Hancom.
+    /// A group child read from HWP5 always has 0. Equations and
+    /// `Control::Chart` have no placement and are written with 0.
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub z_order: i32,
+}
+
+/// Whether the stacking order can be omitted from JSON.
+fn is_zero_i32(v: &i32) -> bool {
+    *v == 0
 }
 
 impl ObjectPlacement {
@@ -138,6 +153,7 @@ impl ObjectPlacement {
             affect_line_spacing: false,
             hold_anchor_and_so: false,
             out_margin: None,
+            z_order: 0,
         }
     }
 
@@ -180,7 +196,21 @@ impl ObjectPlacement {
             affect_line_spacing: false,
             hold_anchor_and_so: false,
             out_margin: None,
+            z_order: 0,
         }
+    }
+
+    /// Sets the stacking order among overlapping objects.
+    ///
+    /// ```
+    /// use hwpforge_core::placement::ObjectPlacement;
+    /// let p = ObjectPlacement::legacy_inline_defaults().with_z_order(7);
+    /// assert_eq!(p.z_order, 7);
+    /// ```
+    #[must_use]
+    pub fn with_z_order(mut self, z_order: i32) -> Self {
+        self.z_order = z_order;
+        self
     }
 
     /// Sets the side flow policy.
@@ -493,6 +523,58 @@ impl ObjectRelativeTo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: z_order의 skip_serializing_if 삭제.
+    #[test]
+    fn zero_z_order_is_left_out_of_json() {
+        let p = ObjectPlacement::legacy_inline_defaults();
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(
+            json,
+            r#"{"text_wrap":"TopAndBottom","text_flow":"BothSides","treat_as_char":true,"flow_with_text":false,"allow_overlap":false,"vert_rel_to":"Para","horz_rel_to":"Para","vert_offset":0,"horz_offset":0,"vert_align":"TOP","horz_align":"LEFT","affect_line_spacing":false,"hold_anchor_and_so":false}"#
+        );
+    }
+
+    // 이것을 실패시키는 것: z_order의 serde(default) 삭제.
+    #[test]
+    fn json_without_z_order_reads_as_zero() {
+        let mut json = serde_json::to_value(ObjectPlacement::legacy_inline_defaults()).unwrap();
+        json.as_object_mut().unwrap().remove("z_order");
+        assert_eq!(serde_json::from_value::<ObjectPlacement>(json).unwrap().z_order, 0);
+    }
+
+    // 이것을 실패시키는 것: 역직렬화에서 i64를 받아 범위 밖 값을 i32로 자르기.
+    #[test]
+    fn z_order_round_trips_through_json_at_the_edges() {
+        for z in [-1, i32::MIN, i32::MAX] {
+            let p = ObjectPlacement::legacy_inline_defaults().with_z_order(z);
+            let json = serde_json::to_value(&p).unwrap();
+            assert_eq!(json["z_order"], z);
+            assert_eq!(serde_json::from_value::<ObjectPlacement>(json).unwrap(), p);
+        }
+        let mut json = serde_json::to_value(ObjectPlacement::legacy_inline_defaults()).unwrap();
+        json["z_order"] = serde_json::json!(2147483648_i64);
+        assert!(serde_json::from_value::<ObjectPlacement>(json).is_err());
+    }
+
+    // 이것을 실패시키는 것: with_z_order에서 대입 삭제.
+    #[test]
+    fn with_z_order_changes_only_the_stacking_order() {
+        let p = ObjectPlacement::legacy_inline_defaults().with_allow_overlap(true);
+        let q = p.clone().with_z_order(7);
+        assert_ne!(p, q);
+        assert_eq!(q.z_order, 7);
+        assert_eq!(q.with_z_order(0), p);
+        assert_eq!(
+            ObjectPlacement::new(
+                ObjectTextWrap::Square,
+                ObjectRelativeTo::Page,
+                ObjectRelativeTo::Column
+            )
+            .z_order,
+            0
+        );
+    }
 
     /// no outer margin writes no `out_margin` (old JSON and its output
     /// unchanged); a margin round trips.

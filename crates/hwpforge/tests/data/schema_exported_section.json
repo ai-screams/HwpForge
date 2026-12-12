@@ -924,7 +924,7 @@
       ]
     },
     "ObjectPlacement": {
-      "description": "Optional object-placement metadata for a floating drawing object.\n\nMirrors the HWPX `<hp:pos>` block (anchor references + offsets +\ntreat-as-char / overlap / flow flags) together with the owning shape's\n`textWrap`/`textFlow` attributes.\n\n[`ObjectPlacement::legacy_inline_defaults`] is the canonical \"plain inline\nobject\" value: an image or shape that behaves like a character with no\nfloating offset. Decoders collapse a placement equal to this default back\nto `None`, so the encoder's untouched legacy path emits the historical\ninline bytes (mirrors the `Option<ShapeStyle>` collapse pattern in the\nHWPX shape-style decoder).\n\nOffsets are signed: Hancom persists negative offsets in HWPX `hp:pos`\nas **u32 wrap-around decimal strings** (e.g. `horzOffset=\"4294965029\"`\n= −2267, dialog-authored fixture measurement), and in HWP5 as plain\nsigned `i32`. Codecs must round-trip both encodings losslessly.\n\nThe struct is `#[non_exhaustive]`: build one with [`ObjectPlacement::new`]\n(or [`ObjectPlacement::legacy_inline_defaults`]) and the `with_*`\nbuilders; fields stay public for reading and in-place edits.",
+      "description": "Optional object-placement metadata for a floating drawing object.\n\nMirrors the HWPX `<hp:pos>` block (anchor references + offsets +\ntreat-as-char / overlap / flow flags) together with the owning shape's\n`textWrap`/`textFlow` attributes.\n\n[`ObjectPlacement::legacy_inline_defaults`] is the canonical \"plain inline\nobject\" value: an image or shape that behaves like a character with no\nfloating offset. Decoders collapse a placement equal to this default back\nto `None`, so the encoder's untouched legacy path emits the historical\ninline bytes (mirrors the `Option<ShapeStyle>` collapse pattern in the\nHWPX shape-style decoder). A nonzero stacking order keeps it `Some`.\n\nOffsets are signed: Hancom persists negative offsets in HWPX `hp:pos`\nas **u32 wrap-around decimal strings** (e.g. `horzOffset=\"4294965029\"`\n= −2267, dialog-authored fixture measurement), and in HWP5 as plain\nsigned `i32`. Codecs must round-trip both encodings losslessly.\n\nThe struct is `#[non_exhaustive]`: build one with [`ObjectPlacement::new`]\n(or [`ObjectPlacement::legacy_inline_defaults`]) and the `with_*`\nbuilders; fields stay public for reading and in-place edits.",
       "type": "object",
       "properties": {
         "text_wrap": {
@@ -993,6 +993,11 @@
               "type": "null"
             }
           ]
+        },
+        "z_order": {
+          "description": "Stacking order among overlapping objects: the larger value is drawn\non top, equal values follow document order. `0` is the default for\nnewly built objects; give a new object its own value to put it above\nexisting objects whose values are 1 or more.\nHWPX `zOrder`, HWP5 object header bytes 24–28. Written to HWPX as a\nsigned decimal; a negative value has not been checked against Hancom.\nA group child read from HWP5 always has 0. Equations and\n`Control::Chart` have no placement and are written with 0.",
+          "type": "integer",
+          "format": "int32"
         }
       },
       "required": [
