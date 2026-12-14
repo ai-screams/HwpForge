@@ -1,0 +1,70 @@
+성공
+sections:
+- paragraphs:
+  - runs:
+    - content:
+        Text: R
+      char_shape_id: 0
+    - content:
+        Control:
+          Footnote:
+            inst_id: null
+            paragraphs:
+            - runs:
+              - content:
+                  Text: |2+
+
+                char_shape_id: 12
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 33
+            - runs:
+              - content:
+                  Text: |2+
+
+                char_shape_id: 12
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 33
+            - runs:
+              - content:
+                  Text: |2+
+
+                char_shape_id: 12
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 33
+      char_shape_id: 0
+    para_shape_id: 0
+    column_break: false
+    page_break: false
+    style_ref: 0
+  page_settings:
+    width: 59528
+    height: 84189
+    margin_left: 5669
+    margin_right: 5669
+    margin_top: 5669
+    margin_bottom: 5669
+    header_margin: 4252
+    footer_margin: 4252
+    gutter_type: LeftOnly
+    mirror_margins: false
+    landscape: false
+  text_direction: Horizontal
+metadata:
+  title: null
+  author: null
+  subject: null
+  description: null
+  last_saved_by: null
+  keywords: []
+  created: null
+  modified: null
+  extras: {}
+[RepresentationLost { kind: "html_comment", reason: "comment_discarded", paths: [], range: Some(13..30) }]
+Markdown read representation lost: kind=html_comment, reason=comment_discarded, locations=[bytes 13..30]
+[]

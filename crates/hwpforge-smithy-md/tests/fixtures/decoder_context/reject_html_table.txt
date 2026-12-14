@@ -1,0 +1,4 @@
+UnsupportedStructure { detail: "unsupported markdown feature: raw HTML <table> here" }
+E6003
+unsupported markdown structure: unsupported markdown feature: raw HTML <table> here
+위치 필드: 없음

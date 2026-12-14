@@ -336,6 +336,8 @@ const WARNING_MAPPING: Table = &[
     (
         "MdWarning",
         &[
+            ("RepresentationLost", "REPRESENTATION_LOST"),
+            ("PlacementIncompatible", "PLACEMENT_INCOMPATIBLE"),
             ("HeadingListConflict", "HEADING_LIST_CONFLICT"),
             ("ParagraphMeasureLost", "PARAGRAPH_MEASURE_LOST"),
             ("MergedCellsFlattened", "TABLE_MERGE_FLATTENED"),
@@ -1010,6 +1012,24 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
     all.insert(
         "MdWarning",
         vec![
+            // 이것을 실패시키는 것: 각 경고의 코드 매핑을 OTHER로 바꾸기.
+            (
+                "RepresentationLost",
+                OpsWarning::Md(MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(0..7),
+                }),
+            ),
+            (
+                "PlacementIncompatible",
+                OpsWarning::Md(MdWarning::PlacementIncompatible {
+                    construct: "nested_note",
+                    path: None,
+                    range: Some(4..8),
+                }),
+            ),
             (
                 "HeadingListConflict",
                 OpsWarning::Md(MdWarning::HeadingListConflict {
@@ -1573,4 +1593,13 @@ fn public_ops_codes_have_contract_coverage() {
         .filter(|code| !covered.contains(*code))
         .collect();
     assert!(missing.is_empty(), "public codes without contract coverage: {missing:?}");
+}
+
+// 이것을 실패시키는 것: 실제 순환을 E6015로 생산하기 또는 상위 실패 분류 변경하기.
+#[test]
+fn cyclic_markdown_notes_keep_the_decode_failure_channel() {
+    let error = hwpforge::md::MdDecoder::decode_with_default("R[^a]\n\n[^a]: A[^a]\n").unwrap_err();
+    assert_eq!(error.code() as u32, 6003);
+    assert_eq!(OpsError::md_decode(error).code().as_str(), "MD_DECODE_FAILED");
+    assert_eq!(MdError::NestedNoteReference { label: "a".into() }.code() as u32, 6015);
 }

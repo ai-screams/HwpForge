@@ -44,7 +44,7 @@ pub struct MdOutput {
 
 /// Collects the document's footnote and endnote definitions (`[^N]`,
 /// `[^eN]`) during encoding and renders them at the document end. Only notes
-/// met at note depth 0 outside a memo are registered (see [`Ctx`]).
+/// met outside a memo are registered (see [`Ctx`]).
 struct FootnoteCollector {
     /// Per-note body paragraphs (multi-paragraph definitions).
     footnotes: Vec<Note>,
@@ -54,9 +54,15 @@ struct FootnoteCollector {
 /// A note definition: its body, and its raw text and place for the final
 /// check's plain-text fallback ([`super::guard`]).
 struct Note {
-    body: Vec<Md>,
-    raw: String,
+    body: Vec<Block>,
+    raw: Vec<Md>,
     at: (usize, usize),
+}
+
+/// A reserved definition's stable position within its note kind.
+struct NoteSlot {
+    end: bool,
+    index: usize,
 }
 
 impl FootnoteCollector {
@@ -64,16 +70,26 @@ impl FootnoteCollector {
         Self { footnotes: Vec::new(), endnotes: Vec::new() }
     }
 
-    /// Adds a footnote body and returns the inline marker `[^N]`.
-    fn add_footnote(&mut self, body: Vec<Md>, raw: String, at: (usize, usize)) -> Md {
-        self.footnotes.push(Note { body, raw, at });
-        note_marker("", self.footnotes.len())
+    /// Reserves the parent's label before rendering any of its children.
+    fn reserve(&mut self, end: bool, at: (usize, usize)) -> (NoteSlot, Md) {
+        let notes = if end { &mut self.endnotes } else { &mut self.footnotes };
+        let index = notes.len();
+        notes.push(Note { body: Vec::new(), raw: Vec::new(), at });
+        (NoteSlot { end, index }, note_marker(if end { "e" } else { "" }, index + 1))
     }
 
-    /// Adds an endnote body and returns the inline marker `[^eN]`.
-    fn add_endnote(&mut self, body: Vec<Md>, raw: String, at: (usize, usize)) -> Md {
-        self.endnotes.push(Note { body, raw, at });
-        note_marker("e", self.endnotes.len())
+    fn fill(&mut self, slot: NoteSlot, body: Vec<Block>, raw: Vec<Md>) {
+        let notes = if slot.end { &mut self.endnotes } else { &mut self.footnotes };
+        notes[slot.index].body = body;
+        notes[slot.index].raw = raw;
+    }
+
+    /// Releases only a trailing reservation; later labels must keep their slots.
+    fn release(&mut self, slot: NoteSlot) {
+        let notes = if slot.end { &mut self.endnotes } else { &mut self.footnotes };
+        if slot.index.checked_add(1) == Some(notes.len()) {
+            notes.pop();
+        }
     }
 
     /// Renders all collected definitions as a markdown block.
@@ -90,10 +106,11 @@ impl FootnoteCollector {
         footnotes
             .chain(endnotes)
             .map(|(note, label)| Block {
-                markdown: render_definition(&label, &note.body),
+                lists: note.body.iter().flat_map(|b| b.lists.clone()).collect(),
+                markdown: render_note_definition(&label, &note.body),
                 source: Some(Source {
                     prefix: format!("[^{label}]: "),
-                    texts: vec![note.raw],
+                    texts: vec![render_definition_body(&note.raw)],
                     at: vec![note.at],
                 }),
                 body: false,
@@ -112,73 +129,126 @@ fn note_marker(prefix: &'static str, n: usize) -> Md {
     m
 }
 
-/// Renders one `[^label]:` definition with GFM multi-paragraph continuation.
-fn render_definition(label: &str, paragraphs: &[Md]) -> String {
-    let mut out = String::new();
-    for (i, para) in paragraphs.iter().enumerate() {
-        let escaped = escape_footnote_paragraph(&comments_after_text(para.as_str()));
-        if i == 0 {
-            out.push_str(&format!("[^{label}]: {escaped}"));
+/// Places completed blocks in a definition without changing their inner indentation.
+fn render_note_definition(label: &str, blocks: &[Block]) -> String {
+    let mut placed = blocks.to_vec();
+    for (i, block) in placed.iter_mut().enumerate() {
+        let text = if block.body {
+            escape_footnote_paragraph_placed(&comments_after_text(&block.markdown), i == 0).0
         } else {
-            out.push_str("\n\n");
-            for (j, line) in escaped.split('\n').enumerate() {
-                if j > 0 {
-                    out.push('\n');
+            block.markdown.clone()
+        };
+        block.markdown = text
+            .split('\n')
+            .enumerate()
+            .map(|(line, text)| {
+                if i == 0 && line == 0 {
+                    format!("[^{label}]: {text}")
+                } else if i == 0 && block.body {
+                    text.to_string()
+                } else if text.is_empty() && !block.body {
+                    String::new()
+                } else {
+                    format!("    {text}")
                 }
-                out.push_str("    ");
-                out.push_str(line);
-            }
-        }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     }
-    out
+    super::guard::join(&placed)
+}
+
+/// Places plain paragraphs using the same definition layout as real blocks.
+fn render_definition(label: &str, paragraphs: &[Md]) -> String {
+    let blocks = paragraphs
+        .iter()
+        .map(|p| Block {
+            lists: Vec::new(),
+            markdown: p.as_str().to_string(),
+            source: None,
+            body: true,
+            tight: false,
+        })
+        .collect::<Vec<_>>();
+    render_note_definition(label, &blocks)
+}
+
+fn render_definition_body(paragraphs: &[Md]) -> String {
+    render_definition("note", paragraphs).strip_prefix("[^note]: ").unwrap_or("").to_string()
 }
 
 /// Escapes line-start block markers inside a note-definition paragraph.
 ///
 /// A body line beginning with `- ` / `* ` / `+ ` / `1. ` / `#` / `>` would
-/// re-parse as a structural block inside the definition, which this decoder
-/// rejects — the emitter must keep such text literal. A tab after a marker
+/// re-parse as a structural block inside the definition. Escaping keeps
+/// such text literal; the final structure check catches other markers.
+/// A tab after a marker
 /// opens a list too: there the `\` goes before the punctuation (`1\.\t`,
 /// a `\` before a digit would be a character) and only 1–9 digits are a
-/// marker. With a space the output is the base's (`\1. `, notes are
-/// outside the guarantee: `markup_safety_base.txt`).
+/// marker. With a space or at line end the `\` also goes before the
+/// punctuation; the existing digit-length acceptance for spaces is unchanged.
 /// 이것을 실패시키는 것: 탭 무시 · 탭 뒤 숫자 앞에 `\` · 10자리 숫자를 목록으로
 /// (`tab_after_a_marker_makes_no_block`).
-fn escape_footnote_paragraph(paragraph: &str) -> String {
-    paragraph
-        .split('\n')
-        .map(|line| {
-            let trimmed = line.trim_start();
-            let at = if matches!(trimmed.as_bytes(), [b'-' | b'*' | b'+', b' ' | b'\t', ..])
-                || trimmed.starts_with('#')
-                || trimmed.starts_with('>')
-            {
-                Some(0)
-            } else {
-                ordered_marker_escape(trimmed)
-            };
-            match at {
-                Some(at) => {
-                    let at = line.len() - trimmed.len() + at;
-                    format!("{}\\{}", &line[..at], &line[at..])
-                }
-                None => line.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The escaped definition text and insertion positions in its original bytes.
+fn escape_footnote_paragraph_placed(
+    paragraph: &str,
+    first: bool,
+) -> (String, Vec<usize>, Vec<usize>) {
+    let mut out = String::new();
+    let mut inserted = Vec::new();
+    let mut removed = Vec::new();
+    let mut offset = 0;
+    let mut continued = false;
+    for (i, line) in paragraph.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let original_len = line.len();
+        let line = if continued {
+            // Leading paragraph whitespace is consumed by the definition reader.
+            // Replace it rather than turning it into indented code.
+            let text = line.trim_start_matches([' ', '\t']);
+            removed.extend(offset..offset + line.len() - text.len());
+            out.push_str("    ");
+            inserted.extend(std::iter::repeat_n(offset, 4));
+            text
+        } else {
+            line
+        };
+        continued |= first && line.bytes().all(|b| matches!(b, b' ' | b'\t'));
+        let trimmed = line.trim_start();
+        let at = if matches!(trimmed.as_bytes(), [b'-' | b'*' | b'+', b' ' | b'\t', ..])
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('>')
+        {
+            Some(0)
+        } else {
+            ordered_marker_escape(trimmed)
+        };
+        if let Some(at) = at {
+            let at = line.len() - trimmed.len() + at;
+            out.push_str(&line[..at]);
+            out.push('\\');
+            out.push_str(&line[at..]);
+            inserted.push(offset + original_len - line.len() + at);
+        } else {
+            out.push_str(line);
+        }
+        offset += original_len + 1;
+    }
+    (out, inserted, removed)
 }
 
 /// Where the `\` goes in a line starting `1. ` / `23) ` (or ending there):
-/// before it, as the base wrote; with a tab after the marker, before the
-/// punctuation of a 1–9 digit marker.
+/// before the punctuation. A tab after the marker only accepts 1–9 digits;
+/// spaces and line ends keep their existing digit-length acceptance.
 fn ordered_marker_escape(s: &str) -> Option<usize> {
     let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 || !matches!(s.as_bytes().get(digits), Some(b'.' | b')')) {
         return None;
     }
     match s.as_bytes().get(digits + 1) {
-        Some(b' ') | None => Some(0),
+        Some(b' ') | None => Some(digits),
         Some(b'\t') if digits <= 9 => Some(digits),
         _ => None,
     }
@@ -195,8 +265,8 @@ fn ordered_marker_escape(s: &str) -> Option<usize> {
 /// Text boxes, shapes and groups pass it on unchanged.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ctx {
-    /// How many note bodies enclose this content. Only depth 0 registers a
-    /// note definition; deeper notes are written inline as `(주: …)`.
+    /// How many note bodies enclose this content; nested definitions report
+    /// their original location as incompatible placement.
     note_depth: u32,
     /// Inside a memo (`<!-- memo: … -->`): pictures are written as link
     /// text only (no asset), notes inline.
@@ -213,8 +283,14 @@ struct Ctx {
     /// it draws ends its block ([`Md::ending_block`]). Set in
     /// [`encode_paragraph_styled`] only; a heading, a memo, a note body and a
     /// one-table or one-picture paragraph's caption turn it off; everything
-    /// else passes it on. Outside it, output is as before.
+    /// else passes it on. Captions separately select text escaping without
+    /// changing block boundaries or paragraph checks.
     guarded: bool,
+    /// Escape caption text without enabling guarded paragraph composition.
+    /// Note definitions and memo bodies turn this off with `guarded`.
+    caption_text: bool,
+    /// This text group has visible output on both sides of its source spaces.
+    underline_spaces: bool,
     /// Drawing a GFM table cell: inline content, so the
     /// emphasis check reads it in a cell ([`emphasis_kept`]) and a comment
     /// opens no HTML block.
@@ -222,13 +298,13 @@ struct Ctx {
 }
 
 /// Document text in Markdown as the context needs it: [`Md::guarded_text`]
-/// where text is guarded, [`Md::text`] elsewhere. Every place the styled
+/// where text is guarded or in a caption, [`Md::text`] elsewhere. Every place the styled
 /// view writes document text that can start a line goes through it (link
 /// labels and picture alt text cannot: they follow `[` and hold no line
 /// ending).
 /// 이것을 실패시키는 것: `guarded` 무시(`guarded_text_reaches_every_carrier`).
 fn text(raw: &str, ctx: Ctx) -> Md {
-    if ctx.guarded {
+    if ctx.guarded || ctx.caption_text {
         Md::guarded_text(raw)
     } else {
         Md::text(raw)
@@ -247,9 +323,11 @@ impl Ctx {
 
 /// What the whole document collects while it is drawn: the note
 /// definitions and the image assets.
-struct State {
+struct State<'doc> {
+    links: super::SourceLosses<'doc>,
     destinations: std::collections::HashSet<String>,
     notes: FootnoteCollector,
+    note_read: crate::decoder::NoteReadCheck,
     assets: Assets,
     /// What was left out, with where (`at`).
     warnings: Vec<super::MdWarning>,
@@ -258,7 +336,7 @@ struct State {
     /// The paragraphs already reported as written as plain text
     /// ([`super::guard::written_as_text`]).
     warned: std::collections::HashSet<(usize, usize)>,
-    /// The reference registered for each note occurrence of the document
+    /// The reference or empty omission mark for each note occurrence of the document
     /// (its address, [`State::note_at`]), which a fallback keeps
     /// ([`fallback`]).
     note_marks: HashMap<usize, Md>,
@@ -267,11 +345,9 @@ struct State {
     note_alias: HashMap<usize, usize>,
     /// The copies drawn ([`expanded`]), kept so their addresses stay theirs.
     copies: Vec<std::rc::Rc<Paragraph>>,
-    /// The open list items, for nesting ([`ListIndent`]).
-    lists: ListIndent,
 }
 
-impl State {
+impl State<'_> {
     /// Keeps a copy drawn from until the document is drawn.
     fn keep(&mut self, copy: Paragraph) -> std::rc::Rc<Paragraph> {
         let copy = std::rc::Rc::new(copy);
@@ -286,8 +362,10 @@ impl State {
 
     fn new() -> Self {
         Self {
+            links: Default::default(),
             destinations: Default::default(),
             notes: FootnoteCollector::new(),
+            note_read: Default::default(),
             assets: Assets::default(),
             warnings: Vec::new(),
             at: (0, 0),
@@ -295,7 +373,6 @@ impl State {
             note_marks: HashMap::new(),
             note_alias: HashMap::new(),
             copies: Vec::new(),
-            lists: ListIndent::default(),
         }
     }
 }
@@ -425,7 +502,7 @@ fn suffixed_key(key: &str, n: u32) -> String {
 fn emit_picture(
     image: &hwpforge_core::image::Image,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     // 이것을 실패시키는 것: 빈 경로 가드 삭제(빈 그림 링크/자산 생성).
@@ -443,7 +520,7 @@ fn emit_picture(
 fn emit_picture_html(
     image: &hwpforge_core::image::Image,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     // 이것을 실패시키는 것: 빈 경로 가드 삭제(HTML 표에 빈 img 생성).
@@ -461,179 +538,38 @@ fn emit_picture_html(
 pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLookup) -> MdOutput {
     let mut blocks: Vec<Block> = Vec::new();
     let mut st = State::new();
+    st.links = super::SourceLosses::new(document.sections());
     let mut measures = ListMeasures::default();
-    list_format::container_list_losses(document.sections(), styles, &mut st.warnings);
-    // The plain-text fallback of a block: its paragraphs' raw text.
-    let source = |texts: Vec<String>, at: Vec<(usize, usize)>| {
-        Some(Source { prefix: String::new(), texts, at })
-    };
-
+    let mut lists = ListIndent::default();
+    list_format::container_list_losses(document.sections(), styles, false, &mut st.warnings);
     for (section_index, section) in document.sections().iter().enumerate() {
+        st.links.furniture(section_index, section);
         if section_index > 0 {
             blocks.push(Block {
+                lists: Vec::new(),
                 markdown: super::guard::SECTION_MARKER.to_string(),
                 source: None,
                 body: false,
                 tight: false,
             });
         }
-        st.lists.reset();
-
-        // A code block's lines and their paragraphs.
-        let mut code: Vec<(String, (usize, usize))> = Vec::new();
-        let flush_code = |code: &mut Vec<(String, (usize, usize))>, blocks: &mut Vec<Block>| {
-            if !code.is_empty() {
-                let lines: Vec<String> = code.iter().map(|(t, _)| t.clone()).collect();
-                let at = code.iter().map(|(_, at)| *at).collect();
-                blocks.push(Block {
-                    markdown: Md::code_block(&lines.join("\n")).into_string(),
-                    source: source(lines.iter().map(|l| super::guard::plain_text(l)).collect(), at),
-                    body: false,
-                    tight: false,
-                });
-                code.clear();
-            }
-        };
-        for (paragraph_index, paragraph) in section.paragraphs.iter().enumerate() {
-            st.at = (section_index, paragraph_index);
-            // Page break
-            if paragraph.page_break {
-                flush_code(&mut code, &mut blocks);
-                blocks.push(Block {
-                    markdown: "---".to_string(),
-                    source: None,
-                    body: false,
-                    tight: false,
-                });
-                st.lists.reset();
-            }
-
-            // Who holds a paragraph is decided before how it is drawn: a list
-            // item holds itself, a continuation (of text or code) the open
-            // item of its level. Code-font text a list holds is a fence of
-            // its own in that item, its bytes kept (`ListIndent::block`):
-            // under its marker for an item, at the open item's content
-            // column for a continuation, at column 0 with no open item.
-            // Only code-font text nothing holds joins the code lines.
-            // 이것을 실패시키는 것: 코드 글꼴 continuation·항목을 코드 줄 모으기로
-            // (`code_font_list_text_stays_in_its_item`) · 일반 continuation 배치
-            // (`item_blocks_roundtrip_in_their_item`).
-            let code_level = list_format::code_continuation_level(paragraph, styles);
-            let text_level = list_format::continuation_level(paragraph, styles);
-            let item = match classify_paragraph(paragraph, styles) {
-                ParaKind::ListItem { kind, level, checked, .. } => Some((kind, level, checked)),
-                ParaKind::Heading { .. } | ParaKind::Body => None,
-            };
-            let code_font = is_code_paragraph(paragraph, styles);
-            let held =
-                code_level.is_some() || (code_font && (text_level.is_some() || item.is_some()));
-            let mut resumed = false;
-            let mut one_paragraph = false;
-            let as_item = if held {
-                flush_code(&mut code, &mut blocks);
-                let text = paragraph
-                    .runs
-                    .iter()
-                    .filter_map(|r| r.content.plain_text())
-                    .collect::<String>();
-                let fence = Md::code_block(&text).into_string();
-                let (markdown, as_item) = match (item, code_level.or(text_level)) {
-                    (Some((kind, level, checked)), None) => {
-                        let numbering = list_format::numbering_of(paragraph, styles);
-                        let head = st.lists.item("", kind, level, checked, numbering);
-                        (format!("{head}\n{}", st.lists.block(&fence)), true)
-                    }
-                    (_, Some(level)) if st.lists.resume_continuation(level) => {
-                        resumed = true;
-                        (st.lists.block(&fence), false)
-                    }
-                    _ => {
-                        st.lists.reset();
-                        (fence, false)
-                    }
-                };
-                let tight = st.lists.take_tight();
-                let source = source(vec![super::guard::plain_text(&text)], vec![st.at]);
-                blocks.push(Block { markdown, source, body: false, tight });
-                as_item
-            // Code block detection: all text runs with code font.
-            // InlineText runs (inline-tab carry) fold to
-            // their `\t`-bearing plain string.
-            } else if code_font {
-                let text = paragraph
-                    .runs
-                    .iter()
-                    .filter_map(|r| r.content.plain_text())
-                    .map(|cow| cow.into_owned())
-                    .collect::<String>();
-                code.push((text, st.at));
-                st.lists.reset();
-                false
-            } else {
-                flush_code(&mut code, &mut blocks);
-                // A continuation joins the open item of its level, never the
-                // last or a shallower one (`ListIndent::resume_continuation`).
-                let continuation = list_format::continuation_level(paragraph, styles)
-                    .is_some_and(|level| st.lists.resume_continuation(level));
-                let fills_item = st.lists.fills_empty_item(paragraph);
-                let (markdown, drawn) =
-                    encode_paragraph_styled(paragraph, styles, &mut st, continuation);
-                if !markdown.trim().is_empty() {
-                    resumed = continuation && !fills_item;
-                    one_paragraph = !markdown.contains("\n\n");
-                    let text = fallback(std::slice::from_ref(paragraph), 0, &mut st)
-                        .remove(0)
-                        .into_string();
-                    // A continuation is its own block (`join` writes the same
-                    // blank line before it as appending did), so it can fall
-                    // back alone and a Body block's check never sees it.
-                    // 이것을 실패시키는 것: 직전 블록에 붙이기
-                    // (`continuation_is_its_own_block`).
-                    let markdown = match (continuation, drawn) {
-                        (true, Drawn::Block) => st.lists.block(&markdown),
-                        (true, _) => st.lists.continuation(&markdown),
-                        (false, Drawn::Item) => markdown,
-                        (false, _) => {
-                            st.lists.reset();
-                            markdown
-                        }
-                    };
-                    let body = drawn == Drawn::Body;
-                    let tight = st.lists.take_tight();
-                    let source = source(vec![text], vec![st.at]);
-                    blocks.push(Block { markdown, source, body, tight });
-                }
-                drawn == Drawn::Item
-            };
-            // What the paragraph was written as decides, here only, whether
-            // a section-body list paragraph keeps its list: written as
-            // anything but an item (a heading over its list, a block of its
-            // own) it loses it. An item the guard later writes as plain text
-            // is reported after the guard (`MARKUP_FALLBACK`).
-            // 이것을 실패시키는 것: 이 보고 삭제(`heading_over_a_list_is_reported_once`).
-            if !as_item {
-                list_format::body_list_loss(
-                    &mut st.warnings,
-                    document.sections(),
-                    styles,
-                    st.at,
-                    list_format::BODY_CARRIER_PROJECTION,
-                );
-            }
-            let depth = st.lists.depth();
-            if as_item && one_paragraph && list_format::holds_no_table(paragraph) {
-                measures.written(st.at, paragraph.para_shape_id, Held::Item(depth));
-            } else if resumed {
-                measures.written(st.at, paragraph.para_shape_id, Held::Continuation(depth));
-            }
-        }
-
-        // Flush remaining code block at section end
-        flush_code(&mut code, &mut blocks);
+        blocks.extend(render_paragraphs(
+            &section.paragraphs,
+            Flow {
+                section: section_index,
+                document: Some(document),
+                role: None,
+                ctx: Ctx::default(),
+            },
+            styles,
+            &mut st,
+            &mut measures,
+            &mut lists,
+        ));
     }
 
     st.warnings.extend(
-        st.lists
+        lists
             .take_presentation_lost()
             .into_iter()
             .map(|numbering_id| MdWarning::NumberingPresentationLost { numbering_id }),
@@ -651,8 +587,305 @@ pub(crate) fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLo
     };
     let (markdown, fell_back) = super::guard::checked(blocks, &allowed, &mut st.warnings);
     measures.report(fell_back, document, styles, &mut st.warnings);
+    st.links.suppress_omitted_list_losses(&mut st.warnings);
+    st.warnings.extend(st.links.warnings());
+    let mut reported = std::collections::HashSet::new();
+    st.warnings.retain(|warning| match warning {
+        MdWarning::NumberingPresentationLost { numbering_id } => reported.insert(*numbering_id),
+        _ => true,
+    });
 
     MdOutput { markdown, images: st.assets.images, warnings: st.warnings }
+}
+
+/// The paragraph flow being written; note content keeps the host's original location.
+struct Flow<'a> {
+    section: usize,
+    document: Option<&'a Document<Validated>>,
+    role: Option<&'static str>,
+    ctx: Ctx,
+}
+
+/// Renders one paragraph flow; its open lists and pending code belong to that flow.
+fn render_paragraphs(
+    paragraphs: &[Paragraph],
+    flow: Flow<'_>,
+    styles: &dyn StyleLookup,
+    st: &mut State<'_>,
+    measures: &mut ListMeasures,
+    lists: &mut ListIndent,
+) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    // The plain-text fallback of a block: its paragraphs' raw text.
+    let source = |texts: Vec<String>, at: Vec<(usize, usize)>| {
+        Some(Source { prefix: String::new(), texts, at })
+    };
+
+    lists.reset();
+
+    // A code block's lines and their paragraphs.
+    let mut code: Vec<(String, (usize, usize))> = Vec::new();
+    let flush_code = |code: &mut Vec<(String, (usize, usize))>, blocks: &mut Vec<Block>| {
+        if !code.is_empty() {
+            let lines: Vec<String> = code.iter().map(|(t, _)| t.clone()).collect();
+            let at = code.iter().map(|(_, at)| *at).collect();
+            blocks.push(Block {
+                lists: Vec::new(),
+                markdown: Md::code_block(&lines.join("\n")).into_string(),
+                source: source(lines.iter().map(|l| super::guard::plain_text(l)).collect(), at),
+                body: false,
+                tight: false,
+            });
+            code.clear();
+        }
+    };
+    for (paragraph_index, paragraph) in paragraphs.iter().enumerate() {
+        if flow.role.is_none() {
+            st.at = (flow.section, paragraph_index);
+        }
+        // Page break
+        if flow.role.is_none() && paragraph.page_break {
+            flush_code(&mut code, &mut blocks);
+            blocks.push(Block {
+                lists: Vec::new(),
+                markdown: "---".to_string(),
+                source: None,
+                body: false,
+                tight: false,
+            });
+            lists.reset();
+        }
+
+        // Who holds a paragraph is decided before how it is drawn: a list
+        // item holds itself, a continuation (of text or code) the open
+        // item of its level. Code-font text a list holds is a fence of
+        // its own in that item, its bytes kept (`ListIndent::block`):
+        // under its marker for an item, at the open item's content
+        // column for a continuation, at column 0 with no open item.
+        // Only code-font text nothing holds joins the code lines.
+        // 이것을 실패시키는 것: 코드 글꼴 continuation·항목을 코드 줄 모으기로
+        // (`code_list_paragraph_stays_an_item`) · 일반 continuation 배치
+        // (`item_blocks_roundtrip_in_their_item`).
+        let code_level = list_format::code_continuation_level(paragraph, styles, flow.role);
+        let text_level = list_format::continuation_level(paragraph, styles, flow.role);
+        let item = match classify_paragraph(paragraph, styles) {
+            ParaKind::ListItem { kind, level, checked, .. } => Some((kind, level, checked)),
+            ParaKind::Heading { .. } | ParaKind::Body => None,
+        };
+        let code_font = is_code_paragraph(paragraph, styles);
+        let held = code_level.is_some() || (code_font && (text_level.is_some() || item.is_some()));
+        let mut resumed = false;
+        let mut one_paragraph = false;
+        let as_item = if held {
+            flush_code(&mut code, &mut blocks);
+            let text =
+                paragraph.runs.iter().filter_map(|r| r.content.plain_text()).collect::<String>();
+            let fence = Md::code_block(&text).into_string();
+            let (markdown, as_item) = match (item, code_level.or(text_level)) {
+                (Some((kind, level, checked)), None) => {
+                    let numbering = list_format::numbering_of(paragraph, styles);
+                    let head = lists.item("", kind, level, checked, numbering);
+                    (format!("{head}\n{}", lists.block(&fence)), true)
+                }
+                (_, Some(level)) if lists.resume_continuation(level) => {
+                    resumed = true;
+                    (lists.block(&fence), false)
+                }
+                _ => {
+                    lists.reset();
+                    (fence, false)
+                }
+            };
+            let tight = lists.take_tight();
+            let source = source(vec![super::guard::plain_text(&text)], vec![st.at]);
+            blocks.push(Block { lists: Vec::new(), markdown, source, body: false, tight });
+            as_item
+        // Code block detection relative to the paragraph style.
+        // InlineText runs (inline-tab carry) fold to
+        // their `\t`-bearing plain string.
+        } else if code_font {
+            let text = paragraph
+                .runs
+                .iter()
+                .filter_map(|r| r.content.plain_text())
+                .map(|cow| cow.into_owned())
+                .collect::<String>();
+            code.push((text, st.at));
+            lists.reset();
+            false
+        } else {
+            flush_code(&mut code, &mut blocks);
+            // A continuation joins the open item of its level, never the
+            // last or a shallower one (`ListIndent::resume_continuation`).
+            let continuation = list_format::continuation_level(paragraph, styles, flow.role)
+                .is_some_and(|level| lists.resume_continuation(level));
+            let fills_item = lists.fills_empty_item(paragraph);
+            let note_text = flow.role.is_some() && note_inline(paragraph, flow.ctx);
+            let inline = note_text
+                && !continuation
+                && matches!(classify_paragraph(paragraph, styles), ParaKind::Body);
+            let (markdown, drawn) = if inline {
+                let rendered = paragraph_text_styled_in_view(
+                    paragraph,
+                    styles,
+                    st,
+                    flow.ctx,
+                    Some(EmphasisView::Note { first: blocks.is_empty() }),
+                )
+                .layout(|s| s.trim().to_string());
+                (rendered.into_string(), Drawn::Body)
+            } else {
+                encode_paragraph_styled(paragraph, styles, st, lists, continuation, flow.ctx)
+            };
+            if !markdown.trim().is_empty() {
+                resumed = continuation && !fills_item;
+                one_paragraph = !markdown.contains("\n\n");
+                // Note fallback shares the inline renderer's container depth, including its cutoff.
+                let depth = if flow.role.is_some() { flow.ctx.depth } else { 0 };
+                let text =
+                    fallback(std::slice::from_ref(paragraph), depth, st).remove(0).into_string();
+                // A continuation is its own block (`join` writes the same
+                // blank line before it as appending did), so it can fall
+                // back alone and a Body block's check never sees it.
+                // 이것을 실패시키는 것: 직전 블록에 붙이기
+                // (`continuation_is_its_own_block`).
+                let markdown = match (continuation, drawn) {
+                    (true, Drawn::Block) => lists.block(&markdown),
+                    (true, _) => lists.continuation(&markdown),
+                    (false, Drawn::Item) => markdown,
+                    (false, _) => {
+                        lists.reset();
+                        markdown
+                    }
+                };
+                let body = if flow.role.is_some() { inline } else { drawn == Drawn::Body };
+                let tight = lists.take_tight();
+                let markdown = if note_text {
+                    let context = if continuation || drawn == Drawn::Item {
+                        lists.context(drawn == Drawn::Item)
+                    } else {
+                        String::new()
+                    };
+                    let candidate = |text: &Md| {
+                        let block = Block {
+                            lists: Vec::new(),
+                            markdown: format!("{context}{}", text.as_str()),
+                            source: None,
+                            body,
+                            tight,
+                        };
+                        if blocks.is_empty() || !context.is_empty() {
+                            render_note_definition("note", &[block])
+                        } else {
+                            render_note_definition(
+                                "note",
+                                &[
+                                    Block {
+                                        lists: Vec::new(),
+                                        markdown: "BEFORE".into(),
+                                        source: None,
+                                        body: true,
+                                        tight: false,
+                                    },
+                                    block,
+                                ],
+                            )
+                        }
+                    };
+                    let plain = |_: &mut State<'_>| {
+                        let placed = match (continuation, drawn) {
+                            (true, _) => lists.continuation_text(&text),
+                            (false, Drawn::Item) => lists.item_text(&text),
+                            (false, Drawn::Heading(level)) => {
+                                format!("{} {}", "#".repeat(level as usize), heading_text(&text))
+                            }
+                            _ => text.clone(),
+                        };
+                        Md::new().layout(|_| placed)
+                    };
+                    checked_note_text(
+                        Md::new().layout(|_| markdown),
+                        plain,
+                        candidate,
+                        inline,
+                        true,
+                        st,
+                    )
+                    .0
+                    .into_string()
+                } else {
+                    markdown
+                };
+                let source = source(vec![text], vec![st.at]);
+                blocks.push(Block { lists: Vec::new(), markdown, source, body, tight });
+            }
+            drawn == Drawn::Item
+        };
+        // What the paragraph was written as decides, here only, whether
+        // a section-body list paragraph keeps its list: written as
+        // anything but an item (a heading over its list, a block of its
+        // own) it loses it. An item the guard later writes as plain text
+        // is reported after the guard (`MARKUP_FALLBACK`).
+        // 이것을 실패시키는 것: 이 보고 삭제(`heading_over_a_list_is_reported_once`).
+        if let (false, Some(document)) = (as_item, flow.document) {
+            list_format::body_list_loss(
+                &mut st.warnings,
+                document.sections(),
+                styles,
+                st.at,
+                list_format::BODY_CARRIER_PROJECTION,
+            );
+        }
+        if flow.role.is_some() && as_item {
+            let path = st
+                .links
+                .path(super::SourceId::Paragraph(paragraph as *const Paragraph as usize), st.at);
+            if let Some(block) = blocks.last_mut() {
+                block.lists.push(path);
+            }
+        }
+        let depth = lists.depth();
+        if flow.role.is_none() && as_item && one_paragraph && list_format::holds_no_table(paragraph)
+        {
+            measures.written(st.at, paragraph.para_shape_id, Held::Item(depth));
+        } else if flow.role.is_none() && resumed {
+            measures.written(st.at, paragraph.para_shape_id, Held::Continuation(depth));
+        }
+    }
+
+    // Flush remaining code block at section end
+    flush_code(&mut code, &mut blocks);
+    blocks
+}
+
+/// Checks the completed placement and applies the existing plain-text policy.
+/// Intentional list/block syntax is retained by the caller's candidate layout.
+/// 이것을 실패시키는 것: 목록·이어지는 문단을 되읽기 검사에서 제외하기.
+fn checked_note_text(
+    rendered: Md,
+    plain: impl FnOnce(&mut State<'_>) -> Md,
+    candidate: impl Fn(&Md) -> String,
+    text_only: bool,
+    read: bool,
+    st: &mut State<'_>,
+) -> (Md, bool) {
+    let definition = candidate(&rendered);
+    let structure = text_only && super::guard::definition_structure(&definition);
+    if !structure && (!read || rendered.is_empty() || !st.note_read.rejects(&definition)) {
+        return (rendered, false);
+    }
+    let plain = plain(st);
+    let definition = candidate(&plain);
+    // Structural text always becomes plain; for a read failure retain the
+    // original formatting if the replacement would also fail to read.
+    if !structure
+        && ((text_only && super::guard::definition_structure(&definition))
+            || st.note_read.rejects(&definition))
+    {
+        return (rendered, false);
+    }
+    super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+    (plain, true)
 }
 
 /// What a top-level paragraph was drawn as, told by the branch that drew it.
@@ -665,7 +898,9 @@ enum Drawn {
     Item,
     /// A one-table or one-picture paragraph that is not a list item.
     Block,
-    /// A heading or a continuation's text.
+    /// A heading at the level selected by its renderer.
+    Heading(u8),
+    /// A continuation's text.
     Other,
 }
 
@@ -680,10 +915,11 @@ enum Drawn {
 fn encode_paragraph_styled(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
+    lists: &mut ListIndent,
     continuation: bool,
+    ctx: Ctx,
 ) -> (String, Drawn) {
-    let ctx = Ctx::default();
     // Handle single-run block elements (table, image) as standalone blocks.
     // A paragraph whose one run is a group is not one of them, even when the
     // group holds a single picture (WS: the group is drawn as its children).
@@ -698,12 +934,12 @@ fn encode_paragraph_styled(
             RunContent::Table(table) => {
                 let table_ctx = Ctx { guarded: !continuation, ..ctx };
                 let mut md = table_to_styled_markdown(table, styles, false, st, table_ctx);
-                md.push(styled_caption(table.caption.as_ref(), styles, st, ctx));
+                md.push(styled_caption(table.caption.as_ref(), "table_caption", styles, st, ctx));
                 Some(md.into_string())
             }
             RunContent::Image(image) => {
                 let mut md = emit_picture(image, styles, st, ctx);
-                md.push(styled_caption(image.caption.as_ref(), styles, st, ctx));
+                md.push(styled_caption(image.caption.as_ref(), "image_caption", styles, st, ctx));
                 Some(md.into_string())
             }
             _ => None,
@@ -716,8 +952,8 @@ fn encode_paragraph_styled(
             return match kind {
                 ParaKind::ListItem { kind, level, checked, .. } if !continuation => {
                     let numbering = list_format::numbering_of(paragraph, styles);
-                    let head = st.lists.item("", kind, level, checked, numbering);
-                    let block = st.lists.block(&block);
+                    let head = lists.item("", kind, level, checked, numbering);
+                    let block = lists.block(&block);
                     (format!("{head}\n{block}"), Drawn::Item)
                 }
                 _ => (block, Drawn::Block),
@@ -727,22 +963,30 @@ fn encode_paragraph_styled(
 
     let body = !continuation && matches!(kind, ParaKind::Body);
     let guarded = !matches!(kind, ParaKind::Heading { .. });
-    let text = paragraph_text_styled(paragraph, styles, st, Ctx { guarded, ..ctx }).into_string();
+    let view = match kind {
+        ParaKind::Heading { level, .. } => Some(EmphasisView::Heading(level)),
+        _ => None,
+    };
+    let text = paragraph_text_styled_in_view(paragraph, styles, st, Ctx { guarded, ..ctx }, view)
+        .into_string();
     let markdown = match kind {
         ParaKind::Heading { level, .. } => {
             // Headings must be single-line: collapse lineBreak-originated newlines.
-            let heading_text = text.trim().replace('\n', " ");
+            let heading_text = heading_text(&text);
             if heading_text.is_empty() {
                 return (String::new(), Drawn::Other);
             }
-            format!("{} {}", "#".repeat(level as usize), heading_text)
+            return (
+                format!("{} {}", "#".repeat(level as usize), heading_text),
+                Drawn::Heading(level),
+            );
         }
         ParaKind::ListItem { kind, level, checked, .. } => {
             let content = list_text(paragraph, comments_after_text(text.trim()), st);
             // An empty item is written as its marker alone.
             // 이것을 실패시키는 것: 빈 항목 쓰지 않기(`empty_item_holds_its_first_block`).
             let numbering = super::list_format::numbering_of(paragraph, styles);
-            let item = st.lists.item(content.trim(), kind, level, checked, numbering);
+            let item = lists.item(content.trim(), kind, level, checked, numbering);
             return (item, Drawn::Item);
         }
         ParaKind::Body if body => comment_ends_line(text.trim_start()).0,
@@ -760,7 +1004,7 @@ fn encode_paragraph_styled(
 /// one by one joined into a marker), the paragraph as plain text with one
 /// warning, as a Body block falls back; the item's marker is kept.
 /// 이것을 실패시키는 것: 검사 삭제(`joined_pieces_make_no_list_in_an_item`).
-fn list_text(paragraph: &Paragraph, text: String, st: &mut State) -> String {
+fn list_text(paragraph: &Paragraph, text: String, st: &mut State<'_>) -> String {
     if !super::list_format::makes_structure(&text) {
         return text;
     }
@@ -831,8 +1075,15 @@ fn comment_ends_line(block: &str) -> (String, Vec<(usize, usize, isize)>) {
 /// 이것을 실패시키는 것: 이 함수를 거치지 않기 · 주석만 남은 줄 남기기
 /// (`comment_led_items_and_notes_read_back`).
 fn comments_after_text(text: &str) -> String {
+    comments_after_text_placed(text).0
+}
+
+/// The existing comment layout and the source segments it copies, in output order.
+fn comments_after_text_placed(text: &str) -> (String, Vec<(std::ops::Range<usize>, usize)>) {
     let mut moved = String::new();
+    let mut moved_parts = Vec::new();
     let mut lines = Vec::new();
+    let mut offset = 0;
     for line in text.split('\n') {
         let mut rest = line;
         let mut took = false;
@@ -842,17 +1093,45 @@ fn comments_after_text(text: &str) -> String {
             .and_then(|body| body.find("-->"))
         {
             let start = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            let at = offset + line.len() - rest.len() + start;
+            moved_parts.push((at..at + end + 7, moved.len()));
             moved.push_str(&rest[start..start + end + 7]);
             rest = &rest[start + end + 7..];
             took = true;
         }
         if !(took && rest.trim().is_empty()) {
-            lines.push(if took { rest.trim_start() } else { line });
+            let rest = if took { rest.trim_start() } else { line };
+            lines.push((rest, offset + line.len() - rest.len()));
         }
+        offset += line.len() + 1;
     }
-    let mut out = lines.join("\n");
+    let mut out = String::new();
+    let mut copied = Vec::new();
+    for (i, (line, at)) in lines.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if !line.is_empty() {
+            copied.push((at..at + line.len(), out.len()));
+        }
+        out.push_str(line);
+    }
+    copied.extend(moved_parts.into_iter().map(|(r, at)| (r, at + out.len())));
     out.push_str(&moved);
-    out
+    (out, copied)
+}
+
+/// The existing one-line heading layout, shared with its emphasis check.
+fn heading_text(text: &str) -> String {
+    text.trim().replace('\n', " ")
+}
+
+/// Only these unguarded paragraphs check their completed emphasis candidate.
+#[derive(Clone, Copy)]
+enum EmphasisView {
+    Heading(u8),
+    Note { first: bool },
+    Caption,
 }
 
 /// A paragraph in Markdown with inline formatting applied (`ctx.html` is
@@ -860,27 +1139,35 @@ fn comments_after_text(text: &str) -> String {
 fn paragraph_text_styled(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
+) -> Md {
+    paragraph_text_styled_in_view(paragraph, styles, st, ctx, None)
+}
+
+fn paragraph_text_styled_in_view(
+    paragraph: &Paragraph,
+    styles: &dyn StyleLookup,
+    st: &mut State<'_>,
+    ctx: Ctx,
+    view: Option<EmphasisView>,
 ) -> Md {
     if ctx.guarded {
         let mut line = Line::default();
-        guarded_runs(paragraph, styles, st, ctx, &mut line);
-        let (md, kept) = line.finish(ctx);
-        if kept {
-            return md;
+        guarded_runs(paragraph, styles, st, ctx, &mut line, false);
+        if ctx.note_depth > 0 {
+            line.guard_note_text(ctx, st, !note_inline(paragraph, ctx));
         }
-        // The markers could not be placed so every character keeps its
-        // emphasis: this Body paragraph as plain text. Cells finish and
-        // fall back locally in `table_to_gfm`; captions join the parent.
-        // 이것을 실패시키는 것: 블록 전체로 넓히기(`emphasis_fallback_stays_in_its_paragraph`).
-        super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
-        return fallback(std::slice::from_ref(paragraph), ctx.depth, st).remove(0);
+        return line.finish(ctx);
     }
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
+    if !ctx.in_comment {
+        st.links.groups(&paragraph.runs, st.at);
+    }
     let base = style_base(paragraph, styles);
-    let mut output = Md::new();
+    let mut output = Writer::default();
+    let mut items = Vec::new();
 
     // Group consecutive text runs by InlineFormat for proper wrapping.
     let mut current_format = InlineFormat::default();
@@ -889,7 +1176,8 @@ fn paragraph_text_styled(
     for (part, cs) in super::spread_groups(&paragraph.runs) {
         // Anything but text first flushes the text group.
         if !matches!(part, Part::Text(_)) && !current_text.is_empty() {
-            output.push(current_format.wrap(&current_text, ctx));
+            output.place_joined(current_format.wrap_recorded(&current_text, ctx, false));
+            items.push(Item::Text(current_text.clone(), current_format));
             current_text.clear();
             current_format = InlineFormat::default();
         }
@@ -906,7 +1194,12 @@ fn paragraph_text_styled(
                 let fmt = InlineFormat::from_style(cs, styles).beyond(base);
                 if fmt != current_format {
                     if !current_text.is_empty() {
-                        output.push(current_format.wrap(&current_text, ctx));
+                        output.place_joined(current_format.wrap_recorded(
+                            &current_text,
+                            ctx,
+                            false,
+                        ));
+                        items.push(Item::Text(current_text.clone(), current_format));
                         current_text.clear();
                     }
                     current_format = fmt;
@@ -914,29 +1207,126 @@ fn paragraph_text_styled(
                 current_text.push_str(&cow);
             }
             Part::Image(image) => {
-                if !image.path.is_empty() && !output.is_empty() {
-                    output.push_syntax(" ");
+                if !image.path.is_empty() && !output.out.is_empty() {
+                    output.place(Md::syntax(" "));
+                    items.push(Item::Raw(Md::syntax(" ")));
                 }
-                output.push(emit_picture(image, styles, st, ctx));
-                output.push(styled_caption(image.caption.as_ref(), styles, st, ctx));
+                let md = emit_picture(image, styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
+                let md = styled_caption(image.caption.as_ref(), "image_caption", styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
             }
             Part::Table(table) => {
-                if !output.is_empty() {
-                    output.push_syntax("\n");
+                if !output.out.is_empty() {
+                    output.place(Md::syntax("\n"));
+                    items.push(Item::Raw(Md::syntax("\n")));
                 }
-                output.push(table_to_styled_markdown(table, styles, false, st, ctx));
-                output.push(styled_caption(table.caption.as_ref(), styles, st, ctx));
+                let md = table_to_styled_markdown(table, styles, false, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
+                let md = styled_caption(table.caption.as_ref(), "table_caption", styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
             }
-            Part::Control(control) => output.push(control_md(control, styles, st, ctx)),
+            Part::Control(control) => {
+                let md = control_md(control, styles, st, ctx);
+                output.place(md.clone());
+                items.push(Item::Raw(md));
+            }
         }
     }
 
     // Flush remaining text.
     if !current_text.is_empty() {
-        output.push(current_format.wrap(&current_text, ctx));
+        output.place_joined(current_format.wrap_recorded(&current_text, ctx, false));
+        items.push(Item::Text(current_text.clone(), current_format));
     }
 
-    output
+    // Position is known after collection; reuse rendered objects rather than
+    // visiting controls again when an internal space group needs its underline.
+    if space_contexts(&items, ctx).iter().any(|ctx| ctx.underline_spaces) {
+        output = render_items(&items, ctx, false);
+    }
+
+    let Some(view) = view else { return output.out };
+    if output.markers.is_empty() {
+        return output.out;
+    }
+    // Inline tags cannot close across line or paragraph boundaries. Keep
+    // the original bytes until note blocks and explicit line breaks can be
+    // represented without moving text out of its paragraph. Headings fold
+    // normalized line breaks to spaces before the reader sees their tags.
+    if !matches!(view, EmphasisView::Heading(_))
+        && items.iter().any(|item| {
+            matches!(item, Item::Text(raw, fmt)
+            if *fmt != InlineFormat::default() && raw.trim().contains(['\n', '\r']))
+        })
+    {
+        return output.out;
+    }
+    let checked = output.clone().in_view(view);
+    if emphasis_kept_in_view(
+        checked.out.as_str(),
+        &checked.markers,
+        &checked.texts,
+        &checked.math,
+        false,
+    ) {
+        output.out
+    } else {
+        tagged_items(&items, ctx)
+    }
+}
+
+/// Rewraps stored text with tags; rendered objects are reused.
+fn tagged_items(items: &[Item], ctx: Ctx) -> Md {
+    render_items(items, ctx, true).out
+}
+
+/// Renders every stored item, retaining ranges for paragraph emphasis checks.
+fn render_items(items: &[Item], ctx: Ctx, tags: bool) -> Writer {
+    let mut out = Writer::default();
+    for (item, ctx) in items.iter().zip(space_contexts(items, ctx)) {
+        match item {
+            Item::Text(raw, fmt) => out.place_joined(fmt.wrap_recorded(raw, ctx, tags)),
+            Item::Raw(md) | Item::Plain(md, _) | Item::Math(md) => {
+                out.place(md.clone());
+            }
+            Item::Joined(line) => out.place_joined(render_items(&line.items, ctx, tags)),
+            Item::ShapeText(parts) => {
+                for part in parts {
+                    if !out.out.is_empty() {
+                        out.place(Md::syntax(" "));
+                    }
+                    out.place_joined(render_items(&part.items, ctx, tags));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Chooses internal source-space groups without counting invisible controls
+/// or the table before a fresh block as a neighbouring output character.
+fn space_contexts(items: &[Item], ctx: Ctx) -> Vec<Ctx> {
+    let mut before = false;
+    let mut contexts = Vec::with_capacity(items.len());
+    for item in items {
+        let space = matches!(item, Item::Text(raw, fmt)
+            if fmt.underline && !raw.is_empty() && raw.trim().is_empty());
+        contexts.push(Ctx { underline_spaces: space && before, ..ctx });
+        if !item.is_blank() {
+            before = !item.ends_block();
+        }
+    }
+    let mut after = false;
+    for (item, ctx) in items.iter().zip(contexts.iter_mut()).rev() {
+        ctx.underline_spaces &= after;
+        after |= !item.is_blank();
+    }
+    contexts
 }
 
 /// A guarded paragraph's runs collected into `line`, in drawing order:
@@ -949,12 +1339,16 @@ fn paragraph_text_styled(
 fn guarded_runs(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
     line: &mut Line,
+    started: bool,
 ) {
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
+    if !ctx.in_comment {
+        st.links.groups(&paragraph.runs, st.at);
+    }
     let base = style_base(paragraph, styles);
     for (part, cs) in super::spread_groups(&paragraph.runs) {
         match part {
@@ -966,14 +1360,20 @@ fn guarded_runs(
             Part::Image(image) => {
                 let mut picture = Line::default();
                 picture.raw(emit_picture(image, styles, st, ctx));
-                picture.joined(guarded_caption(image.caption.as_ref(), styles, st, ctx));
-                if !image.path.is_empty() && !line.is_empty() {
+                picture.joined(guarded_caption(
+                    image.caption.as_ref(),
+                    "image_caption",
+                    styles,
+                    st,
+                    ctx,
+                ));
+                if !image.path.is_empty() && (started || !line.is_empty()) {
                     line.raw(Md::syntax(" "));
                 }
                 line.joined(picture);
             }
             Part::Table(table) => {
-                if !line.is_empty() {
+                if started || !line.is_empty() {
                     line.raw(Md::syntax("\n"));
                 }
                 // A guarded table ends its block: text after it starts a new
@@ -982,27 +1382,38 @@ fn guarded_runs(
                 // 이것을 실패시키는 것: 표시 삭제 · 범위 밖에도 표시
                 // (`body_check_and_table_end_close_the_rest`, `out_of_scope_is_base_output`).
                 line.raw(table_to_styled_markdown(table, styles, false, st, ctx).ending_block());
-                line.joined(guarded_caption(table.caption.as_ref(), styles, st, ctx));
+                line.joined(guarded_caption(
+                    table.caption.as_ref(),
+                    "table_caption",
+                    styles,
+                    st,
+                    ctx,
+                ));
             }
             Part::Control(
-                Control::TextBox { paragraphs, .. }
-                | Control::Ellipse { paragraphs, .. }
-                | Control::Polygon { paragraphs, .. },
+                control @ (Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. }),
             ) => {
-                let Some(inner) = ctx.enter() else {
-                    line.raw(Md::syntax(TOO_DEEP));
-                    continue;
-                };
-                // Joined by a space and trimmed, as `shape_text` writes it.
-                let mut shape = Line::default();
-                for (i, p) in paragraphs.iter().enumerate() {
-                    if i > 0 {
-                        shape.raw(Md::syntax(" "));
-                    }
-                    guarded_runs(p, styles, st, inner, &mut shape);
+                let start = line.items.len();
+                guarded_shape(paragraphs, caption.as_ref(), styles, st, ctx, line);
+                if !ctx.in_comment {
+                    st.links.shape(control, st.at, !line.items[start..].iter().all(Item::is_blank));
                 }
-                shape.trim();
-                line.append(shape);
+            }
+            Part::Control(
+                control @ (Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. }),
+            ) if caption.is_some() => {
+                if !ctx.in_comment {
+                    if let Some((kind, reason)) = super::control_loss(control, true) {
+                        st.links.record(control, st.at, kind, reason);
+                    }
+                }
+                guarded_shape(&[], caption.as_ref(), styles, st, ctx, line);
             }
             Part::Control(Control::Memo { content, anchor_runs, .. }) => {
                 let Some(inner) = ctx.enter() else {
@@ -1011,7 +1422,7 @@ fn guarded_runs(
                 };
                 let anchor = st.keep(super::memo_anchor(anchor_runs));
                 alias_copy(anchor_runs, &anchor.runs, st);
-                guarded_runs(&anchor, styles, st, inner, line);
+                guarded_runs(&anchor, styles, st, inner, line, started);
                 line.raw(memo(content, styles, st, ctx));
             }
             // A control whose output is document text (a link's text, a
@@ -1039,11 +1450,55 @@ fn guarded_runs(
                 | Control::CrossRef { .. }
                 | Control::Field { .. }
                 | Control::AutoNumber { .. }
+                | Control::TextArt { .. }
+                | Control::PathField { .. }
+                | Control::UnknownSummary { .. }
+                | Control::DateCodeField { .. }
                 | Control::Unknown { .. }),
-            ) => line.plain(control_md(control, styles, st, ctx)),
+            ) => {
+                let raw = (ctx.note_depth > 0).then(|| {
+                    let source = Paragraph::with_runs(
+                        vec![hwpforge_core::Run::control(control.clone(), cs)],
+                        paragraph.para_shape_id,
+                    );
+                    super::guard::deep_text(&source, ctx.depth, true)
+                });
+                line.plain(control_md(control, styles, st, ctx), raw);
+            }
             Part::Control(control) => line.raw(control_md(control, styles, st, ctx)),
         }
     }
+}
+
+/// Collects a shape's body and caption in the same flattened text flow.
+fn guarded_shape(
+    paragraphs: &[Paragraph],
+    caption: Option<&hwpforge_core::caption::Caption>,
+    styles: &dyn StyleLookup,
+    st: &mut State<'_>,
+    ctx: Ctx,
+    line: &mut Line,
+) {
+    if !ctx.in_comment {
+        if let Some(caption) = caption {
+            st.links.caption(caption, st.at, "shape_caption", "container_flattened");
+        }
+    }
+    let Some(inner) = ctx.enter() else {
+        line.raw(Md::syntax(TOO_DEEP));
+        return;
+    };
+    let mut parts = Vec::new();
+    for (i, p) in
+        paragraphs.iter().chain(caption.into_iter().flat_map(|c| &c.paragraphs)).enumerate()
+    {
+        let mut part = Line::default();
+        // The original flattened flow inserted a space before later paragraphs,
+        // so a leading table or picture must also see an already-started line.
+        guarded_runs(p, styles, st, inner, &mut part, i > 0);
+        parts.push(part);
+    }
+    line.items.push(Item::ShapeText(parts));
 }
 
 /// An emphasis written with Markdown markers.
@@ -1067,18 +1522,21 @@ impl Mark {
 
 /// What a guarded paragraph draws, in order: text with its format, or
 /// markup drawn already.
+#[derive(Clone)]
 enum Item {
     Text(String, InlineFormat),
     Raw(Md),
     /// Document text drawn already (a text control's output): written as
     /// it is, checked to read with no emphasis.
-    Plain(Md),
+    Plain(Md, Option<String>),
     /// An equation as `$…$`: written as it is; what is inside is not
     /// checked, but no emphasis from outside may be open over it.
     Math(Md),
     /// Preserve an existing Md join boundary, but carry its emphasis into
     /// the enclosing line's check instead of checking the child alone.
     Joined(Line),
+    /// Untrimmed shape paragraphs; marker candidates flatten them as before.
+    ShapeText(Vec<Line>),
 }
 
 /// A guarded paragraph's text and markup, collected first and written at
@@ -1088,10 +1546,10 @@ enum Item {
 /// common to neighbouring pieces stays open across them. Where the
 /// markers still have to close and open at the same place with the same
 /// character (`**a***b**` shapes), CommonMark may read them as one
-/// delimiter run: the line is parsed again, and if any marker reads as
-/// text or any text lost its emphasis, the paragraph is written as plain
-/// text with a warning instead.
-#[derive(Default)]
+/// delimiter run: each marker candidate is parsed again. If none preserves
+/// the emphasis, stored text uses inline tags before the final structure
+/// checks decide whether plain text is necessary.
+#[derive(Default, Clone)]
 struct Line {
     items: Vec<Item>,
 }
@@ -1128,14 +1586,18 @@ impl Line {
     }
 
     /// [`Line::raw`] for a control's document text ([`Item::Plain`]).
-    fn plain(&mut self, md: Md) {
+    fn plain(&mut self, md: Md, raw: Option<String>) {
         if !md.is_empty() {
-            self.items.push(Item::Plain(md));
+            self.items.push(Item::Plain(md, raw));
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.items.iter().all(|item| match item {
+            Item::ShapeText(parts) => parts.iter().all(Line::is_blank),
+            Item::Joined(line) => line.is_empty(),
+            _ => false,
+        })
     }
 
     fn is_blank(&self) -> bool {
@@ -1171,49 +1633,150 @@ impl Line {
             match item {
                 Item::Text(t, fmt) => self.text(&t, fmt),
                 Item::Raw(md) => self.raw(md),
-                Item::Plain(md) => self.plain(md),
+                Item::Plain(md, raw) => self.plain(md, raw),
                 Item::Math(md) => self.math(md),
                 Item::Joined(line) => self.joined(line),
+                Item::ShapeText(parts) => self.items.push(Item::ShapeText(parts)),
             }
         }
     }
 
-    fn pieces(self, ctx: Ctx) -> Vec<Piece> {
+    /// Recreates the original shape join and adjacent-text merging for the
+    /// marker candidates. Stored paragraphs remain available for tag output.
+    fn marker_items(&self) -> Line {
+        let mut normal = Line::default();
+        for item in &self.items {
+            if let Item::ShapeText(parts) = item {
+                normal.append(Self::shape_marker_items(parts));
+            } else {
+                normal.append(Line { items: vec![item.clone()] });
+            }
+        }
+        normal
+    }
+
+    /// The original space join and trimming for marker candidates.
+    fn shape_marker_items(parts: &[Line]) -> Line {
+        let mut shape = Line::default();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                shape.raw(Md::syntax(" "));
+            }
+            shape.append(part.marker_items());
+        }
+        shape.trim();
+        shape
+    }
+
+    fn pieces(&self, ctx: Ctx) -> Vec<Piece> {
         // Text written with markers, or drawn as `wrap` draws it.
-        self.items
-            .into_iter()
-            .flat_map(|item| match item {
-                Item::Raw(md) => vec![Piece::Raw(md)],
-                Item::Plain(md) => vec![Piece::plain(md)],
-                Item::Math(md) => vec![Piece::Math(md)],
+        let normal = self.marker_items();
+        normal
+            .items
+            .iter()
+            .zip(space_contexts(&normal.items, ctx))
+            .flat_map(|(item, ctx)| match item {
+                Item::Raw(md) => vec![Piece::Raw(md.clone())],
+                Item::Plain(md, _) => vec![Piece::plain(md.clone())],
+                Item::Math(md) => vec![Piece::Math(md.clone())],
                 Item::Joined(line) => vec![Piece::Joined(line.pieces(ctx))],
-                Item::Text(raw, fmt) => match fmt.marks(&raw) {
-                    Some(marks) => marked(&raw, marks, ctx),
+                Item::ShapeText(parts) => Self::shape_marker_items(parts).pieces(ctx),
+                Item::Text(raw, fmt) => match fmt.marks(raw) {
+                    Some(marks) => marked(raw, marks, ctx),
                     // Text without markers (plain, or HTML tags) is checked
                     // to read with no marker emphasis, so a neighbour's
                     // markers cannot reach it (`**a。**b**z**`).
                     // 이것을 실패시키는 것: 평문을 검사에서 빼기(`plain_text_keeps_no_emphasis`).
-                    None => vec![Piece::plain(fmt.wrap(&raw, ctx))],
+                    None => vec![Piece::plain(fmt.wrap(raw, ctx))],
                 },
             })
             .collect()
     }
 
-    /// The line's Markdown, and whether its emphasis was kept. Only this
-    /// final composition is checked: a rendered Body, or a complete cell.
-    fn finish(self, ctx: Ctx) -> (Md, bool) {
+    /// Checks text between intentional blocks without flattening those blocks.
+    fn guard_note_text(&mut self, ctx: Ctx, st: &mut State<'_>, read: bool) {
+        fn plain(items: &[Item], out: &mut Vec<super::guard::Fallback>) {
+            for item in items {
+                match item {
+                    Item::Text(raw, _) | Item::Plain(_, Some(raw)) => {
+                        out.push(super::guard::Fallback::Text(raw.clone()))
+                    }
+                    Item::Raw(md) | Item::Plain(md, None) | Item::Math(md) => {
+                        out.push(super::guard::Fallback::Kept(md.clone()))
+                    }
+                    Item::Joined(line) => plain(&line.items, out),
+                    Item::ShapeText(parts) => {
+                        for (i, line) in parts.iter().enumerate() {
+                            if i > 0 {
+                                out.push(super::guard::Fallback::Text(" ".into()));
+                            }
+                            plain(&line.items, out);
+                        }
+                    }
+                }
+            }
+        }
+        let flush = |part: &mut Line, output: &mut Line, st: &mut State<'_>| {
+            if part.items.is_empty() {
+                return;
+            }
+            let rendered = part.clone().finish(ctx);
+            let mut raw = Vec::new();
+            plain(&part.items, &mut raw);
+            let replacement = Md::plain_parts(&raw);
+            let candidate = |text: &Md| {
+                render_note_definition(
+                    "note",
+                    &[Block {
+                        lists: Vec::new(),
+                        markdown: text.as_str().to_string(),
+                        source: None,
+                        body: false,
+                        tight: false,
+                    }],
+                )
+            };
+            let (checked, fell_back) =
+                checked_note_text(rendered, |_| replacement, candidate, true, read, st);
+            if !fell_back {
+                output.append(std::mem::take(part));
+            } else {
+                output.raw(checked);
+                part.items.clear();
+            }
+        };
+        let mut part = Line::default();
+        let mut output = Line::default();
+        for mut item in std::mem::take(&mut self.items) {
+            match &mut item {
+                Item::Joined(line) => line.guard_note_text(ctx, st, read),
+                Item::ShapeText(parts) => {
+                    for line in parts {
+                        line.guard_note_text(ctx, st, read);
+                    }
+                }
+                _ => {}
+            }
+            if matches!(&item, Item::Raw(md) if md.ends_block()) {
+                flush(&mut part, &mut output, st);
+                output.items.push(item);
+            } else {
+                part.items.push(item);
+            }
+        }
+        flush(&mut part, &mut output, st);
+        *self = output;
+    }
+
+    /// Checks emphasis in the final Body paragraph or complete cell and
+    /// returns its Markdown. After marker failure, plain-text fallback is
+    /// reserved for the final structure checks in `guard::checked` and `list_text`.
+    fn finish(self, ctx: Ctx) -> Md {
         let pieces = self.pieces(ctx);
-        // Spans common to neighbouring pieces stay open, those opened at one
-        // place ordered so the one lasting longer is outside, or else in a
-        // fixed order (strikeout, bold, italic — what `wrap` writes); or each
-        // piece closes its spans, as `wrap` writes them. The first that reads
-        // back right is kept; if none does, the paragraph is written as
-        // plain text (`paragraph_text_styled`).
-        // 이것을 실패시키는 것: 평문 대체 끄기(`three_emphasized_pieces_keep_their_emphasis`).
-        // Last, the first again with italic as `_`, which does not run
-        // together with a bold `**` (`**a_b_**_c_`).
-        // 이것을 실패시키는 것: 넷째 후보 삭제(`three_emphasized_pieces_keep_their_emphasis`).
-        let mut last = Md::new();
+        // Keep the four marker candidates in order. Only after all fail,
+        // reuse stored text and objects with inline emphasis tags. The final
+        // structure checks still decide whether plain text is required.
+        // 이것을 실패시키는 것: 태그 재표현 제거(`crossing_emphasis_uses_tags_locally`).
         for (keep_open, by_length, italic) in
             [(true, true, "*"), (true, false, "*"), (false, false, "*"), (true, true, "_")]
         {
@@ -1221,20 +1784,30 @@ impl Line {
             let kept = w.markers.is_empty()
                 || emphasis_kept(w.out.as_str(), &w.markers, &w.texts, &w.math, ctx.cell);
             if kept {
-                return (w.out, true);
+                return w.out;
             }
-            last = w.out;
         }
-        (last, false)
+        tagged_items(&self.items, ctx)
     }
 }
 
 impl Item {
+    fn ends_block(&self) -> bool {
+        match self {
+            Self::Raw(md) | Self::Plain(md, _) | Self::Math(md) => md.ends_block(),
+            Self::Joined(line) => {
+                line.items.iter().rev().find(|item| !item.is_blank()).is_some_and(Item::ends_block)
+            }
+            Self::Text(..) | Self::ShapeText(_) => false,
+        }
+    }
+
     fn is_blank(&self) -> bool {
         match self {
             Self::Text(t, _) => t.trim().is_empty(),
-            Self::Raw(md) | Self::Plain(md) | Self::Math(md) => md.as_str().trim().is_empty(),
+            Self::Raw(md) | Self::Plain(md, _) | Self::Math(md) => md.as_str().trim().is_empty(),
             Self::Joined(line) => line.is_blank(),
+            Self::ShapeText(parts) => parts.iter().all(Line::is_blank),
         }
     }
 }
@@ -1250,6 +1823,14 @@ fn marked(raw: &str, marks: Vec<Mark>, ctx: Ctx) -> Vec<Piece> {
         trail: part[part.trim_end().len()..].to_string(),
         marks: marks.clone(),
     };
+    paragraph_parts(raw)
+        .into_iter()
+        .map(|(part, separator)| if separator { Piece::Raw(Md::text(part)) } else { piece(part) })
+        .collect()
+}
+
+/// Shares the marker writer's blank-line boundaries with tag spans.
+fn paragraph_parts(raw: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
     let (mut start, mut i) = (0, 0);
     while let Some(c) = raw[i..].chars().next() {
@@ -1260,13 +1841,13 @@ fn marked(raw: &str, marks: Vec<Mark>, ctx: Ctx) -> Vec<Piece> {
         let run = raw[i..].len() - raw[i..].trim_start().len();
         let blank = raw[i..i + run].matches(['\n', '\r']).count() >= 2;
         if blank && !raw[start..i].trim().is_empty() && i + run < raw.len() {
-            out.push(piece(&raw[start..i]));
-            out.push(Piece::Raw(Md::text(&raw[i..i + run])));
+            out.push((&raw[start..i], false));
+            out.push((&raw[i..i + run], true));
             start = i + run;
         }
         i += run;
     }
-    out.push(piece(&raw[start..]));
+    out.push((&raw[start..], false));
     out
 }
 
@@ -1367,7 +1948,7 @@ fn emit(pieces: &[Piece], keep_open: bool, by_length: bool, italic: &'static str
 
 /// [`emit`]'s state: the markdown, the spans open (outside first),
 /// whitespace not yet written, and where markers and texts went.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Writer {
     out: Md,
     open: Vec<Mark>,
@@ -1379,6 +1960,93 @@ struct Writer {
 }
 
 impl Writer {
+    /// A rendered Text group, excluding whitespace that need not become Text.
+    fn place_text(&mut self, md: Md, marks: Vec<Mark>) {
+        let visible = !md.as_str().trim().is_empty();
+        let at = self.place(md);
+        if visible && !at.is_empty() {
+            self.texts.push((at, marks));
+        }
+    }
+
+    /// Uses precisely the layout that the selected paragraph's reader sees.
+    fn in_view(mut self, view: EmphasisView) -> Self {
+        if matches!(view, EmphasisView::Heading(_) | EmphasisView::Note { .. }) {
+            let start = self.out.len() - self.out.trim_start().len();
+            let end = self.out.trim_end().len().max(start);
+            let trim = |r: std::ops::Range<usize>| {
+                r.start.max(start).min(end) - start..r.end.max(start).min(end) - start
+            };
+            self.markers = self.markers.into_iter().map(trim).filter(|r| !r.is_empty()).collect();
+            self.texts = self
+                .texts
+                .into_iter()
+                .map(|(r, m)| (trim(r), m))
+                .filter(|(r, _)| !r.is_empty())
+                .collect();
+            if matches!(view, EmphasisView::Note { .. }) {
+                self.out = self.out.layout(|s| s.trim().to_string());
+            }
+        }
+        if let EmphasisView::Heading(level) = view {
+            let prefix = format!("{} ", "#".repeat(level as usize));
+            let shift = |r: std::ops::Range<usize>| r.start + prefix.len()..r.end + prefix.len();
+            self.markers = self.markers.into_iter().map(shift).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (shift(r), m)).collect();
+            self.math = self.math.into_iter().map(shift).collect();
+            self.out = self.out.layout(|s| format!("{prefix}{}", heading_text(&s)));
+            return self;
+        }
+        let (text, copied) = comments_after_text_placed(self.out.as_str());
+        let move_range = |r: std::ops::Range<usize>| -> Vec<std::ops::Range<usize>> {
+            copied
+                .iter()
+                .filter_map(|(src, at)| {
+                    let start = r.start.max(src.start);
+                    let end = r.end.min(src.end);
+                    (start < end).then(|| at + start - src.start..at + end - src.start)
+                })
+                .collect()
+        };
+        self.markers = self.markers.into_iter().flat_map(&move_range).collect();
+        self.texts = self
+            .texts
+            .into_iter()
+            .flat_map(|(r, m)| move_range(r).into_iter().map(move |r| (r, m.clone())))
+            .collect();
+        self.out = self.out.layout(|_| text);
+        if let EmphasisView::Note { first } = view {
+            let continued = first
+                && self
+                    .out
+                    .as_str()
+                    .split('\n')
+                    .any(|line| line.bytes().all(|b| matches!(b, b' ' | b'\t')));
+            let (text, inserted, removed) =
+                escape_footnote_paragraph_placed(self.out.as_str(), first);
+            let shift = |r: std::ops::Range<usize>| {
+                r.start + inserted.partition_point(|&at| at <= r.start)
+                    - removed.partition_point(|&at| at < r.start)
+                    ..r.end + inserted.partition_point(|&at| at < r.end)
+                        - removed.partition_point(|&at| at < r.end)
+            };
+            self.markers = self.markers.into_iter().map(shift).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (shift(r), m)).collect();
+            self.math = self.math.into_iter().map(shift).collect();
+            // Preserve the historical emphasis context for paragraphs without
+            // a blank line; its table detection chooses HTML emphasis when needed.
+            let prefix = if continued { "[^note]: " } else { "" };
+            let place = |r: std::ops::Range<usize>| r.start + prefix.len()..r.end + prefix.len();
+            self.markers = self.markers.into_iter().map(place).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (place(r), m)).collect();
+            self.math = self.math.into_iter().map(place).collect();
+            self.out = self.out.layout(|_| format!("{prefix}{text}"));
+        }
+        self.markers.sort_by_key(|r| r.start);
+        self.texts.sort_by_key(|(r, _)| r.start);
+        self
+    }
+
     /// Keep the old Md composition (including table-end trim and escapes),
     /// moving every child's marker/text range to its actual parent offset.
     /// 이것을 실패시키는 것: 자식 범위 버리기 · trim 보정 빼기
@@ -1386,6 +2054,9 @@ impl Writer {
     fn place_joined(&mut self, child: Writer) {
         let len = child.out.as_str().len();
         let at = self.place(child.out);
+        if at.is_empty() {
+            return;
+        }
         let trimmed = len - at.len();
         let shift = |r: std::ops::Range<usize>| {
             at.start + r.start.saturating_sub(trimmed)..at.start + r.end.saturating_sub(trimmed)
@@ -1446,7 +2117,6 @@ fn emphasis_kept(
     math: &[std::ops::Range<usize>],
     cell: bool,
 ) -> bool {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     // The text read, and where each byte of `markdown` went in it: a
     // cell's line in a one-cell table, as written there; a block's line
     // after its leading whitespace, with its comments ending their lines
@@ -1499,13 +2169,30 @@ fn emphasis_kept(
     let markers: Vec<_> = markers.iter().map(adjust()).collect();
     let ranges: Vec<_> = texts.iter().map(|(r, _)| r).map(adjust()).collect();
     let math: Vec<_> = math.iter().map(adjust()).collect();
+    let texts: Vec<_> = ranges.into_iter().zip(texts.iter().map(|(_, m)| m.clone())).collect();
+    emphasis_kept_in_view(&view, &markers, &texts, &math, true)
+}
+
+/// Parses already prepared text, without applying Body or cell layout again.
+/// Body and cell checks require every range to be read. Unguarded paragraphs
+/// allow plain ranges to become block syntax, but still check their emphasis
+/// whenever they are read as text; marked ranges must always be read.
+fn emphasis_kept_in_view(
+    view: &str,
+    markers: &[std::ops::Range<usize>],
+    texts: &[(std::ops::Range<usize>, Vec<Mark>)],
+    math: &[std::ops::Range<usize>],
+    require_plain: bool,
+) -> bool {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let ranges: Vec<_> = texts.iter().map(|(r, _)| r).collect();
     let (mut strike, mut bold, mut italic) = (0usize, 0usize, 0usize);
     let (mut m, mut t, mut q) = (0, 0, 0);
     // Where each open emphasis started: one opened inside an equation is
     // the equation's own; one opened before it reaches into it.
     let mut opened: Vec<usize> = Vec::new();
     let mut seen = vec![false; texts.len()];
-    for (event, range) in Parser::new_ext(&view, super::md_options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(view, super::md_options()).into_offset_iter() {
         match event {
             Event::Start(Tag::Strikethrough) => {
                 strike += 1;
@@ -1567,14 +2254,14 @@ fn emphasis_kept(
             _ => {}
         }
     }
-    seen.iter().all(|&s| s)
+    seen.iter().zip(texts).all(|(&seen, (_, marks))| seen || (!require_plain && marks.is_empty()))
 }
 
 /// `original`, or its memo-expanded copy (`expand_memos`) kept for the
 /// whole document ([`State::keep`]): the paragraph to draw.
 fn expanded<'a>(
     original: &'a Paragraph,
-    st: &mut State,
+    st: &mut State<'_>,
     kept: &'a mut Option<std::rc::Rc<Paragraph>>,
 ) -> &'a Paragraph {
     match hwpforge_core::field_view::expand_memos(original) {
@@ -1596,7 +2283,8 @@ fn expanded<'a>(
 /// which no fallback walk of the document meets: their text.
 /// 이것을 실패시키는 것: 별칭 삭제 · 별칭을 문서 주소로 풀지 않기
 /// (`fallback_keeps_notes_by_occurrence`).
-fn alias_copy(original: &[hwpforge_core::Run], copy: &[hwpforge_core::Run], st: &mut State) {
+fn alias_copy(original: &[hwpforge_core::Run], copy: &[hwpforge_core::Run], st: &mut State<'_>) {
+    st.links.alias_copy(original, copy);
     let from = super::guard::note_order(copy);
     let to = super::guard::note_order(original);
     if from.len() == to.len() {
@@ -1611,24 +2299,24 @@ fn alias_copy(original: &[hwpforge_core::Run], copy: &[hwpforge_core::Run], st: 
 /// ([`super::guard::fallback_markdown`]): it keeps the pictures the view
 /// registered, allowed links, and the references of the notes it
 /// registered.
-fn fallback(paragraphs: &[Paragraph], depth: usize, st: &mut State) -> Vec<Md> {
+fn fallback(paragraphs: &[Paragraph], depth: usize, st: &mut State<'_>) -> Vec<Md> {
     super::guard::fallback_markdown(paragraphs, depth, true, &mut Kept { st })
 }
 
 /// The styled view's [`super::guard::Keeper`]: pictures with the key the
 /// view gave their source (none is registered anew), allowed links, the
 /// reference registered for the very note.
-struct Kept<'a> {
-    st: &'a mut State,
+struct Kept<'a, 'doc> {
+    st: &'a mut State<'doc>,
 }
 
-impl super::guard::Keeper for Kept<'_> {
+impl super::guard::Keeper for Kept<'_, '_> {
     fn picture(&mut self, image: &hwpforge_core::image::Image) -> Option<Md> {
         let key = self.st.assets.drawn.get(&image.path)?;
         Some(Md::image(Md::text(image_stem(&image.path)), key, &mut self.st.destinations))
     }
 
-    fn link(&mut self, text: &str, url: &str) -> Option<Md> {
+    fn link(&mut self, _: &Control, text: &str, url: &str) -> Option<Md> {
         super::link_url_allowed(url).then(|| {
             let label = Md::plain_parts(&[super::guard::Fallback::Text(text.to_string())]);
             Md::link(label, url, &mut self.st.destinations)
@@ -1641,7 +2329,12 @@ impl super::guard::Keeper for Kept<'_> {
 }
 
 /// Encodes a single control element into styled markdown.
-fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
+    if !ctx.in_comment {
+        if let Some((kind, reason)) = super::control_loss(control, true) {
+            st.links.record(control, st.at, kind, reason);
+        }
+    }
     match control {
         // Only an allowed URL (`link_url_allowed`) is written as a link; its
         // text is Markdown text either way.
@@ -1651,27 +2344,43 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
             if super::link_url_allowed(url) {
                 Md::link(Md::text(text), url, &mut st.destinations)
             } else {
+                if !ctx.in_comment {
+                    st.links.record(control, st.at, "hyperlink", "url_not_allowed");
+                }
                 self::text(text, ctx)
             }
         }
-        // A note at depth 0 outside a memo is a document definition; a note
-        // inside a note body (directly or through a shape or group) or inside
-        // a memo is written inline. 이것을 실패시키는 것: 깊이 조건 삭제 · 메모
-        // 조건 삭제(`notes_follow_depth_and_memo`).
+        // Memo content retains its inline projection. Every visible note
+        // outside it uses the same registration path, including descendants.
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
-            let body = extract_note_body(paragraphs, styles, st, ctx);
-            if ctx.note_depth > 0 || ctx.in_comment {
+            if ctx.in_comment {
+                let body = extract_note_body(paragraphs, styles, st, ctx);
                 let mut md = Md::syntax("(주: ");
                 md.push(Md::join(body, " "));
                 md.push_syntax(")");
                 md
             } else {
-                note_definition(control, body, paragraphs, st, ctx)
+                register_note(control, paragraphs, styles, st, ctx)
             }
         }
-        Control::TextBox { paragraphs, .. }
-        | Control::Ellipse { paragraphs, .. }
-        | Control::Polygon { paragraphs, .. } => shape_text(paragraphs, styles, st, ctx),
+        Control::TextBox { paragraphs, caption, .. }
+        | Control::Ellipse { paragraphs, caption, .. }
+        | Control::Polygon { paragraphs, caption, .. } => {
+            let result = shape_text(paragraphs, caption.as_ref(), styles, st, ctx);
+            if !ctx.in_comment {
+                st.links.shape(control, st.at, !result.as_str().trim().is_empty());
+            }
+            result
+        }
+        Control::Line { caption, .. }
+        | Control::Rect { caption, .. }
+        | Control::Arc { caption, .. }
+        | Control::Curve { caption, .. }
+        | Control::ConnectLine { caption, .. }
+            if caption.is_some() =>
+        {
+            shape_text(&[], caption.as_ref(), styles, st, ctx)
+        }
         Control::Equation { script, .. } => match render_equation(script) {
             EqnRender::Latex(latex) => match Md::math(&latex) {
                 Some(latex) => latex,
@@ -1708,7 +2417,12 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
         // 쓰기(`markup_safety` 의 빈 상호 참조).
         // A field: the filled value if any, else the hint — the HWPX
         // encoder's hint fallback order.
-        Control::CrossRef { .. } | Control::Field { .. } => {
+        Control::CrossRef { .. }
+        | Control::Field { .. }
+        | Control::TextArt { .. }
+        | Control::PathField { .. }
+        | Control::UnknownSummary { .. }
+        | Control::DateCodeField { .. } => {
             text(&super::styled_display(control).unwrap_or_default(), ctx)
         }
         Control::FieldBoundary {
@@ -1749,30 +2463,51 @@ fn control_md(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: 
 /// 이것을 실패시키는 것: 표시 문자열 이스케이프 삭제 · href 이스케이프 삭제
 /// (`link_text_cannot_inject_markup`) · HTML 칸 인라인 각주를 Markdown 으로 그린
 /// 뒤 HTML escape 하기.
-fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Html {
+fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Html {
+    if !ctx.in_comment {
+        if let Some((kind, reason)) = super::control_loss(control, true) {
+            st.links.record(control, st.at, kind, reason);
+        }
+    }
     match control {
         Control::Hyperlink { text, url } => {
             if super::link_url_allowed(url) {
                 Html::link(text, url, &mut st.destinations)
             } else {
+                if !ctx.in_comment {
+                    st.links.record(control, st.at, "hyperlink", "url_not_allowed");
+                }
                 Html::text(text)
             }
         }
         Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
-            if ctx.note_depth > 0 || ctx.in_comment {
+            if ctx.in_comment {
                 let mut html = Html::syntax("(주: ");
                 html.push(Html::join(extract_note_body_html(paragraphs, styles, st, ctx), " "));
                 html.push_syntax(")");
                 html
             } else {
-                // A definition is Markdown; its marker is written as it is.
-                let body = extract_note_body(paragraphs, styles, st, ctx);
-                Html::note_mark(note_definition(control, body, paragraphs, st, ctx))
+                Html::note_mark(register_note(control, paragraphs, styles, st, ctx))
             }
         }
-        Control::TextBox { paragraphs, .. }
-        | Control::Ellipse { paragraphs, .. }
-        | Control::Polygon { paragraphs, .. } => shape_text_html(paragraphs, styles, st, ctx),
+        Control::TextBox { paragraphs, caption, .. }
+        | Control::Ellipse { paragraphs, caption, .. }
+        | Control::Polygon { paragraphs, caption, .. } => {
+            let result = shape_text_html(paragraphs, caption.as_ref(), styles, st, ctx);
+            if !ctx.in_comment {
+                st.links.shape(control, st.at, !result.as_str().trim().is_empty());
+            }
+            result
+        }
+        Control::Line { caption, .. }
+        | Control::Rect { caption, .. }
+        | Control::Arc { caption, .. }
+        | Control::Curve { caption, .. }
+        | Control::ConnectLine { caption, .. }
+            if caption.is_some() =>
+        {
+            shape_text_html(&[], caption.as_ref(), styles, st, ctx)
+        }
         // The LaTeX is cell text (a `<` or `&` in it is a character — a math
         // renderer reads the decoded text); a script too deep to convert is
         // ordinary cell text. 이것을 실패시키는 것: LaTeX 이스케이프 삭제
@@ -1786,23 +2521,28 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx
             Html::text(&format!("{main_text}({sub_text})"))
         }
         Control::Compose { compose_text, .. } => Html::text(compose_text),
-        Control::CrossRef { .. } | Control::Field { .. } => {
+        Control::CrossRef { .. }
+        | Control::Field { .. }
+        | Control::TextArt { .. }
+        | Control::PathField { .. }
+        | Control::UnknownSummary { .. }
+        | Control::DateCodeField { .. } => {
             Html::text(&super::styled_display(control).unwrap_or_default())
         }
-        // The memo comment shown as cell text, as before.
+        // Memo comments stay syntax in a cell; anchors remain HTML text.
         Control::FieldBoundary {
             boundary: hwpforge_core::control::FieldBoundary::Start(start),
         } => start
             .annotation
             .as_ref()
-            .map_or_else(Html::new, |content| Html::text(memo(content, styles, st, ctx).as_str())),
+            .map_or_else(Html::new, |content| Html::memo_comment(memo(content, styles, st, ctx))),
         // HTML text makes no block, so the anchor's text runs as before.
         // 이것을 실패시키는 것: 문단 렌더러로(`memo_anchor_out_of_scope_is_base_output`).
         Control::Memo { content, anchor_runs, .. } => {
             let mut html = Html::text(
                 &anchor_runs.iter().filter_map(|r| r.content.plain_text()).collect::<String>(),
             );
-            html.push(Html::text(memo(content, styles, st, ctx).as_str()));
+            html.push(Html::memo_comment(memo(content, styles, st, ctx)));
             html
         }
         Control::AutoNumber { num, format, .. } => {
@@ -1815,32 +2555,150 @@ fn control_html(control: &Control, styles: &dyn StyleLookup, st: &mut State, ctx
     }
 }
 
-/// Registers a note definition (its raw text and place kept for the final
-/// check) and returns its marker.
-fn note_definition(
+/// Remember an omitted occurrence as an empty mark so fallback does not visit
+/// its whitespace body or consume a reference number.
+fn omit_empty_note(
     control: &Control,
-    body: Vec<Md>,
     paragraphs: &[Paragraph],
-    st: &mut State,
+    st: &mut State<'_>,
+    ctx: Ctx,
+) -> bool {
+    if ctx.in_comment || !super::empty_note(paragraphs) {
+        return false;
+    }
+    let path = st.links.path(super::SourceId::Control(control as *const Control as usize), st.at);
+    st.links.omitted.insert(path.clone());
+    st.links.record_path(path, st.at, control.kind_name(), "empty_note");
+    let at = st.note_at(control as *const Control as usize);
+    st.note_marks.insert(at, Md::new());
+    true
+}
+
+/// Whether this paragraph's projection contains only inline content.
+/// Flattened shapes keep the text layout unless their contents emit real blocks.
+fn note_inline(paragraph: &Paragraph, ctx: Ctx) -> bool {
+    super::spread_groups(&paragraph.runs).all(|(part, _)| match part {
+        Part::Table(_) | Part::Image(_) => false,
+        Part::Control(control) => {
+            let (paragraphs, caption) = match control {
+                Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. } => {
+                    (paragraphs.as_slice(), caption.as_ref())
+                }
+                Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. } => (&[][..], caption.as_ref()),
+                _ => return true,
+            };
+            let Some(inner) = ctx.enter() else {
+                return true;
+            };
+            paragraphs
+                .iter()
+                .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+                .all(|p| note_inline(p, inner))
+        }
+        Part::Text(_) => true,
+    })
+}
+
+/// Registers a completed definition using the body's shared block renderer.
+fn register_note(
+    control: &Control,
+    paragraphs: &[Paragraph],
+    styles: &dyn StyleLookup,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
-    let raw = match ctx.enter() {
-        // Notes in a note body are written inline, not registered: none to
-        // keep as references.
-        Some(inner) => fallback(paragraphs, inner.depth, st)
-            .into_iter()
-            .map(Md::into_string)
-            .collect::<Vec<_>>()
-            .join(" "),
-        None => super::guard::plain_text(TOO_DEEP),
-    };
-    let mark = if matches!(control, Control::Footnote { .. }) {
-        st.notes.add_footnote(body, raw, st.at)
-    } else {
-        st.notes.add_endnote(body, raw, st.at)
-    };
     let at = st.note_at(control as *const Control as usize);
+    if let Some(mark) = st.note_marks.get(&at) {
+        return mark.clone();
+    }
+    if omit_empty_note(control, paragraphs, st, ctx) {
+        return Md::new();
+    }
+    let loss_index = st.links.groups.get(&st.at).map_or(0, Vec::len);
+    let end = matches!(control, Control::Endnote { .. });
+    let (slot, mark) = st.notes.reserve(end, st.at);
     st.note_marks.insert(at, mark.clone());
+    let warning = (ctx.note_depth > 0).then(|| {
+        let id = st.links.original(super::SourceId::Control(control as *const Control as usize));
+        let paths =
+            st.links.originals.get_or_insert_with(|| super::source_paths(st.links.sections));
+        debug_assert!(paths.contains_key(&id), "registered note has an original run path");
+        let path = st.links.path(id, st.at);
+        let index = st.warnings.len();
+        st.warnings.push(MdWarning::PlacementIncompatible {
+            construct: "nested_note",
+            path: Some(path),
+            range: None,
+        });
+        index
+    });
+    st.links.note_breaks(paragraphs, st.at);
+    let role = if matches!(control, Control::Footnote { .. }) { "footnote" } else { "endnote" };
+    let (body, raw) = match ctx.enter() {
+        Some(inner) => {
+            let inner = Ctx {
+                note_depth: ctx.note_depth + 1,
+                cell: false,
+                guarded: false,
+                caption_text: false,
+                ..inner
+            };
+            let mut lists = ListIndent::default();
+            let body = render_paragraphs(
+                paragraphs,
+                Flow { section: st.at.0, document: None, role: Some(role), ctx: inner },
+                styles,
+                st,
+                &mut ListMeasures::default(),
+                &mut lists,
+            );
+            st.warnings.extend(
+                lists
+                    .take_presentation_lost()
+                    .into_iter()
+                    .map(|numbering_id| MdWarning::NumberingPresentationLost { numbering_id }),
+            );
+            let raw = fallback(paragraphs, inner.depth, st);
+            (body, raw)
+        }
+        None => (
+            vec![Block {
+                lists: Vec::new(),
+                markdown: TOO_DEEP.into(),
+                source: None,
+                body: false,
+                tight: false,
+            }],
+            vec![Md::plain_parts(&[super::guard::Fallback::Text(TOO_DEEP.into())])],
+        ),
+    };
+    if body.iter().all(|b| b.markdown.is_empty()) {
+        if let Some(index) = warning {
+            st.warnings.remove(index);
+            // Retain the inline loss even if later reservations prevent reuse
+            // of this number. Never discard another note's definition.
+            st.notes.release(slot);
+            let previous_len = st.links.groups.get(&st.at).map_or(0, Vec::len);
+            st.links.record(control, st.at, control.kind_name(), "container_flattened");
+            if let Some(groups) = st.links.groups.get_mut(&st.at) {
+                if groups.len() > previous_len {
+                    // The enclosing loss precedes losses found inside its body.
+                    let loss = groups.remove(previous_len);
+                    groups.insert(loss_index, loss);
+                }
+            }
+            let inline = Md::syntax("(주: )");
+            st.note_marks.insert(at, inline.clone());
+            return inline;
+        }
+    }
+    st.notes.fill(slot, body, raw);
     mark
 }
 
@@ -1863,9 +2721,9 @@ fn math_free_text(raw: &str, ctx: Ctx) -> Md {
 /// one comment and not text, and every `-` escaped, so the body holds no
 /// `--` and cannot close the comment ([`super::guard::comment_kind`]).
 /// Author/date are no longer carried (Memo): HWPX wire never surfaced them.
-fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
     let Some(inner) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
-    let inner = Ctx { in_comment: true, guarded: false, ..inner };
+    let inner = Ctx { in_comment: true, guarded: false, caption_text: false, ..inner };
     let body: Vec<Md> =
         content.iter().map(|p| paragraph_text_styled(p, styles, st, inner)).collect();
     let body = Md::join(body, " ");
@@ -1884,11 +2742,17 @@ fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ct
 fn extract_note_body(
     paragraphs: &[Paragraph],
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Md> {
     let Some(inner) = ctx.enter() else { return vec![Md::syntax(TOO_DEEP)] };
-    let inner = Ctx { note_depth: ctx.note_depth + 1, guarded: false, ..inner };
+    let inner = Ctx {
+        cell: ctx.cell,
+        note_depth: ctx.note_depth + 1,
+        guarded: false,
+        caption_text: false,
+        ..inner
+    };
     paragraphs
         .iter()
         .map(|p| paragraph_text_styled(p, styles, st, inner).layout(|s| s.trim().to_string()))
@@ -1901,11 +2765,12 @@ fn extract_note_body(
 fn extract_note_body_html(
     paragraphs: &[Paragraph],
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Vec<Html> {
     let Some(inner) = ctx.enter() else { return vec![Html::syntax(TOO_DEEP)] };
-    let inner = Ctx { note_depth: ctx.note_depth + 1, guarded: false, ..inner };
+    let inner =
+        Ctx { note_depth: ctx.note_depth + 1, guarded: false, caption_text: false, ..inner };
     paragraphs
         .iter()
         .map(|p| extract_paragraph_text_html(p, styles, st, inner).trimmed())
@@ -1915,10 +2780,24 @@ fn extract_note_body_html(
 
 /// A text box's or shape's text in Markdown: each paragraph drawn, joined
 /// by a space and trimmed.
-fn shape_text(paragraphs: &[Paragraph], styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn shape_text(
+    paragraphs: &[Paragraph],
+    caption: Option<&hwpforge_core::caption::Caption>,
+    styles: &dyn StyleLookup,
+    st: &mut State<'_>,
+    ctx: Ctx,
+) -> Md {
+    if !ctx.in_comment {
+        if let Some(caption) = caption {
+            st.links.caption(caption, st.at, "shape_caption", "container_flattened");
+        }
+    }
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
-    let parts: Vec<Md> =
-        paragraphs.iter().map(|p| paragraph_text_styled(p, styles, st, ctx)).collect();
+    let parts: Vec<Md> = paragraphs
+        .iter()
+        .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+        .map(|p| paragraph_text_styled(p, styles, st, ctx))
+        .collect();
     Md::join(parts, " ").layout(|s| s.trim().to_string())
 }
 
@@ -1926,13 +2805,22 @@ fn shape_text(paragraphs: &[Paragraph], styles: &dyn StyleLookup, st: &mut State
 /// 이것을 실패시키는 것: Markdown 렌더러로 그리기(`html_cell_shape_text_is_html`).
 fn shape_text_html(
     paragraphs: &[Paragraph],
+    caption: Option<&hwpforge_core::caption::Caption>,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
+    if !ctx.in_comment {
+        if let Some(caption) = caption {
+            st.links.caption(caption, st.at, "shape_caption", "container_flattened");
+        }
+    }
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
-    let parts: Vec<Html> =
-        paragraphs.iter().map(|p| extract_paragraph_text_html(p, styles, st, ctx)).collect();
+    let parts: Vec<Html> = paragraphs
+        .iter()
+        .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+        .map(|p| extract_paragraph_text_html(p, styles, st, ctx))
+        .collect();
     Html::join(parts, " ").trimmed()
 }
 
@@ -2003,23 +2891,48 @@ impl InlineFormat {
     ///   equivalent → HTML tags.
     /// - Otherwise → markdown markers (`**`, `*`, `~~`).
     fn wrap(&self, text: &str, ctx: Ctx) -> Md {
+        self.wrap_recorded(text, ctx, false).out
+    }
+
+    fn wrap_recorded(&self, text: &str, ctx: Ctx, tags: bool) -> Writer {
+        if tags && ctx.guarded && !ctx.cell && paragraph_parts(text).len() > 1 {
+            let mut out = Writer::default();
+            for (part, separator) in paragraph_parts(text) {
+                if separator {
+                    out.place(Md::text(part));
+                } else {
+                    out.place_joined(self.wrap_recorded(part, ctx, true));
+                }
+            }
+            return out;
+        }
         let md = |raw: &str| self::text(raw, ctx);
         if text.is_empty() {
-            return Md::new();
+            return Writer::default();
         }
 
         let has_basic = self.bold || self.italic || self.strikeout;
         let has_any = has_basic || self.underline || self.superscript || self.subscript;
 
         if !has_any {
-            return md(text);
+            let mut out = Writer::default();
+            out.place_text(md(text), Vec::new());
+            return out;
         }
 
         // Move leading/trailing whitespace outside formatting markers.
         // CommonMark: `** text**` fails (space after opening marker).
         let trimmed = text.trim();
         if !shows_emphasis(text) {
-            return Md::text(text);
+            let mut out = Writer::default();
+            if self.underline && ctx.underline_spaces && !text.contains(['\n', '\r']) {
+                out.place(Md::tag("u", false));
+                out.place(md(text));
+                out.place(Md::tag("u", true));
+                return out;
+            }
+            out.place(Md::text(text));
+            return out;
         }
         let leading = &text[..text.len() - text.trim_start().len()];
         let trailing = &text[text.trim_end().len()..];
@@ -2031,8 +2944,9 @@ impl InlineFormat {
             || trimmed.chars().next_back().is_some_and(|c| c.is_ascii_punctuation());
 
         // Whitespace alone: no rule can fire on it.
-        let mut out = Md::text(leading);
-        if needs_html_only || (has_basic && (has_marker_conflicts || has_boundary_punct)) {
+        let mut out = Writer::default();
+        out.place(Md::text(leading));
+        if tags || needs_html_only || (has_basic && (has_marker_conflicts || has_boundary_punct)) {
             // HTML tags around Markdown text: a renderer still reads Markdown
             // inside inline HTML, so the text is Markdown-escaped, not
             // HTML-escaped. 이것을 실패시키는 것: 태그 안을 `escape_html` 로
@@ -2049,11 +2963,11 @@ impl InlineFormat {
             .filter_map(|(on, tag)| on.then_some(tag))
             .collect();
             for tag in &tags {
-                out.push(Md::tag(tag, false));
+                out.place(Md::tag(tag, false));
             }
-            out.push(md(trimmed));
+            out.place_text(md(trimmed), Vec::new());
             for tag in tags.iter().rev() {
-                out.push(Md::tag(tag, true));
+                out.place(Md::tag(tag, true));
             }
         } else {
             // Markdown path: no conflicting chars, safe to use markers.
@@ -2064,16 +2978,24 @@ impl InlineFormat {
                 (false, false) => "",
             };
             if self.strikeout {
-                out.push_syntax("~~");
+                let at = out.place(Md::syntax("~~"));
+                out.markers.push(at);
             }
-            out.push_syntax(marker);
-            out.push(md(trimmed));
-            out.push_syntax(marker);
+            let at = out.place(Md::syntax(marker));
+            if !at.is_empty() {
+                out.markers.push(at);
+            }
+            out.place_text(md(trimmed), self.marks(text).unwrap_or_default());
+            let at = out.place(Md::syntax(marker));
+            if !at.is_empty() {
+                out.markers.push(at);
+            }
             if self.strikeout {
-                out.push_syntax("~~");
+                let at = out.place(Md::syntax("~~"));
+                out.markers.push(at);
             }
         }
-        out.push(Md::text(trailing));
+        out.place(Md::text(trailing));
         out
     }
 
@@ -2105,6 +3027,9 @@ impl InlineFormat {
         }
         let mut result = Html::text(text);
         if !shows_emphasis(text) {
+            if self.underline && !text.contains(['\n', '\r']) {
+                return Html::wrap("u", result);
+            }
             return result;
         }
         for (on, tag) in [
@@ -2152,7 +3077,7 @@ fn table_to_styled_markdown(
     table: &Table,
     styles: &dyn StyleLookup,
     html_context: bool,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     if table.rows.is_empty() {
@@ -2172,7 +3097,7 @@ fn table_to_styled_markdown(
 /// It fixes the width; a later row's cells past it are not drawn at all,
 /// so they leave no picture asset and no note definition behind.
 /// 이것을 실패시키는 것: 잘릴 칸도 그린 뒤 버리기(`gfm_cut_cells_leave_nothing`).
-fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Md {
+fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
     let width = table.rows.first().map_or(0, |r| r.cells.len()).max(1);
     let mut rows: Vec<Vec<Cell>> = Vec::new();
@@ -2187,21 +3112,10 @@ fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ct
                         line.raw(Md::syntax("\n"));
                     }
                     let mut part = Line::default();
-                    guarded_runs(p, styles, st, ctx, &mut part);
+                    guarded_runs(p, styles, st, ctx, &mut part, false);
                     line.joined(part);
                 }
-                let (md, kept) = line.finish(ctx);
-                let md = if kept {
-                    md
-                } else {
-                    // The final cell is the check and fallback unit. Other
-                    // cells, the table and its outer caption stay intact.
-                    // 이것을 실패시키는 것: 칸 실패를 부모 Body로 전파
-                    // (`joined_cell_emphasis_stays_local`).
-                    super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
-                    Md::join(fallback(&cell.paragraphs, ctx.depth, st), "\n")
-                };
-                cells.push(md.into_cell());
+                cells.push(line.finish(ctx).into_cell());
                 continue;
             }
             let parts: Vec<Md> =
@@ -2220,7 +3134,7 @@ fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ct
 }
 
 /// Renders a table as HTML `<table>` with colspan/rowspan attributes.
-fn table_to_html(table: &Table, styles: &dyn StyleLookup, st: &mut State, ctx: Ctx) -> Html {
+fn table_to_html(table: &Table, styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Html {
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
     let mut lines = vec![Html::syntax("<table>"), Html::syntax("<tbody>")];
     for row in &table.rows {
@@ -2275,11 +3189,14 @@ fn style_base(paragraph: &Paragraph, styles: &dyn StyleLookup) -> Option<InlineF
 fn extract_paragraph_text_html(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     let mut kept = None;
     let paragraph = expanded(paragraph, st, &mut kept);
+    if !ctx.in_comment {
+        st.links.groups(&paragraph.runs, st.at);
+    }
     let base = style_base(paragraph, styles);
     let mut output = Html::new();
     let mut current_format = InlineFormat::default();
@@ -2312,11 +3229,11 @@ fn extract_paragraph_text_html(
             Part::Control(control) => output.push(control_html(control, styles, st, ctx)),
             Part::Image(image) => {
                 output.push(emit_picture_html(image, styles, st, ctx));
-                output.push(html_caption(image.caption.as_ref(), styles, st, ctx));
+                output.push(html_caption(image.caption.as_ref(), "image_caption", styles, st, ctx));
             }
             Part::Table(table) => {
                 output.push(table_to_html(table, styles, st, ctx));
-                output.push(html_caption(table.caption.as_ref(), styles, st, ctx));
+                output.push(html_caption(table.caption.as_ref(), "table_caption", styles, st, ctx));
             }
         }
     }
@@ -2339,19 +3256,23 @@ fn extract_paragraph_text_html(
 /// (`captions_are_checked_in_the_final_body`).
 fn guarded_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Line {
     let mut line = Line::default();
     let Some(caption) = caption else { return line };
+    if !ctx.in_comment {
+        st.links.caption(caption, st.at, kind, "container_flattened");
+    }
     let Some(ctx) = ctx.enter() else {
         line.raw(Md::syntax(TOO_DEEP));
         return line;
     };
     for p in &caption.paragraphs {
         let mut part = Line::default();
-        guarded_runs(p, styles, st, ctx, &mut part);
+        guarded_runs(p, styles, st, ctx, &mut part, false);
         if !part.is_blank() {
             line.raw(Md::syntax("\n\n"));
             line.joined(part);
@@ -2390,21 +3311,55 @@ fn image_rel_path(path: &str, styles: &dyn StyleLookup) -> String {
 /// 버리기(`caption_pictures_and_html_table_captions_are_kept`).
 fn styled_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Md {
     let Some(caption) = caption else { return Md::new() };
+    if !ctx.in_comment {
+        st.links.caption(caption, st.at, kind, "container_flattened");
+    }
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
+    let ctx = Ctx { caption_text: !ctx.in_comment && ctx.note_depth == 0, ..ctx };
+    let view =
+        (!ctx.in_comment && ctx.note_depth == 0 && !ctx.cell).then_some(EmphasisView::Caption);
     let mut out = Md::new();
     for p in &caption.paragraphs {
-        let t = paragraph_text_styled(p, styles, st, ctx);
+        let t = paragraph_text_styled_in_view(p, styles, st, ctx, view);
         if !t.as_str().trim().is_empty() {
+            let t = t.layout(|t| comments_after_text(&t));
+            let t = if ctx.note_depth > 0 && !ctx.in_comment && !ctx.cell && note_inline(p, ctx) {
+                checked_note_caption(
+                    t,
+                    |st| fallback(std::slice::from_ref(p), ctx.depth, st).remove(0),
+                    st,
+                )
+            } else {
+                t
+            };
             out.push_syntax("\n\n");
-            out.push(t.layout(|t| comments_after_text(&t)));
+            out.push(t);
         }
     }
     out
+}
+
+/// A note caption's replacement uses the same comment placement as its styled text.
+fn checked_note_caption(
+    rendered: Md,
+    plain: impl FnOnce(&mut State<'_>) -> Md,
+    st: &mut State<'_>,
+) -> Md {
+    checked_note_text(
+        rendered,
+        |st| plain(st).layout(|text| comments_after_text(&text)),
+        |text| render_definition("note", &[Md::text("BEFORE"), text.clone()]),
+        true,
+        true,
+        st,
+    )
+    .0
 }
 
 /// [`styled_caption`] inside an HTML table cell: the caption's paragraphs
@@ -2414,11 +3369,15 @@ fn styled_caption(
 /// (`caption_pictures_and_html_table_captions_are_kept`).
 fn html_caption(
     caption: Option<&hwpforge_core::caption::Caption>,
+    kind: &'static str,
     styles: &dyn StyleLookup,
-    st: &mut State,
+    st: &mut State<'_>,
     ctx: Ctx,
 ) -> Html {
     let Some(caption) = caption else { return Html::new() };
+    if !ctx.in_comment {
+        st.links.caption(caption, st.at, kind, "container_flattened");
+    }
     let Some(ctx) = ctx.enter() else { return Html::syntax(TOO_DEEP) };
     let mut out = Html::new();
     for p in &caption.paragraphs {
@@ -2446,7 +3405,9 @@ const CODE_FONTS: &[&str] = &[
     "Nanum Gothic Coding",
 ];
 
-/// Returns true if all text runs in the paragraph use a monospace/code font.
+/// Code-font text is a block only for the exact Markdown `code` role or
+/// when each run's font differs from the paragraph style's font. An unknown
+/// style font keeps the font-only fallback.
 fn is_code_paragraph(paragraph: &Paragraph, styles: &dyn StyleLookup) -> bool {
     // `carries_text()` matches both `Text(String)` and `InlineText(...)`
     // so a paragraph that picked up `InlineText` after the HWPX
@@ -2459,10 +3420,18 @@ fn is_code_paragraph(paragraph: &Paragraph, styles: &dyn StyleLookup) -> bool {
     if text_runs.is_empty() || !list_format::holds_only_text(paragraph) {
         return false;
     }
+    let code_style = paragraph.style_ref.and_then(|id| styles.style_name(id)) == Some("code");
+    let style_font = paragraph
+        .style_ref
+        .and_then(|id| styles.style_char_shape(id))
+        .and_then(|id| styles.char_font_name(id));
     text_runs.iter().all(|run| {
         styles
             .char_font_name(run.char_shape_id)
-            .map(|name| CODE_FONTS.iter().any(|cf| name.contains(cf)))
+            .map(|name| {
+                CODE_FONTS.iter().any(|cf| name.contains(cf))
+                    && (code_style || style_font.is_none_or(|base| name != base))
+            })
             .unwrap_or(false)
     })
 }
@@ -2582,6 +3551,120 @@ mod tests {
     // -----------------------------------------------------------------------
     // Task 4: Basic encode_styled skeleton
     // -----------------------------------------------------------------------
+
+    // 이것을 실패시키는 것: fallback의 Keeper에서 거부 URL 손실을 기록하기.
+    // 이것을 실패시키는 것: HTML 칸의 메모 본문 링크에도 손실 경고를 내기.
+    // 이것을 실패시키는 것: 식별 순회에서 칸·캡션·주석·메모 anchor 중 하나를 건너뛰기.
+    #[test]
+    fn hyperlink_identity_visits_container_bodies_and_captions() {
+        use hwpforge_core::caption::Caption;
+        use hwpforge_core::control::{FieldBoundary, FieldStart, GroupChild};
+        let link = || Run::control(Control::hyperlink("A", "#x"), CharShapeIndex::new(0));
+        let caption = || Caption::new(vec![para(vec![link()])], Default::default());
+        let mut table = Table::new(vec![TableRow::new(vec![TableCell::new(
+            vec![para(vec![link()])],
+            u(8000),
+        )])]);
+        table.caption = Some(caption());
+        let mut image = Image::new("image.png", u(1000), u(1000), ImageFormat::Png);
+        image.caption = Some(caption());
+        let mut textbox = text_box(vec![para(vec![link()])]);
+        if let Control::TextBox { caption: target, .. } = &mut textbox {
+            *target = Some(caption());
+        }
+        let mut rect = Control::rect(u(1000), u(1000)).unwrap();
+        if let Control::Rect { caption: target, .. } = &mut rect {
+            *target = Some(caption());
+        }
+        let mut start = FieldStart::default();
+        start.annotation = Some(vec![para(vec![link()])]);
+        let runs = vec![
+            Run::table(table, CharShapeIndex::new(0)),
+            Run::image(image, CharShapeIndex::new(0)),
+            group(vec![GroupChild::Shape(textbox)]),
+            Run::control(rect, CharShapeIndex::new(0)),
+            note(vec![link()]),
+            Run::control(
+                Control::Memo {
+                    content: vec![para(vec![link()])],
+                    anchor_runs: vec![link()],
+                    metadata: Default::default(),
+                },
+                CharShapeIndex::new(0),
+            ),
+            Run::control(
+                Control::FieldBoundary { boundary: FieldBoundary::Start(Box::new(start)) },
+                CharShapeIndex::new(0),
+            ),
+        ];
+        assert_eq!(super::super::guard::link_order(&runs).len(), 8);
+        let mut links = super::super::SourceLosses::default();
+        assert_eq!(links.alias_copy(&runs, &runs.clone()).len(), 25);
+    }
+
+    #[test]
+    fn memo_html_link_losses_stay_suppressed() {
+        let content = vec![para(vec![merged_cell_table(vec![Run::control(
+            Control::hyperlink("A", "#x"),
+            CharShapeIndex::new(0),
+        )])])];
+        let control = Control::Memo { content, anchor_runs: vec![], metadata: Default::default() };
+        let document =
+            validated_document(vec![para(vec![Run::control(control, CharShapeIndex::new(0))])]);
+        let output = encode_styled(&document, &MockStyles::new());
+        assert!(output.markdown.contains(">A</td>"));
+        assert_eq!(output.warnings, vec![]);
+    }
+
+    #[test]
+    fn fallback_candidates_do_not_create_link_losses() {
+        let p = para(vec![Run::control(Control::hyperlink("A", "#x"), CharShapeIndex::new(0))]);
+        let document = validated_document(vec![p]);
+        let p = &document.sections()[0].paragraphs[0];
+        let control = p.runs[0].content.as_control().unwrap();
+        let mut st = State::new();
+        st.links = super::super::SourceLosses::new(document.sections());
+        assert_eq!(fallback(std::slice::from_ref(p), 0, &mut st)[0], "A");
+        assert!(st.links.groups.is_empty());
+        control_md(control, &MockStyles::new(), &mut st, Ctx::default());
+        control_md(control, &MockStyles::new(), &mut st, Ctx::default());
+        fallback(std::slice::from_ref(p), 0, &mut st);
+        assert_eq!(
+            st.links.warnings().collect::<Vec<_>>(),
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![hwpforge_core::node_path::CorePath::new(0, "paragraphs[0].runs[0]")],
+                range: None
+            }]
+        );
+    }
+
+    // 이것을 실패시키는 것: 깊이로 생략해야 할 하위 트리까지 그리기.
+    #[test]
+    fn cut_subtrees_report_only_their_carrier() {
+        let p = para(vec![Run::control(
+            text_box(vec![para(vec![Run::control(
+                Control::hyperlink("A", "#x"),
+                CharShapeIndex::new(0),
+            )])]),
+            CharShapeIndex::new(0),
+        )]);
+        let document = validated_document(vec![p]);
+        let mut st = State::new();
+        st.links = super::super::SourceLosses::new(document.sections());
+        let ctx = Ctx { depth: 32, ..Ctx::default() };
+        let p = &document.sections()[0].paragraphs[0];
+        assert_eq!(paragraph_text_styled(p, &MockStyles::new(), &mut st, ctx), TOO_DEEP);
+        assert_eq!(
+            st.links.warnings().collect::<Vec<_>>(),
+            vec![super::super::representation_loss_tests::loss(
+                "text_box",
+                "container_flattened",
+                "paragraphs[0].runs[0]"
+            )]
+        );
+    }
 
     #[test]
     fn encode_styled_plain_text() {
@@ -2942,7 +4025,8 @@ mod tests {
                 Li::Cont(level) => {
                     styles.para_style_names.insert(
                         id,
-                        hwpforge_blueprint::markdown::list_continuation_style_name(level),
+                        hwpforge_blueprint::markdown::list_continuation_style_name(level, None)
+                            .unwrap(),
                     );
                 }
                 Li::Body => {}
@@ -3975,6 +5059,33 @@ mod tests {
         assert!(output.markdown.contains("let x = 1;"));
     }
 
+    // 이것을 실패시키는 것: 스타일 글꼴을 모를 때 false 로 반환.
+    #[test]
+    fn code_font_falls_back_when_the_style_font_is_unknown() {
+        struct UnknownBase(Option<CharShapeIndex>);
+        impl StyleLookup for UnknownBase {
+            fn char_font_name(&self, id: CharShapeIndex) -> Option<&str> {
+                (id.get() == 1).then_some("D2Coding")
+            }
+            fn style_char_shape(&self, _id: StyleRef) -> Option<CharShapeIndex> {
+                self.0
+            }
+        }
+        for style_ref in [None, Some(StyleRef::new(0))] {
+            for base_shape in [None, Some(CharShapeIndex::new(0))] {
+                let mut p = Paragraph::with_runs(
+                    vec![Run::text("code", CharShapeIndex::new(1))],
+                    ParaShapeIndex::new(0),
+                );
+                p.style_ref = style_ref;
+                assert_eq!(
+                    encode_styled(&validated_document(vec![p]), &UnknownBase(base_shape)).markdown,
+                    "```\ncode\n```"
+                );
+            }
+        }
+    }
+
     #[test]
     fn code_block_flushed_at_section_end() {
         let doc = validated_document(vec![Paragraph::with_runs(
@@ -4563,6 +5674,57 @@ mod tests {
         assert_eq!(comments_after_text(&format!("{c}{m}")), format!("{c}{m}"));
     }
 
+    // 이것을 실패시키는 것: 캡션 대체 글의 메모 처리를 빼기.
+    #[test]
+    fn note_caption_fallback_moves_retained_memo_after_text() {
+        let mut st = State::new();
+        let styles = MockStyles::new();
+        let comment = memo(
+            &[para(vec![Run::text("M", CharShapeIndex::new(0))])],
+            &styles,
+            &mut st,
+            Ctx::default(),
+        );
+        let mut rendered = comment.clone();
+        rendered.push(Md::tag("u", false));
+        rendered.push(Md::text("A\n\nB"));
+        rendered.push(Md::tag("u", true));
+        let rendered = rendered.layout(|text| comments_after_text(&text));
+        // The Core fallback flattens memo bodies; exercise the placement
+        // contract also with an already-rendered memo retained as syntax.
+        let out = checked_note_caption(
+            rendered,
+            |_| {
+                let mut plain = comment;
+                plain.push(Md::text("A  B"));
+                plain
+            },
+            &mut st,
+        );
+        assert_eq!(out.as_str(), "A  B<!-- memo: M -->");
+        assert_eq!(st.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
+        // The caption is inside an intentional block, whose final placement
+        // does not apply Body comment layout a second time.
+        let input = format!(
+            "R[^1]\n\n{}",
+            render_note_definition(
+                "1",
+                &[Block {
+                    lists: Vec::new(),
+                    markdown: format!("| CELL |\n| --- |\n\n{out}"),
+                    source: None,
+                    body: false,
+                    tight: false,
+                }],
+            )
+        );
+        let read = crate::MdDecoder::decode_with_default(&input).unwrap();
+        let control =
+            read.document.sections()[0].paragraphs[0].runs[1].content.as_control().unwrap();
+        let Control::Footnote { paragraphs, .. } = control else { panic!("expected note") };
+        assert_eq!(paragraphs[1].text_content(), "A  B");
+    }
+
     // --- Memo body is one well-formed comment ---
 
     /// Every `-` is escaped (an odd run too: no `--` is left to close the
@@ -4829,10 +5991,10 @@ mod tests {
 
     /// Notes follow the depth and memo rules: a note in a text box at depth 0
     /// is a document definition (numbered in drawing order); a note in a
-    /// text box inside a note body is inline and the output decodes; a
+    /// text box inside a note body keeps its own definition and decodes; a
     /// note in a memo is inline with no definition.
     ///
-    /// 이것을 실패시키는 것: 깊이 조건 삭제 · 메모 조건 삭제 · 글상자에서 수집기를 새로 만듦 ·
+    /// 이것을 실패시키는 것: 중첩 정의 등록 생략 · 메모 조건 삭제 · 글상자에서 수집기를 새로 만듦 ·
     /// 각주 본문 진입 때 `note_depth` +1 삭제.
     #[test]
     fn notes_follow_depth_and_memo() {
@@ -4855,7 +6017,9 @@ mod tests {
             ])]),
             &styles,
         );
-        assert_eq!(n2.markdown, "a[^1]\n\n[^1]: bc(주: d)");
+        assert_eq!(n2.markdown, "a[^1]\n\n[^1]: bc[^2]\n\n[^2]: d");
+        // 이것을 실패시키는 것: 보존한 중첩 주석의 배치 경고를 빼기.
+        assert!(n2.warnings.iter().any(|w| matches!(w, MdWarning::PlacementIncompatible { .. })));
         assert!(crate::MdDecoder::decode_with_default(&n2.markdown).is_ok());
         let memo = Control::Memo {
             content: vec![para(vec![t("m"), note(vec![t("f")])])],
@@ -5190,12 +6354,12 @@ mod tests {
     /// through a text box, through a shape in a text box — the link is an
     /// `<a>` with an escaped href and escaped text (a dangerous scheme keeps
     /// only the escaped text); in Markdown the text is Markdown-escaped. An
-    /// inline note in an HTML cell is drawn as HTML, its text escaped once
+    /// note referenced in an HTML cell keeps its separate definition, escaped once
     /// (no `&amp;lt;`, no Markdown backslash).
     ///
     /// 이것을 실패시키는 것: 표시 문자열 이스케이프 삭제(HTML·Markdown 각각) ·
     /// href 이스케이프 삭제 · HTML 칸 인라인 각주를 Markdown 으로 그린 뒤 HTML
-    /// escape 하기 · HTML 칸 밖 인라인 각주를 HTML 로 그리기.
+    /// escape 하기 · 중첩 자식 정의 채우기 생략.
     #[test]
     fn link_text_cannot_inject_markup() {
         let styles = MockStyles::new();
@@ -5252,16 +6416,16 @@ mod tests {
         let md =
             encode_styled(&validated_document(vec![para(vec![t("a"), deep])]), &styles).markdown;
         assert!(!md.contains("<b>"), "{md}");
-        assert!(md.contains("(주: &lt;b&gt;x&lt;/b&gt;)"), "{md}");
+        assert!(md.ends_with("[^2]: &lt;b&gt;x&lt;/b&gt;"), "{md}");
         let deep = note(vec![merged_cell_table(vec![note(vec![t("*x*")])])]);
         let md =
             encode_styled(&validated_document(vec![para(vec![t("a"), deep])]), &styles).markdown;
-        assert!(md.contains("(주: *x*)"), "{md}");
-        // Outside an HTML cell an inline note stays Markdown.
+        assert!(md.ends_with("[^2]: \\*x\\*"), "{md}");
+        // Each definition escapes its own text, independently of the reference cell.
         let deep = note(vec![note(vec![t("*x*")])]);
         let md =
             encode_styled(&validated_document(vec![para(vec![t("a"), deep])]), &styles).markdown;
-        assert!(md.contains("(주: \\*x\\*)"), "{md}");
+        assert!(md.ends_with("[^2]: \\*x\\*"), "{md}");
     }
 
     /// A callback may encode another document after the outer link was
@@ -5349,7 +6513,64 @@ mod tests {
         };
         let out = encode_styled(&validated_document(vec![para(vec![nest(16)])]), &styles);
         assert_eq!(out.markdown, "core");
-        assert!(out.warnings.is_empty());
+        let group_paths = [
+            "paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0]",
+        ]
+        .map(|path| hwpforge_core::node_path::CorePath::new(0, path))
+        .to_vec();
+        let text_box_paths = [
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].control.group.children[0]",
+            "paragraphs[0].runs[0].control.group.children[0]",
+        ]
+        .map(|path| hwpforge_core::node_path::CorePath::new(0, path))
+        .to_vec();
+        assert_eq!(
+            out.warnings,
+            vec![
+                MdWarning::RepresentationLost {
+                    kind: "group",
+                    reason: "container_flattened",
+                    paths: group_paths,
+                    range: None
+                },
+                MdWarning::RepresentationLost {
+                    kind: "text_box",
+                    reason: "container_flattened",
+                    paths: text_box_paths,
+                    range: None
+                }
+            ]
+        );
+
         for run in [
             nest(17),
             Run::control(Control::memo(vec![para(vec![nest(16)])]), CharShapeIndex::new(0)),
@@ -5393,19 +6614,47 @@ mod tests {
         };
         let out = draw("{a+b} over {c+d}");
         assert_eq!(out.markdown, "x\n\n$\\frac{a+b}{c+d}$");
-        assert!(out.warnings.is_empty());
+        assert_eq!(
+            out.warnings,
+            vec![super::super::representation_loss_tests::loss(
+                "equation",
+                "kind_projected_to_text",
+                "paragraphs[1].runs[0]"
+            )]
+        );
         let out = draw("<img src=x onerror=y>");
         assert!(!out.markdown.contains(['<', '>']), "{}", out.markdown);
         assert!(out.markdown.contains("\\lt ") && out.markdown.contains("\\gt "));
-        assert!(out.warnings.is_empty());
+        assert_eq!(
+            out.warnings,
+            vec![super::super::representation_loss_tests::loss(
+                "equation",
+                "kind_projected_to_text",
+                "paragraphs[1].runs[0]"
+            )]
+        );
         let out = draw("a`b");
         assert_eq!(out.markdown, "x\n\n$a`b$");
-        assert!(out.warnings.is_empty());
+        assert_eq!(
+            out.warnings,
+            vec![super::super::representation_loss_tests::loss(
+                "equation",
+                "kind_projected_to_text",
+                "paragraphs[1].runs[0]"
+            )]
+        );
         for script in ["a $ b", "[a](b)", "a \\"] {
             let out = draw(script);
             assert_eq!(
                 out.warnings,
-                vec![super::super::MdWarning::EquationAsText { section: 0, paragraph: 1 }],
+                vec![
+                    super::super::MdWarning::EquationAsText { section: 0, paragraph: 1 },
+                    super::super::representation_loss_tests::loss(
+                        "equation",
+                        "kind_projected_to_text",
+                        "paragraphs[1].runs[0]"
+                    )
+                ],
                 "{script}: {}",
                 out.markdown
             );
@@ -5488,5 +6737,164 @@ mod tests {
                 assert!(md.contains("<a href=") || md.contains("]("), "{url:?}: {md}");
             }
         }
+    }
+    // 이것을 실패시키는 것: 칸·메모·중첩 주석 문맥에서도 캡션 강조 검사 활성화.
+    #[test]
+    fn captions_in_cells_keep_existing_markers() {
+        let caption = hwpforge_core::caption::Caption::new(
+            vec![Paragraph::with_runs(
+                vec![
+                    Run::text("“혁신”", CharShapeIndex::new(1)),
+                    Run::text("을", CharShapeIndex::new(0)),
+                ],
+                ParaShapeIndex::new(0),
+            )],
+            hwpforge_core::caption::CaptionSide::Bottom,
+        );
+        let mut styles = MockStyles::new();
+        styles.bold_ids.push(1);
+        for ctx in [
+            Ctx { cell: true, ..Ctx::default() },
+            Ctx { in_comment: true, ..Ctx::default() },
+            Ctx { note_depth: 1, ..Ctx::default() },
+        ] {
+            let mut st = State::new();
+            assert_eq!(
+                styled_caption(Some(&caption), "image_caption", &styles, &mut st, ctx),
+                "\n\n**“혁신”**을"
+            );
+            assert!(st.warnings.is_empty());
+        }
+    }
+    // 이것을 실패시키는 것: 글 없는 도형의 깊이 진입 전 반환 제거.
+    #[test]
+    fn captionless_shapes_at_depth_limit_draw_nothing() {
+        let styles = MockStyles::new();
+        let shape = Control::line(
+            hwpforge_core::control::ShapePoint::new(0, 0),
+            hwpforge_core::control::ShapePoint::new(1000, 0),
+        )
+        .unwrap();
+        for guarded in [false, true] {
+            let ctx = Ctx {
+                depth: crate::lossless_grammar::MAX_NESTING_DEPTH,
+                guarded,
+                ..Ctx::default()
+            };
+            let mut st = State::new();
+            let p = para(vec![Run::control(shape.clone(), CharShapeIndex::new(0))]);
+            assert_eq!(paragraph_text_styled(&p, &styles, &mut st, ctx), "");
+            assert_eq!(control_html(&shape, &styles, &mut st, ctx), "");
+            assert_eq!(fallback(&[p], ctx.depth, &mut st)[0], "");
+            assert!(st.warnings.is_empty());
+        }
+    }
+
+    // 이것을 실패시키는 것: 저장된 문단 또는 도형 항목 방문 제거.
+    #[test]
+    fn stored_paragraph_and_shape_items_keep_their_text() {
+        let bold = InlineFormat { bold: true, ..InlineFormat::default() };
+        let mut joined = Line::default();
+        joined.text("A", bold);
+        let mut first = Line::default();
+        first.text("B", bold);
+        let mut second = Line::default();
+        second.text("C", InlineFormat::default());
+        let items = vec![
+            Item::Raw(Md::syntax("R")),
+            Item::Plain(Md::text("P"), None),
+            Item::Math(Md::syntax("$x$")),
+            Item::Joined(joined),
+            Item::ShapeText(vec![first, second]),
+        ];
+        assert_eq!(render_items(&items, Ctx::default(), false).out, "RP$x$**A** **B** C");
+        assert_eq!(
+            tagged_items(&items, Ctx::default()),
+            "RP$x$<strong>A</strong> <strong>B</strong> C"
+        );
+    }
+    // 이것을 실패시키는 것: 마지막 예약 확인을 지우거나 반대 종류의 예약을 회수하기.
+    #[test]
+    fn releasing_note_reservations_preserves_later_definitions() {
+        for end in [false, true] {
+            let mut notes = FootnoteCollector::new();
+            let (first, _) = notes.reserve(end, (0, 0));
+            let (later, _) = notes.reserve(end, (0, 0));
+            notes.fill(
+                later,
+                vec![Block {
+                    lists: Vec::new(),
+                    markdown: "LATER".into(),
+                    source: None,
+                    body: true,
+                    tight: false,
+                }],
+                vec![Md::text("LATER")],
+            );
+            notes.release(first);
+            let (last, mark) = notes.reserve(end, (0, 0));
+            assert_eq!(mark.as_str(), if end { "[^e3]" } else { "[^3]" });
+            notes.release(last);
+            let blocks = notes.render_definitions();
+            assert_eq!(blocks.len(), 2);
+            assert_eq!(blocks[1].markdown, if end { "[^e2]: LATER" } else { "[^2]: LATER" });
+        }
+    }
+
+    // 이것을 실패시키는 것: 정의 전체 대체에서 원래 참조를 버리기 또는 보존 목록 기록을 남기기.
+    #[test]
+    fn note_fallback_keeps_definition_layout() {
+        let block = |markdown: &str| Block {
+            lists: Vec::new(),
+            markdown: markdown.into(),
+            source: None,
+            body: false,
+            tight: false,
+        };
+        let mut notes = FootnoteCollector::new();
+        let (child_slot, child) = notes.reserve(false, (0, 0));
+        notes.fill(child_slot, vec![block("CHILD")], vec![Md::text("CHILD")]);
+        let path = hwpforge_core::node_path::CorePath::new(
+            0,
+            "paragraphs[0].runs[0].control.footnote.paragraphs[1]",
+        );
+        let mut list = block("- ITEM[^1]");
+        list.lists.push(path.clone());
+        let mut item = Md::text("ITEM");
+        item.push(child);
+        let (parent_slot, parent) = notes.reserve(false, (0, 0));
+        notes.fill(
+            parent_slot,
+            vec![block("| CELL |\n| --- |"), list, block("<div>INVALID</div>")],
+            vec![Md::text("CELL"), item, Md::text("INVALID")],
+        );
+        let mut blocks = vec![block(parent.as_str())];
+        blocks.extend(notes.render_definitions());
+        let mut warnings = vec![MdWarning::ListSemanticsLost {
+            section: 0,
+            path: path.relative().into(),
+            list: hwpforge_core::ParagraphListRef::Bullet {
+                bullet_id: hwpforge_foundation::BulletIndex::new(0),
+                level: 0,
+            },
+            reason: "container_projection",
+        }];
+        let destinations = Default::default();
+        let allowed = super::super::guard::Allowed {
+            tags: super::super::guard::STYLED_TAGS,
+            destinations: &destinations,
+            decoder_structure: true,
+        };
+        let (markdown, _) = super::super::guard::checked(blocks, &allowed, &mut warnings);
+        assert_eq!(markdown, "[^2]\n\n[^1]: CHILD\n\n[^2]: CELL\n\n    ITEM[^1]\n\n    INVALID");
+        assert_eq!(warnings.len(), 2);
+        assert!(matches!(
+            warnings[0],
+            MdWarning::ListSemanticsLost { reason: "container_projection", .. }
+        ));
+        assert_eq!(warnings[1], MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 });
+        let read = crate::MdDecoder::decode_with_default(&markdown).unwrap();
+        assert_eq!(read.document.sections()[0].paragraphs.len(), 1);
+        assert_eq!(read.warnings.len(), 1);
     }
 }

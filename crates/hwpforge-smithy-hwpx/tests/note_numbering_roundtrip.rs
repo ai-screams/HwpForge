@@ -237,41 +237,44 @@ fn short_heading_text_keeps_title_mark() {
     }
 }
 
-/// titleMark 각주 문서는 재인코드에서 번호 머리가
-/// 생략된다(`NoteHeadSkipped`) — 편집기(stamper)는 이 의미 손상을 무음
-/// 반환하지 않고 **fail-closed** 해야 한다 (admission 은 Core 비교라 이
-/// 손상을 못 본다: 디코더가 FOOTNOTE autoNum 을 Core 로 올리지 않음).
+/// Missing image assets must be refused at the final encode without output.
+// 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
 #[test]
-fn stamper_fails_closed_on_note_head_skip() {
+fn stamper_rejects_unresolved_image_reference() {
     use hwpforge_smithy_hwpx::stamp::{HwpxStamper, StamperError};
 
     let store = minimal_store();
-    let images = ImageStore::new();
-
-    let mut heading_body = Paragraph::with_runs(
-        vec![Run::text("제목 각주", CharShapeIndex::new(0))],
-        ParaShapeIndex::new(0),
+    let picture = hwpforge_core::Image::from_path(
+        "BinData/missing.png",
+        hwpforge_foundation::HwpUnit::new(1000).unwrap(),
+        hwpforge_foundation::HwpUnit::new(1000).unwrap(),
     );
-    heading_body.heading_level = Some(1);
-    let section = Section::with_paragraphs(
+    let mut doc = Document::new();
+    doc.add_section(Section::with_paragraphs(
         vec![Paragraph::with_runs(
-            vec![Run::control(Control::footnote(vec![heading_body]), CharShapeIndex::new(0))],
+            vec![Run::image(picture, CharShapeIndex::new(0))],
             ParaShapeIndex::new(0),
         )],
         PageSettings::a4(),
-    );
-    let mut doc = Document::new();
-    doc.add_section(section);
+    ));
     let validated = doc.validate().expect("validate");
-    let base = HwpxEncoder::encode(&validated, &store, &images).expect("encode");
+    let outcome = HwpxEncoder::encode_with_diagnostics(
+        &validated,
+        &store,
+        &ImageStore::new(),
+        hwpforge_smithy_hwpx::EncodeOptions::default(),
+    )
+    .unwrap();
+    assert!(outcome.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ImageReferenceUnresolved { reference, .. } if reference == "missing")));
+    let base = outcome.bytes;
 
-    let err = HwpxStamper::stamp(&base, &[])
-        .expect_err("titleMark 각주의 번호 머리 생략을 무음 반환하면 안 됨");
+    let err = HwpxStamper::stamp(&base, &[]).expect_err("누락 그림 참조를 무음 반환하면 안 됨");
 
     // `Codec(String)` 이 아니라 typed 경고를 실은 변형이어야 한다.
     let StamperError::SemanticLoss { warnings, others } = &err else {
         panic!("다른 오류: {err:?}");
     };
+    assert!(warnings.iter().all(|w| w.code() == "IMAGE_REFERENCE_UNRESOLVED"));
     assert!(!warnings.is_empty(), "의미 손상 경고가 비었다: {err:?}");
     assert!(
         warnings.iter().all(EncodeWarning::is_semantic_loss),
@@ -287,3 +290,62 @@ fn stamper_fails_closed_on_note_head_skip() {
         "Display 문자열이 드리프트했다: {err}"
     );
 }
+
+// 이것을 실패시키는 것: placeholder에도 titleMark 강제 부착 또는 spacer 본문 병합.
+#[test]
+fn hyperlink_heading_notes_keep_fields_and_number_heads() {
+    for end in [false, true] {
+        let mut heading = Paragraph::with_runs(
+            vec![Run::control(
+                Control::Hyperlink {
+                    text: "링크".into(), url: "https://example.invalid/".into()
+                },
+                CharShapeIndex::new(0),
+            )],
+            ParaShapeIndex::new(0),
+        );
+        heading.heading_level = Some(1);
+        let ctrl =
+            if end { Control::endnote(vec![heading]) } else { Control::footnote(vec![heading]) };
+        let mut doc = Document::new();
+        doc.add_section(Section::with_paragraphs(
+            vec![Paragraph::with_runs(
+                vec![Run::control(ctrl, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            )],
+            PageSettings::a4(),
+        ));
+        let out = HwpxEncoder::encode_with_diagnostics(
+            &doc.validate().unwrap(),
+            &minimal_store(),
+            &ImageStore::new(),
+            hwpforge_smithy_hwpx::EncodeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.warnings.iter().map(EncodeWarning::code).collect::<Vec<_>>(),
+            ["TITLE_MARK_SKIPPED"]
+        );
+        let xml = section_xml(&out.bytes, 0);
+        let root = note_xml::Element::parse(&xml);
+        let note = root.find(if end { "hp:endNote" } else { "hp:footNote" });
+        assert_eq!(note.descendants("hp:autoNum").len(), 1);
+        assert_eq!(note.descendants("hp:fieldBegin").len(), 1);
+        assert_eq!(note.descendants("hp:fieldEnd").len(), 1);
+        assert!(note.descendants("hp:t").iter().any(|t| t.text == "링크"));
+        assert!(!xml.contains("__HWP"));
+        let read = HwpxDecoder::decode(&out.bytes).unwrap();
+        let ctrl = read.document.sections()[0].paragraphs[0].runs[0].content.as_control().unwrap();
+        let ps = match ctrl {
+            Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                paragraphs
+            }
+            _ => panic!("note"),
+        };
+        assert!(
+            matches!(ps[0].runs[0].content.as_control(), Some(Control::Hyperlink { text, .. }) if text == "링크")
+        );
+    }
+}
+#[path = "support/xml.rs"]
+mod note_xml;

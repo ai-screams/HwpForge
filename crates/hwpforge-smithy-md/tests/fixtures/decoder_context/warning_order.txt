@@ -1,0 +1,77 @@
+성공
+sections:
+- paragraphs:
+  - runs:
+    - content:
+        Text: 거부 본문
+      char_shape_id: 0
+    - content:
+        Control:
+          Footnote:
+            inst_id: null
+            paragraphs:
+            - runs:
+              - content:
+                  Text: ''
+                char_shape_id: 12
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 33
+      char_shape_id: 0
+    - content:
+        Control:
+          Endnote:
+            inst_id: null
+            paragraphs:
+            - runs:
+              - content:
+                  Text: ''
+                char_shape_id: 12
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 34
+      char_shape_id: 0
+    para_shape_id: 0
+    column_break: false
+    page_break: false
+    style_ref: 0
+  - runs:
+    - content:
+        Text: 셋
+      char_shape_id: 10
+    para_shape_id: 10
+    column_break: false
+    page_break: false
+    style_ref: 10
+  page_settings:
+    width: 59528
+    height: 84189
+    margin_left: 5669
+    margin_right: 5669
+    margin_top: 5669
+    margin_bottom: 5669
+    header_margin: 4252
+    footer_margin: 4252
+    gutter_type: LeftOnly
+    mirror_margins: false
+    landscape: false
+  text_direction: Horizontal
+metadata:
+  title: null
+  author: null
+  subject: null
+  description: null
+  last_saved_by: null
+  keywords: []
+  created: null
+  modified: null
+  extras: {}
+[RepresentationLost { kind: "html_comment", reason: "comment_discarded", paths: [], range: Some(0..17) }, RepresentationLost { kind: "hyperlink", reason: "url_not_allowed", paths: [], range: Some(19..43) }, ContentLost { kind: "chart" }, ContentLost { kind: "memo" }, ListStartNormalized { requested: 3, used: 1 }]
+Markdown read representation lost: kind=html_comment, reason=comment_discarded, locations=[bytes 0..17]
+Markdown read representation lost: kind=hyperlink, reason=url_not_allowed, locations=[bytes 19..43]
+chart comment left out: its content is not read back from Markdown
+memo comment left out: its content is not read back from Markdown
+numbered list starting at 3 is written starting at 1
+[]

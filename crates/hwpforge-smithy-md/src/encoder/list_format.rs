@@ -75,6 +75,9 @@ pub(super) struct ListIndent {
 struct Open {
     level: u8,
     column: usize,
+    /// The marker and task bytes actually chosen when this item opened.
+    marker: &'static str,
+    task: &'static str,
     group: Option<Group>,
     closed: Option<Closed>,
 }
@@ -94,6 +97,31 @@ struct Closed {
 }
 
 impl ListIndent {
+    /// Laid-out ancestors needed to read one item's or continuation's candidate.
+    /// Only open items matter; preceding sibling text need not be parsed again.
+    pub(super) fn context(&self, item: bool) -> String {
+        let count = self.open.len().saturating_sub(usize::from(item));
+        self.open[..count]
+            .iter()
+            .map(|open| {
+                format!(
+                    "{}{}{}BEFORE\n\n",
+                    " ".repeat(open.column - open.marker.len()),
+                    open.marker,
+                    open.task
+                )
+            })
+            .collect()
+    }
+
+    /// Reuses the current item's marker and indentation for replacement text.
+    pub(super) fn item_text(&self, text: &str) -> String {
+        let open = self.open.last().expect("an item was just placed");
+        let first =
+            format!("{}{}{}", " ".repeat(open.column - open.marker.len()), open.marker, open.task);
+        lay_out(&first, text, open.column)
+    }
+
     /// A list item at `level`, indented to the content column of its
     /// nearest open item of a smaller level (0 for none), so a level that
     /// skips one nests one step deeper. With no text, its marker alone. A
@@ -123,7 +151,6 @@ impl ListIndent {
             (ListItemKind::Number, _) => "1. ",
             (ListItemKind::Bullet, _) => "- ",
         };
-        self.open.push(Open { level, column: indent + marker.len(), group, closed: None });
         // A numbered item has no task marker: its checked state is dropped.
         // 이것을 실패시키는 것: 번호 항목에도 `[x]`(`numbered_list_ignores_checked_state`).
         let task = match (kind, checked) {
@@ -131,6 +158,14 @@ impl ListIndent {
             (ListItemKind::Bullet, Some(false)) => "[ ] ",
             _ => "",
         };
+        self.open.push(Open {
+            level,
+            column: indent + marker.len(),
+            marker,
+            task,
+            group,
+            closed: None,
+        });
         let first = format!("{}{marker}{task}", " ".repeat(indent));
         // A task marker is read only with whitespace after it, even at the
         // end of the document.
@@ -148,7 +183,14 @@ impl ListIndent {
     /// 이것을 실패시키는 것: 등록 삭제(`lossy_mapped_item_parents_children`).
     pub(super) fn mapped_item(&mut self, text: &str) -> String {
         self.reset();
-        self.open.push(Open { level: 0, column: 2, group: None, closed: None });
+        self.open.push(Open {
+            level: 0,
+            column: 2,
+            marker: "- ",
+            task: "",
+            group: None,
+            closed: None,
+        });
         self.separator.get_or_insert(false);
         self.empty_head = text.trim().is_empty();
         if self.empty_head {
@@ -166,6 +208,11 @@ impl ListIndent {
         self.held();
         let head = std::mem::take(&mut self.empty_head);
         self.separator.get_or_insert(head);
+        self.continuation_text(text)
+    }
+
+    /// The same placement without consuming the separator again for a candidate.
+    pub(super) fn continuation_text(&self, text: &str) -> String {
         let column = self.column();
         lay_out(&" ".repeat(column), text.trim_start_matches([' ', '\t', '\n']), column)
     }
@@ -356,14 +403,18 @@ pub(super) fn numbering_of(
 /// styles: its paragraph shape's reserved continuation style name, on a
 /// shape with no list or heading semantics of its own. Both views read a
 /// continuation through this one rule.
-pub(super) fn continuation_level(paragraph: &Paragraph, styles: &dyn StyleLookup) -> Option<u8> {
+pub(super) fn continuation_level(
+    paragraph: &Paragraph,
+    styles: &dyn StyleLookup,
+    note_role: Option<&str>,
+) -> Option<u8> {
     let id = paragraph.para_shape_id;
     if styles.para_heading_level(id).is_some() || styles.para_list(id).is_some() {
         return None;
     }
     let name = styles.para_style_name(id)?;
-    parse_list_continuation_style_name(name).or_else(|| {
-        parse_code_continuation_style_name(name).filter(|_| !holds_only_text(paragraph))
+    parse_list_continuation_style_name(name, note_role).or_else(|| {
+        parse_code_continuation_style_name(name, note_role).filter(|_| !holds_only_text(paragraph))
     })
 }
 
@@ -393,6 +444,7 @@ pub(super) fn holds_no_table(paragraph: &Paragraph) -> bool {
 pub(super) fn code_continuation_level(
     paragraph: &Paragraph,
     styles: &dyn StyleLookup,
+    note_role: Option<&str>,
 ) -> Option<u8> {
     let id = paragraph.para_shape_id;
     if styles.para_heading_level(id).is_some() || styles.para_list(id).is_some() {
@@ -400,7 +452,7 @@ pub(super) fn code_continuation_level(
     }
     styles
         .para_style_name(id)
-        .and_then(parse_code_continuation_style_name)
+        .and_then(|name| parse_code_continuation_style_name(name, note_role))
         .filter(|_| holds_only_text(paragraph))
 }
 
@@ -413,10 +465,15 @@ pub(super) fn code_continuation_level(
 pub(super) fn container_list_losses(
     sections: &[Section],
     styles: &dyn StyleLookup,
+    lossy: bool,
     warnings: &mut Vec<MdWarning>,
 ) {
     FieldInventory::visit_flows(sections, |section, paragraphs, path| {
-        if path == "paragraphs" {
+        let first = path.split('.').next().unwrap_or("").split('[').next().unwrap_or("");
+        let furniture =
+            matches!(first, "header" | "headers" | "footer" | "footers" | "master_pages");
+        let memo = path.split('.').any(|part| matches!(part, "memo" | "annotation"));
+        if path == "paragraphs" || furniture || (lossy && memo) {
             return;
         }
         for (index, paragraph) in paragraphs.iter().enumerate() {

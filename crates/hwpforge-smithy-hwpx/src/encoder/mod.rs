@@ -430,9 +430,8 @@ pub enum EncodeWarning {
         /// 드롭 사유.
         reason: String,
     },
-    /// 각주/미주 번호 머리(autoNum)를 안전하게 주입할 수 없어 생략함 —
-    /// 예: 첫 문단이 titleMark run 으로 시작 (TOC "첫 run" 불변식 및
-    /// 전체-run 치환 키와 충돌해 안전한 삽입 지점이 없다).
+    /// 과거 각주/미주 번호 머리(autoNum) 생략을 나타내는 호환 경고.
+    /// 현재 인코더는 방출하지 않지만 공개 값과 의미 손상 분류는 유지한다.
     NoteHeadSkipped {
         /// 해당 note 의 중첩 경로.
         path: crate::decoder::ParagraphPath,
@@ -567,7 +566,7 @@ impl EncodeWarning {
     ///
     /// | 변형 | 의미 손상 | 사유 |
     /// | -- | -- | -- |
-    /// | [`Self::NoteHeadSkipped`] | 예 | 각주/미주 가시 번호가 산출물에서 사라진다 |
+    /// | [`Self::NoteHeadSkipped`] | 예 | 각주/미주 가시 번호 손실을 나타내는 호환 변형 (현재 미방출) |
     /// | [`Self::TitleMarkSkipped`] | 예 | TOC 제목 표식이 붙지 않아 목차가 어긋난다 |
     /// | [`Self::NoteRestartIgnored`] | 예 | 구역별 재시작 번호가 반영되지 않아 번호가 틀어진다 |
     /// | [`Self::ContentLost`] | 예 | 도형이 정확한 위치에서 벗어나 쓰이거나, 컨트롤·run 내용이 산출물에서 빠진다 |
@@ -1347,7 +1346,7 @@ impl HwpxEncoder {
     ///
     /// # Warnings are discarded
     ///
-    /// 이 편의 API 는 [`EncodeWarning`] (각주 번호 머리 생략·titleMark 보류
+    /// 이 편의 API 는 [`EncodeWarning`] (titleMark 보류
     /// 등 의미 경고)을 **폐기한다**. 사용자-노출 write 표면은 반드시
     /// [`Self::encode_with_diagnostics`] 로 경고를 표면화할 것 — CLI/MCP
     /// `convert`·`from-json`·`restyle` 이 그 경로다.

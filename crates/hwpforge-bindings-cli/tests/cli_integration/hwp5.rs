@@ -132,6 +132,32 @@ mod input_editing {
         wire
     }
 
+    // 이것을 실패시키는 것: 숫자 경고 수만 읽고 Debug 상세 배열은 버리기.
+    #[test]
+    fn warning_channel_keeps_unknown_control_details() {
+        let tmp = super::test_tmp();
+        for loss in [false, true] {
+            let input = tmp.join("input.hwp");
+            let output = tmp.join("output.hwpx");
+            std::fs::write(&input, source(loss)).unwrap();
+            let (stdout, stderr, exit) =
+                super::run(&["--json", "convert-hwp5", path(&input), "-o", path(&output)]);
+            let items = super::warnings::collect("convert-hwp5", &stdout, &stderr, exit).unwrap();
+            assert_eq!(items.len(), usize::from(loss));
+            if loss {
+                let detail = items[0].as_str().unwrap();
+                assert!(
+                    detail.starts_with("Hwp5(DroppedControl { control: \"unknown_control\","),
+                    "{detail}"
+                );
+                assert!(detail.contains("zzzz"), "{detail}");
+                assert!(detail.contains("dropped 1 time(s)"), "{detail}");
+            }
+            let json: Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(json["warnings"], items.len());
+        }
+    }
+
     fn source(loss: bool) -> Vec<u8> {
         let mut package = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
         let mut header = vec![0; 256];
@@ -219,8 +245,12 @@ mod input_editing {
             .output()
             .unwrap();
         let wire = if out.status.success() { &out.stdout } else { &out.stderr };
-        let value = serde_json::from_slice(wire)
-            .unwrap_or_else(|_| json!({"raw":String::from_utf8_lossy(wire)}));
+        let value = if out.status.success() {
+            serde_json::from_slice(wire)
+                .unwrap_or_else(|_| json!({"raw":String::from_utf8_lossy(wire)}))
+        } else {
+            crate::warnings::failure(&String::from_utf8_lossy(wire)).unwrap()
+        };
         (out.status.code().unwrap(), value)
     }
     fn path(path: &Path) -> &str {

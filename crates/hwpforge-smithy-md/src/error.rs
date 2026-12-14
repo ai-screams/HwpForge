@@ -31,7 +31,7 @@ pub enum MdError {
         detail: String,
     },
 
-    /// A footnote/endnote definition never referenced from the body.
+    /// A footnote/endnote definition unreachable from the body and its notes.
     #[error("orphan note definition '[^{label}]' — defined but never referenced")]
     OrphanNoteDefinition {
         /// Original definition label.
@@ -52,7 +52,9 @@ pub enum MdError {
         label: String,
     },
 
-    /// A note reference inside another note's definition (HWP cannot nest notes).
+    /// Legacy nested-reference error retained for code compatibility (E6015).
+    /// The decoder accepts finite nested references; cycles and excessive
+    /// reference depth produce [`Self::UnsupportedStructure`] instead.
     #[error("nested note reference '[^{label}]' inside a note definition")]
     NestedNoteReference {
         /// Referenced label.

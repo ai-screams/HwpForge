@@ -118,6 +118,8 @@ An operation that edits an HWPX document also raises `DECODE_FAILED` when the pa
 | `stamp(request, *, manifest=True)`                                | `DocumentResult[StampReport]`      | `INPUT_ENTRIES_NOT_CARRIED`, `ENCODE_SEMANTIC_LOSS`                                                                 |
 | `restyle(*, preset)`                                              | `DocumentResult[RestyleReport]`    | `PRESET_NOT_FOUND`, `ENCODE_SEMANTIC_LOSS`                                                                          |
 
+`Document.to_md()` returns Markdown in `.text`. For styled and lossy output, `.report["warnings"]` reports losses of object kind, container membership, and omitted content as `REPRESENTATION_LOST`, with full messages containing the original Core locations. Styled output omits originally empty footnotes and endnotes, including parents containing only recursively empty notes, without references or definitions and does not consume numbers. See [Markdown write loss warnings](https://ai-scream.ai/HwpForge/guide/markdown-bridge.html#markdown-쓰기-손실-경고) for the exact conditions.
+
 `to_md(mode="lossless")` keeps what the preservation scope lists, raises `ENCODE_FAILED` for
 an object the scope lists as refused, and may leave out anything else (paragraph styles,
 headers and footers …) without an error — the scope is the "Lossless 보존 범위" section of the
@@ -162,6 +164,14 @@ An unverifiable deletion returns the original admission error and no bytes.
 | `convert_hwp5(data, *, carry_layout_cache=True)`       | `DocumentResult[ConvertHwp5Report]` | `HWP5_DECODE_FAILED`    |
 | `templates()`                                          | `TemplatesReport`                   | —                       |
 | `schema(*, kind="document")`                           | `SchemaReport`                      | —                       |
+
+`convert_md` also reports rejected link destinations as `REPRESENTATION_LOST`, with their UTF-8 byte ranges in the complete input, a BOM and front matter included.
+
+Ordinary HTML comments in body text, note definitions and HTML table cells are dropped with a `REPRESENTATION_LOST` warning (`html_comment` / `comment_discarded`) that carries their source byte range. Comments between the cells of an HTML table are errors.
+
+Note definitions accept headings, lists, quotes, code, rules, GFM/supported HTML tables (with `<tbody>`), and Markdown/HTML links and images under the body policies. Finite nested and repeated references expand at each occurrence. References inside definitions emit `PLACEMENT_INCOMPATIBLE` once per original source occurrence, with UTF-8 byte ranges in the complete input including a BOM and front matter; copying definitions does not multiply these warnings. Cycles and reference chains beyond 32 notes including the outermost note (Rust `E6003`), or the document-wide 8 MiB expansion budget counting text, structure and copied strings (`E6016`), fail as `MD_DECODE_FAILED`. Core structure validation applies separately. Styled writing preserves actual note lists and continuations, headings, code, tables, and images inside definitions. Nested notes outside memo bodies use separate references and definitions. Originally empty notes are omitted; nested notes that are not originally empty but render an empty body (for example, only LF, CR, non-breaking spaces, or a bookmark) use the inline `(주: …)` projection and emit `REPRESENTATION_LOST` with reason `container_flattened`. Each preserved nested occurrence emits `PLACEMENT_INCOMPATIBLE` at its original Core run path (`path: Some(…)`, `range: None` in Rust); read warnings instead use source UTF-8 byte ranges. Notes inside memo bodies retain the inline `(주: …)` projection.
+
+Styled writing does not reconstruct equation kinds or quote structure, match shared numbering on screen, or preserve LF-only notes and leading LF characters. New note block and nested reference output may be rejected by older decoders. List loss warnings remain for projected content, including table cells, captions, and text boxes.
 
 Every report but `templates()` and `schema()` carries a `warnings` key, which is always
 present and worth reading before saving the result.

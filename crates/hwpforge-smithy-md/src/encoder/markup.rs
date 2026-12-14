@@ -29,9 +29,10 @@ fn read_back(url: &str) -> String {
 
 /// Markdown the encoder made, whether its last non-whitespace content is a
 /// table the encoder made ([`Md::ending_block`]), and how many `\` end it
-/// (kept so [`join`] does not count them again for every piece).
+/// (kept so [`join`] does not count them again for every piece), and whether
+/// its nonempty pieces are source whitespace without CR or LF.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Md(String, bool, usize);
+pub(crate) struct Md(String, bool, usize, bool);
 
 /// Markdown safe inside a GFM table cell.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -74,6 +75,11 @@ fn lines(raw: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Source spaces and tabs may trail a table; line endings keep their old layout.
+fn source_space(s: &str) -> bool {
+    !s.contains(['\n', '\r']) && s.chars().all(char::is_whitespace)
+}
+
 impl Md {
     /// Empty markup.
     pub(crate) fn new() -> Self {
@@ -101,7 +107,9 @@ impl Md {
         for i in 0..chars.len() {
             push_text_char(&mut out, &chars, i);
         }
-        Self::of(out)
+        let mut md = Self::of(out);
+        md.3 = source_space(&md.0);
+        md
     }
 
     /// [`Md::text`] where the styled view guarantees that document text
@@ -145,7 +153,9 @@ impl Md {
             }
             push_text_char(&mut out, &chars, i);
         }
-        Self::of(out)
+        let mut md = Self::of(out);
+        md.3 = source_space(&md.0);
+        md
     }
 
     /// Plain-text fallback pieces: their text as
@@ -276,8 +286,10 @@ impl Md {
     /// ([`Md::ending_block`]), content goes after a blank line, so the table
     /// (an HTML block or GFM rows) cannot take it in, with its leading
     /// whitespace dropped as at a paragraph's start (after a blank line it
-    /// would indent a code block); whitespace alone keeps the table last.
-    /// 이것을 실패시키는 것: 빈 줄 넣기 삭제 · 공백에서 표시 끄기 · 앞 공백 남기기
+    /// would indent a code block). Source whitespace alone without CR or LF
+    /// is omitted and keeps the table last. Generated separators and source
+    /// pieces containing line endings keep their bytes.
+    /// 이것을 실패시키는 것: 빈 줄 넣기 삭제 · 대상 공백 다시 붙임 · 생략 중 표 끝 표시 끔 · 앞 공백 남기기
     /// (`body_check_and_table_end_close_the_rest`).
     pub(crate) fn push(&mut self, other: Md) {
         self.push_placed(other);
@@ -287,6 +299,10 @@ impl Md {
     /// markup in `self`, and where an escape went in earlier in `self` (a
     /// `!` before a link, [`join`]), shifting what was there.
     pub(crate) fn push_placed(&mut self, other: Md) -> (std::ops::Range<usize>, Option<usize>) {
+        if other.0.is_empty() || (self.1 && other.3) {
+            return (self.0.len()..self.0.len(), None);
+        }
+        let source_only = (self.0.is_empty() || self.3) && other.3;
         let piece = if !other.0.chars().all(char::is_whitespace) && self.1 {
             self.0.push_str("\n\n");
             self.2 = 0;
@@ -296,11 +312,17 @@ impl Md {
         };
         let (shifted, tail) = join(&mut self.0, piece, self.2);
         self.2 = tail;
+        self.3 = source_only && source_space(&self.0);
         let range = self.0.len() - piece.len()..self.0.len();
         if !other.0.chars().all(char::is_whitespace) {
             self.1 = other.1;
         }
         (range, shifted)
+    }
+
+    /// Whether appended source spaces still follow a table's block boundary.
+    pub(crate) fn ends_block(&self) -> bool {
+        self.1
     }
 
     /// The markup marked as ending with a table the encoder made: content
@@ -312,7 +334,7 @@ impl Md {
 
     fn of(s: String) -> Self {
         let tail = trailing_backslashes(&s);
-        Self(s, false, tail)
+        Self(s, false, tail, false)
     }
 
     /// Appends the encoder's own syntax.
@@ -339,7 +361,8 @@ impl Md {
     pub(crate) fn layout(self, f: impl FnOnce(String) -> String) -> Self {
         let s = f(self.0);
         let tail = trailing_backslashes(&s);
-        Self(s, self.1, tail)
+        let source_only = self.3 && source_space(&s);
+        Self(s, self.1, tail, source_only)
     }
 
     /// As a GFM table cell: `|` escaped, line endings `<br>` (markup has only
@@ -534,6 +557,12 @@ impl Html {
     /// as it is: the decoder reads a raw `[^label]` in a cell as one.
     pub(crate) fn note_mark(mark: Md) -> Self {
         Self(mark.into_string())
+    }
+
+    /// A memo comment already escaped and folded by the memo renderer.
+    /// Only that renderer's output enters here, without further escaping.
+    pub(crate) fn memo_comment(comment: Md) -> Self {
+        Self(comment.into_string())
     }
 
     /// `<tag>inner</tag>` for one of the encoder's inline tags.

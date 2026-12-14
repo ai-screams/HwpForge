@@ -199,15 +199,19 @@ fn each_paragraph_has_its_own_base() {
 /// so it turns no default off: the paragraph is still written against its
 /// style. A run with characters that turns the default off still does.
 /// 이것을 실패시키는 것: 공백·빈 run 을 해제로 보기 · 공백 run 을 판정에서 빼면서 글자 run 까지
-/// 빼기 · HTML 에서 공백만 태그로 감싸기.
+/// 빼기 · 밑줄 공백 분기 제거.
 #[test]
 fn whitespace_runs_turn_no_emphasis_off() {
     let three = |s: &str| [s.to_string(), s.to_string(), s.to_string()];
     assert_eq!(paths(Some(BOLD), vec![run("a", BOLD), run(" ", 0), run("b", BOLD)]), three("a b"));
     assert_eq!(paths(Some(BOLD), vec![run("a", BOLD), run("", 0), run("b", BOLD)]), three("ab"));
-    // Whitespace alone with an emphasis of its own is written plain on
-    // every path.
+    // Bold whitespace remains plain; internal underline is retained without
+    // changing how whitespace participates in the paragraph style comparison.
     assert_eq!(paths(Some(0), vec![run("a", 0), run(" ", BOLD), run("b", 0)]), three("a b"));
+    assert_eq!(
+        paths(Some(0), vec![run("a", 0), run(" ", UNDERLINE), run("b", 0)]),
+        three("a<u> </u>b")
+    );
     assert_eq!(
         paths(Some(BOLD), vec![run("a", BOLD), run(" ", 0), run("c", 0)]),
         ["**a** c".to_string(), "**a** c".to_string(), "<strong>a</strong> c".to_string()]

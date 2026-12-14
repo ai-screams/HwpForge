@@ -100,3 +100,28 @@ fn to_json_surfaces_layout_cache_dropped_decode_warning() {
     // no code (the `--json` assertion above is where the code shows up).
     assert!(text_stderr.contains("layout cache dropped"), "{text_stderr}");
 }
+
+// 이것을 실패시키는 것: 지정 경고 채널을 수집하지 않기.
+#[test]
+fn warning_channel_keeps_all_layout_warnings() {
+    let tmp = test_tmp();
+    let input = tmp.join("input.hwpx");
+    let output = tmp.join("output.json");
+    for (bytes, count) in
+        [(warning_inputs::plain_hwpx(1), 0), (warning_inputs::stale_line_cache_hwpx(2), 2)]
+    {
+        std::fs::write(&input, bytes).unwrap();
+        let (stdout, stderr, exit) =
+            run(&["--json", "to-json", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        let items = warnings::collect("to-json", &stdout, &stderr, exit).unwrap();
+        assert_eq!(items.len(), count, "{stdout}\n{stderr}");
+        let messages = [
+            "layout cache dropped at section[0].para[0]: lineseg textpos 70: coordinate 70 outside [0, 18]",
+            "layout cache dropped at section[0].para[1]: lineseg textpos 70: coordinate 70 outside [0, 2]",
+        ];
+        for (index, item) in items.iter().enumerate() {
+            assert_eq!(item["code"], "LAYOUT_CACHE_DROPPED");
+            assert_eq!(item["message"], messages[index]);
+        }
+    }
+}

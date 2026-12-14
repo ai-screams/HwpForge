@@ -7,10 +7,10 @@ mod document;
 mod fixtures;
 #[path = "support/json.rs"]
 mod json;
-#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod outline_xml;
 #[path = "support/style_references.rs"]
 mod style_references;
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml_tree;
 
 use fixtures::hwpx_fixture as fixture;
 use hwpforge::foundation::diagnostics::OpsCode;
@@ -237,17 +237,20 @@ fn paragraphs_counts_every_paragraph_in_every_section() {
 /// in `ENCODE_SEMANTIC_LOSS`) comes back here beside the bytes, because a
 /// generated document has no original meaning to lose.
 ///
-/// A footnote whose body starts with a heading is the cheapest trigger: the
-/// encoder cannot emit the visible number head for it and says so with
-/// `NoteHeadSkipped`, which `EncodeWarning::is_semantic_loss` classifies as a
-/// semantic loss.
+/// A hyperlink heading cannot receive its title mark without breaking the
+/// full-run replacement key; generation returns that semantic warning with bytes.
 #[test]
 fn a_semantic_loss_warning_comes_back_with_the_bytes_instead_of_replacing_them() {
-    let out = from_json(&document_with_a_title_mark_footnote(), &FromJsonOptions::default())
+    // 이것을 실패시키는 것: TitleMarkSkipped 의미 손상 경고 전달 제거.
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&document_with_a_heading_footnote()).unwrap();
+    payload["document"]["sections"][0]["paragraphs"][0]["runs"][1]["content"]["Control"]
+        ["Footnote"]["paragraphs"][0]["runs"][0]["content"] = serde_json::json!({"Control": {"Hyperlink": {"text": "링크", "url": "https://example.invalid/"}}});
+    let out = from_json(&serde_json::to_string(&payload).unwrap(), &FromJsonOptions::default())
         .expect("generation must not fail closed");
 
     let codes: Vec<String> = out.meta().warnings.into_iter().map(|w| w.code).collect();
-    assert!(codes.iter().any(|c| c == "NOTE_HEAD_SKIPPED"), "expected a semantic loss: {codes:?}");
+    assert!(codes.iter().any(|c| c == "TITLE_MARK_SKIPPED"), "expected a semantic loss: {codes:?}");
     assert!(!out.bytes.is_empty(), "the bytes are produced anyway");
     assert_eq!(out.sections, 1);
 }
@@ -778,10 +781,9 @@ fn an_unknown_control_comes_back_as_content_lost_with_the_bytes() {
     assert!(lost[0].message.contains("zzq"), "{}", lost[0].message);
 }
 
-/// An exported document whose only paragraph carries a footnote whose body
-/// is a heading. Built rather than loaded: no committed fixture triggers a
-/// semantic-loss encode warning.
-fn document_with_a_title_mark_footnote() -> String {
+/// An exported document whose only paragraph carries a footnote whose first
+/// paragraph is a heading, for checking number and title preservation.
+fn document_with_a_heading_footnote() -> String {
     use hwpforge::core::control::Control;
     use hwpforge::core::{Document, PageSettings, Paragraph, Run, Section};
     use hwpforge::foundation::{CharShapeIndex, ParaShapeIndex};
@@ -951,6 +953,27 @@ fn blank_memo_times(value: &mut serde_json::Value, blanked: &mut usize) {
     }
 }
 
+// 이것을 실패시키는 것: 제목 note 주입 가드 복원.
+#[test]
+fn normal_heading_note_generation_preserves_number_and_title() {
+    let out = from_json(&document_with_a_heading_footnote(), &FromJsonOptions::default()).unwrap();
+    assert!(!out.bytes.is_empty());
+    assert!(out.meta().warnings.is_empty());
+    let root = xml_tree::Element::parse(&note_package::section_xml(&out.bytes));
+    assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
+    let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let note = read.document.sections()[0].paragraphs[0]
+        .runs
+        .iter()
+        .find_map(|r| r.content.as_control())
+        .unwrap();
+    let hwpforge::core::Control::Footnote { paragraphs, .. } = note else { panic!("note") };
+    assert_eq!(paragraphs[0].heading_level, Some(1));
+    assert_eq!(paragraphs[0].text_content(), "제목 각주");
+}
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod note_package;
+
 // 이것을 실패시키는 것: 구역 선택 직렬화 생략, 인코더가 선택을 버림, base에서 빠진 선택을 물려받음.
 #[test]
 fn section_outline_selection_survives_json_and_missing_key_uses_first() {
@@ -964,12 +987,12 @@ fn section_outline_selection_survives_json_and_missing_key_uses_first() {
     );
     assert!(value["document"]["sections"][2].get("outline_numbering").is_none());
     let out = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap();
-    assert_eq!(outline_xml::outline_selection_values(&out.bytes), ["2", "0", "1"]);
+    assert_eq!(xml_tree::outline_selection_values(&out.bytes), ["2", "0", "1"]);
     let mut absent = value;
     absent["document"]["sections"][0].as_object_mut().unwrap().remove("outline_numbering");
     for options in [FromJsonOptions::default(), FromJsonOptions::default().with_base(bytes)] {
         let out = from_json(&absent.to_string(), &options).unwrap();
-        assert_eq!(outline_xml::outline_selection_values(&out.bytes)[0], "1");
+        assert_eq!(xml_tree::outline_selection_values(&out.bytes)[0], "1");
     }
 }
 

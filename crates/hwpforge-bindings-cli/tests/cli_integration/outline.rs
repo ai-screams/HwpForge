@@ -45,3 +45,24 @@ fn outline_surfaces_layout_cache_dropped_decode_warning() {
     assert_eq!(code2, 0);
     assert!(text_stderr.contains("[outline] LAYOUT_CACHE_DROPPED"), "{text_stderr}");
 }
+
+// 이것을 실패시키는 것: 지정 경고 채널 수집 시 message의 para[0]을 para[1]로 바꾸기.
+#[test]
+fn warning_channel_keeps_all_layout_warnings() {
+    const LAYOUT_CACHE_MESSAGE: &str = "layout cache dropped at section[0].para[0]: lineseg textpos 70: coordinate 70 outside [0, 18]";
+
+    let tmp = test_tmp();
+    let input = tmp.join("input.hwpx");
+    for (bytes, count) in
+        [(warning_inputs::plain_hwpx(1), 0), (warning_inputs::stale_line_cache_hwpx(1), 1)]
+    {
+        std::fs::write(&input, bytes).unwrap();
+        let (stdout, stderr, exit) = run(&["--json", "outline", input.to_str().unwrap()]);
+        let items = warnings::collect("outline", &stdout, &stderr, exit).unwrap();
+        assert_eq!(items.len(), count, "{stdout}\n{stderr}");
+        for item in &items {
+            assert_eq!(item["code"], "LAYOUT_CACHE_DROPPED");
+            assert_eq!(item["message"], LAYOUT_CACHE_MESSAGE);
+        }
+    }
+}

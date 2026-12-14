@@ -350,17 +350,10 @@ fn stamp_v2_uncovered_cell_and_unknown_field_rejected() {
     assert_eq!(value["code"], "INVALID_STAMP_MAP");
 }
 
-/// 회귀 잠금 (CLI stamp): 의미 손상은 typed `StamperError::SemanticLoss`
-/// 를 canonical `ENCODE_SEMANTIC_LOSS`로 내보내며 exit 2를 유지한다.
-/// 의미 손상을 포괄 실패로 축약하면 이 계약이 깨진다.
-///
-/// fixture 는 `smithy-hwpx/tests/note_numbering_roundtrip.rs` 의
-/// `stamper_fails_closed_on_note_head_skip` 과 같은 구성이다: 각주 본문의
-/// 첫 문단이 heading 이라 번호 머리를 넣을 안전한 지점이 없다.
+/// Missing image assets must be refused at the final encode without output.
+// 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
 #[test]
-// 이것을 실패시키는 것: canonical 출력 코드를 MUTANT로 치환.
 fn stamp_semantic_loss_keeps_the_codec_error_contract() {
-    use hwpforge_core::control::Control;
     use hwpforge_core::image::ImageStore;
     use hwpforge_core::page::PageSettings;
     use hwpforge_core::run::Run;
@@ -379,24 +372,32 @@ fn stamp_semantic_loss_keeps_the_codec_error_contract() {
     store.push_char_shape(HwpxCharShape::default());
     store.push_para_shape(HwpxParaShape::default());
 
-    let mut heading_body = Paragraph::with_runs(
-        vec![Run::text("제목 각주", CharShapeIndex::new(0))],
-        ParaShapeIndex::new(0),
+    let picture = hwpforge_core::Image::from_path(
+        "BinData/missing.png",
+        hwpforge_foundation::HwpUnit::new(1000).unwrap(),
+        hwpforge_foundation::HwpUnit::new(1000).unwrap(),
     );
-    heading_body.heading_level = Some(1);
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
         vec![Paragraph::with_runs(
-            vec![Run::control(Control::footnote(vec![heading_body]), CharShapeIndex::new(0))],
+            vec![Run::image(picture, CharShapeIndex::new(0))],
             ParaShapeIndex::new(0),
         )],
         PageSettings::a4(),
     ));
     let validated = doc.validate().expect("validate");
-    let base = HwpxEncoder::encode(&validated, &store, &ImageStore::new()).expect("encode");
+    let outcome = HwpxEncoder::encode_with_diagnostics(
+        &validated,
+        &store,
+        &ImageStore::new(),
+        hwpforge_smithy_hwpx::EncodeOptions::default(),
+    )
+    .unwrap();
+    assert!(outcome.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ImageReferenceUnresolved { reference, .. } if reference == "missing")));
+    let base = outcome.bytes;
 
     let tmp = test_tmp();
-    let src = tmp.join("titlemark-note.hwpx");
+    let src = tmp.join("missing-image.hwpx");
     std::fs::write(&src, &base).unwrap();
     // 빈 legacy 맵 = `HwpxStamper::stamp(&base, &[])` 와 같은 경로.
     let map = tmp.join("empty-map.json");
@@ -419,7 +420,7 @@ fn stamp_semantic_loss_keeps_the_codec_error_contract() {
         message.starts_with("encode produced a semantic-loss warning (fail-closed): "),
         "메시지가 드리프트했다 (접두사 없는 형태여야 한다): {message}"
     );
-    assert!(message.contains("note number head skipped"), "{message}");
+    assert!(message.contains("binaryItemIDRef"), "{message}");
     assert!(!out.exists(), "fail-closed 인데 산출물이 생성됐다");
 }
 

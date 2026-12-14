@@ -1,0 +1,98 @@
+성공
+sections:
+- paragraphs:
+  - runs:
+    - content:
+        Text: 본문
+      char_shape_id: 13
+    - content:
+        Control:
+          Footnote:
+            inst_id: null
+            paragraphs:
+            - runs:
+              - content:
+                  Text: 각주
+                char_shape_id: 14
+              - content:
+                  Text: ' '
+                char_shape_id: 12
+              - content:
+                  Text: 안
+                char_shape_id: 15
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 33
+      char_shape_id: 0
+    - content:
+        Control:
+          Endnote:
+            inst_id: null
+            paragraphs:
+            - runs:
+              - content:
+                  Text: 미주
+                char_shape_id: 14
+              - content:
+                  Text: ' '
+                char_shape_id: 12
+              - content:
+                  Text: 안
+                char_shape_id: 15
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 34
+      char_shape_id: 0
+    para_shape_id: 0
+    column_break: false
+    page_break: false
+    style_ref: 0
+  - runs:
+    - content:
+        Text: 뒤
+      char_shape_id: 13
+    - content:
+        Control:
+          Footnote:
+            inst_id: null
+            paragraphs:
+            - runs:
+              - content:
+                  Text: 각주 둘
+                char_shape_id: 14
+              para_shape_id: 76
+              column_break: false
+              page_break: false
+              style_ref: 33
+      char_shape_id: 0
+    para_shape_id: 0
+    column_break: false
+    page_break: false
+    style_ref: 0
+  page_settings:
+    width: 59528
+    height: 84189
+    margin_left: 5669
+    margin_right: 5669
+    margin_top: 5669
+    margin_bottom: 5669
+    header_margin: 4252
+    footer_margin: 4252
+    gutter_type: LeftOnly
+    mirror_margins: false
+    landscape: false
+  text_direction: Horizontal
+metadata:
+  title: null
+  author: null
+  subject: null
+  description: null
+  last_saved_by: null
+  keywords: []
+  created: null
+  modified: null
+  extras: {}
+[]
+[]

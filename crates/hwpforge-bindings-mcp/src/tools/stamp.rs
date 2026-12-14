@@ -355,7 +355,7 @@ mod tests {
     /// still reach the caller once a real edit and encode have happened in
     /// between. `LAYOUT_CACHE_DROPPED` is not a semantic-loss warning
     /// (`EncodeWarning::is_semantic_loss`), so it must not fail admission
-    /// closed the way `NoteHeadSkipped` etc. would.
+    /// closed the way `ImageReferenceUnresolved` etc. would.
     #[test]
     fn stamp_apply_on_a_stale_fixture_surfaces_decode_warnings() {
         let path = fixture("layout/stale-line-cache.hwpx");

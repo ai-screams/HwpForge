@@ -1,0 +1,4 @@
+OrphanNoteDefinition { label: "a" }
+E6012
+orphan note definition '[^a]' — defined but never referenced
+위치 필드: 없음
