@@ -174,7 +174,7 @@ fn layout_rejections_report_the_failed_proof() {
         &extra(&base, "Contents/masterpage0.xml", master.as_bytes()),
         PreservingDeleteReason::InputLoss,
     );
-    // 이것을 실패시키는 것: 배치 검사를 파생 값 수집 뒤로 이동(체크포인트 위치와 무관).
+    // 이것을 실패시키는 것: 배치 검사를 파생 값 수집 앞으로 이동(체크포인트 위치와 무관).
     crate::derived_values::COLLECTIONS.with(|c| c.set(0));
     refuse(
         &replace(&base, SECTION, "colCount=\"1\"", "colCount=\"2\""),

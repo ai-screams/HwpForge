@@ -772,46 +772,33 @@ def _cell_admission_input(data: bytes) -> bytes:
 
 # 이것을 실패시키는 것: Python에서 규칙 코드를 admission으로 덮음 또는 삭제 안내 누락.
 @pytest.mark.parametrize(
-    ("kind", "code", "admission_code"),
+    ("kind", "code"),
     [
-        ("break", "HARD_BREAK_LOSS", "INPUT_ENTRIES_NOT_CARRIED"),
-        ("source", "INPUT_ENTRIES_NOT_CARRIED", "INPUT_ENTRIES_NOT_CARRIED"),
-        ("field", "PROTECTED_FIELD_RANGE", "INPUT_NOT_ROUNDTRIP_SAFE"),
+        ("break", "HARD_BREAK_LOSS"),
+        ("source", "INPUT_ENTRIES_NOT_CARRIED"),
+        ("field", "PROTECTED_FIELD_RANGE"),
     ],
 )
 def test_preserving_delete_refusal_attributes(
-    generated_bytes: bytes, kind: str, code: str, admission_code: str
+    generated_bytes: bytes, fields_bytes: bytes, kind: str, code: str
 ) -> None:
-    with zipfile.ZipFile(io.BytesIO(generated_bytes)) as source:
+    # The field row deletes the encoder's click-here paragraph as it is; the other rows
+    # edit the second generated paragraph. Every row adds only Preview, so the ZIP carry
+    # check fails and deletion takes the source-preserving path.
+    base = fields_bytes if kind == "field" else generated_bytes
+    index = 0 if kind == "field" else 1
+    with zipfile.ZipFile(io.BytesIO(base)) as source:
         parts = {name: source.read(name) for name in source.namelist()}
-    section = parts["Contents/section0.xml"].decode()
-    start = section.index("<hp:p ", section.index("</hp:p>") + len("</hp:p>"))
-    end = section.index(">", start)
-    opening = section[start:end]
-    if kind == "break":
-        replacement = opening.replace('pageBreak="0"', 'pageBreak="1"')
-    elif kind == "source":
-        replacement = opening + " mystery='1'"
-    else:
-        replacement = opening
-    if kind == "field":
-        close = section.index("</hp:p>", end)
-        body = (
-            section[end:close]
-            .replace(
-                "<hp:t>",
-                '<hp:ctrl><hp:fieldBegin id="123" type="CLICK_HERE" name="field" '
-                'editable="1" dirty="1" zorder="-1" fieldid="123"/></hp:ctrl><hp:t>',
-                1,
-            )
-            .replace(
-                "</hp:t>",
-                '</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="123"/></hp:ctrl>',
-                1,
-            )
-        )
-        section = section[:end] + body + section[close:]
-    parts["Contents/section0.xml"] = (section[:start] + replacement + section[end:]).encode()
+    if kind != "field":
+        section = parts["Contents/section0.xml"].decode()
+        start = section.index("<hp:p ", section.index("</hp:p>") + len("</hp:p>"))
+        end = section.index(">", start)
+        opening = section[start:end]
+        if kind == "break":
+            replacement = opening.replace('pageBreak="0"', 'pageBreak="1"')
+        else:
+            replacement = opening + " mystery='1'"
+        parts["Contents/section0.xml"] = (section[:start] + replacement + section[end:]).encode()
     parts["Preview/PrvText.txt"] = b"preview"
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as target:
@@ -819,11 +806,10 @@ def test_preserving_delete_refusal_attributes(
             target.writestr(name, payload)
     document = Document.from_bytes(output.getvalue())
     with pytest.raises(HwpForgeError) as admission:
-        document.insert_para(section=0, anchor=1, text=["x"])
-    # 이것을 실패시키는 것: field 입력의 admission 코드를 carry 실패 코드로 통일.
-    assert admission.value.code == admission_code
+        document.insert_para(section=0, anchor=index, text=["x"])
+    assert admission.value.code == "INPUT_ENTRIES_NOT_CARRIED"
     with pytest.raises(HwpForgeError) as caught:
-        document.delete_para(section=0, indexes=[1])
+        document.delete_para(section=0, indexes=[index])
     error = caught.value
     assert type(error) is HwpForgeError
     assert error.code == code
