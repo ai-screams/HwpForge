@@ -6,14 +6,21 @@ fn plain(id: usize, text: &str) -> String {
     )
 }
 
+// 이것을 실패시키는 것: 사유 대조를 Header로 대체.
 fn refuse(base: &[u8], reason: PreservingDeleteReason) {
+    assert!(delete_layout::check(&RawPackage::read(base).unwrap(), &xml(base), 0).is_err());
+    admit_delete(base).expect("must reach source-preserving deletion");
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),
+        refused_error(base, reason),
+    );
+}
+
+fn refuse_admission(base: &[u8]) {
     assert!(delete_layout::check(&RawPackage::read(base).unwrap(), &xml(base), 0).is_err());
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),
-        match admit_delete(base) {
-            Err(error) => error,
-            Ok(_) => refused_error(base, reason),
-        }
+        admit_delete(base).unwrap_err(),
     );
 }
 fn exact_delete(base: &[u8], target: &str, index: usize) {
@@ -146,7 +153,14 @@ fn layout_rejections_report_the_failed_proof() {
         ("textDirection=\"HORIZONTAL\"", "textDirection=\"VERTICAL\""),
         ("</hs:sec>", "<hp:p><hp:run><hp:secPr textDirection='HORIZONTAL'/></hp:run></hp:p></hs:sec>"),
         ("</hs:sec>", "<hp:p><hp:run><hp:secPr textDirection='HORIZONTAL'><hp:pagePr/></hp:secPr></hp:run></hp:p></hs:sec>"),
-    ] { refuse(&replace(&base, SECTION, from, to), match from {
+    ] {
+        let input = replace(&base, SECTION, from, to);
+        // 이것을 실패시키는 것: admission 오류 입력을 사유 검사 도우미로 분류.
+        if to.contains("<x:tbl") {
+            refuse_admission(&input);
+            continue;
+        }
+        refuse(&input, match from {
         "colCount=\"1\"" | "textDirection=\"HORIZONTAL\"" => PreservingDeleteReason::SectionLayout { section: 0 },
         _ if to.contains("secPr") => PreservingDeleteReason::SectionLayout { section: 0 },
         _ => PreservingDeleteReason::InputLoss,
@@ -182,8 +196,9 @@ fn wrapping_objects_are_checked_in_every_flow() {
         "<hp:ctrl><hp:header><hp:subList><hp:p><hp:run><hp:pic textWrap='SQUARE'><hp:pos treatAsChar='0'/></hp:pic></hp:run></hp:p></hp:subList></hp:header></hp:ctrl>",
     ] {
         let input = replace(&base, SECTION, "</hp:run>", &format!("{source}</hp:run>"));
-        if source.matches("<hp:pos").count() > 1 {
-            assert_eq!(HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(), original_error(&input));
+        // 이것을 실패시키는 것: XML 검사에서 중복 pos 거부 제거 또는 admission 오류 입력 오분류.
+        if source.matches("<hp:pos").count() > 1 || source.contains("<hp:rect") {
+            refuse_admission(&input);
         } else {
             refuse(&input, PreservingDeleteReason::SectionLayout { section: 0 });
         }

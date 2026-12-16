@@ -1584,6 +1584,11 @@ fn preserving_delete_reports_master_page_layout_after_collection() {
 // 이것을 실패시키는 것: 사유 문장 또는 위치 번호 변경.
 #[test]
 fn preserving_delete_reason_messages_keep_their_scope() {
+    // 이것을 실패시키는 것: RuleChecks 또는 RequestCount 사유 문장 변경.
+    assert_eq!(
+        PreservingDeleteReason::RuleChecks.to_string(),
+        "could not complete the deletion rule checks for this request"
+    );
     assert_eq!(
         PreservingDeleteReason::RequestCount.to_string(),
         "in this document, paragraphs can only be deleted one per request"

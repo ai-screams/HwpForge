@@ -447,7 +447,7 @@ impl std::fmt::Display for PreservingDeleteReason {
             Self::Result => write!(f, "could not produce or verify the source-preserving result; no output was returned"),
             // These checks currently return only the eight rule variants, so this
             // text is never public. Revisit the reason if they gain other failures.
-            Self::RuleChecks => write!(f, "paragraph or request rule check failed"),
+            Self::RuleChecks => write!(f, "could not complete the deletion rule checks for this request"),
         }
     }
 }

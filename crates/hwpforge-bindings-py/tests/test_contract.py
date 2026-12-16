@@ -772,14 +772,16 @@ def _cell_admission_input(data: bytes) -> bytes:
 
 # 이것을 실패시키는 것: Python에서 규칙 코드를 admission으로 덮음 또는 삭제 안내 누락.
 @pytest.mark.parametrize(
-    ("kind", "code"),
+    ("kind", "code", "admission_code"),
     [
-        ("break", "HARD_BREAK_LOSS"),
-        ("source", "INPUT_ENTRIES_NOT_CARRIED"),
-        ("field", "PROTECTED_FIELD_RANGE"),
+        ("break", "HARD_BREAK_LOSS", "INPUT_ENTRIES_NOT_CARRIED"),
+        ("source", "INPUT_ENTRIES_NOT_CARRIED", "INPUT_ENTRIES_NOT_CARRIED"),
+        ("field", "PROTECTED_FIELD_RANGE", "INPUT_NOT_ROUNDTRIP_SAFE"),
     ],
 )
-def test_preserving_delete_refusal_attributes(generated_bytes: bytes, kind: str, code: str) -> None:
+def test_preserving_delete_refusal_attributes(
+    generated_bytes: bytes, kind: str, code: str, admission_code: str
+) -> None:
     with zipfile.ZipFile(io.BytesIO(generated_bytes)) as source:
         parts = {name: source.read(name) for name in source.namelist()}
     section = parts["Contents/section0.xml"].decode()
@@ -818,7 +820,8 @@ def test_preserving_delete_refusal_attributes(generated_bytes: bytes, kind: str,
     document = Document.from_bytes(output.getvalue())
     with pytest.raises(HwpForgeError) as admission:
         document.insert_para(section=0, anchor=1, text=["x"])
-    assert admission.value.code == "INPUT_ENTRIES_NOT_CARRIED"
+    # 이것을 실패시키는 것: field 입력의 admission 코드를 carry 실패 코드로 통일.
+    assert admission.value.code == admission_code
     with pytest.raises(HwpForgeError) as caught:
         document.delete_para(section=0, indexes=[1])
     error = caught.value

@@ -4,12 +4,29 @@ fn script_input() -> Vec<u8> {
     scripts(&script_seed(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>")
 }
 
+// 이것을 실패시키는 것: InputLoss 사유 대조를 Header로 대체.
 fn no_script_evidence(base: &[u8], target: ParagraphLocator) {
-    let expected = match admit_delete(base) {
-        Err(error) => error,
-        Ok(_) => refused_error(base, PreservingDeleteReason::InputLoss),
-    };
-    assert_eq!(HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(), expected);
+    admit_delete(base).expect("must reach source-preserving deletion");
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(),
+        refused_error(base, PreservingDeleteReason::InputLoss),
+    );
+    assert_no_script_evidence(base);
+}
+
+fn no_script_evidence_admission(base: &[u8], target: ParagraphLocator) {
+    assert_admission_error(base, target);
+    assert_no_script_evidence(base);
+}
+
+fn assert_admission_error(base: &[u8], target: ParagraphLocator) {
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(),
+        admit_delete(base).unwrap_err(),
+    );
+}
+
+fn assert_no_script_evidence(base: &[u8]) {
     let d = HwpxDecoder::decode(base).unwrap();
     assert!(d
         .source_basis
@@ -300,7 +317,8 @@ fn script_selection_attributes_refused() {
             no_script_evidence(&replace(&script_input(), part, tag, &replacement), TARGET);
         }
     }
-    no_script_evidence(
+    // 이것을 실패시키는 것: admission 오류 입력을 사유 검사 도우미로 분류.
+    no_script_evidence_admission(
         &replace(
             &script_input(),
             "Contents/content.hpf",
@@ -398,19 +416,30 @@ fn script_namespace_and_xml_refused() {
         ("META-INF/container.xml", "<ocf:container ", "<!DOCTYPE container><ocf:container "),
     ] {
         let input = replace(&good, part, from, to);
-        assert_eq!(
-            HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
-            match admit_delete(&input) {
-                Err(error) => error,
-                Ok(_) => refused_error(&input, PreservingDeleteReason::InputLoss),
-            }
-        );
+        // 이것을 실패시키는 것: XML 오류 입력을 사유 검사로, 또는 이름공간 입력을 admission 오류로 분류.
+        if to.contains("unbound:")
+            || to.is_empty()
+            || to.contains("<!DOCTYPE")
+            || to.contains("</opf:package><")
+            || to.contains("</ocf:container><")
+        {
+            assert_admission_error(&input, TARGET);
+        } else {
+            admit_delete(&input).expect("must reach source-preserving deletion");
+            assert_eq!(
+                HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
+                refused_error(&input, PreservingDeleteReason::InputLoss),
+            );
+        }
         if let Ok(d) = HwpxDecoder::decode(&input) {
             assert!(d.source_basis.as_ref().unwrap().losses.is_empty());
         }
     }
     let deep = format!("{}{}", "<x>".repeat(65), "</x>".repeat(65));
-    no_script_evidence(&replace(&good, "Contents/content.hpf", "<opf:title/>", &deep), TARGET);
+    no_script_evidence_admission(
+        &replace(&good, "Contents/content.hpf", "<opf:title/>", &deep),
+        TARGET,
+    );
 }
 
 // 이것을 실패시키는 것: 1:1 소비의 SHA/index/kind/part/section/잔여 근거 검사 생략.
