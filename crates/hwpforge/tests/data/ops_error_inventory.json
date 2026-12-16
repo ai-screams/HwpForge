@@ -381,6 +381,12 @@
       "wrapped": true,
       "variants": [
         {
+          "name": "PreservingDeleteRefused",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
           "name": "Codec",
           "shape": "tuple",
           "cfg": [],

@@ -5,7 +5,10 @@ fn script_input() -> Vec<u8> {
 }
 
 fn no_script_evidence(base: &[u8], target: ParagraphLocator) {
-    let expected = original_error(base);
+    let expected = match admit_delete(base) {
+        Err(error) => error,
+        Ok(_) => refused_error(base, PreservingDeleteReason::InputLoss),
+    };
     assert_eq!(HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(), expected);
     let d = HwpxDecoder::decode(base).unwrap();
     assert!(d
@@ -368,7 +371,7 @@ fn script_metadata_drop_and_other_losses_refused() {
         assert_eq!(d.source_basis.as_ref().unwrap().losses.len(), 1);
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
-            original_error(&input)
+            refused_error(&input, PreservingDeleteReason::InputLoss)
         );
     }
 }
@@ -397,7 +400,10 @@ fn script_namespace_and_xml_refused() {
         let input = replace(&good, part, from, to);
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
-            original_error(&input)
+            match admit_delete(&input) {
+                Err(error) => error,
+                Ok(_) => refused_error(&input, PreservingDeleteReason::InputLoss),
+            }
         );
         if let Ok(d) = HwpxDecoder::decode(&input) {
             assert!(d.source_basis.as_ref().unwrap().losses.is_empty());
@@ -609,16 +615,15 @@ fn script_tables_and_caches_remain_scoped() {
     );
 }
 
-// 이것을 실패시키는 것: 원래 admission 오류 복원 생략, preserving 내부 실패 노출 또는 no-op에 admission 적용.
+// 이것을 실패시키는 것: 실패 지점 사유 누락 또는 no-op에 admission 적용.
 // 이것을 실패시키는 것: delete-layout 체크포인트 제거.
 #[test]
-fn script_original_admission_error_and_noop() {
+fn script_failure_reason_and_noop() {
     let base = script_input();
     let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap();
     assert_eq!(out.value, base);
     assert!(out.decode_warnings.is_empty());
     assert!(out.encode_warnings.is_empty());
-    let expected = original_error(&base);
     for gate in [
         "header",
         "plain-source",
@@ -630,6 +635,7 @@ fn script_original_admission_error_and_noop() {
     ] {
         failures(&[gate]);
         let actual = HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err();
+        let expected = refused_error(&base, gate_reason(gate));
         assert_eq!(actual, expected);
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
         assert_eq!(actual.to_string(), expected.to_string());
@@ -911,7 +917,8 @@ fn script_derived_inputs_stay_the_same() {
                 .unwrap();
             (
                 effects.check_derived_values().map_err(|e| e.to_string()),
-                super::super::delete_layout::check(&p, &xml(input)).map_err(|e| e.to_string()),
+                super::super::delete_layout::check(&p, &xml(input), 0)
+                    .map_err(|e| e.error.to_string()),
             )
         };
         let expected = decision(&base);
@@ -936,7 +943,20 @@ fn script_derived_inputs_stay_the_same() {
                         Err(error) => error,
                         Ok(_) => panic!("{content}: expected refused deletion"),
                     };
-                    assert_eq!(error, original_error(input), "{content}");
+                    assert_eq!(
+                        error,
+                        refused_error(
+                            input,
+                            if content.contains("numType='UNKNOWN'")
+                                || content.contains("<hp:footNotePr>")
+                            {
+                                PreservingDeleteReason::InputLoss
+                            } else {
+                                PreservingDeleteReason::DerivedCheck { section: 0, index: 1 }
+                            }
+                        ),
+                        "{content}"
+                    );
                 }
             }
         };
