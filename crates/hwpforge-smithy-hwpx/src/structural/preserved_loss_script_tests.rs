@@ -693,7 +693,7 @@ fn assert_script_editor_result<T, M, E>(
 }
 
 // 이것을 실패시키는 것: script 입력군에서 stamp/patch/fill/insert 성공 결과의 payload 한 바이트 변경 또는 경고 삭제.
-// 손실 입력의 기존 오류와 정상 대조 입력의 API별 성공 건수를 함께 고정한다.
+// 손실 입력에서 다른 편집기의 거부와 정상 대조 입력의 API별 성공 건수를 함께 고정한다.
 #[test]
 fn script_other_editors_and_reencode_unchanged() {
     let seed = generated();

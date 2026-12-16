@@ -746,10 +746,12 @@ impl HwpxStructuralEditor {
     /// definitions does not block this path; the header stays byte-for-byte, and
     /// decoding may still report `PARAGRAPH_MEASURE_NORMALIZED`.
     ///
-    /// Pipeline: input admission gate → per-target rejection scan
-    /// (reference / hard-break) → declared-delta build + `validate()` →
-    /// byte-splice the affected section XML → re-decode and reverse-delta
-    /// self-verify. Any failure produces no bytes.
+    /// Admission-approved deletion checks each target before building and validating
+    /// the declared delta, splicing section XML and verifying the result.
+    /// Source-preserving deletion checks request addresses first, then document
+    /// and section limits before paragraph rules. See
+    /// [`Self::delete_paragraphs_with_codec_diagnostics`] for refusal details.
+    /// Any failure produces no bytes.
     ///
     /// # Errors
     ///
@@ -806,8 +808,16 @@ impl HwpxStructuralEditor {
     /// A header that differs only by older Hancom direct paragraph-measure or tab
     /// definitions does not block this path; the header stays byte-for-byte, and
     /// decoding may still report `PARAGRAPH_MEASURE_NORMALIZED`.
-    /// Paragraph and request rules retain their specific errors; other failures
-    /// report the unchanged admission failure with a preservation reason.
+    /// Reached rules return their specific errors: section/paragraph out of range,
+    /// duplicate target, reference, protected field, page/column break, empty
+    /// section or section-properties paragraph. Other refusals return
+    /// [`StructuralEditError::PreservingDeleteRefused`] carrying the admission
+    /// failure and a reason appended as `; source-preserving deletion: <reason>`.
+    /// Document or section limits can be found before paragraph rules, so a
+    /// page-break paragraph can yield either kind of refusal depending on the
+    /// document. Other paragraphs need not fail for the same reason.
+    /// No bytes are returned on failure. This does not generally permit
+    /// `CONTENT_LOST`; source preservation must be separately proven.
     ///
     /// # Errors
     /// See [`StructuralEditError`].

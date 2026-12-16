@@ -195,13 +195,13 @@ pub(crate) fn insert_para<'py>(
 /// Indexes address positions in the input. On the source-preserving path,
 /// one paragraph is accepted per request. Only the target paragraph is removed;
 /// surviving line caches, table heights, IDs and unrelated parts are preserved.
-/// Documents whose line widths may depend on position retain the admission error.
+/// Position-dependent line widths can prevent proving surviving layout caches safe.
 /// A header that differs only by older Hancom direct paragraph-measure or tab
 /// definitions does not block this path; the header stays byte-for-byte, and
 /// decoding may still report PARAGRAPH_MEASURE_NORMALIZED.
 /// Preview and its connections are removed with PREVIEW_REMOVED. Saving again
-/// in Hancom rebuilds the preview. An unverifiable edit returns its original
-/// admission error and no bytes.
+/// in Hancom rebuilds the preview.
+/// After the no-change round-trip comparison or ZIP carry check fails, a refused source-preserving deletion returns the reached paragraph/request rule code (section or paragraph out of range, duplicate target, reference, protected field, page/column break, empty section, or section-properties paragraph). Other refusals keep the admission code (INPUT_NOT_ROUNDTRIP_SAFE, INPUT_ENTRIES_NOT_CARRIED, or its codec code) and append '; source-preserving deletion: <reason>' to the message. Document or section limits can be found first, so even a page-break paragraph can yield either a rule code or an admission code depending on the document. Other paragraphs are not guaranteed to fail for the same reason. Failure produces no bytes. Refusals with an appended reason use one deletion-specific hint without the preview suffix.
 ///
 /// Args:
 ///     data: The HWPX package or HWP5 (.hwp) bytes.

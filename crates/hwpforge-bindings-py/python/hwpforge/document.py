@@ -630,8 +630,8 @@ class Document:
         only that paragraph; surviving line caches, table heights, paragraph IDs
         and unrelated payloads are retained. Preview and its connections are
         removed with ``PREVIEW_REMOVED``; saving again in Hancom rebuilds it.
-        Documents whose line widths may depend on position, and any other
-        unverifiable deletion, return the original admission error and no bytes.
+        Position-dependent line widths can prevent proving surviving layout caches safe.
+        After the no-change round-trip comparison or ZIP carry check fails, a refused source-preserving deletion returns the reached paragraph/request rule code (section or paragraph out of range, duplicate target, reference, protected field, page/column break, empty section, or section-properties paragraph). Other refusals keep the admission code (INPUT_NOT_ROUNDTRIP_SAFE, INPUT_ENTRIES_NOT_CARRIED, or its codec code) and append '; source-preserving deletion: <reason>' to the message. Document or section limits can be found first, so even a page-break paragraph can yield either a rule code or an admission code depending on the document. Other paragraphs are not guaranteed to fail for the same reason. Failure produces no output; CLI exit is 2 for protected fields and 1 for other deletion refusals. Refusals with an appended reason use one deletion-specific hint without the preview suffix.
         A header that differs only by older Hancom direct paragraph-measure or
         tab definitions does not block deletion; the header stays byte-for-byte,
         and decoding may still report PARAGRAPH_MEASURE_NORMALIZED.
@@ -648,10 +648,10 @@ class Document:
             The edited document, and a report counting what was deleted.
 
         Raises:
-            HwpForgeError: If an index is out of range, if deleting would
-                leave the section unreadable, or if the input fails admission
-                and deletion cannot be verified within the plain/empty paragraph scope
-                (``INPUT_ENTRIES_NOT_CARRIED`` or ``INPUT_NOT_ROUNDTRIP_SAFE``).
+            HwpForgeError: On a paragraph/request rule refusal, or an admission
+                failure with a source-preserving deletion reason as described above.
+                Inspect ``code``, ``message`` and ``hint``; admission codec codes
+                are also possible. No edited document is returned on failure.
         """
         data, report = _hwpforge.delete_para(
             self._data,
