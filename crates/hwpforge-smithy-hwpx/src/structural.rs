@@ -114,6 +114,13 @@ pub struct Insertion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StructuralEditError {
+    /// Source-preserving deletion could not complete after admission failed.
+    PreservingDeleteRefused {
+        /// The unchanged failure captured at the admission comparison or ZIP carry gate.
+        admission: Box<StructuralEditError>,
+        /// Why the source-preserving deletion could not be completed.
+        reason: String,
+    },
     /// Decode / encode failure.
     Codec(CodecFailure),
     /// An internal source-map or provenance contract was violated.
@@ -235,6 +242,9 @@ pub enum StructuralEditError {
 impl std::fmt::Display for StructuralEditError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PreservingDeleteRefused { admission, reason } => {
+                write!(f, "{admission}; source-preserving deletion: {reason}")
+            }
             Self::ProtectedFieldRange { detail, .. } => write!(f, "{detail}"),
             Self::Invariant { detail } => write!(f, "internal invariant violated: {detail}"),
             Self::Codec(m) => write!(f, "codec: {}", m.detail),
@@ -380,76 +390,143 @@ fn apply_section_change(
     Ok(())
 }
 
-fn delete_admitted(
-    base: &[u8],
-    targets: &[ParagraphLocator],
-    d0: HwpxDocument,
-    mut package: RawPackage,
-    ids: ParagraphIds,
-) -> Result<crate::diagnostics::WithCodecWarnings<Vec<u8>>, StructuralEditError> {
-    if ids == ParagraphIds::Preserve {
-        // 이것을 실패시키는 것: 여러 대상의 원문 보존 삭제를 허용.
-        if targets.len() != 1 {
-            return Err(verification_error(crate::HwpxError::InvalidStructure {
-                detail: "source-preserving deletion requires one paragraph".into(),
-            }));
-        }
-        edit_checkpoint!("input-loss");
-        preserved_loss::check_candidates(base, &package, &d0).map_err(verification_error)?;
-        edit_checkpoint!("header");
-        if d0.header_blocks_preserving_delete() {
-            return Err(StructuralEditError::Invariant {
-                detail: "header normalization required".into(),
-            });
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreservingDeleteReason {
+    RequestCount,
+    InputLoss,
+    Header,
+    PreviewPlan,
+    ParagraphReferences,
+    DerivedCollect,
+    SectionSource { section: usize },
+    SectionLayout { section: usize },
+    MasterPageLayout,
+    CoreValidation { section: usize, index: usize },
+    PlainSource { section: usize, index: usize },
+    DerivedEffects { section: usize, index: usize },
+    DerivedCheck { section: usize, index: usize },
+    LossLocation { section: usize, index: usize },
+    DerivedHeading { section: usize, index: usize },
+    Result,
+    RuleChecks,
+}
+impl std::fmt::Display for PreservingDeleteReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // 요청 수를 확인했다 / 여러 문단의 원문 보존 삭제는 검증하지 않는다 / 현재 요청의 원문 보존 경로에 한정한다.
+            Self::RequestCount => write!(f, "in this document, paragraphs can only be deleted one per request"),
+            // 입력 package와 decoder의 손실 근거를 대조했다 / source 일치 또는 손실 근거의 완전성을 확인하지 못했다 / 대상 문단을 받지 않는 문서 검사다.
+            Self::InputLoss => write!(f, "could not verify the input source and preservation evidence for content the reader could not carry; no paragraph of this document can be deleted this way"),
+            // decoder가 기록한 header 차단 조건을 확인했다 / header를 바이트 그대로 유지할 수 있음을 확인하지 못했다 / 문서 전체에 적용한다.
+            Self::Header => write!(f, "could not confirm that the document header can stay unchanged; no paragraph of this document can be deleted this way"),
+            // package의 Preview 제거 계획을 시도했다 / Preview와 연결을 안전하게 제거할 계획을 만들지 못했다 / 대상과 무관한 package 검사다.
+            Self::PreviewPlan => write!(f, "could not plan removal of the preview and its links; no paragraph of this document can be deleted this way"),
+            // 입력 package의 위치 참조를 검사했다 / 참조 안전성 또는 검사 가능한 XML을 확인하지 못했다 / 대상과 무관한 문서 검사다.
+            Self::ParagraphReferences => write!(f, "could not prove that references to paragraph positions stay valid; no paragraph of this document can be deleted this way"),
+            // 원문 ledger와 decoder 위치를 수집·대조했다 / 파생 값 또는 원문 주소의 검증 가능한 표현을 확보하지 못했다 / 요청을 받지 않는 문서 검사다.
+            Self::DerivedCollect => write!(f, "could not verify stored derived values (numbers, page numbers, field results) or original source addresses; no paragraph of this document can be deleted this way"),
+            // 구역 경로·XML·문단 span 수를 확인했다 / 원문과 decode 문단의 대응을 확인하지 못했다 / 해당 구역 준비 실패다.
+            Self::SectionSource { section } => write!(f, "could not match the source of section {section} with its decoded paragraphs"),
+            // 대상 구역 원문 전체의 layout 조건을 검사했다 / 남는 줄 캐시의 유효성을 증명하지 못했다 / 대상 index를 받지 않는 해당 구역 검사다.
+            Self::SectionLayout { section } => write!(f, "could not prove that the remaining line layout caches stay valid under the layout of section {section}; no paragraph of this section can be deleted this way"),
+            // 모든 master page의 읽기·XML·layout을 검사했다 / 그 배치 아래 남는 줄 캐시의 유효성을 증명하지 못했다 / 어느 구역을 요청해도 수행하는 문서 검사다.
+            Self::MasterPageLayout => write!(f, "could not prove that the remaining line layout caches stay valid under the master page layout; no paragraph of this document can be deleted this way"),
+            // 선언 결과에 Core validate를 적용했다 / 삭제 결과의 구조 유효성을 확인하지 못했다 / 해당 삭제 요청이다.
+            Self::CoreValidation { section, index } => write!(f, "could not validate the document structure after deleting paragraph {section}:{index}"),
+            // decoder 위치와 삭제 원문의 허용 grammar를 검사했다 / 원문이 검증 가능한 평문·빈 문단임을 증명하지 못했다 / 해당 문단이다.
+            Self::PlainSource { section, index } => write!(f, "paragraph {section}:{index} could not be proven to be plain text or empty in the source"),
+            // body ordinal과 삭제 effects를 계산했다 / 원문 위치 대응 또는 파생 값 영향 계산을 완료하지 못했다 / 해당 요청이다.
+            Self::DerivedEffects { section, index } => write!(f, "could not prove how deleting paragraph {section}:{index} affects stored numbering and derived values"),
+            // effects에 따른 모든 part의 저장 값을 검사했다 / 삭제 후 불변성을 증명하지 못했다 / 요청 의존 실패와 대상 무관 실패가 함께 있으므로 다른 문단의 동일 사유를 약속하지 않는다.
+            Self::DerivedCheck { section, index } => write!(f, "could not verify stored derived values, result-like content or numbering after deleting paragraph {section}:{index}; this may also prevent deleting other paragraphs of the document"),
+            // 손실 source의 유일한 소유 위치·digest·생존 여부·영향 표를 검사했다 / 위치 대응 또는 영향 없음의 증명을 완료하지 못했다 / 요청 의존·대상 무관 실패가 함께 있다.
+            Self::LossLocation { section, index } => write!(f, "could not locate, or prove unaffected, the content the reader could not carry when deleting paragraph {section}:{index}; this may also prevent deleting other paragraphs of the document"),
+            // 원문·Core·style의 heading/list 의미를 검사했다 / 의미 없음 또는 그 검사에 필요한 대응을 증명하지 못했다 / 삭제 문단이다.
+            Self::DerivedHeading { section, index } => write!(f, "could not prove that paragraph {section}:{index} carries no heading or list meaning"),
+            // 결과 생성 또는 최종 검증을 시도했다 / 호출자가 받을 안전한 결과를 완성하지 못했다 / 결과 전체이며 공개 반환 바이트는 없다.
+            Self::Result => write!(f, "could not produce or verify the source-preserving result; no output was returned"),
+            // These checks currently return only the eight rule variants, so this
+            // text is never public. Revisit the reason if they gain other failures.
+            Self::RuleChecks => write!(f, "could not complete the deletion rule checks for this request"),
         }
     }
-    edit_checkpoint!("preview-plan");
-    let preview =
-        crate::raw_package::preview::PreviewRemoval::plan(&package).map_err(verification_error)?;
-    let decode_warnings = d0.warnings.clone();
-    let sections = d0.document.sections();
+}
+#[derive(Debug)]
+struct PreservingDeleteFailure {
+    error: StructuralEditError,
+    reason: PreservingDeleteReason,
+}
+impl PreservingDeleteFailure {
+    fn new(error: StructuralEditError, reason: PreservingDeleteReason) -> Self {
+        Self { error, reason }
+    }
+}
+fn preserving_delete_error(
+    admission: StructuralEditError,
+    failure: PreservingDeleteFailure,
+) -> StructuralEditError {
+    match failure.error {
+        error @ (StructuralEditError::SectionOutOfRange { .. }
+        | StructuralEditError::ParagraphOutOfRange { .. }
+        | StructuralEditError::DuplicateTarget { .. }
+        | StructuralEditError::ReferenceStranded { .. }
+        | StructuralEditError::ProtectedFieldRange { .. }
+        | StructuralEditError::HardBreakLoss { .. }
+        | StructuralEditError::EmptySection { .. }
+        | StructuralEditError::SectionPropertiesParagraph { .. }) => error,
+        _ => StructuralEditError::PreservingDeleteRefused {
+            admission: Box::new(admission),
+            reason: failure.reason.to_string(),
+        },
+    }
+}
 
-    edit_checkpoint!("target-preflight");
-    let fields = hwpforge_core::field_inventory::FieldInventory::from_sections(sections);
-    // ── preflight: ranges, duplicates, rejection rules ──
-    let mut seen = std::collections::BTreeSet::new();
-    for t in targets {
-        let section = sections.get(t.section).ok_or(StructuralEditError::SectionOutOfRange {
+fn check_delete_target<'a>(
+    sections: &'a [hwpforge_core::section::Section],
+    target: ParagraphLocator,
+    seen: &mut std::collections::BTreeSet<(usize, usize)>,
+) -> Result<&'a Paragraph, StructuralEditError> {
+    let t = target;
+    let section = sections.get(t.section).ok_or(StructuralEditError::SectionOutOfRange {
+        section: t.section,
+        available: sections.len(),
+    })?;
+    let para = section.paragraphs.get(t.index).ok_or(StructuralEditError::ParagraphOutOfRange {
+        section: t.section,
+        index: t.index,
+        available: section.paragraphs.len(),
+    })?;
+    if !seen.insert((t.section, t.index)) {
+        return Err(StructuralEditError::DuplicateTarget { section: t.section, index: t.index });
+    }
+    Ok(para)
+}
+fn check_delete_paragraph(
+    para: &Paragraph,
+    fields: &hwpforge_core::field_inventory::FieldInventory,
+    target: ParagraphLocator,
+) -> Result<(), StructuralEditError> {
+    let t = target;
+    if scan_paragraph_references(para).has_reference_material() {
+        return Err(StructuralEditError::ReferenceStranded { section: t.section, index: t.index });
+    }
+    // 이것을 실패시키는 것: 문단 삭제에서 공통 구간 preflight 생략.
+    if fields.protects_paragraph(t.section, "paragraphs", t.index) {
+        return Err(StructuralEditError::ProtectedFieldRange {
             section: t.section,
-            available: sections.len(),
-        })?;
-        let para =
-            section.paragraphs.get(t.index).ok_or(StructuralEditError::ParagraphOutOfRange {
-                section: t.section,
-                index: t.index,
-                available: section.paragraphs.len(),
-            })?;
-        if !seen.insert((t.section, t.index)) {
-            return Err(StructuralEditError::DuplicateTarget {
-                section: t.section,
-                index: t.index,
-            });
-        }
-        if scan_paragraph_references(para).has_reference_material() {
-            return Err(StructuralEditError::ReferenceStranded {
-                section: t.section,
-                index: t.index,
-            });
-        }
-        // 이것을 실패시키는 것: 문단 삭제에서 공통 구간 preflight 생략.
-        if fields.protects_paragraph(t.section, "paragraphs", t.index) {
-            return Err(StructuralEditError::ProtectedFieldRange {
-                section: t.section,
-                index: t.index,
-                detail: "protected field range: paragraph deletion".into(),
-            });
-        }
-        if para.page_break || para.column_break {
-            return Err(StructuralEditError::HardBreakLoss { section: t.section, index: t.index });
-        }
+            index: t.index,
+            detail: "protected field range: paragraph deletion".into(),
+        });
     }
-
-    // ── declared delta: base document minus the targets ──
+    if para.page_break || para.column_break {
+        return Err(StructuralEditError::HardBreakLoss { section: t.section, index: t.index });
+    }
+    Ok(())
+}
+fn declared_delete(
+    d0: &HwpxDocument,
+    targets: &[ParagraphLocator],
+) -> Result<Document<Draft>, StructuralEditError> {
     let mut expected = d0.document.clone();
     remove_targets(&mut expected, targets)?;
     // Core invariants do not ride along the byte-splice path, so assert
@@ -464,6 +541,78 @@ fn delete_admitted(
         .clone()
         .validate()
         .map_err(|e| StructuralEditError::Codec(CodecFailure::core(CodecStage::Validation, &e)))?;
+    Ok(expected)
+}
+fn prepare_delete_section(
+    package: &RawPackage,
+    d0: &HwpxDocument,
+    section_idx: usize,
+    indices: Vec<usize>,
+    ids: ParagraphIds,
+) -> Result<SectionChange, StructuralEditError> {
+    let sections = d0.document.sections();
+    let path = package
+        .section_path(section_idx)
+        .map_err(|e| StructuralEditError::Invariant { detail: e.to_string() })?;
+    let xml = package
+        .read_text_entry(&path)
+        .map_err(|e| StructuralEditError::Codec(CodecFailure::hwpx(CodecStage::Decode, &e)))?;
+    let map = &d0.source_maps[section_idx];
+    let spans: Vec<_> = map.paragraphs.iter().map(|p| p.outer.clone()).collect();
+    if spans.len() != sections[section_idx].paragraphs.len() {
+        return Err(StructuralEditError::SpanCountMismatch {
+            section: section_idx,
+            decoded: sections[section_idx].paragraphs.len(),
+            wire: spans.len(),
+        });
+    }
+    Ok(SectionChange {
+        section: section_idx,
+        path,
+        original: xml,
+        deleted: indices,
+        inserted: None,
+        ids,
+    })
+}
+fn check_delete_section_properties(
+    map: &crate::decoder::source_map::SourceMap,
+    section_idx: usize,
+    indices: &[usize],
+) -> Result<(), StructuralEditError> {
+    for &idx in indices {
+        if map.paragraphs[idx].has_properties {
+            return Err(StructuralEditError::SectionPropertiesParagraph {
+                section: section_idx,
+                index: idx,
+            });
+        }
+    }
+    Ok(())
+}
+fn delete_admitted(
+    base: &[u8],
+    targets: &[ParagraphLocator],
+    d0: HwpxDocument,
+    mut package: RawPackage,
+) -> Result<crate::diagnostics::WithCodecWarnings<Vec<u8>>, StructuralEditError> {
+    edit_checkpoint!("preview-plan");
+    let preview =
+        crate::raw_package::preview::PreviewRemoval::plan(&package).map_err(verification_error)?;
+    let decode_warnings = d0.warnings.clone();
+    let sections = d0.document.sections();
+
+    edit_checkpoint!("target-preflight");
+    let fields = hwpforge_core::field_inventory::FieldInventory::from_sections(sections);
+    // ── preflight: ranges, duplicates, rejection rules ──
+    let mut seen = std::collections::BTreeSet::new();
+    for t in targets {
+        let para = check_delete_target(sections, *t, &mut seen)?;
+        check_delete_paragraph(para, &fields, *t)?;
+    }
+
+    // ── declared delta: base document minus the targets ──
+    let expected = declared_delete(&d0, targets)?;
 
     // ── byte-splice each affected section's XML ──
     // 이것을 실패시키는 것: 원본의 문단 참조 검사 호출 생략.
@@ -476,107 +625,16 @@ fn delete_admitted(
     }
     let mut changes = crate::raw_package::OutputChanges::default();
     let mut section_changes = Vec::new();
-    for (section_idx, mut indices) in by_section {
-        let path = package
-            .section_path(section_idx)
-            .map_err(|e| StructuralEditError::Invariant { detail: e.to_string() })?;
-        let xml = package
-            .read_text_entry(&path)
-            .map_err(|e| StructuralEditError::Codec(CodecFailure::hwpx(CodecStage::Decode, &e)))?;
+    for (section_idx, indices) in by_section {
+        let mut change =
+            prepare_delete_section(&package, &d0, section_idx, indices, ParagraphIds::Reindex)?;
         let map = &d0.source_maps[section_idx];
-        let spans: Vec<_> = map.paragraphs.iter().map(|p| p.outer.clone()).collect();
-        if spans.len() != sections[section_idx].paragraphs.len() {
-            return Err(StructuralEditError::SpanCountMismatch {
-                section: section_idx,
-                decoded: sections[section_idx].paragraphs.len(),
-                wire: spans.len(),
-            });
-        }
-        // Section properties (<hp:secPr>) live inside a paragraph (the
-        // first) in HWPX; cutting that paragraph would silently reset the
-        // section layout. Refuse — the self-verify would catch it, but a
-        // clear rejection beats an opaque delta mismatch.
-        for &idx in &indices {
-            if map.paragraphs[idx].has_properties {
-                return Err(StructuralEditError::SectionPropertiesParagraph {
-                    section: section_idx,
-                    index: idx,
-                });
-            }
-        }
-        indices.sort_unstable();
-        if ids == ParagraphIds::Preserve {
-            edit_checkpoint!("plain-source");
-            delete_source::check(
-                &xml,
-                &path,
-                map,
-                section_idx,
-                &indices,
-                &sections[section_idx].paragraphs,
-            )?;
-        }
-        let change = SectionChange {
-            section: section_idx,
-            path,
-            original: xml,
-            deleted: indices,
-            inserted: None,
-            ids,
-        };
-        if ids == ParagraphIds::Reindex {
-            apply_section_change(&mut package, &mut changes, &change, map)?;
-        }
+        check_delete_section_properties(map, section_idx, &change.deleted)?;
+        change.deleted.sort_unstable();
+        apply_section_change(&mut package, &mut changes, &change, map)?;
         section_changes.push(change);
     }
-    if ids == ParagraphIds::Preserve {
-        // The layout scan reads only the original XML, so it runs before the costlier
-        // derived-value collection.
-        edit_checkpoint!("delete-layout");
-        for change in &section_changes {
-            // 이것을 실패시키는 것: 원문 배치 증명 생략 또는 일반 삭제에도 적용.
-            delete_layout::check(&package, &change.original)?;
-        }
-        use crate::derived_values::{DerivedEdit, DerivedFacts};
-        edit_checkpoint!("derived-collect");
-        let facts = DerivedFacts::collect(&package, &d0).map_err(verification_error)?;
-        let ordinals = section_changes
-            .iter()
-            .map(|change| {
-                change
-                    .deleted
-                    .iter()
-                    .map(|&index| facts.body_ordinal(change.section, index))
-                    .collect::<crate::HwpxResult<Vec<_>>>()
-            })
-            .collect::<crate::HwpxResult<Vec<_>>>()
-            .map_err(verification_error)?;
-        let edits: Vec<_> = section_changes
-            .iter()
-            .zip(&ordinals)
-            .map(|(change, paragraphs)| DerivedEdit::Delete { section: change.section, paragraphs })
-            .collect();
-        edit_checkpoint!("derived-effects");
-        let effects = facts.effects(&edits).map_err(verification_error)?;
-        edit_checkpoint!("loss-location");
-        preserved_loss::check_locations(&d0, &effects).map_err(verification_error)?;
-        edit_checkpoint!("derived-check");
-        effects.check_derived_values().map_err(verification_error)?;
-        edit_checkpoint!("derived-heading");
-        // 이것을 실패시키는 것: 삭제 문단의 직접/스타일 heading 검사 생략.
-        // Runs for every preserving delete.
-        effects.check_deleted_plain_headings(&d0).map_err(verification_error)?;
-        for change in &section_changes {
-            apply_section_change(
-                &mut package,
-                &mut changes,
-                change,
-                &d0.source_maps[change.section],
-            )?;
-        }
-    } else {
-        normalize_header_for_edit(&mut package, &d0, &mut changes)?;
-    }
+    normalize_header_for_edit(&mut package, &d0, &mut changes)?;
     edit_checkpoint!("preview-apply");
     preview.apply(&mut package, &mut changes).map_err(verification_error)?;
     let bytes = finish_edit(base, package, &d0, expected, &changes, &section_changes)?;
@@ -591,6 +649,88 @@ fn delete_admitted(
     ))
 }
 
+fn delete_preserving(
+    base: &[u8],
+    targets: &[ParagraphLocator],
+    d0: HwpxDocument,
+    mut package: RawPackage,
+) -> Result<crate::diagnostics::WithCodecWarnings<Vec<u8>>, PreservingDeleteFailure> {
+    use crate::derived_values::{DerivedEdit, DerivedFacts};
+    use PreservingDeleteReason as R;
+    let sections = d0.document.sections();
+    let mut seen = std::collections::BTreeSet::new();
+    edit_test!(preserving_delete_tests::record("target-preflight"));
+    for &target in targets {
+        check_delete_target(sections, target, &mut seen)
+            .map_err(|e| PreservingDeleteFailure::new(e, R::RuleChecks))?;
+    }
+    if targets.len() != 1 {
+        return Err(PreservingDeleteFailure::new(
+            StructuralEditError::Invariant {
+                detail: "source-preserving deletion requires one paragraph".into(),
+            },
+            R::RequestCount,
+        ));
+    }
+    let target = targets[0];
+    let ParagraphLocator { section, index } = target;
+    edit_checkpoint!("input-loss" => preserved_loss::check_candidates(base, &package, &d0) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::InputLoss))?;
+    let header = if d0.header_blocks_preserving_delete() {
+        Err(StructuralEditError::Invariant { detail: "header normalization required".into() })
+    } else {
+        Ok(())
+    };
+    edit_checkpoint!("header" => header).map_err(|e| PreservingDeleteFailure::new(e, R::Header))?;
+    let preview = edit_checkpoint!("preview-plan" => crate::raw_package::preview::PreviewRemoval::plan(&package) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::PreviewPlan))?;
+    edit_checkpoint!("paragraph-references" => paragraph_refs::check(&package))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::ParagraphReferences))?;
+    let facts = edit_checkpoint!("derived-collect" => DerivedFacts::collect(&package, &d0) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::DerivedCollect))?;
+    let mut change = edit_checkpoint!("section-source" => prepare_delete_section(&package, &d0, section, vec![index], ParagraphIds::Preserve))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::SectionSource { section }))?;
+    edit_checkpoint!("delete-layout" => Ok(()))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::SectionLayout { section }))?;
+    delete_layout::check(&package, &change.original, section)?;
+    let fields = hwpforge_core::field_inventory::FieldInventory::from_sections(sections);
+    check_delete_paragraph(&sections[section].paragraphs[index], &fields, target)
+        .map_err(|e| PreservingDeleteFailure::new(e, R::RuleChecks))?;
+    let expected = edit_checkpoint!("core-validation" => declared_delete(&d0, targets))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::CoreValidation { section, index }))?;
+    let map = &d0.source_maps[section];
+    check_delete_section_properties(map, section, &change.deleted)
+        .map_err(|e| PreservingDeleteFailure::new(e, R::RuleChecks))?;
+    change.deleted.sort_unstable();
+    edit_checkpoint!("plain-source" => delete_source::check(&change.original, &change.path, map, section, &change.deleted, &sections[section].paragraphs))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::PlainSource { section, index }))?;
+    let ordinal = edit_checkpoint!("body-ordinal" => facts.body_ordinal(section, index) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::DerivedEffects { section, index }))?;
+    let effects = edit_checkpoint!("derived-effects" => facts.effects(&[DerivedEdit::Delete { section, paragraphs: &[ordinal] }]) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::DerivedEffects { section, index }))?;
+    edit_checkpoint!("loss-location" => preserved_loss::check_locations(&d0, &effects) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::LossLocation { section, index }))?;
+    edit_checkpoint!("derived-check" => effects.check_derived_values() .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::DerivedCheck { section, index }))?;
+    edit_checkpoint!("derived-heading" => effects.check_deleted_plain_headings(&d0) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::DerivedHeading { section, index }))?;
+    let mut changes = crate::raw_package::OutputChanges::default();
+    apply_section_change(&mut package, &mut changes, &change, map)
+        .map_err(|e| PreservingDeleteFailure::new(e, R::Result))?;
+    edit_checkpoint!("preview-apply" => preview.apply(&mut package, &mut changes) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::Result))?;
+    let bytes = finish_edit(base, package, &d0, expected, &changes, &[change])
+        .map_err(|e| PreservingDeleteFailure::new(e, R::Result))?;
+    let bytes = edit_test!(bytes => preserving_delete_tests::tamper_preview(bytes));
+    let preview_warning = edit_checkpoint!("preview-final" => preview.verify_final(&bytes) .map_err(verification_error))
+        .map_err(|e| PreservingDeleteFailure::new(e, R::Result))?;
+    Ok(crate::diagnostics::WithCodecWarnings::new(
+        bytes,
+        d0.warnings,
+        preview_warning.into_iter().collect(),
+    ))
+}
+
 /// Byte-splice structural editor (preserve-first, admission-gated).
 #[derive(Debug)]
 pub struct HwpxStructuralEditor;
@@ -601,15 +741,17 @@ impl HwpxStructuralEditor {
     /// Source-preserving deletion accepts one paragraph per request and removes
     /// only that paragraph, retaining surviving line caches, table heights, IDs
     /// and unrelated parts. Preview is removed. Documents whose line widths may
-    /// depend on position retain their original admission error.
+    /// depend on position report the admission failure with a preservation reason.
     /// A header that differs only by older Hancom direct paragraph-measure or tab
     /// definitions does not block this path; the header stays byte-for-byte, and
     /// decoding may still report `PARAGRAPH_MEASURE_NORMALIZED`.
     ///
-    /// Pipeline: input admission gate → per-target rejection scan
-    /// (reference / hard-break) → declared-delta build + `validate()` →
-    /// byte-splice the affected section XML → re-decode and reverse-delta
-    /// self-verify. Any failure produces no bytes.
+    /// Admission-approved deletion checks each target before building and validating
+    /// the declared delta, splicing section XML and verifying the result.
+    /// Source-preserving deletion checks request addresses first, then document
+    /// and section limits before paragraph rules. See
+    /// [`Self::delete_paragraphs_with_codec_diagnostics`] for refusal details.
+    /// Any failure produces no bytes.
     ///
     /// # Errors
     ///
@@ -662,11 +804,20 @@ impl HwpxStructuralEditor {
     /// the original source, one paragraph per request. Only the target paragraph is
     /// removed; surviving line caches, table heights, IDs and unrelated parts remain
     /// unchanged. Preview is removed. Documents whose line widths may depend on
-    /// position retain their original admission error.
+    /// position report the admission failure with a preservation reason.
     /// A header that differs only by older Hancom direct paragraph-measure or tab
     /// definitions does not block this path; the header stays byte-for-byte, and
     /// decoding may still report `PARAGRAPH_MEASURE_NORMALIZED`.
-    /// Any failure in that path returns the original admission error.
+    /// Reached rules return their specific errors: section/paragraph out of range,
+    /// duplicate target, reference, protected field, page/column break, empty
+    /// section or section-properties paragraph. Other refusals return
+    /// [`StructuralEditError::PreservingDeleteRefused`] carrying the admission
+    /// failure and a reason appended as `; source-preserving deletion: <reason>`.
+    /// Document or section limits can be found before paragraph rules, so a
+    /// page-break paragraph can yield either kind of refusal depending on the
+    /// document. Other paragraphs need not fail for the same reason.
+    /// No bytes are returned on failure. This does not generally permit
+    /// `CONTENT_LOST`; source preservation must be separately proven.
     ///
     /// # Errors
     /// See [`StructuralEditError`].
@@ -685,10 +836,9 @@ impl HwpxStructuralEditor {
         }
         let (d0, package, error) = admit_delete(base)?;
         match error {
-            // One boundary restores the original object for every preserving-path failure.
-            Some(error) => delete_admitted(base, targets, d0, package, ParagraphIds::Preserve)
-                .map_err(|_| error),
-            None => delete_admitted(base, targets, d0, package, ParagraphIds::Reindex),
+            Some(error) => delete_preserving(base, targets, d0, package)
+                .map_err(|failure| preserving_delete_error(error, failure)),
+            None => delete_admitted(base, targets, d0, package),
         }
     }
 

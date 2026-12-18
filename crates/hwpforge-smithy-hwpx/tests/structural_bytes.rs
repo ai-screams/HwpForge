@@ -216,17 +216,20 @@ fn deleted_wire_table_rejects_encoded_surviving_field_targets() {
                     &base,
                     &[ParagraphLocator { section: 0, index: 1 }],
                 );
-                // Bare internal HYPERLINKs retain the existing admission refusal;
+                // Bare internal HYPERLINKs report the failed plain-source proof;
                 // CROSSREFs reach the final surviving-reference check.
                 let error = result.unwrap_err();
                 if hyperlink {
-                    assert!(
-                        matches!(
-                            error,
-                            hwpforge_smithy_hwpx::StructuralEditError::NotRoundTripSafe { .. }
-                        ),
-                        "{definition}/{encoded}: {error:?}"
-                    );
+                    let admission = HwpxStructuralEditor::insert_paragraphs(
+                        &base,
+                        ParagraphLocator { section: 0, index: 1 },
+                        hwpforge_smithy_hwpx::InsertPosition::After,
+                        &["probe".into()],
+                    )
+                    .unwrap_err();
+                    assert_eq!(error, hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused {
+                        admission: Box::new(admission), reason: "paragraph 0:1 could not be proven to be plain text or empty in the source".into(),
+                    }, "{definition}/{encoded}");
                 } else {
                     assert!(
                         matches!(

@@ -53,7 +53,7 @@ fn single_section_nonlinear_preserves_source() {
 
 fn no_single_evidence(base: &[u8], section: usize) {
     assert!(package_causes(base).is_empty());
-    let expected = original_error(base);
+    let expected = refused_error(base, PreservingDeleteReason::InputLoss);
     let actual =
         HwpxStructuralEditor::delete_paragraphs(base, &[ParagraphLocator { section, index: 1 }])
             .unwrap_err();
@@ -229,7 +229,7 @@ fn single_section_metadata_proof_is_required() {
             &[ParagraphLocator { section: 0, index: 1 }]
         )
         .unwrap_err(),
-        original_error(&dropped)
+        refused_error(&dropped, PreservingDeleteReason::InputLoss)
     );
 }
 
@@ -365,7 +365,7 @@ fn single_section_other_losses_stay_scoped() {
         "칸",
         &shape(),
     );
-    for bad in [
+    for (case, bad) in [
         inline(&carry_base(), "가"),
         body_object(&carry_base(), "가 &amp; &lt;나&gt;끝", &shape()),
         table,
@@ -375,7 +375,10 @@ fn single_section_other_losses_stay_scoped() {
             "<hp:t>남음",
             "<hp:unknown/><hp:t>남음",
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let bad = section_no(&bad);
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(
@@ -383,21 +386,27 @@ fn single_section_other_losses_stay_scoped() {
                 &[ParagraphLocator { section: 0, index: 1 }]
             )
             .unwrap_err(),
-            original_error(&bad)
+            refused_error(
+                &bad,
+                match case {
+                    0 | 1 => PreservingDeleteReason::PlainSource { section: 0, index: 1 },
+                    2 => PreservingDeleteReason::LossLocation { section: 0, index: 1 },
+                    _ => PreservingDeleteReason::InputLoss,
+                }
+            )
         );
     }
 }
 
-// 이것을 실패시키는 것: 보존 삭제 내부 오류를 원래 admission 오류로 복원하는 경계 제거.
+// 이것을 실패시키는 것: 보존 삭제 내부 오류의 사유와 admission 보존 경계 제거.
 // 이것을 실패시키는 것: delete-layout 체크포인트 제거.
 #[test]
-fn single_section_failure_keeps_admission_error() {
+fn single_section_failure_reason_and_noop() {
     let base = section_no(&carry_base());
     let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap();
     assert_eq!(out.value, base);
     assert!(out.decode_warnings.is_empty());
     assert!(out.encode_warnings.is_empty());
-    let expected = original_error(&base);
     for gate in [
         "header",
         "plain-source",
@@ -413,6 +422,7 @@ fn single_section_failure_keeps_admission_error() {
             &[ParagraphLocator { section: 0, index: 1 }],
         )
         .unwrap_err();
+        let expected = refused_error(&base, gate_reason(gate));
         assert_eq!(actual, expected);
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
         assert_eq!(actual.to_string(), expected.to_string());
@@ -689,7 +699,7 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                 !matches!(expect, Expect::Derived),
                 "{label}"
             );
-            assert!(super::super::delete_layout::check(&p, &xml(&input)).is_ok(), "{label}");
+            assert!(super::super::delete_layout::check(&p, &xml(&input), 0).is_ok(), "{label}");
             let result = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(
                 &input,
                 &[ParagraphLocator { section: 0, index: 1 }],
@@ -737,7 +747,22 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                 }
                 Expect::Derived | Expect::Source => {
                     let actual = result.unwrap_err();
-                    let expected = original_error(&input);
+                    let expected = refused_error(
+                        &input,
+                        match (label.as_str(), expect) {
+                            (name, _) if name.contains("changed=true") => {
+                                PreservingDeleteReason::PlainSource { section: 0, index: 1 }
+                            }
+                            ("unknown number", _) => PreservingDeleteReason::InputLoss,
+                            (_, Expect::Derived) => {
+                                PreservingDeleteReason::DerivedCheck { section: 0, index: 1 }
+                            }
+                            (_, Expect::Source) => {
+                                PreservingDeleteReason::PlainSource { section: 0, index: 1 }
+                            }
+                            _ => unreachable!(),
+                        },
+                    );
                     assert_eq!(actual, expected, "{label}");
                     assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
                     assert_eq!(actual.to_string(), expected.to_string());

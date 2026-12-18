@@ -333,4 +333,42 @@ mod tests {
     fn an_operation_failure_never_carries_a_cause() {
         assert!(ops_parts(&OpsError::NoFonts).cause.is_none());
     }
+    // 이것을 실패시키는 것: admission 코드 고정, 코드별 안내 선택, Preview 후첨 잔존.
+    #[test]
+    fn preserving_delete_uses_admission_code_and_its_own_hint() {
+        use hwpforge::hwpx::{CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E};
+        use hwpforge::ops::OpsError;
+        for admission in [
+            E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+            E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+            E::Codec(CodecFailure {
+                stage: CodecStage::Decode,
+                code: HwpxErrorCode::XmlParse,
+                detail: "input".into(),
+            }),
+            E::Codec(CodecFailure {
+                stage: CodecStage::Verification,
+                code: HwpxErrorCode::XmlParse,
+                detail: "result".into(),
+            }),
+        ] {
+            let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+            let error = OpsError::StructuralEdit(E::PreservingDeleteRefused {
+                admission: Box::new(admission),
+                reason: "unproven source".into(),
+            });
+            let expected_hint = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+            let parts = ops_parts(&error);
+            assert_eq!(parts.code, expected_code.as_str());
+            assert_eq!(parts.hint, Some(expected_hint));
+            assert!(parts.cause.is_none());
+            assert!(parts.details.is_none());
+        }
+        let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "admission".into(),
+        }));
+        assert_eq!(ops_parts(&unwrapped).hint, Some("이 입력은 무손실 재인코드가 증명되지 않아 편집을 거부합니다 (fail-closed) — 텍스트는 to-json(section) → patch, 누름틀은 fill을 사용하세요"));
+    }
 }

@@ -358,6 +358,11 @@ impl OpsError {
     /// File errors use canonical I/O codes with no generic recovery hint.
     #[must_use]
     pub fn hint(&self) -> Option<&'static str> {
+        #[cfg(feature = "ops-hwpx")]
+        if matches!(self, Self::StructuralEdit(StructuralEditError::PreservingDeleteRefused { .. }))
+        {
+            return Some(PRESERVING_DELETE_REFUSED_HINT);
+        }
         hint_for(self.code())
     }
 
@@ -711,8 +716,13 @@ fn read_code(error: &ReadError) -> OpsCode {
     }
 }
 
+const PRESERVING_DELETE_REFUSED_HINT: &str = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+
 fn structural_code(error: &StructuralEditError) -> OpsCode {
     match error {
+        StructuralEditError::PreservingDeleteRefused { admission, .. } => {
+            structural_code(admission)
+        }
         StructuralEditError::Codec(failure) => codec_code(failure),
         StructuralEditError::Invariant { .. } => OpsCode::InternalInvariant,
         StructuralEditError::ProtectedFieldRange { .. } => OpsCode::ProtectedFieldRange,
