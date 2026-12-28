@@ -147,6 +147,7 @@ const ERROR_MAPPING: Table = &[
     (
         "StructuralEditError",
         &[
+            ("PreservingDeleteRefused", "INPUT_NOT_ROUNDTRIP_SAFE"),
             ("Codec", "ENCODE_FAILED"),
             ("Invariant", "INTERNAL_INVARIANT"),
             ("ProtectedFieldRange", "PROTECTED_FIELD_RANGE"),
@@ -511,6 +512,16 @@ fn read_errors() -> Vec<(&'static str, ReadError)> {
 
 fn structural_errors() -> Vec<(&'static str, StructuralEditError)> {
     vec![
+        (
+            "PreservingDeleteRefused",
+            StructuralEditError::PreservingDeleteRefused {
+                admission: Box::new(StructuralEditError::NotRoundTripSafe {
+                    component: "core".into(),
+                    diff_path: "/a".into(),
+                }),
+                reason: "unproven source".into(),
+            },
+        ),
         (
             "Codec",
             StructuralEditError::Codec(hwpforge_smithy_hwpx::CodecFailure {
@@ -1511,17 +1522,23 @@ fn semantic_loss_variants_become_the_uniform_envelope() {
 
 #[test]
 fn one_code_never_offers_two_different_hints() {
-    // Today `hint()` is `hint_for(self.code())`, so this holds by
-    // construction. It is here as a guard for the refactor that would break
-    // it: if a hint ever became per-variant, two errors sharing a code could
-    // start printing different advice, and this test is what would catch it.
+    // The preserving-delete variant alone has command-specific recovery advice.
+    let mut skipped = 0;
     let mut hints_per_code: BTreeMap<&str, BTreeSet<Option<&'static str>>> = BTreeMap::new();
     for (_, errors) in wrapped_errors() {
         for (_, error) in errors {
+            if matches!(
+                &error,
+                OpsError::StructuralEdit(StructuralEditError::PreservingDeleteRefused { .. })
+            ) {
+                skipped += 1;
+                continue;
+            }
             hints_per_code.entry(error.code().as_str()).or_default().insert(error.hint());
         }
     }
 
+    assert_eq!(skipped, 1, "only the preserving-delete variant has a separate hint");
     for (code, hints) in &hints_per_code {
         assert_eq!(hints.len(), 1, "{code} offers {} different hints: {hints:?}", hints.len());
     }

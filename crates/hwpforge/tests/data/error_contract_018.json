@@ -4647,7 +4647,7 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "prepare_delete_section",
           "stage": "Decode",
           "occurrence": 1
         },
@@ -4687,6 +4687,10 @@
           "enum": "StructuralEditError",
           "variant": "Codec",
           "stage": "Admission"
+        },
+        {
+          "enum": "StructuralEditError",
+          "variant": "PreservingDeleteRefused"
         }
       ],
       "sites": [
@@ -4717,7 +4721,7 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "declared_delete",
           "stage": "Validation",
           "occurrence": 1
         },
@@ -4839,9 +4843,9 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "prepare_delete_section",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 2
+          "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
@@ -4881,10 +4885,16 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "delete_preserving",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 1,
+          "occurrence": 2,
           "anchor": "원문 보존 삭제에서 header 정규화 필요 입력 거부"
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
+          "function": "delete_preserving",
+          "variant": "StructuralEditError::Invariant",
+          "occurrence": 1
         }
       ]
     },
@@ -5207,7 +5217,7 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "check_delete_paragraph",
           "variant": "StructuralEditError::ProtectedFieldRange",
           "occurrence": 1
         },

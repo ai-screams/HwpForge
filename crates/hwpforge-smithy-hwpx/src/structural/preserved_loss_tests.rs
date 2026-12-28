@@ -199,7 +199,7 @@ fn scalar_header_survives_with_original_warning() {
             &[ParagraphLocator { section: 0, index: 0 }]
         )
         .unwrap_err(),
-        original_error(&base)
+        refused_error(&base, PreservingDeleteReason::SectionLayout { section: 0 })
     );
 }
 
@@ -210,7 +210,7 @@ fn inline_style_must_survive_the_deletion() {
     let base = inline(&carry_base(), "가");
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
-        original_error(&base)
+        refused_error(&base, PreservingDeleteReason::PlainSource { section: 0, index: 1 })
     );
 }
 
@@ -267,7 +267,7 @@ fn nonlinear_order_with_unreadable_metadata_is_refused() {
                 .any(|loss| { loss.cause.kind() == "package_reading_order" }));
             assert_eq!(
                 HwpxStructuralEditor::delete_paragraphs(&broken, &[TARGET]).unwrap_err(),
-                original_error(&broken)
+                refused_error(&broken, PreservingDeleteReason::InputLoss)
             );
         }
     }
@@ -318,7 +318,11 @@ fn assert_cause(base: &[u8], kind: &str) {
 // 이것을 실패시키는 것: 일반 도형·그림·group residual 어느 생성 지점의 근거든 누락/잘못된 인덱스.
 #[test]
 fn all_drawn_extent_sites_preserve_surviving_objects() {
-    for object in [shape(), picture("2", ""), group(&object("rect", 500, 500, "1", ""))] {
+    for (object, grouped) in [
+        (shape(), false),
+        (picture("2", ""), false),
+        (group(&object("rect", 500, 500, "1", "")), true),
+    ] {
         let base = body_object(&carry_base(), "남음", &object);
         assert_cause(&base, "shape_drawn_extent");
         succeeds(&base);
@@ -327,7 +331,11 @@ fn all_drawn_extent_sites_preserve_surviving_objects() {
         assert_cause(&base, "shape_drawn_extent");
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
-            original_error(&base)
+            if grouped {
+                StructuralEditError::ReferenceStranded { section: 0, index: 1 }
+            } else {
+                refused_error(&base, PreservingDeleteReason::PlainSource { section: 0, index: 1 })
+            }
         );
     }
 }
@@ -360,7 +368,7 @@ fn group_picture_appearance_and_transform_have_different_causes() {
         assert_cause(&base, "group_child_picture");
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
-            original_error(&base)
+            refused_error(&base, PreservingDeleteReason::InputLoss)
         );
     }
 }
@@ -382,7 +390,7 @@ fn body_loss_locations_use_surviving_source_and_affected_tables() {
     assert_cause(&later, "shape_drawn_extent");
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(&later, &[TARGET]).unwrap_err(),
-        original_error(&later)
+        refused_error(&later, PreservingDeleteReason::LossLocation { section: 0, index: 1 })
     );
     let mut doc = Document::new();
     for _ in 0..2 {
@@ -431,7 +439,7 @@ fn warning_text_and_header_default_path_do_not_authorize_loss() {
             }
         }
         let expected = d.warnings.clone();
-        let out = delete_admitted(&base, &[TARGET], d, p, ParagraphIds::Preserve).unwrap();
+        let out = delete_preserving(&base, &[TARGET], d, p).unwrap();
         assert_eq!(out.decode_warnings, expected);
     }
 }
@@ -600,7 +608,7 @@ fn nonlinear_header_requires_the_original_resolver_proofs() {
             let base = replace(&good, part, from, to);
             assert_eq!(
                 HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
-                original_error(&base),
+                refused_error(&base, PreservingDeleteReason::InputLoss),
                 "{to}"
             );
         }
@@ -619,7 +627,7 @@ fn nonlinear_header_requires_the_original_resolver_proofs() {
         );
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&script, &[TARGET]).unwrap_err(),
-            original_error(&script)
+            refused_error(&script, PreservingDeleteReason::InputLoss)
         );
     }
 }
@@ -756,7 +764,7 @@ fn loss_scope_is_confined_to_preserving_delete() {
     let safe = generated();
     let (d, p, error) = admit_delete(&safe).unwrap();
     assert!(error.is_none());
-    let before = delete_admitted(&safe, &[TARGET], d, p, ParagraphIds::Reindex).unwrap();
+    let before = delete_admitted(&safe, &[TARGET], d, p).unwrap();
     let after =
         HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&safe, &[TARGET]).unwrap();
     assert_eq!(before.value, after.value);
@@ -842,7 +850,7 @@ fn nonlinear_header_does_not_authorize_reordered_sections() {
     );
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
-        original_error(&base)
+        refused_error(&base, PreservingDeleteReason::InputLoss)
     );
 }
 

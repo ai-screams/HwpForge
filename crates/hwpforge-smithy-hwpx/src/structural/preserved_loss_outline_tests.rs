@@ -10,8 +10,8 @@ fn outline_input() -> Vec<u8> {
         "outlineShapeIDRef=\"2\"",
     )
 }
-fn outline_refused(base: &[u8], targets: &[ParagraphLocator]) {
-    let expected = original_error(base);
+fn outline_refused(base: &[u8], targets: &[ParagraphLocator], reason: PreservingDeleteReason) {
+    let expected = refused_error(base, reason);
     let actual = HwpxStructuralEditor::delete_paragraphs(base, targets)
         .expect_err("unexpected accepted deletion");
     assert_eq!(actual, expected);
@@ -86,6 +86,7 @@ fn outline_preserving_delete_requires_one_target() {
     outline_refused(
         &base,
         &[ParagraphLocator { section: 0, index: 1 }, ParagraphLocator { section: 1, index: 1 }],
+        PreservingDeleteReason::RequestCount,
     );
 }
 
@@ -111,7 +112,11 @@ fn outline_zero_one_and_invalid_id() {
             }
         );
         if id == "3" {
-            outline_refused(&base, &[ParagraphLocator { section: 0, index: 1 }]);
+            outline_refused(
+                &base,
+                &[ParagraphLocator { section: 0, index: 1 }],
+                PreservingDeleteReason::InputLoss,
+            );
         }
     }
     let mut missing = RawPackage::read(&outline_seed(2, 2)).unwrap();
@@ -131,7 +136,11 @@ fn outline_zero_one_and_invalid_id() {
         .sections()
         .iter()
         .all(|section| section.outline_numbering == Some(NumberingIndex::new(0))));
-    outline_refused(&missing, &[ParagraphLocator { section: 0, index: 1 }]);
+    outline_refused(
+        &missing,
+        &[ParagraphLocator { section: 0, index: 1 }],
+        PreservingDeleteReason::InputLoss,
+    );
     for id in ["4294967296", "invalid"] {
         let base = replace(
             &outline_input(),
@@ -185,7 +194,7 @@ fn outline_legacy_heading_control(base: &[u8]) {
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&input, &targets)
             .unwrap_err(),
-        original_error(&input)
+        refused_error(&input, PreservingDeleteReason::DerivedHeading { section: 0, index: 1 })
     );
 }
 
@@ -198,7 +207,11 @@ fn outline_direct_heading_refused() {
         assert!(
             outline_check(&input, &[ParagraphLocator { section: 0, index: 1 }], |_| {}).is_err()
         );
-        outline_refused(&input, &[ParagraphLocator { section: 0, index: 1 }]);
+        outline_refused(
+            &input,
+            &[ParagraphLocator { section: 0, index: 1 }],
+            PreservingDeleteReason::DerivedHeading { section: 0, index: 1 },
+        );
         let control = replace(
             &input,
             "Contents/section1.xml",
@@ -230,7 +243,11 @@ fn outline_direct_heading_refused() {
     );
     // 이것을 실패시키는 것: 원문 titleMark가 있는 삭제 문단만 내부 검사에서 건너뛰기.
     assert!(outline_check(&title, &[ParagraphLocator { section: 0, index: 1 }], |_| {}).is_err());
-    outline_refused(&title, &[ParagraphLocator { section: 0, index: 1 }]);
+    outline_refused(
+        &title,
+        &[ParagraphLocator { section: 0, index: 1 }],
+        PreservingDeleteReason::PlainSource { section: 0, index: 1 },
+    );
 }
 // 이것을 실패시키는 것: 스타일 경유 heading 또는 스타일 이름 heading 검사 제거.
 #[test]
@@ -241,7 +258,11 @@ fn outline_inherited_heading_refused() {
         assert!(
             outline_check(&input, &[ParagraphLocator { section: 0, index: 1 }], |_| {}).is_err()
         );
-        outline_refused(&input, &[ParagraphLocator { section: 0, index: 1 }]);
+        outline_refused(
+            &input,
+            &[ParagraphLocator { section: 0, index: 1 }],
+            PreservingDeleteReason::DerivedHeading { section: 0, index: 1 },
+        );
         let control = replace(
             &input,
             "Contents/section1.xml",
@@ -257,7 +278,11 @@ fn outline_inherited_heading_refused() {
     let input =
         replace(&outline_input(), "Contents/header.xml", "name=\"Plain\"", "name=\"개요 1\"");
     assert!(outline_check(&input, &[ParagraphLocator { section: 0, index: 1 }], |_| {}).is_err());
-    outline_refused(&input, &[ParagraphLocator { section: 0, index: 1 }]);
+    outline_refused(
+        &input,
+        &[ParagraphLocator { section: 0, index: 1 }],
+        PreservingDeleteReason::DerivedHeading { section: 0, index: 1 },
+    );
 }
 // 이것을 실패시키는 것: 알 수 없는 목록·스타일 참조를 기본 스타일로 허용.
 #[test]
@@ -273,7 +298,15 @@ fn outline_unknown_list_and_style_refused() {
         assert!(decoded.style_store.para_list(id).is_none());
         // Unknown headings retain their independent decode loss; known invalid lists return Err.
         assert_eq!(decoded.style_store.para_list_ref(shape).is_err(), kind != "UNKNOWN");
-        outline_refused(&input, &[ParagraphLocator { section: 0, index: 1 }]);
+        outline_refused(
+            &input,
+            &[ParagraphLocator { section: 0, index: 1 }],
+            if kind == "UNKNOWN" || level == 10 {
+                PreservingDeleteReason::InputLoss
+            } else {
+                PreservingDeleteReason::DerivedHeading { section: 0, index: 1 }
+            },
+        );
     }
     let base = outline_input();
     let char_style = replace(
@@ -282,7 +315,11 @@ fn outline_unknown_list_and_style_refused() {
         "type=\"PARA\" name=\"Plain\"",
         "type=\"CHAR\" name=\"Plain\"",
     );
-    outline_refused(&char_style, &[ParagraphLocator { section: 0, index: 1 }]);
+    outline_refused(
+        &char_style,
+        &[ParagraphLocator { section: 0, index: 1 }],
+        PreservingDeleteReason::DerivedHeading { section: 0, index: 1 },
+    );
     for change in [0, 1, 2] {
         assert!(outline_check(&base, &[ParagraphLocator { section: 0, index: 1 }], |d| {
             let p = &mut d.document.sections_mut()[0].paragraphs[1];
@@ -361,7 +398,11 @@ fn outline_all_deleted_paragraphs_checked() {
             &part,
             format!("{}{}{}", &source[..span.start], paragraph, &source[span.end..]),
         );
-        outline_refused(&package.write().unwrap(), &[target]);
+        outline_refused(
+            &package.write().unwrap(),
+            &[target],
+            PreservingDeleteReason::DerivedHeading { section: target.section, index: target.index },
+        );
         assert!(outline_check(&base, &targets, |d| d.document.sections_mut()[target.section]
             .paragraphs[target.index]
             .heading_level = Some(1))
@@ -457,7 +498,7 @@ fn outline_and_script_evidence_coexist() {
     }
 }
 
-// 이것을 실패시키는 것: 최종 보존/Preview 검증 또는 원래 admission 오류 복원 생략.
+// 이것을 실패시키는 것: 최종 보존/Preview 검증 생략.
 #[test]
 fn outline_final_payload_corruption_refused() {
     let base = scalar(&scripts(
@@ -522,7 +563,7 @@ fn outline_other_losses_and_nonlinear_remain_refused() {
         "<hp:ole id='1'/>",
     ] {
         let input=replace(&base,"Contents/section0.xml","<hp:t>0 survive</hp:t>",content);
-        outline_refused(&input,&[ParagraphLocator {section:0,index:1}]);
+        outline_refused(&input,&[ParagraphLocator {section:0,index:1}], if content.contains("CROSSREF") { PreservingDeleteReason::ParagraphReferences } else { PreservingDeleteReason::InputLoss });
     }
     let input = replace(
         &base,
@@ -530,7 +571,11 @@ fn outline_other_losses_and_nonlinear_remain_refused() {
         "<hh:heading type=\"NONE\"",
         "<hh:heading type=\"UNKNOWN\"",
     );
-    outline_refused(&input, &[ParagraphLocator { section: 0, index: 1 }]);
+    outline_refused(
+        &input,
+        &[ParagraphLocator { section: 0, index: 1 }],
+        PreservingDeleteReason::InputLoss,
+    );
     for nonlinearity in [0, 1] {
         let input = replace(
             &base,
@@ -539,10 +584,18 @@ fn outline_other_losses_and_nonlinear_remain_refused() {
             &format!("idref=\"section{nonlinearity}\" linear=\"no\""),
         );
         for target in [0, 1] {
-            outline_refused(&input, &[ParagraphLocator { section: target, index: 1 }]);
+            outline_refused(
+                &input,
+                &[ParagraphLocator { section: target, index: 1 }],
+                PreservingDeleteReason::InputLoss,
+            );
             let combined =
                 scripts(&input, "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>");
-            outline_refused(&combined, &[ParagraphLocator { section: target, index: 1 }]);
+            outline_refused(
+                &combined,
+                &[ParagraphLocator { section: target, index: 1 }],
+                PreservingDeleteReason::InputLoss,
+            );
         }
     }
 }
@@ -582,7 +635,11 @@ fn outline_masterpage_and_header_have_no_evidence() {
         .iter()
         .all(|section| section.outline_numbering == Some(NumberingIndex::new(0))));
     assert!(decoded.source_basis.as_ref().unwrap().losses.is_empty());
-    outline_refused(&base, &[ParagraphLocator { section: 0, index: 1 }]);
+    outline_refused(
+        &base,
+        &[ParagraphLocator { section: 0, index: 1 }],
+        PreservingDeleteReason::InputLoss,
+    );
     let refs = crate::header_references::HeaderReferences::build(&decoded.style_store).unwrap();
     for part in ["Contents/header.xml", "Contents/masterpage0.xml"] {
         assert_eq!(refs.validate_auxiliary_xml("<hp:secPr xmlns:hp='http://www.hancom.co.kr/hwpml/2011/paragraph' outlineShapeIDRef='2'/>",part).unwrap().len(),1);
@@ -600,19 +657,31 @@ fn outline_tables_and_caches_stay_scoped() {
     for kind in ["PAGE", "TOTAL_PAGE"] {
         let good =
             replace(&base, "Contents/section0.xml", "<hp:t>0 survive</hp:t>", &auto(kind, "DIGIT"));
-        outline_refused(&good, &[ParagraphLocator { section: 0, index: 1 }]);
+        outline_refused(
+            &good,
+            &[ParagraphLocator { section: 0, index: 1 }],
+            PreservingDeleteReason::DerivedCheck { section: 0, index: 1 },
+        );
         let bad = replace(
             &base,
             "Contents/section0.xml",
             "<hp:t>0 survive</hp:t>",
             &auto(kind, "UNKNOWN"),
         );
-        outline_refused(&bad, &[ParagraphLocator { section: 0, index: 1 }]);
+        outline_refused(
+            &bad,
+            &[ParagraphLocator { section: 0, index: 1 }],
+            PreservingDeleteReason::DerivedCheck { section: 0, index: 1 },
+        );
     }
     for policy in ["CONTINUOUS", "ON_SECTION", "ON_PAGE", "UNKNOWN"] {
         let note=format!("<hp:footNotePr><hp:numbering type='{policy}'/></hp:footNotePr><hp:ctrl><hp:footNote number='1'><hp:subList><hp:p><hp:run><hp:t>note</hp:t></hp:run></hp:p></hp:subList></hp:footNote></hp:ctrl>");
         let bad = replace(&base, "Contents/section0.xml", "<hp:t>0 survive</hp:t>", &note);
-        outline_refused(&bad, &[ParagraphLocator { section: 0, index: 1 }]);
+        outline_refused(
+            &bad,
+            &[ParagraphLocator { section: 0, index: 1 }],
+            PreservingDeleteReason::InputLoss,
+        );
     }
     let mut pkg = RawPackage::read(&base).unwrap();
     pkg.replace_text_entry("Contents/section0.xml", xml(&table_base()));

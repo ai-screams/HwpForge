@@ -324,6 +324,14 @@ pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
         _ => {}
     }
 
+    if matches!(
+        &err,
+        OpsError::StructuralEdit(
+            hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused { .. }
+        )
+    ) {
+        return ToolErrorInfo::new(err.code(), err.to_string(), err.hint().unwrap_or_default());
+    }
     let code = err.code();
     let message = err.to_string();
     let hint = TABLE
@@ -1092,6 +1100,44 @@ mod tests {
         assert_eq!(consumed, expected_ids, "unconsumed surface case IDs");
         let baseline_ids = baseline.iter().map(|row| row[2]).filter(|id| *id != "-").collect();
         assert_eq!(linked, baseline_ids, "baseline links must name consumed cases");
+    }
+    // 이것을 실패시키는 것: admission 코드 고정, 코드별 안내 선택, Preview 후첨 잔존.
+    #[test]
+    fn preserving_delete_uses_admission_code_and_its_own_hint() {
+        use hwpforge::ops::OpsError;
+        use hwpforge_smithy_hwpx::{
+            CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E,
+        };
+        for admission in [
+            E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+            E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+            E::Codec(CodecFailure {
+                stage: CodecStage::Decode,
+                code: HwpxErrorCode::XmlParse,
+                detail: "input".into(),
+            }),
+            E::Codec(CodecFailure {
+                stage: CodecStage::Verification,
+                code: HwpxErrorCode::XmlParse,
+                detail: "result".into(),
+            }),
+        ] {
+            let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+            let error = OpsError::StructuralEdit(E::PreservingDeleteRefused {
+                admission: Box::new(admission),
+                reason: "unproven source".into(),
+            });
+            let expected_hint = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+            let info = tool_error(Tool::DeletePara, error);
+            assert_eq!(info.code, expected_code.as_str());
+            assert_eq!(info.hint, expected_hint);
+        }
+        let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "admission".into(),
+        }));
+        assert_eq!(tool_error(Tool::DeletePara, unwrapped).hint, "Structural edits require a round-trip-safe input; this document has a codec fidelity gap. To change text instead, export the section with hwpforge_to_json and apply it with hwpforge_patch; to fill a click-here field, use hwpforge_fill.");
     }
 }
 

@@ -432,4 +432,59 @@ mod preserving_tests {
         assert_eq!(std::fs::read(&output).unwrap(), codec);
         assert!(!absent.exists());
     }
+    // 이것을 실패시키는 것: 규칙 코드 가림, 삭제 안내 누락, 거부 뒤 출력 파일 생성.
+    #[test]
+    fn preserving_delete_refusals_keep_public_codes_and_no_output() {
+        use crate::compat::cell_package as package;
+        use hwpforge_smithy_hwpx::{HwpxStructuralEditor, ParagraphLocator, StructuralEditError};
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("refusal.hwpx");
+        let output = dir.path().join("absent.hwpx");
+        let base = preserving_fixture::paragraph_base();
+        let admission = HwpxStructuralEditor::insert_paragraphs(
+            &base,
+            ParagraphLocator { section: 0, index: 1 },
+            hwpforge_smithy_hwpx::InsertPosition::After,
+            &["x".into()],
+        )
+        .unwrap_err();
+        assert!(matches!(admission, StructuralEditError::UncarriedZipEntries { .. }));
+        for (bytes, index, expected) in [
+            (
+                package::splice(
+                    &base,
+                    "id=\"701\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\"",
+                    "id=\"701\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"1\"",
+                ),
+                1,
+                "HARD_BREAK_LOSS",
+            ),
+            (base.clone(), 0, "PROTECTED_FIELD_RANGE"),
+            (
+                package::splice(&base, "id=\"701\"", "id=\"701\" mystery='1'"),
+                1,
+                "INPUT_ENTRIES_NOT_CARRIED",
+            ),
+        ] {
+            std::fs::write(&input, bytes).unwrap();
+            let info =
+                run_delete_para(input.to_str().unwrap(), 0, &[index], output.to_str().unwrap())
+                    .unwrap_err();
+            assert_eq!(info.code, expected);
+            if expected == "INPUT_ENTRIES_NOT_CARRIED" {
+                assert_eq!(
+                    info.hint,
+                    hwpforge::ops::OpsError::StructuralEdit(
+                        StructuralEditError::PreservingDeleteRefused {
+                            admission: Box::new(admission.clone()),
+                            reason: "source".into()
+                        }
+                    )
+                    .hint()
+                    .unwrap()
+                );
+            }
+            assert!(!output.exists());
+        }
+    }
 }

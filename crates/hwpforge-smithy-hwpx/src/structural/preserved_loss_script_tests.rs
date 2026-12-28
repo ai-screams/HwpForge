@@ -4,9 +4,29 @@ fn script_input() -> Vec<u8> {
     scripts(&script_seed(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>")
 }
 
+// 이것을 실패시키는 것: InputLoss 사유 대조를 Header로 대체.
 fn no_script_evidence(base: &[u8], target: ParagraphLocator) {
-    let expected = original_error(base);
-    assert_eq!(HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(), expected);
+    admit_delete(base).expect("must reach source-preserving deletion");
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(),
+        refused_error(base, PreservingDeleteReason::InputLoss),
+    );
+    assert_no_script_evidence(base);
+}
+
+fn no_script_evidence_admission(base: &[u8], target: ParagraphLocator) {
+    assert_admission_error(base, target);
+    assert_no_script_evidence(base);
+}
+
+fn assert_admission_error(base: &[u8], target: ParagraphLocator) {
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(),
+        admit_delete(base).unwrap_err(),
+    );
+}
+
+fn assert_no_script_evidence(base: &[u8]) {
     let d = HwpxDecoder::decode(base).unwrap();
     assert!(d
         .source_basis
@@ -297,7 +317,8 @@ fn script_selection_attributes_refused() {
             no_script_evidence(&replace(&script_input(), part, tag, &replacement), TARGET);
         }
     }
-    no_script_evidence(
+    // 이것을 실패시키는 것: admission 오류 입력을 사유 검사 도우미로 분류.
+    no_script_evidence_admission(
         &replace(
             &script_input(),
             "Contents/content.hpf",
@@ -368,7 +389,7 @@ fn script_metadata_drop_and_other_losses_refused() {
         assert_eq!(d.source_basis.as_ref().unwrap().losses.len(), 1);
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
-            original_error(&input)
+            refused_error(&input, PreservingDeleteReason::InputLoss)
         );
     }
 }
@@ -395,16 +416,30 @@ fn script_namespace_and_xml_refused() {
         ("META-INF/container.xml", "<ocf:container ", "<!DOCTYPE container><ocf:container "),
     ] {
         let input = replace(&good, part, from, to);
-        assert_eq!(
-            HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
-            original_error(&input)
-        );
+        // 이것을 실패시키는 것: XML 오류 입력을 사유 검사로, 또는 이름공간 입력을 admission 오류로 분류.
+        if to.contains("unbound:")
+            || to.is_empty()
+            || to.contains("<!DOCTYPE")
+            || to.contains("</opf:package><")
+            || to.contains("</ocf:container><")
+        {
+            assert_admission_error(&input, TARGET);
+        } else {
+            admit_delete(&input).expect("must reach source-preserving deletion");
+            assert_eq!(
+                HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
+                refused_error(&input, PreservingDeleteReason::InputLoss),
+            );
+        }
         if let Ok(d) = HwpxDecoder::decode(&input) {
             assert!(d.source_basis.as_ref().unwrap().losses.is_empty());
         }
     }
     let deep = format!("{}{}", "<x>".repeat(65), "</x>".repeat(65));
-    no_script_evidence(&replace(&good, "Contents/content.hpf", "<opf:title/>", &deep), TARGET);
+    no_script_evidence_admission(
+        &replace(&good, "Contents/content.hpf", "<opf:title/>", &deep),
+        TARGET,
+    );
 }
 
 // 이것을 실패시키는 것: 1:1 소비의 SHA/index/kind/part/section/잔여 근거 검사 생략.
@@ -609,16 +644,15 @@ fn script_tables_and_caches_remain_scoped() {
     );
 }
 
-// 이것을 실패시키는 것: 원래 admission 오류 복원 생략, preserving 내부 실패 노출 또는 no-op에 admission 적용.
+// 이것을 실패시키는 것: 실패 지점 사유 누락 또는 no-op에 admission 적용.
 // 이것을 실패시키는 것: delete-layout 체크포인트 제거.
 #[test]
-fn script_original_admission_error_and_noop() {
+fn script_failure_reason_and_noop() {
     let base = script_input();
     let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap();
     assert_eq!(out.value, base);
     assert!(out.decode_warnings.is_empty());
     assert!(out.encode_warnings.is_empty());
-    let expected = original_error(&base);
     for gate in [
         "header",
         "plain-source",
@@ -630,6 +664,7 @@ fn script_original_admission_error_and_noop() {
     ] {
         failures(&[gate]);
         let actual = HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err();
+        let expected = refused_error(&base, gate_reason(gate));
         assert_eq!(actual, expected);
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
         assert_eq!(actual.to_string(), expected.to_string());
@@ -687,7 +722,7 @@ fn assert_script_editor_result<T, M, E>(
 }
 
 // 이것을 실패시키는 것: script 입력군에서 stamp/patch/fill/insert 성공 결과의 payload 한 바이트 변경 또는 경고 삭제.
-// 손실 입력의 기존 오류와 정상 대조 입력의 API별 성공 건수를 함께 고정한다.
+// 손실 입력에서 다른 편집기의 거부와 정상 대조 입력의 API별 성공 건수를 함께 고정한다.
 #[test]
 fn script_other_editors_and_reencode_unchanged() {
     let seed = generated();
@@ -911,7 +946,8 @@ fn script_derived_inputs_stay_the_same() {
                 .unwrap();
             (
                 effects.check_derived_values().map_err(|e| e.to_string()),
-                super::super::delete_layout::check(&p, &xml(input)).map_err(|e| e.to_string()),
+                super::super::delete_layout::check(&p, &xml(input), 0)
+                    .map_err(|e| e.error.to_string()),
             )
         };
         let expected = decision(&base);
@@ -936,7 +972,20 @@ fn script_derived_inputs_stay_the_same() {
                         Err(error) => error,
                         Ok(_) => panic!("{content}: expected refused deletion"),
                     };
-                    assert_eq!(error, original_error(input), "{content}");
+                    assert_eq!(
+                        error,
+                        refused_error(
+                            input,
+                            if content.contains("numType='UNKNOWN'")
+                                || content.contains("<hp:footNotePr>")
+                            {
+                                PreservingDeleteReason::InputLoss
+                            } else {
+                                PreservingDeleteReason::DerivedCheck { section: 0, index: 1 }
+                            }
+                        ),
+                        "{content}"
+                    );
                 }
             }
         };

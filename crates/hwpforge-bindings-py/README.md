@@ -140,18 +140,7 @@ verification failures return errors.
 
 Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a header that differs only by older Hancom direct paragraph-measure or tab definitions byte-for-byte instead of rewriting the whole document; decoding may still report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. When definition renumbering or another header difference forces a whole-document rewrite that would lose unread content, patch and fill refuse with ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is refused in this case too.
 
-`insert_para`, `stamp` and `set_cell` batches requiring re-encoding can refuse
-Hancom-saved documents with `INPUT_ENTRIES_NOT_CARRIED` or `INPUT_NOT_ROUNDTRIP_SAFE`
-rather than drop their package entries. `fill` and `patch` work on such a document. `delete_para` also supports verified plain or empty top-level body
-paragraphs in Hancom-saved HWPX, using input indexes. Its source-preserving path accepts
-one paragraph per request and removes only that paragraph, keeping surviving line caches,
-table heights, paragraph IDs and unrelated payloads. It removes Preview and its
-connections with `PREVIEW_REMOVED`; saving it again in Hancom rebuilds Preview.
-Documents whose line widths may depend on position return the original admission error.
-A header that differs only by older Hancom direct paragraph-measure or tab definitions
-does not block this path; the header stays byte-for-byte, and decoding may still report
-`PARAGRAPH_MEASURE_NORMALIZED`.
-An unverifiable deletion returns the original admission error and no bytes.
+`insert_para`, `stamp` and `set_cell` batches requiring re-encoding can refuse Hancom-saved documents with `INPUT_ENTRIES_NOT_CARRIED` or `INPUT_NOT_ROUNDTRIP_SAFE` rather than drop their package entries. `fill` and `patch` work on such a document. `delete_para` also supports verified plain or empty top-level body paragraphs in Hancom-saved HWPX, using input indexes. Its source-preserving path accepts one paragraph per request and removes only that paragraph, keeping surviving line caches, table heights, paragraph IDs and unrelated payloads. It removes Preview and its connections with `PREVIEW_REMOVED`; saving it again in Hancom rebuilds Preview. Position-dependent line widths can prevent proving surviving layout caches safe. A header that differs only by older Hancom direct paragraph-measure or tab definitions does not block this path; the header stays byte-for-byte, and decoding may still report `PARAGRAPH_MEASURE_NORMALIZED`. After the no-change round-trip comparison or ZIP carry check fails, a refused source-preserving deletion returns the reached paragraph/request rule code (section or paragraph out of range, duplicate target, reference, protected field, page/column break, empty section, or section-properties paragraph). Other refusals keep the admission code (INPUT_NOT_ROUNDTRIP_SAFE, INPUT_ENTRIES_NOT_CARRIED, or its codec code) and append '; source-preserving deletion: <reason>' to the message. Document or section limits can be found first, so even a page-break paragraph can yield either a rule code or an admission code depending on the document. Other paragraphs are not guaranteed to fail for the same reason. Failure produces no output; CLI exit is 2 for protected fields and 1 for other deletion refusals. Refusals with an appended reason use one deletion-specific hint without the preview suffix.
 
 ### Module functions
 

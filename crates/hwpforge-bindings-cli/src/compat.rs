@@ -386,6 +386,16 @@ pub fn cli_error(cmd: Command, err: OpsError) -> CliError {
     }
 
     match &err {
+        OpsError::StructuralEdit(
+            hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused { .. },
+        ) => {
+            return CliError::new(
+                CliCode::Ops(canonical),
+                cli_message(cmd, canonical, err.to_string()),
+            )
+            .with_hint(err.hint().unwrap_or_default());
+        }
+
         OpsError::Fill(FillError::UnknownField { available, .. }) if cmd == Command::Fill => {
             return CliError::new(CliCode::Ops(canonical), err.to_string()).with_hint(format!(
                 "사용 가능한 필드: [{}] — `hwpforge fields <file>` 로 확인",
@@ -1050,5 +1060,45 @@ mod tests {
             ),
             2
         );
+    }
+    // 이것을 실패시키는 것: admission 코드 고정, 코드별 안내 선택, Preview 후첨 잔존.
+    #[test]
+    fn preserving_delete_uses_admission_code_and_its_own_hint() {
+        use hwpforge::ops::OpsError;
+        use hwpforge_smithy_hwpx::{
+            CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E,
+        };
+        for admission in [
+            E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+            E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+            E::Codec(CodecFailure {
+                stage: CodecStage::Decode,
+                code: HwpxErrorCode::XmlParse,
+                detail: "input".into(),
+            }),
+            E::Codec(CodecFailure {
+                stage: CodecStage::Verification,
+                code: HwpxErrorCode::XmlParse,
+                detail: "result".into(),
+            }),
+        ] {
+            let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+            let error = OpsError::StructuralEdit(E::PreservingDeleteRefused {
+                admission: Box::new(admission),
+                reason: "unproven source".into(),
+            });
+            let expected_hint = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+            let info = cli_error(Command::DeletePara, error);
+            assert_eq!(info.code, CliCode::Ops(expected_code));
+            assert_eq!(info.hint.as_deref(), Some(expected_hint));
+            assert!(info.cause.is_none());
+            assert!(info.details.is_none());
+        }
+        let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "admission".into(),
+        }));
+        assert_eq!(cli_error(Command::DeletePara, unwrapped).hint, None);
     }
 }
