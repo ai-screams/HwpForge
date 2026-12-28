@@ -16,6 +16,11 @@
 //! regeneration checks. An encode losing meaning returns `ENCODE_SEMANTIC_LOSS`.
 //! Address and verification failures produce no output.
 //!
+//! If only the no-change round-trip comparison or ZIP carry check fails,
+//! `insert_para` can splice new paragraphs while keeping existing paragraphs,
+//! the header and unrelated payloads byte-for-byte. New paragraphs have no
+//! line layout cache. See [`insert_para`] for refusal rules.
+//!
 //! # Warnings
 //!
 //! All four edits read the package before they change it, so all four report
@@ -549,9 +554,21 @@ pub struct StructuralMeta {
 /// Inserts a block of plain-text paragraphs at one anchor.
 ///
 /// Every inserted paragraph inherits the anchor's paragraph and character
-/// shape, so no style is invented. Untouched paragraphs keep their bytes,
-/// including Hancom's line-layout cache. Inserting warns about nothing: the
-/// library has no advisory scan for it.
+/// shape, so no style is invented. There is no advisory scan for insertion;
+/// text cleanup and Preview removal can still produce warnings.
+///
+/// Input that passes the round-trip and ZIP carry checks loses the line layout
+/// cache of the paragraphs after the insertion, and paragraph ids are
+/// renumbered. If only the no-change round-trip comparison or ZIP carry check fails,
+/// insertion splices new paragraphs while keeping existing paragraphs, the
+/// header and unrelated payloads byte-for-byte. New paragraphs have no line
+/// layout cache. See
+/// [`HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics`](hwpforge_smithy_hwpx::HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics)
+/// for anchor and layout limits. Source-preserving refusals return the admission
+/// code with `; source-preserving insertion: <reason>`, except section/paragraph
+/// out of range, protected fields and insertion before section properties,
+/// which return their rule codes when that check is reached; document and
+/// section limits can be found first. Failure returns no output.
 ///
 /// # Errors
 ///

@@ -682,9 +682,11 @@ class Document:
     ) -> DocumentResult[StructuralReport]:
         """Return a new document with paragraphs inserted; the receiver is unchanged.
 
-        Like the other structural edits this re-encodes the whole package, so
-        it refuses a document carrying entries the encoder would not keep —
-        `Preview/*` and `META-INF/container.rdf` on anything Hancom saved.
+        When only the no-change round-trip comparison or ZIP carry check fails,
+        insertion splices new paragraphs into the original section XML. Existing
+        paragraphs, the header and unrelated payloads stay byte-for-byte; new
+        paragraphs have no line layout cache. Anchor limits and Preview removal:
+        https://ai-scream.ai/HwpForge/reference/cli.html#insert-para
 
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
@@ -702,9 +704,12 @@ class Document:
             The edited document, and a report counting what was inserted.
 
         Raises:
-            HwpForgeError: If the anchor is out of range, or if the document
-                carries package entries a re-encode would not keep
-                (``INPUT_ENTRIES_NOT_CARRIED``).
+            HwpForgeError: A source-preserving refusal returns the rule code for
+                an out-of-range section or paragraph, insertion inside a field
+                range, or insertion before the section-properties paragraph,
+                unless a document or section limit is found first.
+                Other source-preserving refusals keep the admission code and
+                append ``; source-preserving insertion: <reason>``.
         """
         data, report = _hwpforge.insert_para(
             self._data,
