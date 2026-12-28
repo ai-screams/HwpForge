@@ -1,0 +1,4 @@
+EmptyNoteDefinition { label: "a" }
+E6014
+empty note definition '[^a]' — a note needs body text
+위치 필드: 없음

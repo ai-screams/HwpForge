@@ -810,6 +810,10 @@ impl PartialParaShape {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct PartialStyle {
+    /// Parent style whose character and paragraph shapes are inherited.
+    /// Explicit child fields override the parent; identity and text roles are not inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<String>,
     /// Character formatting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub char_shape: Option<PartialCharShape>,
@@ -819,8 +823,12 @@ pub struct PartialStyle {
 }
 
 impl PartialStyle {
-    /// Merges `other` into `self`.
+    /// Merges declarations, retaining the parent link unless `other` supplies one.
+    /// Omission and `null` do not clear an existing parent link.
     pub fn merge(&mut self, other: &PartialStyle) {
+        if other.based_on.is_some() {
+            self.based_on.clone_from(&other.based_on);
+        }
         match (&mut self.char_shape, &other.char_shape) {
             (Some(base), Some(child)) => base.merge(child),
             (None, Some(child)) => self.char_shape = Some(child.clone()),
@@ -1302,6 +1310,7 @@ mod tests {
     #[test]
     fn partial_style_merge_both_present() {
         let mut base = PartialStyle {
+            based_on: None,
             char_shape: Some(PartialCharShape {
                 font: Some("Arial".into()),
                 size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -1313,6 +1322,7 @@ mod tests {
             }),
         };
         let child = PartialStyle {
+            based_on: None,
             char_shape: Some(PartialCharShape {
                 size: Some(HwpUnit::from_pt(16.0).unwrap()),
                 bold: Some(true),
@@ -1331,6 +1341,7 @@ mod tests {
     fn partial_style_merge_none_base() {
         let mut base = PartialStyle::default();
         let child = PartialStyle {
+            based_on: None,
             char_shape: Some(PartialCharShape { font: Some("Dotum".into()), ..Default::default() }),
             para_shape: None,
         };

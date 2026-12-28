@@ -9,14 +9,15 @@ use hwpforge_core::ParagraphListRef;
 use hwpforge_foundation::{BulletIndex, HwpUnit, ParaShapeIndex};
 use std::collections::HashSet;
 
+mod notes;
+pub use notes::derive_markdown_note_style;
+
 /// List levels a Markdown list item can have (0 to 9).
 const LEVELS: usize = ParagraphListRef::MAX_LEVEL as usize + 1;
 
-const LIST_CONTINUATION_STYLE_PREFIX: &str = "__hwpforge_md_list_continuation_level_";
-const CODE_CONTINUATION_STYLE_PREFIX: &str = "__hwpforge_md_code_continuation_level_";
 /// The list item paragraph of a kind the template defines no list for.
 const LIST_PLAIN_STYLE_NAME: &str = "__hwpforge_md_list_plain";
-// Must match the names the Markdown converter uses for note paragraphs.
+// Compatibility names of note styles declared by existing templates.
 const FOOTNOTE_STYLE_NAME: &str = "__hwpforge_md_footnote";
 const ENDNOTE_STYLE_NAME: &str = "__hwpforge_md_endnote";
 
@@ -32,6 +33,8 @@ const LIST_MARKER_WIDTH_PT: f64 = 20.0;
 ///
 /// Explicit mappings must refer to existing definitions. Missing conventions
 /// fall back to the preceding heading or body, then the first declared entry.
+/// Footnote and endnote roles stay `None` when automatic defaults are needed.
+/// Numbered items, check items and bullet levels remain optional.
 pub fn resolve_markdown_style_names(template: &Template) -> BlueprintResult<MarkdownMapping> {
     select_names(template, &HashSet::new())
 }
@@ -106,7 +109,30 @@ pub(crate) fn select_names(
             });
         }
     }
+    select_note_name(template, &mut result.footnote, "footnote", FOOTNOTE_STYLE_NAME)?;
+    select_note_name(template, &mut result.endnote, "endnote", ENDNOTE_STYLE_NAME)?;
     Ok(result)
+}
+
+fn select_note_name(
+    template: &Template,
+    value: &mut Option<String>,
+    role: &str,
+    reserved: &str,
+) -> BlueprintResult<()> {
+    if let Some(name) = value.as_ref() {
+        if !template.styles.contains_key(name) {
+            return Err(BlueprintError::InvalidMappingReference {
+                mapping_field: role.into(),
+                style_name: name.clone(),
+            });
+        }
+    } else if template.styles.contains_key(role) {
+        *value = Some(role.into());
+    } else if template.styles.contains_key(reserved) {
+        *value = Some(reserved.into());
+    }
+    Ok(())
 }
 
 /// Applies heading levels after all role names have been frozen.
@@ -138,6 +164,8 @@ pub fn apply_markdown_heading_levels(
         &names.list_item,
         &names.numbered_item,
         &names.check_item,
+        &names.footnote,
+        &names.endnote,
     ];
     // 이것을 실패시키는 것: 누락 역할 또는 없는 이름을 expect로 처리.
     for (role, name) in [
@@ -198,30 +226,89 @@ pub fn apply_markdown_heading_levels(
     Ok((shapes, conflicts))
 }
 
-/// The style name of a Markdown list item's continuation paragraph (its
-/// second and later paragraphs, a table it holds) at `level`.
-pub fn list_continuation_style_name(level: u8) -> String {
-    format!("{LIST_CONTINUATION_STYLE_PREFIX}{level}")
+/// The style name of a Markdown list item's continuation paragraph at `level`.
+/// `note_role` is `None` for body text, or `footnote` or `endnote`.
+///
+/// # Examples
+///
+/// External mappings use `Default`; continuation names carry an explicit scope.
+///
+/// ```
+/// use hwpforge_blueprint::error::BlueprintError;
+/// use hwpforge_blueprint::markdown::{
+///     code_continuation_style_name, list_continuation_style_name,
+///     parse_code_continuation_style_name, parse_list_continuation_style_name,
+/// };
+/// use hwpforge_blueprint::template::MarkdownMapping;
+///
+/// let mut mapping = MarkdownMapping::default();
+/// mapping.footnote = Some("note_text".into());
+/// mapping.endnote = Some("end_text".into());
+/// assert_eq!(mapping.footnote.as_deref(), Some("note_text"));
+/// assert_eq!(mapping.endnote.as_deref(), Some("end_text"));
+///
+/// let list = list_continuation_style_name(1, None)?;
+/// let code = code_continuation_style_name(1, None)?;
+/// let foot_code = code_continuation_style_name(1, Some("footnote"))?;
+/// assert_eq!(list, "__hwpforge_md_list_continuation_level_1");
+/// assert_eq!(code, "__hwpforge_md_code_continuation_level_1");
+/// assert_eq!(foot_code, "__hwpforge_md_footnote_code_continuation_level_1");
+/// assert_eq!(parse_list_continuation_style_name(&list, None), Some(1));
+/// assert_eq!(parse_code_continuation_style_name(&code, None), Some(1));
+/// assert_eq!(parse_code_continuation_style_name(&foot_code, Some("footnote")), Some(1));
+/// # Ok::<(), BlueprintError>(())
+/// ```
+///
+/// # Errors
+/// Returns E3006 for a level outside 0..=9 or another note role.
+pub fn list_continuation_style_name(level: u8, note_role: Option<&str>) -> BlueprintResult<String> {
+    continuation_name(level, note_role, "list")
 }
 
-/// The level of a [`list_continuation_style_name`], `None` for any other name.
-pub fn parse_list_continuation_style_name(name: &str) -> Option<u8> {
-    parse_level(name, LIST_CONTINUATION_STYLE_PREFIX)
+/// The level of a canonical list continuation name in exactly this note role.
+pub fn parse_list_continuation_style_name(name: &str, note_role: Option<&str>) -> Option<u8> {
+    parse_continuation_name(name, note_role, "list")
 }
 
-/// The style name of a code block a Markdown list item at `level` holds.
-pub fn code_continuation_style_name(level: u8) -> String {
-    format!("{CODE_CONTINUATION_STYLE_PREFIX}{level}")
+/// The style name of a code block held by a Markdown list item at `level`.
+/// `note_role` is `None` for body text, or `footnote` or `endnote`.
+///
+/// # Errors
+/// Returns E3006 for a level outside 0..=9 or another note role.
+pub fn code_continuation_style_name(level: u8, note_role: Option<&str>) -> BlueprintResult<String> {
+    continuation_name(level, note_role, "code")
 }
 
-/// The level of a [`code_continuation_style_name`], `None` for any other name.
-pub fn parse_code_continuation_style_name(name: &str) -> Option<u8> {
-    parse_level(name, CODE_CONTINUATION_STYLE_PREFIX)
+/// The level of a canonical code continuation name in exactly this note role.
+pub fn parse_code_continuation_style_name(name: &str, note_role: Option<&str>) -> Option<u8> {
+    parse_continuation_name(name, note_role, "code")
 }
 
-fn parse_level(name: &str, prefix: &str) -> Option<u8> {
-    let level = name.strip_prefix(prefix)?.parse::<u8>().ok()?;
-    (level <= ParagraphListRef::MAX_LEVEL).then_some(level)
+fn continuation_name(level: u8, note_role: Option<&str>, kind: &str) -> BlueprintResult<String> {
+    if level > ParagraphListRef::MAX_LEVEL {
+        return Err(BlueprintError::StyleResolution {
+            style_name: kind.into(),
+            field: "level".into(),
+        });
+    }
+    let scope = match note_role {
+        None => "",
+        Some("footnote") => "footnote_",
+        Some("endnote") => "endnote_",
+        Some(role) => {
+            return Err(BlueprintError::StyleResolution {
+                style_name: role.into(),
+                field: "note_role".into(),
+            })
+        }
+    };
+    Ok(format!("__hwpforge_md_{scope}{kind}_continuation_level_{level}"))
+}
+
+fn parse_continuation_name(name: &str, note_role: Option<&str>, kind: &str) -> Option<u8> {
+    let level = name.rsplit_once("_level_")?.1.parse::<u8>().ok()?;
+    let canonical = continuation_name(level, note_role, kind).ok()?;
+    (canonical == name).then_some(level)
 }
 
 pub(crate) fn mark_text_roles(registry: &mut StyleRegistry, names: &MarkdownMapping) {
@@ -255,13 +342,15 @@ fn continues_with_itself(name: &str, names: &MarkdownMapping) -> bool {
         &names.list_item,
         &names.numbered_item,
         &names.check_item,
+        &names.footnote,
+        &names.endnote,
     ]
     .iter()
     .any(|role| role.as_deref() == Some(name))
-        || parse_list_continuation_style_name(name)
-            .is_some_and(|level| list_continuation_style_name(level) == name)
-        || parse_code_continuation_style_name(name)
-            .is_some_and(|level| code_continuation_style_name(level) == name)
+        || [None, Some("footnote"), Some("endnote")].into_iter().any(|note_role| {
+            parse_list_continuation_style_name(name, note_role).is_some()
+                || parse_code_continuation_style_name(name, note_role).is_some()
+        })
         || [LIST_PLAIN_STYLE_NAME, FOOTNOTE_STYLE_NAME, ENDNOTE_STYLE_NAME].contains(&name)
 }
 
@@ -431,13 +520,13 @@ pub fn apply_markdown_list_levels(
     for level in 0..LEVELS {
         continuation[level] = named(
             registry,
-            list_continuation_style_name(level as u8),
+            list_continuation_style_name(level as u8, None)?,
             list_entry,
             unlisted(&list_para, level),
         )?;
         code_continuation[level] = named(
             registry,
-            code_continuation_style_name(level as u8),
+            code_continuation_style_name(level as u8, None)?,
             code_entry,
             unlisted(&code_para, level),
         )?;
@@ -613,11 +702,21 @@ fn bullet_levels(registry: &StyleRegistry, ids: &[u32]) -> BlueprintResult<[Bull
     Ok(out)
 }
 
-/// A list item's paragraph shape: an equal one with the same list, or a
-/// new one. Its list tells it apart, so sharing an equal shape keeps a
-/// second application from adding shapes.
+/// Reuses an equal paragraph shape, except the dedicated shapes whose names
+/// identify continuation paragraphs. Unlisted note blocks must keep their own
+/// identity even when their values match a continuation.
 fn list_shape(registry: &mut StyleRegistry, shape: ParaShape) -> ParaShapeIndex {
-    if let Some(index) = registry.para_shapes.iter().position(|p| *p == shape) {
+    if let Some(index) = registry.para_shapes.iter().enumerate().position(|(index, p)| {
+        *p == shape
+            && (shape.list.is_some()
+                || !registry.style_entries().iter().any(|(name, entry)| {
+                    entry.para_shape_id.get() == index
+                        && [None, Some("footnote"), Some("endnote")].into_iter().any(|note_role| {
+                            parse_list_continuation_style_name(name, note_role).is_some()
+                                || parse_code_continuation_style_name(name, note_role).is_some()
+                        })
+                }))
+    }) {
         return ParaShapeIndex::new(index);
     }
     registry.para_shapes.push(shape);
@@ -756,8 +855,16 @@ mod tests {
                     assert_eq!(array.unwrap()[l].style_ref(), check.style_ref());
                 }
                 for (entry, name, role) in [
-                    (shapes.continuation[l], list_continuation_style_name(level), "list_item"),
-                    (shapes.code_continuation[l], code_continuation_style_name(level), "code"),
+                    (
+                        shapes.continuation[l],
+                        list_continuation_style_name(level, None).unwrap(),
+                        "list_item",
+                    ),
+                    (
+                        shapes.code_continuation[l],
+                        code_continuation_style_name(level, None).unwrap(),
+                        "code",
+                    ),
                 ] {
                     let p = shape(entry);
                     assert_eq!(p.list, None);
@@ -840,7 +947,12 @@ mod tests {
         }
     }
 
-    const BULLETS: &str = "bullets:\n  - { id: 5, bullet_char: a, use_image: false, para_head: { start: 0, level: 1, num_format: Digit, text: '', checkable: false } }\n  - { id: 30, bullet_char: b, use_image: false, para_head: { start: 0, level: 1, num_format: Digit, text: '', checkable: false } }\n  - { id: 7, bullet_char: c, checked_char: d, use_image: false, para_head: { start: 0, level: 1, num_format: Digit, text: '', checkable: true } }\n";
+    const BULLETS: &str = concat!(
+        "bullets:\n",
+        "  - { id: 5, bullet_char: a, use_image: false, para_head: { start: 0, level: 1, num_format: Digit, text: '', checkable: false } }\n",
+        "  - { id: 30, bullet_char: b, use_image: false, para_head: { start: 0, level: 1, num_format: Digit, text: '', checkable: false } }\n",
+        "  - { id: 7, bullet_char: c, checked_char: d, use_image: false, para_head: { start: 0, level: 1, num_format: Digit, text: '', checkable: true } }\n",
+    );
 
     /// A numbering with levels 1 to `levels`.
     fn numbering_of(id: u32, levels: u32) -> String {
@@ -1179,9 +1291,10 @@ mod tests {
                 assert_eq!(registry.get_style(name).unwrap().next_style(), None, "{name}");
             }
             for level in 0..10 {
-                for name in
-                    [list_continuation_style_name(level), code_continuation_style_name(level)]
-                {
+                for name in [
+                    list_continuation_style_name(level, None).unwrap(),
+                    code_continuation_style_name(level, None).unwrap(),
+                ] {
                     assert_eq!(registry.get_style(&name).unwrap().next_style(), None, "{name}");
                 }
             }
@@ -1245,7 +1358,18 @@ mod tests {
                 hwpforge_foundation::FontIndex::new(0),
             )
             .unwrap();
-        let old_json = r##"{"fonts":["한컴바탕"],"char_shapes":[{"font":"한컴바탕","size":"10pt","bold":false,"italic":false,"color":"#000000","underline_type":"None","underline_shape":"Solid","strikeout_shape":"None","outline":"None","shadow":{"kind":"None","color":"#C0C0C0","offset_x":10,"offset_y":10},"emboss":"None","engrave":"None","vertical_position":"Normal","emphasis":"None","ratio":100,"spacing":0,"rel_sz":100,"offset":0,"use_kerning":false,"use_font_space":false}],"para_shapes":[{"alignment":"Left","line_spacing_type":"Percentage","line_spacing_value":0.0,"space_before":"0pt","space_after":"0pt","indent_left":"0pt","indent_right":"0pt","indent_first_line":"0pt","break_type":"None","keep_with_next":false,"keep_lines_together":false,"widow_orphan":false,"tab_def_id":0}],"style_entries":{"text":{"style_ref":0,"char_shape_id":0,"para_shape_id":0,"font_id":0}}}"##;
+        let old_json = concat!(
+            r##"{"fonts":["한컴바탕"],"char_shapes":[{"font":"한컴바탕","size":"10pt","bold":false,"italic":false,"##,
+            r##""color":"#000000","underline_type":"None","underline_shape":"Solid","strikeout_shape":"None","##,
+            r##""outline":"None","shadow":{"kind":"None","color":"#C0C0C0","offset_x":10,"offset_y":10},"##,
+            r##""emboss":"None","engrave":"None","vertical_position":"Normal","emphasis":"None","ratio":100,"##,
+            r##""spacing":0,"rel_sz":100,"offset":0,"use_kerning":false,"use_font_space":false}],"##,
+            r##""para_shapes":[{"alignment":"Left","line_spacing_type":"Percentage","line_spacing_value":0.0,"##,
+            r##""space_before":"0pt","space_after":"0pt","indent_left":"0pt","indent_right":"0pt","##,
+            r##""indent_first_line":"0pt","break_type":"None","keep_with_next":false,"keep_lines_together":false,"##,
+            r##""widow_orphan":false,"tab_def_id":0}],"style_entries":{"text":{"style_ref":0,"char_shape_id":0,"##,
+            r##""para_shape_id":0,"font_id":0}}}"##,
+        );
         assert_eq!(serde_json::to_string(&registry).unwrap(), old_json);
         let old: StyleRegistry = serde_json::from_str(old_json).unwrap();
         assert_eq!(old.body_style(), None);
@@ -1412,5 +1536,213 @@ mod tests {
                 }
             }
         }
+    }
+
+    // 이것을 실패시키는 것: select_names의 각주·미주 검증 한 줄 삭제.
+    #[test]
+    fn note_mapping_name_validation_is_independent() {
+        for role in ["footnote", "endnote"] {
+            for missing in ["missing", ""] {
+                let mut template = text_template(&["body"]);
+                let mut mapping = MarkdownMapping::default();
+                match role {
+                    "footnote" => mapping.footnote = Some(missing.into()),
+                    _ => mapping.endnote = Some(missing.into()),
+                }
+                template.markdown_mapping = Some(mapping);
+                let error = resolve_markdown_style_names(&template).unwrap_err();
+                assert_eq!(error.blueprint_code().to_string(), "E3010");
+                assert!(
+                    matches!(error, BlueprintError::InvalidMappingReference { mapping_field, style_name }
+                    if mapping_field == role && style_name == missing)
+                );
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 명시→공개→예약 선택 순서 교환, 누락을 body로 대체.
+    #[test]
+    fn note_mapping_selection_uses_explicit_public_then_reserved_names() {
+        for (style_names, explicit, expected) in [
+            (vec!["body"], false, (None, None)),
+            (
+                vec!["body", "__hwpforge_md_footnote", "__hwpforge_md_endnote"],
+                false,
+                (Some("__hwpforge_md_footnote"), Some("__hwpforge_md_endnote")),
+            ),
+            (
+                vec![
+                    "body",
+                    "footnote",
+                    "endnote",
+                    "__hwpforge_md_footnote",
+                    "__hwpforge_md_endnote",
+                ],
+                false,
+                (Some("footnote"), Some("endnote")),
+            ),
+            (
+                vec![
+                    "body",
+                    "chosen_note",
+                    "chosen_end",
+                    "footnote",
+                    "endnote",
+                    "__hwpforge_md_footnote",
+                    "__hwpforge_md_endnote",
+                ],
+                true,
+                (Some("chosen_note"), Some("chosen_end")),
+            ),
+        ] {
+            let mut template = text_template(&style_names);
+            if explicit {
+                template.markdown_mapping = Some(MarkdownMapping {
+                    footnote: Some("chosen_note".into()),
+                    endnote: Some("chosen_end".into()),
+                    ..Default::default()
+                });
+            }
+            let mapping = resolve_markdown_style_names(&template).unwrap();
+            assert_eq!((mapping.footnote.as_deref(), mapping.endnote.as_deref()), expected);
+            assert_eq!(
+                (mapping.numbered_item, mapping.check_item, mapping.bullet_levels),
+                (None, None, None)
+            );
+        }
+    }
+
+    // 이것을 실패시키는 것: 각 진입의 주석 공유 역할 제외(원래 문단 모양·자기 이어쓰기 손실).
+    #[test]
+    fn note_roles_shared_with_headings_keep_identity_and_original_shapes() {
+        for role in ["footnote", "endnote"] {
+            let mut template = text_template(&["body", "note_text"]);
+            let mut names = MarkdownMapping {
+                heading1: Some("note_text".into()),
+                heading2: Some("body".into()),
+                heading3: Some("body".into()),
+                heading4: Some("body".into()),
+                heading5: Some("body".into()),
+                heading6: Some("body".into()),
+                ..Default::default()
+            };
+            match role {
+                "footnote" => names.footnote = Some("note_text".into()),
+                _ => names.endnote = Some("note_text".into()),
+            }
+            template.markdown_mapping = Some(names);
+            let names = resolve_markdown_style_names(&template).unwrap();
+            let mut registry = StyleRegistry::from_template(&template).unwrap();
+            assert_eq!(registry.get_style("note_text").unwrap().next_style(), None);
+            assert_eq!(registry.body_style(), Some(hwpforge_foundation::StyleRef::new(0)));
+            let (shapes, _) = apply_markdown_heading_levels(&mut registry, &names).unwrap();
+            let entry = registry.get_style("note_text").unwrap();
+            assert_eq!(entry.para_shape_id, ParaShapeIndex::new(1));
+            assert_eq!(entry.next_style(), None);
+            assert_eq!(registry.para_shape(entry.para_shape_id).unwrap().list, None);
+            assert_eq!(
+                registry.para_shape(shapes[0]).unwrap().list,
+                Some(ParagraphListRef::Outline { level: 0 })
+            );
+            assert_eq!(registry.body_style(), Some(hwpforge_foundation::StyleRef::new(0)));
+        }
+    }
+    // 이것을 실패시키는 것: 각주·미주 접두사를 본문으로 교체, 정상 수준 거부.
+    #[test]
+    fn continuation_names_keep_scope_and_canonical_levels() {
+        for (role, list0, list9, code0, code9) in [
+            (
+                None,
+                "__hwpforge_md_list_continuation_level_0",
+                "__hwpforge_md_list_continuation_level_9",
+                "__hwpforge_md_code_continuation_level_0",
+                "__hwpforge_md_code_continuation_level_9",
+            ),
+            (
+                Some("footnote"),
+                "__hwpforge_md_footnote_list_continuation_level_0",
+                "__hwpforge_md_footnote_list_continuation_level_9",
+                "__hwpforge_md_footnote_code_continuation_level_0",
+                "__hwpforge_md_footnote_code_continuation_level_9",
+            ),
+            (
+                Some("endnote"),
+                "__hwpforge_md_endnote_list_continuation_level_0",
+                "__hwpforge_md_endnote_list_continuation_level_9",
+                "__hwpforge_md_endnote_code_continuation_level_0",
+                "__hwpforge_md_endnote_code_continuation_level_9",
+            ),
+        ] {
+            for (level, list, code) in [(0, list0, code0), (9, list9, code9)] {
+                assert_eq!(list_continuation_style_name(level, role).unwrap(), list);
+                assert_eq!(code_continuation_style_name(level, role).unwrap(), code);
+                assert_eq!(parse_list_continuation_style_name(list, role), Some(level));
+                assert_eq!(parse_code_continuation_style_name(code, role), Some(level));
+                for other in [None, Some("footnote"), Some("endnote")] {
+                    if other != role {
+                        assert_eq!(parse_list_continuation_style_name(list, other), None);
+                        assert_eq!(parse_code_continuation_style_name(code, other), None);
+                    }
+                }
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 수준 상한 삭제·잘못된 역할의 본문 대체·정규 이름 비교 삭제.
+    #[test]
+    fn continuation_names_reject_invalid_roles_levels_and_spellings() {
+        for producer in [list_continuation_style_name, code_continuation_style_name] {
+            for level in [10, 255] {
+                let error = producer(level, None).unwrap_err();
+                assert_eq!(error.blueprint_code().to_string(), "E3006");
+                assert!(
+                    matches!(error, BlueprintError::StyleResolution { field, .. } if field == "level")
+                );
+            }
+            for role in ["", "memo"] {
+                let error = producer(0, Some(role)).unwrap_err();
+                assert_eq!(error.blueprint_code().to_string(), "E3006");
+                assert!(
+                    matches!(error, BlueprintError::StyleResolution { field, .. } if field == "note_role")
+                );
+            }
+        }
+        for parser in [parse_list_continuation_style_name, parse_code_continuation_style_name] {
+            for name in [
+                "__hwpforge_md_list_continuation_level_07",
+                "__hwpforge_md_list_continuation_level_+1",
+                "__hwpforge_md_list_continuation_level_10",
+                "__hwpforge_md_list_continuation_level_1tail",
+                "__hwpforge_md_list_continuation_level_",
+                "__hwpforge_md_code_continuation_level_07",
+                "__hwpforge_md_code_continuation_level_+1",
+                "__hwpforge_md_code_continuation_level_10",
+                "__hwpforge_md_code_continuation_level_1tail",
+                "__hwpforge_md_code_continuation_level_",
+                "__hwpforge_md_memo_list_continuation_level_1",
+            ] {
+                for role in [None, Some("footnote"), Some("endnote"), Some(""), Some("memo")] {
+                    assert_eq!(parser(name, role), None, "{name} {role:?}");
+                }
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 자기 이어쓰기에서 주석 문맥 또는 목록·코드 중 하나 제외.
+    #[test]
+    fn scoped_continuation_names_continue_with_their_own_identity() {
+        let names = MarkdownMapping::default();
+        for name in [
+            "__hwpforge_md_footnote_list_continuation_level_0",
+            "__hwpforge_md_endnote_list_continuation_level_9",
+            "__hwpforge_md_footnote_code_continuation_level_9",
+            "__hwpforge_md_endnote_code_continuation_level_0",
+        ] {
+            assert!(continues_with_itself(name, &names), "{name}");
+        }
+        assert!(!continues_with_itself(
+            "__hwpforge_md_footnote_list_continuation_level_07",
+            &names
+        ));
     }
 }

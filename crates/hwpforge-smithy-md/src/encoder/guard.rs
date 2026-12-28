@@ -15,7 +15,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 /// What a view may write besides text.
 pub(crate) struct Allowed<'a> {
     /// HTML tag names, from [`STYLED_TAGS`] or [`LOSSY_TAGS`]; the
-    /// attributes are [`ATTRIBUTES`], the comments [`Comment`].
+    /// attributes are [`ATTRIBUTES`], the comments from [`comment_kind`].
     pub(crate) tags: &'static [&'static str],
     /// Link and image destinations the encoder wrote (`a href`, `img src`).
     pub(crate) destinations: &'a HashSet<String>,
@@ -52,9 +52,11 @@ pub(crate) const MEMO_OPEN: &str = "<!-- memo: ";
 /// See [`MEMO_OPEN`].
 pub(crate) const MEMO_CLOSE: &str = " -->";
 
-/// The comments the encoder writes; any other comment is foreign.
+/// Comment kinds; ordinary comments are available only to the decoder scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Comment {
+    /// A complete ordinary comment, accepted only when decoding.
+    Ordinary,
     /// [`SECTION_MARKER`].
     Section,
     /// [`CHART_COMMENT`].
@@ -95,7 +97,7 @@ pub(crate) enum Token<'a> {
     },
     /// A closing tag.
     Close(&'a str),
-    /// One of the encoder's comments.
+    /// A comment classified for the scanning entrypoint.
     Comment(Comment),
 }
 
@@ -103,31 +105,44 @@ pub(crate) enum Token<'a> {
 /// it: a tag of [`STYLED_TAGS`] or [`LOSSY_TAGS`] in lower case, its
 /// attributes from [`ATTRIBUTES`] each once and double-quoted, a closing
 /// tag bare, `<br>` and `<img …/>` with no closing tag, comments of
-/// [`Comment`]. `None` (unsupported HTML) for anything else. Whether tags
+/// [`comment_kind`]. `None` (unsupported HTML) for anything else. Whether tags
 /// nest or close in order is the caller's.
 /// 이것을 실패시키는 것: 각 거부 조건 하나씩 삭제(`scanner_takes_only_the_schema`).
 pub(crate) fn tokens(html: &str) -> Option<Vec<Token<'_>>> {
+    scan_tokens(html, false).map(|tokens| tokens.into_iter().map(|(token, _)| token).collect())
+}
+
+/// Decoder tokens with byte ranges relative to the HTML fragment.
+pub(crate) fn read_tokens(html: &str) -> Option<Vec<(Token<'_>, std::ops::Range<usize>)>> {
+    scan_tokens(html, true)
+}
+
+fn scan_tokens(html: &str, ordinary: bool) -> Option<Vec<(Token<'_>, std::ops::Range<usize>)>> {
     let mut out = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
+        let offset = html.len() - rest.len();
         let start = rest.find('<').unwrap_or(rest.len());
         if start > 0 {
-            out.push(Token::Text(&rest[..start]));
+            out.push((Token::Text(&rest[..start]), offset..offset + start));
         }
         rest = &rest[start..];
         if rest.is_empty() {
             break;
         }
+        let offset = html.len() - rest.len();
         if rest.starts_with("<!--") {
             let end = rest[4..].find("-->")? + 7;
-            out.push(Token::Comment(comment_kind(&rest[..end])?));
+            let kind =
+                comment_kind(&rest[..end]).or_else(|| ordinary.then_some(Comment::Ordinary))?;
+            out.push((Token::Comment(kind), offset..offset + end));
             rest = &rest[end..];
             continue;
         }
         let end = tag_end(rest)?;
         let inner = &rest[1..end];
         rest = &rest[end + 1..];
-        out.push(tag(inner)?);
+        out.push((tag(inner)?, offset..offset + end + 1));
     }
     Some(out)
 }
@@ -330,15 +345,19 @@ pub(crate) trait Keeper {
     /// (no path, or a picture whose asset the view never registered).
     fn picture(&mut self, image: &hwpforge_core::image::Image) -> Option<super::markup::Md>;
     /// The link's Markdown, its text escaped, when its URL is allowed.
-    fn link(&mut self, text: &str, url: &str) -> Option<super::markup::Md>;
+    fn link(
+        &mut self,
+        control: &hwpforge_core::Control,
+        text: &str,
+        url: &str,
+    ) -> Option<super::markup::Md>;
     /// The reference the view registered for this note occurrence; `None`
     /// for one it wrote inline or did not draw (a cut cell's), whose body
     /// is then written as text.
     fn note(&mut self, note: &hwpforge_core::Control) -> Option<super::markup::Md>;
 }
 
-/// Paragraph text as the fallback reads it, nothing kept: for tests.
-#[cfg(test)]
+/// Paragraph text as the fallback reads it, with no markup retained.
 pub(crate) fn deep_text(
     paragraph: &hwpforge_core::Paragraph,
     depth: usize,
@@ -391,7 +410,12 @@ pub(crate) fn note_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
         fn picture(&mut self, _: &hwpforge_core::image::Image) -> Option<super::markup::Md> {
             None
         }
-        fn link(&mut self, _: &str, _: &str) -> Option<super::markup::Md> {
+        fn link(
+            &mut self,
+            _: &hwpforge_core::Control,
+            _: &str,
+            _: &str,
+        ) -> Option<super::markup::Md> {
             None
         }
         fn note(&mut self, note: &hwpforge_core::Control) -> Option<super::markup::Md> {
@@ -402,6 +426,117 @@ pub(crate) fn note_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
     let mut order = Order(Vec::new());
     walk(runs, 0, true, &mut Some(&mut order), false, &mut Vec::new(), &mut || {});
     order.0
+}
+
+/// Occurrence identity ignores rendering depth and memo bodies. Memo expansion
+/// substitutes an annotation start and places the anchor runs after it.
+pub(super) fn loss_order(runs: &[hwpforge_core::Run]) -> Vec<(super::SourceId, &'static str)> {
+    use super::SourceId;
+    use hwpforge_core::{
+        control::{FieldBoundary, GroupChild},
+        Control, RunContent,
+    };
+    enum Node<'a> {
+        Runs(&'a [hwpforge_core::Run]),
+        Paragraph(&'a hwpforge_core::Paragraph),
+        Caption(&'a hwpforge_core::caption::Caption),
+        Control(&'a Control),
+        Content(&'a RunContent),
+    }
+    let mut stack = vec![Node::Runs(runs)];
+    let mut order = Vec::new();
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Runs(runs) => stack.extend(runs.iter().rev().map(|r| Node::Content(&r.content))),
+            Node::Paragraph(p) => {
+                order.push((SourceId::Paragraph(p as *const _ as usize), "paragraph"));
+                stack.push(Node::Runs(&p.runs));
+            }
+            Node::Caption(c) => {
+                order.push((SourceId::Caption(c as *const _ as usize), "caption"));
+                stack.extend(c.paragraphs.iter().rev().map(Node::Paragraph));
+            }
+            Node::Content(content) => match content {
+                RunContent::Control(c) => stack.push(Node::Control(c)),
+                RunContent::Table(t) => {
+                    if let Some(c) = &t.caption {
+                        stack.push(Node::Caption(c));
+                    }
+                    for cell in t.rows.iter().flat_map(|r| &r.cells).rev() {
+                        stack.extend(cell.paragraphs.iter().rev().map(Node::Paragraph));
+                    }
+                }
+                RunContent::Image(i) => {
+                    if let Some(c) = &i.caption {
+                        stack.push(Node::Caption(c));
+                    }
+                }
+                _ => {}
+            },
+            Node::Control(c) => {
+                let kind = match c {
+                    Control::Memo { .. } => "memo",
+                    Control::FieldBoundary { boundary: FieldBoundary::Start(s) }
+                        if s.annotation.is_some() =>
+                    {
+                        "memo"
+                    }
+                    Control::FieldBoundary { boundary: FieldBoundary::End { .. } } => continue,
+                    _ => c.kind_name(),
+                };
+                order.push((SourceId::Control(c as *const _ as usize), kind));
+                match c {
+                    Control::Memo { anchor_runs, .. } => stack.push(Node::Runs(anchor_runs)),
+                    Control::TextBox { paragraphs, caption, .. }
+                    | Control::Ellipse { paragraphs, caption, .. }
+                    | Control::Polygon { paragraphs, caption, .. } => {
+                        if let Some(c) = caption {
+                            stack.push(Node::Caption(c));
+                        }
+                        stack.extend(paragraphs.iter().rev().map(Node::Paragraph));
+                    }
+                    Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                        stack.extend(paragraphs.iter().rev().map(Node::Paragraph))
+                    }
+                    Control::Line { caption, .. }
+                    | Control::Rect { caption, .. }
+                    | Control::Arc { caption, .. }
+                    | Control::Curve { caption, .. }
+                    | Control::ConnectLine { caption, .. } => {
+                        if let Some(c) = caption {
+                            stack.push(Node::Caption(c));
+                        }
+                    }
+                    Control::Group { children, .. } => {
+                        for child in children.iter().rev() {
+                            match child {
+                                GroupChild::Shape(c) => stack.push(Node::Control(c)),
+                                GroupChild::Picture(i) => {
+                                    if let Some(c) = &i.caption {
+                                        stack.push(Node::Caption(c));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    order
+}
+
+#[cfg(test)]
+pub(super) fn link_order(runs: &[hwpforge_core::Run]) -> Vec<usize> {
+    loss_order(runs)
+        .into_iter()
+        .filter_map(|(id, kind)| match id {
+            super::SourceId::Control(id) if kind == "hyperlink" => Some(id),
+            _ => None,
+        })
+        .collect()
 }
 
 fn push_text(out: &mut Vec<Fallback>, text: &str) {
@@ -432,9 +567,12 @@ fn walk(
                      ps: &mut dyn Iterator<Item = &[hwpforge_core::Run]>,
                      memo: bool,
                      keeper: &mut Option<&mut dyn Keeper>| {
-        let Some(inner) = enter_depth(depth) else {
-            push_text(out, TOO_DEEP);
-            return;
+        let inner = match enter_depth(depth) {
+            Some(inner) => inner,
+            None => {
+                push_text(out, TOO_DEEP);
+                return;
+            }
         };
         for p in ps {
             // Each paragraph walked on its own, as a separate string before.
@@ -484,13 +622,20 @@ fn walk(
                 }
             }
             super::Part::Control(control) => match control {
-                Control::CrossRef { .. } | Control::Field { .. } | Control::Unknown { .. }
+                Control::CrossRef { .. }
+                | Control::Field { .. }
+                | Control::Unknown { .. }
+                | Control::TextArt { .. }
+                | Control::PathField { .. }
+                | Control::UnknownSummary { .. }
+                | Control::DateCodeField { .. }
                     if styled =>
                 {
                     push_text(out, &super::styled_display(control).unwrap_or_default());
                 }
                 Control::Hyperlink { text, url } => {
-                    match keeper.as_mut().filter(|_| !memo).and_then(|k| k.link(text, url)) {
+                    match keeper.as_mut().filter(|_| !memo).and_then(|k| k.link(control, text, url))
+                    {
                         Some(md) => out.push(Fallback::Kept(md)),
                         None => push_text(out, text),
                     }
@@ -501,14 +646,35 @@ fn walk(
                 Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
                     // A memo's body was a comment: its notes are inline.
                     match keeper.as_mut().filter(|_| !memo).and_then(|k| k.note(control)) {
-                        Some(mark) => out.push(Fallback::Kept(mark)),
+                        Some(mark) => {
+                            if !mark.as_str().is_empty() {
+                                out.push(Fallback::Kept(mark));
+                            }
+                        }
                         None => paras(out, &mut runs_of(paragraphs), memo, keeper),
                     }
                 }
-                Control::TextBox { paragraphs, .. }
-                | Control::Ellipse { paragraphs, .. }
-                | Control::Polygon { paragraphs, .. } => {
-                    paras(out, &mut runs_of(paragraphs), memo, keeper)
+                Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. } => {
+                    let mut ps = runs_of(paragraphs).chain(
+                        caption.iter().filter(|_| styled).flat_map(|c| runs_of(&c.paragraphs)),
+                    );
+                    paras(out, &mut ps, memo, keeper);
+                }
+                Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. }
+                    if styled && caption.is_some() =>
+                {
+                    paras(
+                        out,
+                        &mut caption.iter().flat_map(|c| runs_of(&c.paragraphs)),
+                        memo,
+                        keeper,
+                    );
                 }
                 Control::FieldBoundary {
                     boundary: hwpforge_core::control::FieldBoundary::Start(start),
@@ -561,7 +727,10 @@ fn walk(
 
 /// One block of a view's output and the top-level paragraphs it came from
 /// (`None` for the encoder's own blocks: section markers).
+#[derive(Clone)]
 pub(crate) struct Block {
+    /// Original note list paragraphs still represented by actual items.
+    pub(crate) lists: Vec<hwpforge_core::node_path::CorePath>,
     /// The block's Markdown.
     pub(crate) markdown: String,
     /// What to write instead (the paragraphs' plain text, or a note
@@ -580,6 +749,7 @@ pub(crate) struct Block {
 }
 
 /// Where a block came from, for its plain-text fallback.
+#[derive(Clone)]
 pub(crate) struct Source {
     /// The fallback's prefix (`[^1]: ` for a note definition, else empty).
     pub(crate) prefix: String,
@@ -588,6 +758,20 @@ pub(crate) struct Source {
     pub(crate) texts: Vec<String>,
     /// The (section, top-level paragraph) of each.
     pub(crate) at: Vec<(usize, usize)>,
+}
+
+/// Joins laid-out blocks, including an empty item's first continuation.
+pub(crate) fn join(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    let mut item_before = false;
+    for b in blocks.iter().filter(|b| !b.markdown.is_empty()) {
+        if !out.is_empty() {
+            out.push_str(if b.tight && item_before { "\n" } else { "\n\n" });
+        }
+        out.push_str(&b.markdown);
+        item_before = b.source.is_some();
+    }
+    out
 }
 
 /// The view's blocks joined, after the check: a Body block whose text
@@ -610,18 +794,6 @@ pub(crate) fn checked(
     // empty item's first block is.
     // 이것을 실패시키는 것: `tight` 무시(`empty_item_holds_its_first_block`) · 평문으로
     // 쓴 블록 뒤에도 붙이기(`fallback_head_unties_its_first_block`).
-    let join = |blocks: &[Block]| {
-        let mut out = String::new();
-        let mut item_before = false;
-        for b in blocks.iter().filter(|b| !b.markdown.is_empty()) {
-            if !out.is_empty() {
-                out.push_str(if b.tight && item_before { "\n" } else { "\n\n" });
-            }
-            out.push_str(&b.markdown);
-            item_before = b.source.is_some();
-        }
-        out
-    };
     // Paragraphs already written as plain text by the renderer (a guarded
     // paragraph's emphasis, `styled.rs`) keep their one warning.
     let mut warned: HashSet<(usize, usize)> = warnings
@@ -637,6 +809,7 @@ pub(crate) fn checked(
     let mut fall_back = |b: &mut Block, warnings: &mut Vec<super::MdWarning>| {
         if let Some(src) = b.source.take() {
             b.tight = false;
+            b.lists.clear();
             b.markdown = format!("{}{}", src.prefix, src.texts.join("\n\n"));
             for at in src.at {
                 written_as_text(warnings, &mut warned, at);
@@ -649,9 +822,21 @@ pub(crate) fn checked(
             fall_back(b, warnings);
         }
     }
+    let finish = |markdown, fell_back, blocks: &[Block], warnings: &mut Vec<super::MdWarning>| {
+        let kept: HashSet<_> = blocks.iter().flat_map(|b| &b.lists).collect();
+        warnings.retain(|warning| match warning {
+            super::MdWarning::ListSemanticsLost { section, path, reason, .. }
+                if *reason == super::list_format::CONTAINER_PROJECTION =>
+            {
+                !kept.contains(&hwpforge_core::node_path::CorePath::new(*section, path))
+            }
+            _ => true,
+        });
+        (markdown, fell_back)
+    };
     let all = join(&blocks);
     if !foreign_markup(&all, allowed) {
-        return (all, fell_back);
+        return finish(all, fell_back, &blocks, warnings);
     }
     for b in &mut blocks {
         if b.source.is_some() && foreign_markup(&b.markdown, allowed) {
@@ -660,12 +845,12 @@ pub(crate) fn checked(
     }
     let all = join(&blocks);
     if !foreign_markup(&all, allowed) {
-        return (all, fell_back);
+        return finish(all, fell_back, &blocks, warnings);
     }
     for b in &mut blocks {
         fall_back(b, warnings);
     }
-    (join(&blocks), fell_back)
+    finish(join(&blocks), fell_back, &blocks, warnings)
 }
 
 /// Records that the paragraph at `at` was written as plain text: one
@@ -729,9 +914,76 @@ pub(crate) fn body_structure(markdown: &str) -> bool {
     false
 }
 
+/// A definition may contain the outer declaration, paragraphs and inline
+/// content. Text must not introduce blocks, including tables, or another
+/// declaration. Comments emitted for discarded objects remain comments.
+pub(crate) fn definition_structure(markdown: &str) -> bool {
+    let mut outer = false;
+    for event in Parser::new_ext(markdown, super::md_options()) {
+        match event {
+            Event::Start(Tag::FootnoteDefinition(_)) if !outer => outer = true,
+            Event::Start(
+                Tag::FootnoteDefinition(_)
+                | Tag::List(_)
+                | Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::BlockQuote(_)
+                | Tag::DefinitionList
+                | Tag::Table(_),
+            )
+            | Event::Rule => return true,
+            Event::Html(html) if html.trim_start().starts_with("<table") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 정의 안 각 블록 종류 또는 중첩 선언을 구조에서 제외하기, 바깥 선언까지 구조로 세기.
+    #[test]
+    fn definition_text_cannot_introduce_blocks() {
+        for body in [
+            "# H",
+            "- A",
+            "> A",
+            "```\n    A\n    ```",
+            "---",
+            "| A |\n    | --- |",
+            "<table><tr><td>A</td></tr></table>",
+            "A\n    [^b]: B",
+            "A\n\n    : B",
+        ] {
+            assert!(definition_structure(&format!("[^a]: {body}\n")), "{body}");
+        }
+        for body in [
+            "A",
+            "A\n\n    B",
+            "<!-- chart -->",
+            "![A](photo.png)",
+            "[A](https://example.invalid/)",
+        ] {
+            assert!(!definition_structure(&format!("[^a]: {body}\n")), "{body}");
+        }
+    }
+
+    // 이것을 실패시키는 것: 인코더 스캔에서도 일반 주석을 받기.
+    #[test]
+    fn decoder_comments_do_not_expand_encoder_schema() {
+        assert_eq!(tokens("<!-- ordinary -->"), None);
+        assert_eq!(
+            read_tokens("<!-- ordinary -->"),
+            Some(vec![(Token::Comment(Comment::Ordinary), 0..17)])
+        );
+        let destinations = HashSet::new();
+        let allowed =
+            Allowed { tags: STYLED_TAGS, destinations: &destinations, decoder_structure: true };
+        assert!(foreign_markup("<!-- ordinary -->", &allowed));
+        assert_eq!(read_tokens("<!-- ordinary"), None);
+    }
 
     /// Each structure Body text must not make is found; a paragraph, a
     /// table, an HTML block, a whole comment and inline markup are not.
@@ -854,6 +1106,7 @@ mod tests {
                 let expected = if containers + depth <= 32 { "core" } else { TOO_DEEP };
                 assert_eq!(raw, expected);
                 let block = Block {
+                    lists: Vec::new(),
                     markdown: "<script>bad</script>".into(),
                     source: Some(Source {
                         prefix: String::new(),
@@ -999,6 +1252,7 @@ mod tests {
         let dests = HashSet::new();
         let allowed = Allowed { tags: LOSSY_TAGS, destinations: &dests, decoder_structure: false };
         let block = |md: &str, raw: &str, at| Block {
+            lists: Vec::new(),
             markdown: md.to_string(),
             source: Some(Source {
                 prefix: String::new(),
@@ -1052,6 +1306,7 @@ mod tests {
         let dests = HashSet::new();
         let allowed = Allowed { tags: LOSSY_TAGS, destinations: &dests, decoder_structure: false };
         let block = |md: &str, at, tight| Block {
+            lists: Vec::new(),
             markdown: md.to_string(),
             source: Some(Source { prefix: String::new(), texts: vec!["t".into()], at: vec![at] }),
             body: false,

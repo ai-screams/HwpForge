@@ -126,7 +126,7 @@ fn continuation_name_on_a_list_or_heading_shape_is_ignored() {
     // continuation.
     let levels: Vec<_> = [NAMED_BULLET1, NAMED_HEADING, CONT0]
         .into_iter()
-        .map(|shape| list_format::continuation_level(&p(shape, vec![t("x")]), &Styles))
+        .map(|shape| list_format::continuation_level(&p(shape, vec![t("x")]), &Styles, None))
         .collect();
     assert_eq!(levels, [None, None, Some(0)]);
 }
@@ -311,6 +311,51 @@ fn cell_list_paragraphs_are_reported_one_by_one() {
     for (view, _, warnings) in views(&doc) {
         assert_eq!(list_losses(&warnings), want, "{view}");
     }
+}
+
+/// 이것을 실패시키는 것: RepresentationLost 만 필터링하기 · 빈 주석 생략 경로 기록 지우기.
+#[test]
+fn omitted_carriers_cover_their_internal_list_losses() {
+    let mut failures = Vec::new();
+    for (kind, carrier) in [
+        ("text_box", text_box(vec![p(BULLET, vec![t("")])])),
+        ("footnote", ctrl(hwpforge_core::Control::footnote(vec![p(BULLET, vec![t("")])]))),
+        ("endnote", ctrl(hwpforge_core::Control::endnote(vec![p(BULLET, vec![t("")])]))),
+    ] {
+        let document = doc(vec![body(vec![t("R"), carrier])]);
+        for (view, md, warnings) in views(&document) {
+            // Lossy notes keep their inline carrier, even when its text is empty.
+            let omitted = kind == "text_box" || view == "styled";
+            if !omitted {
+                continue;
+            }
+            assert_eq!(md, "R", "{kind}/{view}");
+            let reason = if kind == "text_box" { "omitted" } else { "empty_note" };
+            let expected =
+                super::representation_loss_tests::loss(kind, reason, "paragraphs[0].runs[1]");
+            if warnings != [expected] {
+                failures.push(format!("{kind}/{view}: {warnings:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// 이것을 실패시키는 것: 생략 여부와 무관하게 모든 운반체 내부 목록 경고 지우기.
+#[test]
+fn retained_carriers_keep_internal_list_losses() {
+    for carrier in [
+        text_box(vec![p(BULLET, vec![t("ITEM")])]),
+        ctrl(hwpforge_core::Control::footnote(vec![p(BULLET, vec![t("")])])),
+        ctrl(hwpforge_core::Control::endnote(vec![p(BULLET, vec![t("")])])),
+    ] {
+        let document = doc(vec![body(vec![t("R"), carrier])]);
+        let (_, _, warnings) = views(&document).into_iter().nth(1).unwrap();
+        assert_eq!(list_losses(&warnings).len(), 1);
+    }
+    let document = doc(vec![body(vec![t("R"), text_box(vec![p(BULLET, vec![t("ITEM")])])])]);
+    let (_, _, warnings) = views(&document).into_iter().next().unwrap();
+    assert_eq!(list_losses(&warnings).len(), 1);
 }
 
 /// The lossy view writes a table among a list paragraph's text outside its

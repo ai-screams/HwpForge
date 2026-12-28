@@ -74,7 +74,7 @@ pub fn run(input: &PathBuf, output: &PathBuf, base: &Option<PathBuf>, json_mode:
         }
     };
     let bytes = outcome.bytes;
-    // 인코드 경고(각주 번호 머리 생략 등)를 무음 폐기하지 않는다.
+    // 인코드 경고(제목 표식 생략 등)를 무음 폐기하지 않는다.
     let encode_warnings: Vec<String> = outcome.warnings.iter().map(|w| w.info().message).collect();
     for w in &encode_warnings {
         eprintln!("[from-json] {w}");

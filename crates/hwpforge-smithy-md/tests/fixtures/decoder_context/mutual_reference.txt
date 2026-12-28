@@ -1,0 +1,4 @@
+NestedNoteReference { label: "b" }
+E6015
+nested note reference '[^b]' inside a note definition
+위치 필드: 없음

@@ -454,6 +454,105 @@ fn lossy_reads_lists_from_the_original_styles() {
     );
 }
 
+// 이것을 실패시키는 것: Markdown export에서 새 경고를 meta로 전달하지 않기.
+#[test]
+fn rejected_link_reports_keep_original_paths_in_export_meta() {
+    use hwpforge::ops::{
+        convert_md, from_json, to_json, ConvertMdOptions, FromJsonOptions, ToJsonOptions,
+    };
+    let base = convert_md("A", None, &ConvertMdOptions::default()).unwrap().bytes;
+    let mut value =
+        serde_json::to_value(to_json(&base, &ToJsonOptions::default()).unwrap().exported).unwrap();
+    value["document"]["sections"][0]["paragraphs"][0]["runs"][0]["content"] =
+        serde_json::json!({"Control":{"Hyperlink":{"text":"A","url":"https://e.invalid/a b"}}});
+    let bytes = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap().bytes;
+    for mode in [MdMode::Styled, MdMode::Lossy] {
+        let out = to_md(&bytes, &MdExportOptions::default().with_mode(mode)).unwrap();
+        assert_eq!(out.markdown, "A");
+        let warnings = out.meta().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "REPRESENTATION_LOST");
+        assert_eq!(warnings[0].message,"Markdown write representation lost: kind=hyperlink, reason=url_not_allowed, locations=[section 0: paragraphs[0].runs[0]]");
+    }
+}
+
+// 이것을 실패시키는 것: 수식 종류 손실 기록을 제거하기.
+#[test]
+fn equation_representation_reports_reach_export_meta() {
+    const EXPECTED_STYLED_MESSAGE: &str = "Markdown write representation lost: kind=equation, reason=kind_projected_to_text, locations=[section 0: paragraphs[0].runs[0]]";
+    const EXPECTED_LOSSY_MESSAGE: &str = "Markdown write representation lost: kind=equation, reason=omitted, locations=[section 0: paragraphs[0].runs[0]]";
+
+    use hwpforge::ops::{
+        convert_md, from_json, to_json, ConvertMdOptions, FromJsonOptions, ToJsonOptions,
+    };
+    let base = convert_md("A", None, &ConvertMdOptions::default()).unwrap().bytes;
+    let mut value =
+        serde_json::to_value(to_json(&base, &ToJsonOptions::default()).unwrap().exported).unwrap();
+    value["document"]["sections"][0]["paragraphs"][0]["runs"][0]["content"] = serde_json::json!({
+        "Control": {
+            "Equation": {
+                "script": "x",
+                "width": 1000,
+                "height": 1000,
+                "base_line": 70,
+                "text_color": 0,
+                "font": "HancomEQN"
+            }
+        }
+    });
+
+    let bytes = from_json(&value.to_string(), &FromJsonOptions::default()).unwrap().bytes;
+    for (mode, text, message) in [
+        (MdMode::Styled, "$x$", EXPECTED_STYLED_MESSAGE),
+        (MdMode::Lossy, "", EXPECTED_LOSSY_MESSAGE),
+    ] {
+        let out = to_md(&bytes, &MdExportOptions::default().with_mode(mode)).unwrap();
+        assert_eq!(out.markdown, text);
+        let warnings = out.meta().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "REPRESENTATION_LOST");
+        assert_eq!(warnings[0].message, message);
+    }
+}
+
+// 이것을 실패시키는 것: 빈 주석 생략 또는 손실 경고 기록을 제거하기.
+#[test]
+fn empty_note_omission_reaches_export_meta() {
+    const EXPECTED_FOOTNOTE_MESSAGE: &str = "Markdown write representation lost: kind=footnote, reason=empty_note, locations=[section 0: paragraphs[0].runs[1]]";
+    const EXPECTED_ENDNOTE_MESSAGE: &str = "Markdown write representation lost: kind=endnote, reason=empty_note, locations=[section 0: paragraphs[0].runs[1]]";
+
+    use hwpforge::ops::{convert_md, from_json, to_json};
+    for (tag, message, lossy) in [
+        ("Footnote", EXPECTED_FOOTNOTE_MESSAGE, "BEFORE(footnote: )AFTER"),
+        ("Endnote", EXPECTED_ENDNOTE_MESSAGE, "BEFORE(endnote: )AFTER"),
+    ] {
+        let base = convert_md("A", None, &Default::default()).unwrap().bytes;
+        let mut value =
+            serde_json::to_value(to_json(&base, &Default::default()).unwrap().exported).unwrap();
+        let p = &mut value["document"]["sections"][0]["paragraphs"][0];
+        let mut before = p["runs"][0].clone();
+        before["content"] = serde_json::json!({"Text":"BEFORE"});
+        let mut after = before.clone();
+        after["content"] = serde_json::json!({"Text":"AFTER"});
+        let mut inner = p.clone();
+        inner["runs"] = serde_json::json!([{ "content":{"Text":" \t"},"char_shape_id":0 }]);
+        let mut note = before.clone();
+        note["content"] = serde_json::json!({"Control":{tag:{"paragraphs":[inner]}}});
+        p["runs"] = serde_json::json!([before, note, after]);
+        let bytes = from_json(&value.to_string(), &Default::default()).unwrap().bytes;
+        let out = to_md(&bytes, &MdExportOptions::default()).unwrap();
+        assert_eq!(out.markdown, "BEFOREAFTER");
+        let warnings = out.meta().warnings;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "REPRESENTATION_LOST");
+        assert_eq!(warnings[0].message, message);
+        assert_eq!(
+            to_md(&bytes, &MdExportOptions::default().with_mode(MdMode::Lossy)).unwrap().markdown,
+            lossy
+        );
+    }
+}
+
 // 이것을 실패시키는 것: Markdown 본문에 빠진 그림 경고 표시를 넣기.
 #[test]
 fn to_md_reports_a_missing_picture_and_keeps_the_markdown() {

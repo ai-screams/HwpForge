@@ -437,6 +437,41 @@ mod cases {
     /// cargo run --release -q --manifest-path /tmp/g-gen/Cargo.toml > crates/hwpforge-smithy-md/tests/fixtures/markup_safety_base.txt
     /// git worktree remove /tmp/g-base
     /// ```
+    ///
+    /// Escaping ordered note prefixes before punctuation updates these rows:
+    /// `styled Footnote` with Split, Code, AroundLink, AroundCrossRef,
+    /// FormatSplit, Compose, DutmalMain, CrossRef, Field, FieldBoundary,
+    /// TextBox; and `styled` with carrier Footnote in Body, Cell, NestedCell,
+    /// MergedCell, Caption, TextBox. Only ordered-prefix cases change: the
+    /// backslash precedes punctuation so re-reading preserves the digits.
+    ///
+    /// Table-tail source whitespace leaves every row unchanged: these cases
+    /// contain no table followed by a separate source-space piece.
+    ///
+    /// HTML-cell memo comments leave these rows unchanged: no case puts a
+    /// memo in an HTML cell; memo-container rows still use Markdown comments.
+    ///
+    /// Paragraph emphasis checks leave these rows unchanged: the only
+    /// failing candidates contain line breaks inside the formatted range,
+    /// which must keep their existing bytes rather than span inline tags
+    /// across line or paragraph boundaries.
+    ///
+    /// Caption source text escapes block openers and incomplete trailing
+    /// entities. Only styled Caption rows change: AroundCrossRef, AroundLink,
+    /// Bold, Code, Compose, CrossRef, DutmalMain, DutmalSub, Field,
+    /// FieldBoundary, FormatSplit, Split, TextBox and Underline.
+    /// Note definitions, memo bodies and all lossy rows keep their bytes.
+    ///
+    /// Shape captions and the additional display controls leave these rows
+    /// unchanged: the existing carriers contain none of those values.
+    ///
+    /// Internal underline spaces leave these rows unchanged: whitespace-only
+    /// formatted groups here are at the edge, rather than between two outputs.
+    ///
+    /// These carriers produce no failing marker compositions, so emphasis
+    /// tag retries leave every row unchanged. Successful candidates,
+    /// definition line breaks, HTML cells and lossy keep their bytes.
+    ///
     pub fn base_digests(
         styled: impl Fn(&Document<Validated>) -> String,
         lossy: impl Fn(&Document<Validated>) -> String,
@@ -747,10 +782,12 @@ fn text_must_return(container: Container, carrier: Carrier, attack: &str) -> boo
         )
 }
 
+// 이것을 실패시키는 것: 첫 빈 줄 뒤 주석 들여쓰기 또는 중첩 자식 정의 채우기를 빼기.
 #[test]
 fn readable_views_write_no_markup_from_text() {
     let mut problems = Vec::new();
     let mut base = Digests::new();
+    let mut format_fallbacks = 0;
     for &attack in ATTACKS {
         let mut urls: BTreeSet<String> = [URL.to_string()].into();
         let link_url = format!("{URL}{attack}");
@@ -758,12 +795,24 @@ fn readable_views_write_no_markup_from_text() {
             urls.insert(link_url);
         }
         for &carrier in CARRIERS {
-            for runs in carry(carrier, attack) {
+            for (variant, runs) in carry(carrier, attack).into_iter().enumerate() {
                 for &container in CONTAINERS {
                     let doc = document(container, runs.clone());
 
                     let styled = MdEncoder::encode_styled(&doc, &Styles);
-                    if styled.warnings.iter().any(guarded) {
+                    // Tags spanning blank lines cannot survive paragraph boundaries.
+                    // 이것을 실패시키는 것: 글 문단 후보의 되읽기 오류 조건을 지우기.
+                    let unreadable_format = matches!(container, Container::Footnote)
+                        && (((matches!(carrier, Carrier::Underline)
+                            || matches!(carrier, Carrier::FormatSplit) && variant == 0)
+                            && matches!(attack, "a\n\nb" | "a\r\rb" | "a\n \n[x](javascript:z)"))
+                            || matches!(carrier, Carrier::Bold)
+                                && attack == "a\n \n[x](javascript:z)");
+                    if unreadable_format {
+                        assert_eq!(styled.warnings.iter().filter(|w| guarded(w)).count(), 1);
+                        assert!(crate::MdDecoder::decode_with_default(&styled.markdown).is_ok());
+                        format_fallbacks += 1;
+                    } else if styled.warnings.iter().any(guarded) {
                         problems.push(fail(
                             "styled",
                             container,
@@ -893,6 +942,7 @@ fn readable_views_write_no_markup_from_text() {
     if expected.lines().count() != actual.lines().count() {
         problems.push("the base digests list other cases".into());
     }
+    assert_eq!(format_fallbacks, 7);
     problems.sort();
     problems.dedup();
     if let Ok(path) = std::env::var("MARKUP_SAFETY_DUMP") {

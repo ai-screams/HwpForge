@@ -36,13 +36,24 @@ print([w["code"] for w in result.report["warnings"]])              # ['IMAGE_EMB
 
 `assets`의 각 항목은 `kind`로 구분됩니다: `embedded`(`key`·`format` 포함), `dropped`(`reason` 포함), `remote`(URL은 내려받지 않습니다).
 
+`convert_md`가 허용하지 않는 링크 주소를 버리면 report의 `warnings`에 `REPRESENTATION_LOST`와 원문 UTF-8 바이트 범위가 남습니다.
+
+일반 HTML 주석은 본문, 각주 정의, HTML 표 칸 안에서는 버리고 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`) 경고에 원문 바이트 범위를 남깁니다. HTML 표의 칸 사이에 놓인 주석은 오류입니다.
+
+`convert_md`는 각주·미주 정의 안의 제목·목록·인용·코드·구분선·GFM/허용 HTML 표와 Markdown·HTML 링크·그림을 읽습니다. 반복·유한 중첩 참조의 내용도 전개하며, 정의 안 참조의 배치 비호환은 report의 `warnings`에 `PLACEMENT_INCOMPATIBLE`로 알립니다. 참조 사슬 32개 초과·순환·문서당 8 MiB 전개 예산 초과는 `MD_DECODE_FAILED`입니다. 예산에는 글·구조·복제 문자열이 포함됩니다. [정의 예시와 읽기·쓰기 범위](../markdown-bridge.md#markdown-안의-html) 및 [경고와 오류](results-and-errors.md)를 참고하세요.
+
 ## `to_md` — 문서를 Markdown으로
+
+`doc.to_md()`의 `.text`는 Markdown, `.report["warnings"]`는 경고 목록입니다. styled·lossy는 종류·소속·생략 손실을 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 전체 메시지로 보고합니다. styled는 원래 빈 일반 각주·미주를 참조·정의 없이 생략하고 번호를 소비하지 않으며, lossy는 빈 주석도 인라인으로 씁니다. 자세한 조건은 [Markdown 쓰기 손실 경고](../markdown-bridge.md#markdown-쓰기-손실-경고), 코드 해석은 [경고 안내](results-and-errors.md)를 참고하세요.
+
+styled 쓰기는 각주·미주의 실제 목록·이어지는 문단·제목·코드·표·그림을 정의 안에 보존합니다. 메모 밖 중첩 주석은 별도 참조·정의로 쓰고, 보존한 중첩 발생처마다 `PLACEMENT_INCOMPATIBLE`을 냅니다. 다만 원래 빈 주석은 생략하며, 원래 빈 주석은 아니지만 그린 본문이 빈 중첩 주석(LF·CR·비분리 공백·책갈피만 있는 경우 등)은 `(주: …)` 인라인 표현으로 쓰고 `REPRESENTATION_LOST`의 `container_flattened`를 냅니다. 쓰기 경고는 원래 Core run 경로를 가리키며 Rust에서는 `path: Some(…)`, `range: None`입니다. 메모 본문 안 주석은 기존 `(주: …)` 표현을 유지합니다. `.report["warnings"]`의 기존 형식은 유지됩니다.
 
 ```python
 doc = hwpforge.Document.open("hancom.hwpx")
 styled = doc.to_md()                       # mode="styled": 스타일 frontmatter 유지
 lossy = doc.to_md(mode="lossy")            # Markdown 이 못 담는 것은 버리고 warnings 로 알림
 print(lossy.text[:200])
+print(styled.report["warnings"], lossy.report["warnings"])
 print(lossy.report["mode"], list(lossy.report["images"].keys()))
 ```
 

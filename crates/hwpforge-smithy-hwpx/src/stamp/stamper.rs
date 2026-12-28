@@ -41,14 +41,11 @@ pub struct HwpxStamper;
 
 /// 인코드 + **의미 손상 fail-closed**.
 ///
-/// 편집기(stamper/cell-edit)는 preserve-first 계약이다 — 인코더가
-/// [`crate::EncodeWarning::NoteHeadSkipped`] 등 의미 손상 경고를 낸 산출물을
-/// 무경고 반환하면, admission 은 Core 비교라 이를 못 본다 (디코더가
-/// FOOTNOTE/ENDNOTE autoNum 을 Core 로 올리지 않아 native fused 번호
-/// 머리는 재인코드에서 `AlreadyPresent` 가 될 수 없다 — titleMark 각주의
-/// 가시 번호가 무음 삭제되는 실경로). public 결과형 변경 없이 기존
-/// `Codec` 오류로 거부한다 — 경고를 결과에 싣는 richer API 는 별도 승인
-/// 대상.
+/// 편집기(stamper/cell-edit)는 preserve-first 계약이다. 누락 그림 자산
+/// ([`crate::EncodeWarning::ImageReferenceUnresolved`]) 등 최종 인코드의
+/// 의미 손상은 Core admission 비교만으로 잡을 수 없다. 바이트 대신 typed
+/// [`StamperError::SemanticLoss`]로 거부하며, 의미 손상 경고와 나머지 경고를
+/// 각각 `warnings`와 `others`에 보존한다.
 ///
 /// 어떤 경고가 의미 손상인지는 [`crate::EncodeWarning::is_semantic_loss`]
 /// 가 단독으로 정의한다 (편집기별 손수 목록 금지).
@@ -75,8 +72,8 @@ fn encode_fail_closed(
 
 /// Result of a successful [`HwpxStamper::stamp`].
 ///
-/// 현재 인코드 [`EncodeWarning`](crate::EncodeWarning) (각주 번호 머리
-/// 생략 등)은 이 결과에 실리지 않는다 — 경고 채널 신설은 public 필드
+/// 현재 인코드 [`EncodeWarning`](crate::EncodeWarning) (누락 그림 자산
+/// 등)은 이 결과에 실리지 않는다 — 경고 채널 신설은 public 필드
 /// 추가로 공개 구조체가 바뀐다.
 #[derive(Debug)]
 pub struct StampResult {
@@ -777,8 +774,8 @@ pub struct StampPlanV2 {
 
 /// Result of a successful [`HwpxStamper::stamp_v2`].
 ///
-/// 의미 손상 인코드 경고(번호 머리/titleMark 생략 등)는 결과에 실리는 대신
-/// [`StamperError::Codec`] 으로 **fail-closed** 된다 (`encode_fail_closed`).
+/// 의미 손상 인코드 경고(누락 그림 자산 등)는 결과에 실리는 대신
+/// [`StamperError::SemanticLoss`] 으로 **fail-closed** 된다 (`encode_fail_closed`).
 #[derive(Debug)]
 pub struct StampResultV2 {
     /// The stamped `.hwpx` bytes.

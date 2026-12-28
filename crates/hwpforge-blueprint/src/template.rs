@@ -251,7 +251,16 @@ impl PageStyle {
 ///   heading1: h1_style
 ///   code: code_style
 /// ```
+///
+/// Create external mappings with `Default` and assign fields. Struct literals
+/// are unavailable so future optional roles can be added without another break.
+///
+/// ```compile_fail
+/// use hwpforge_blueprint::template::MarkdownMapping;
+/// let mapping = MarkdownMapping { ..Default::default() };
+/// ```
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
 pub struct MarkdownMapping {
     /// Body text style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -311,6 +320,14 @@ pub struct MarkdownMapping {
     /// serves every level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bullet_levels: Option<Vec<u32>>,
+
+    /// Footnote text style; absent roles are selected by convention or supplied on demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footnote: Option<String>,
+
+    /// Endnote text style; absent roles are selected by convention or supplied on demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endnote: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -732,6 +749,7 @@ styles:
         styles.insert(
             "body".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(PartialCharShape {
                     font: Some("한컴바탕".to_string()),
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -823,5 +841,24 @@ styles: {}
         assert!(yaml.contains("height"));
         assert!(!yaml.contains("margin_top"));
         assert!(!yaml.contains("header_margin"));
+    }
+
+    // 이것을 실패시키는 것: 어느 주석 필드든 역직렬화 제외 또는 None 생략 속성 제거.
+    #[test]
+    fn note_mapping_fields_roundtrip_and_omit_absent_values() {
+        for yaml in ["{}", "footnote: null\nendnote: null"] {
+            let mapping: MarkdownMapping = serde_yaml::from_str(yaml).unwrap();
+            assert_eq!((mapping.footnote, mapping.endnote), (None, None));
+        }
+        let mapping: MarkdownMapping =
+            serde_yaml::from_str("footnote: note_text\nendnote: end_text").unwrap();
+        assert_eq!(mapping.footnote.as_deref(), Some("note_text"));
+        assert_eq!(mapping.endnote.as_deref(), Some("end_text"));
+        let value = serde_json::to_value(&mapping).unwrap();
+        assert_eq!(value["footnote"], "note_text");
+        assert_eq!(value["endnote"], "end_text");
+        let value = serde_json::to_value(MarkdownMapping::default()).unwrap();
+        assert_eq!(value.get("footnote"), None);
+        assert_eq!(value.get("endnote"), None);
     }
 }

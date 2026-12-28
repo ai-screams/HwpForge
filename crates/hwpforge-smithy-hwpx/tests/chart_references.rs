@@ -1,43 +1,9 @@
-use hwpforge_core::{
-    chart::{ChartData, ChartType},
-    Control, Document, ImageStore, PageSettings, Paragraph, Run, Section,
-};
-use hwpforge_foundation::{CharShapeIndex, ParaShapeIndex};
-use hwpforge_smithy_hwpx::{style_store_for_preset, HwpxDecoder, HwpxEncoder};
-use std::io::{Cursor, Write};
+use hwpforge_core::{chart::ChartData, Control};
+use hwpforge_smithy_hwpx::HwpxDecoder;
 
-fn package(xml: &str) -> Vec<u8> {
-    let mut doc = Document::new();
-    doc.add_section(Section::with_paragraphs(
-        vec![Paragraph::with_runs(
-            vec![Run::control(
-                Control::chart(ChartType::Column, ChartData::category(&["a"], &[("s", &[1.0])])),
-                CharShapeIndex::new(0),
-            )],
-            ParaShapeIndex::new(0),
-        )],
-        PageSettings::a4(),
-    ));
-    let base = HwpxEncoder::encode(
-        &doc.validate().unwrap(),
-        &style_store_for_preset("default").unwrap(),
-        &ImageStore::new(),
-    )
-    .unwrap();
-    let mut archive = zip::ZipArchive::new(Cursor::new(base)).unwrap();
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i).unwrap();
-        if entry.name().unwrap().starts_with("Chart/") {
-            out.start_file(entry.name().unwrap(), zip::write::SimpleFileOptions::default())
-                .unwrap();
-            out.write_all(xml.as_bytes()).unwrap();
-        } else {
-            out.raw_copy_file(entry).unwrap();
-        }
-    }
-    out.finish().unwrap().into_inner()
-}
+#[path = "support/chart_cases.rs"]
+mod chart_cases;
+use chart_cases::package;
 
 fn xml(kind: &str, text: &str, values: &str) -> String {
     format!(

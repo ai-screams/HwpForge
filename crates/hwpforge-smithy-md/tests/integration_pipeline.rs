@@ -499,10 +499,9 @@ fn pipeline_multiparagraph_emission_reparses_identically() {
 #[test]
 fn pipeline_note_body_line_start_marker_escaped() {
     let template = builtin_default().expect("builtin_default");
-    // Core 쪽에서 직접 만든 각주 본문이 "- " 로 시작하는 상황을 MD 입력으로는
-    // 만들 수 없으므로(디코더가 리스트로 거부), HWPX 파이프라인 대신 인코더
-    // 단위 왕복으로 검증한다: G1 의 정의 본문이 이스케이프돼 재파싱에서
-    // 리스트가 되지 않아야 한다.
+    // 정의 본문이 글자 "- " 로 시작하는 입력(`\-` 이스케이프)을
+    // MD → HWPX → styled MD 로 두 번 왕복한다: G1 의 정의 본문이 이스케이프된 채
+    // 남아 재파싱에서 목록이 되지 않아야 한다.
     let md = "본문[^1]\n\n[^1]: \\- 대시로 시작하는 본문\n";
     let g1 = roundtrip_md(md, &template);
     let g3 = roundtrip_md(&g1, &template);

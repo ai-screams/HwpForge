@@ -6,10 +6,10 @@
 //! is guarded the same way (#296): it makes no structure it did not mean
 //! and does not close its item;
 //! being list blocks themselves, they are not checked as Body blocks.
-//! Outside it (headings, notes, memos, one-table or one-picture
-//! paragraphs and captions, lossy) the output is the base commit's, byte
-//! for byte (`BASE`); the list cases are asserted with their own output
-//! (`list_text_is_guarded`).
+//! Captions separately escape source block openers. Heading, definition
+//! and caption emphasis is checked in its own reading context. Remaining
+//! baseline cases and lossy retain their literal bytes (`BASE`); list cases
+//! have their own output assertions (`list_text_is_guarded`).
 //!
 //! The documents are built in [`cases`] with the public API only, so the
 //! same builders run against the base commit's crates to give `BASE`.
@@ -18,6 +18,7 @@ use pulldown_cmark::{Event, Parser, Tag};
 
 use super::guard::{checked, Allowed, Block, Source};
 use super::markup::Md;
+use super::representation_loss_tests::loss;
 use super::styled::encode_styled;
 use super::{md_options, MdWarning};
 use cases::*;
@@ -825,7 +826,8 @@ fn guarded_text_reaches_every_carrier() {
 /// split as one heading, as before.
 /// 이것을 실패시키는 것: Body 단계 삭제 · 금지 목록 항목(List·CodeBlock) 삭제 ·
 /// 주석 꼬리 검사 삭제 · `ending_block` 삭제 · 공백 push 에서 표시 끄기 ·
-/// `layout` 에서 표시 버리기.
+/// `layout` 에서 표시 버리기 · 대상 원문 공백 다시 붙임 · 생략 중 표 끝 표시 끔.
+/// CR·LF 없는 원문 공백은 버리고 표 끝을 유지한다. 생성 구분자와 줄바꿈은 유지한다.
 #[test]
 fn body_check_and_table_end_close_the_rest() {
     let html_table = || table(merged(body(vec![t("c")])));
@@ -844,7 +846,7 @@ fn body_check_and_table_end_close_the_rest() {
         (vec![html_table(), t("\n- x")], 0, format!("{html}\n\n\\- x")),
         (vec![html_table(), t("     ※ x")], 0, format!("{html}\n\n※ x")),
         (vec![html_table(), t("\n\n    b")], 0, format!("{html}\n\nb")),
-        (vec![html_table(), t(" "), compose("- x")], 0, format!("{html} \n\n\\- x")),
+        (vec![html_table(), t(" "), compose("- x")], 0, format!("{html}\n\n\\- x")),
         (
             vec![text_box(vec![body(vec![html_table(), t(" ")])]), t("\n- x")],
             0,
@@ -926,16 +928,9 @@ fn continuation_is_its_own_block() {
 /// 보장 문맥 물려주기 · 범위 밖 문단 안 표에 `ending_block`.
 #[test]
 fn out_of_scope_is_base_output() {
-    for name in [
-        "g3_heading_one_image",
-        "g3_note_paragraphs",
-        "g3_code",
-        "g3_body_table_last",
-        "g3_body_inline_media",
-        "g3_one_table_caption",
-        "g3_note_lines",
-        "g3_memo",
-    ] {
+    for name in
+        ["g3_heading_one_image", "g3_code", "g3_body_table_last", "g3_body_inline_media", "g3_memo"]
+    {
         let (out, fallbacks) = styled(&case(name));
         assert_eq!(out, base(name).0, "{name}");
         assert_eq!(fallbacks, 0, "{name}");
@@ -990,8 +985,8 @@ fn list_text_is_guarded() {
 /// on its own: two Body blocks `a`, `: b`. (c) Lossy keeps its check. (d)
 /// A continuation after a page break. (e) A one-table caption holding
 /// `x`, `:y`. (f) An empty-path picture's caption `:b` after Body `a`: every
-/// block falls back, the heading too.
-/// 이것을 실패시키는 것: `:` 규칙 삭제(a) · `decoder_structure` 삭제(b·e·f) · lossy 에
+/// caption remains text without flattening the heading.
+/// 이것을 실패시키는 것: `:` 규칙 삭제(a) · `decoder_structure` 삭제(b) · 캡션 표시 끄기(e·f) · lossy 에
 /// 적용(c) · continuation 을 출처 없는 블록에 붙이기(d).
 #[test]
 fn definition_lists_never_reach_the_decoder() {
@@ -1012,6 +1007,7 @@ fn definition_lists_never_reach_the_decoder() {
     }
     // (b)
     let block = |md: &str, at| Block {
+        lists: Vec::new(),
         markdown: md.into(),
         source: Some(Source {
             prefix: String::new(),
@@ -1038,14 +1034,16 @@ fn definition_lists_never_reach_the_decoder() {
     let caption = vec![body(vec![t("x")]), body(vec![t(":y")])];
     let (out, fallbacks) =
         styled(&doc(vec![body(vec![captioned(one_cell(body(vec![t("c")])), caption)])]));
-    assert_eq!((out.as_str(), fallbacks), ("c x \\:y", 1));
+    assert_eq!((out.as_str(), fallbacks), ("| c |\n| --- |\n\nx\n\n\\:y", 0));
+    assert!(no_list(&out));
+    assert_eq!(decodes(&out), Some(true));
     // (f)
     let (out, fallbacks) = styled(&doc(vec![
         cases::p(HEADING, vec![t("h")]),
         body(vec![t("a")]),
         body(vec![image("", Some(vec![body(vec![t(":b")])]))]),
     ]));
-    assert_eq!((out.as_str(), fallbacks), ("h\n\na\n\n\\:b", 3));
+    assert_eq!((out.as_str(), fallbacks), ("# h\n\na\n\n\n\n\\:b", 0));
     assert!(no_list(&out));
     assert_eq!(decodes(&out), Some(true));
 }
@@ -1072,9 +1070,7 @@ fn entity_split_is_closed_where_guarded() {
         assert_eq!(fallbacks, 0);
         assert!(visible(&out).contains("&amp;"), "{out}");
     }
-    for name in ["g5_note", "g5_caption"] {
-        assert_eq!(styled(&case(name)).0, base(name).0, "{name}");
-    }
+    assert_eq!(styled(&case("g5_note")).0, base("g5_note").0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1273,45 +1269,18 @@ fn adjacent_formatted_text_keeps_its_characters() {
     assert_eq!(styled(&doc(vec![cases::p(BULLET, runs)])).0, "- **a1**");
 }
 
-/// Whether emphasis over three pieces nests: each emphasis covers a run of
-/// neighbouring pieces, and two such runs are nested or apart.
-fn nests(pieces: &[(bool, bool, bool)]) -> bool {
-    let span = |f: fn(&(bool, bool, bool)) -> bool| {
-        let on: Vec<usize> = (0..pieces.len()).filter(|&i| f(&pieces[i])).collect();
-        match (on.first(), on.last()) {
-            (Some(&a), Some(&b)) if b - a + 1 == on.len() => Some(Some((a, b))),
-            (None, None) => Some(None),
-            _ => None,
-        }
-    };
-    let spans = [span(|p| p.0), span(|p| p.1), span(|p| p.2)];
-    if spans.iter().any(Option::is_none) {
-        return false;
-    }
-    let spans: Vec<(usize, usize)> = spans.into_iter().flatten().flatten().collect();
-    spans.iter().all(|&(a, b)| {
-        spans.iter().all(|&(c, d)| b < c || d < a || (a <= c && d <= b) || (c <= a && b <= d))
-    })
-}
-
-/// Three pieces `a`, `b`, `c` in every emphasis (7³), next to each other
-/// and with the last two in text boxes: where the emphasis nests, every
-/// character is read with its own emphasis, with no HTML and no warning,
-/// and the decoder reads it; where it crosses, the same, or the paragraph
-/// is written as plain text with one warning and every character kept. The
-/// four delimiter-boundary cases are among them.
-/// 이것을 실패시키는 것: 구성 되돌리기(조각마다 표지) · 평문 대체 끄기 · 빈 조각 건너뛰기 삭제.
+/// Every emphasis combination reads back with its exact character properties,
+/// including crossing spans represented by tags and text flattened from shapes.
+/// 이것을 실패시키는 것: 태그 재표현 제거.
 #[test]
 fn three_emphasized_pieces_keep_their_emphasis() {
     let kinds: Vec<(bool, bool, bool)> =
         (1..8).map(|k| (k & 1 == 1, k & 2 == 2, k & 4 == 4)).collect();
     let shape = |f: (bool, bool, bool)| emphasis(f.0, f.1, f.2);
     let mut problems = Vec::new();
-    let mut fell_back = 0;
     for &x in &kinds {
         for &y in &kinds {
             for &z in &kinds {
-                let nested = nests(&[x, y, z]);
                 let boxed = |s: &str, f| text_box(vec![body(vec![styled_t(s, shape(f))])]);
                 for runs in [
                     vec![styled_t("a", shape(x)), styled_t("b", shape(y)), styled_t("c", shape(z))],
@@ -1326,44 +1295,22 @@ fn three_emphasized_pieces_keep_their_emphasis() {
                     let (out, fallbacks) = styled(&doc(vec![body(runs.clone())]));
                     let want =
                         vec![('a', x.0, x.1, x.2), ('b', y.0, y.1, y.2), ('c', z.0, z.1, z.2)];
-                    let html = Parser::new_ext(&out, md_options())
-                        .any(|e| matches!(e, Event::Html(_) | Event::InlineHtml(_)));
-                    let exact = fallbacks == 0
-                        && !html
-                        && emphasized(&out) == want
-                        && crate::MdDecoder::decode_with_default(&out).is_ok();
-                    let plain = fallbacks == 1 && squeeze(&visible(&out)) == "abc";
-                    if plain {
-                        fell_back += 1;
-                    }
-                    if !(exact || (!nested && plain)) {
-                        problems.push(format!(
-                            "{x:?} {y:?} {z:?} nested={nested} → {out:?} ({fallbacks})"
-                        ));
+                    let exact = fallbacks == 0 && decoded_emphasis(&out) == want;
+                    if !exact {
+                        problems.push(format!("{x:?} {y:?} {z:?} → {out:?} ({fallbacks})"));
                     }
                 }
             }
         }
     }
     assert!(problems.is_empty(), "{}:\n{}", problems.len(), problems.join("\n"));
-    // Four delimiter-boundary cases (bold → bold italic → italic and back, with
-    // and without strikeout over all three) are crossing. Some crossing
-    // placements this writer does not handle and writes as plain text
-    // (with a warning, every character kept, as checked above); a better
-    // writer may handle more of them, never more of them fall back.
-    // 15 of 1029 now (24 before italic as `_` was tried).
-    assert!(fell_back <= 15, "{fell_back}");
 }
 
-/// A guarded cell whose emphasis the writer cannot place (bold `a` → bold
-/// italic `b` → italic `c`, a crossing it does not handle) is written as
-/// plain text in that cell alone, with one warning: the table stays a
-/// table, and the one-table paragraph's caption (out of the guarantee) is
-/// as before, `**CAP**`. In a Body paragraph the same text falls back in
-/// that paragraph only, the paragraph after it as it is.
-/// 이것을 실패시키는 것: 대체를 블록 전체로 넓히기.
+/// A crossing span uses tags in its cell or paragraph alone. The neighbouring
+/// cell, caption and following paragraph retain their successful markers.
+/// 이것을 실패시키는 것: 실패 후보의 태그 출력을 빈 값으로 바꾸기 · 정상 이웃에도 태그 강제.
 #[test]
-fn emphasis_fallback_stays_in_its_paragraph() {
+fn crossing_emphasis_uses_tags_locally() {
     let crossing = || {
         vec![
             styled_t("a", emphasis(true, false, false)),
@@ -1374,55 +1321,65 @@ fn emphasis_fallback_stays_in_its_paragraph() {
     let caption = vec![body(vec![styled_t("CAP", BOLD)])];
     let (out, fallbacks) =
         styled(&doc(vec![body(vec![captioned(one_cell(body(crossing())), caption)])]));
-    assert_eq!(fallbacks, 1, "{out}");
-    assert_eq!(out, "| abc |\n| --- |\n\n**CAP**");
+    assert_eq!(fallbacks, 0, "{out}");
+    assert_eq!(
+        out,
+        "| <strong>a</strong><em><strong>b</strong></em><em>c</em> |\n| --- |\n\n**CAP**"
+    );
+    assert_eq!(
+        decoded_emphasis(&out)[..3],
+        [('a', true, false, false), ('b', true, true, false), ('c', false, true, false)]
+    );
     assert_eq!(count(&out, |t| matches!(t, Tag::Table(_))), 1);
     let (out, fallbacks) = styled(&doc(vec![body(crossing()), body(vec![styled_t("next", BOLD)])]));
-    assert_eq!((out.as_str(), fallbacks), ("abc\n\n**next**", 1));
+    assert_eq!(
+        (out.as_str(), fallbacks),
+        ("<strong>a</strong><em><strong>b</strong></em><em>c</em>\n\n**next**", 0)
+    );
 }
 
 /// A caption's final punctuation meets the text outside it, with and
 /// without another outer emphasis to force the parent's check. The same
 /// check includes pictures, nested captions, shapes and memo anchors.
-/// 이것을 실패시키는 것: 캡션 독립 검사 · 자식 범위 누락 · 표 뒤 trim 위치 미보정.
+/// 이것을 실패시키는 것: 태그 재표현 제거 · 자식 글 범위 전달 제거.
 #[test]
 fn captions_are_checked_in_the_final_body() {
     // Every placement: Unicode punctuation closing the caption's emphasis
-    // right before `b` cannot be written with markers (the closer would not
-    // be right-flanking), so each is plain text with its one warning.
+    // right before `b` cannot close with markers, so only the failed
+    // composition uses tags while its table and caption boundaries remain.
     let mut want = [
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b", 1),
-        ("a。b", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
-        ("h a。b z", 1),
-        ("a。b z", 1),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b", 0),
+        ("<strong>a。</strong>b", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b", 0),
+        ("<strong>a。</strong>b", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b", 0),
+        ("<strong>a。</strong>b", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b", 0),
+        ("<strong>a。</strong>b", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b <strong>z</strong>", 0),
+        ("<strong>a。</strong>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b <strong>z</strong>", 0),
+        ("<strong>a。</strong>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b <strong>z</strong>", 0),
+        ("<strong>a。</strong>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<strong>a。</strong>b <strong>z</strong>", 0),
+        ("<strong>a。</strong>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b", 0),
+        ("<em>a。</em>b", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b", 0),
+        ("<em>a。</em>b", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b", 0),
+        ("<em>a。</em>b", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b", 0),
+        ("<em>a。</em>b", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b <strong>z</strong>", 0),
+        ("<em>a。</em>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b <strong>z</strong>", 0),
+        ("<em>a。</em>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b <strong>z</strong>", 0),
+        ("<em>a。</em>b <strong>z</strong>", 0),
+        ("| h |\n| --- |\n\n<em>a。</em>b <strong>z</strong>", 0),
+        ("<em>a。</em>b <strong>z</strong>", 0),
     ]
     .into_iter();
     for shape in [BOLD, emphasis(false, true, false)] {
@@ -1456,7 +1413,8 @@ fn captions_are_checked_in_the_final_body() {
                     assert!(warnings <= 1, "{out:?}");
                     assert!(crate::MdDecoder::decode_with_default(&out).is_ok(), "{out:?}");
                     if warnings == 0 {
-                        let a = emphasized(&out).into_iter().find(|(c, ..)| *c == 'a').unwrap();
+                        let a =
+                            decoded_emphasis(&out).into_iter().find(|(c, ..)| *c == 'a').unwrap();
                         assert_eq!(a, ('a', shape == BOLD, shape != BOLD, false), "{out:?}");
                     }
                 }
@@ -1475,8 +1433,7 @@ fn captions_are_checked_in_the_final_body() {
 /// A complete GFM cell is checked after its paragraphs are joined and LF
 /// becomes <br>. A failed caption boundary stays in that cell, including
 /// in a standalone table with an out-of-scope caption.
-/// 이것을 실패시키는 것: 칸 실패시 대체 생략 · 실패를 표 전체로 전파. (칸 문맥 제거는
-/// 여기서 죽지 않는다: `devices_are_pinned` 의 MB 사례.)
+/// 이것을 실패시키는 것: 실패 후보의 태그 출력을 빈 값으로 바꾸기 · 정상 이웃에도 태그 강제.
 #[test]
 fn joined_cell_emphasis_stays_local() {
     use hwpforge_core::{Table, TableCell, TableRow};
@@ -1492,7 +1449,8 @@ fn joined_cell_emphasis_stays_local() {
     ])]);
     let (out, warnings) =
         styled(&doc(vec![body(vec![captioned(table, vec![body(vec![styled_t("CAP", BOLD)])])])]));
-    assert_eq!(warnings, 1, "{out:?}");
+    assert_eq!(warnings, 0, "{out:?}");
+    assert_eq!(out, "| <br><br><strong>a。</strong>b<br><strong>safe</strong> | **next** |\n| --- | --- |\n\n**CAP**");
     assert_eq!(squeeze(&visible(&out)), "a。bsafenextCAP", "{out:?}");
     assert!(out.contains("| **next** |"), "{out:?}");
     assert!(out.ends_with("\n\n**CAP**"), "{out:?}");
@@ -1553,16 +1511,16 @@ fn backslash_links_are_linear() {
 /// A comment at a paragraph's start, then emphasis over three pieces in
 /// every emphasis (7³): the check reads the text after the comment as it is
 /// written (on its own line), so nested emphasis is exact and crossing is
-/// exact or plain text with one warning — never markers shown as text. The
+/// exact with tags where necessary — never markers shown as text. The
 /// boundary case is a memo, then bold `a`, bold italic `b`, italic `c`.
-/// 이것을 실패시키는 것: 주석 뒤 줄 끝내기를 검사 뒤로 미루기 · 읽지 않은 글을 통과시키기.
+/// 이것을 실패시키는 것: 태그 재표현을 빼서 교차 강조와 메모 주석을 평문으로 만들기.
 #[test]
 fn hidden_emphasis_is_not_passed() {
     let kinds: Vec<(bool, bool, bool)> =
         (1..8).map(|k| (k & 1 == 1, k & 2 == 2, k & 4 == 4)).collect();
     let shape = |f: (bool, bool, bool)| emphasis(f.0, f.1, f.2);
     let mut problems = Vec::new();
-    for lead in [memo(vec![body(vec![t("m")])]), chart()] {
+    for (lead, kind) in [(memo(vec![body(vec![t("m")])]), "memo"), (chart(), "chart")] {
         for &x in &kinds {
             for &y in &kinds {
                 for &z in &kinds {
@@ -1575,9 +1533,12 @@ fn hidden_emphasis_is_not_passed() {
                     let (out, fallbacks) = styled(&doc(vec![body(runs)]));
                     let want =
                         vec![('a', x.0, x.1, x.2), ('b', y.0, y.1, y.2), ('c', z.0, z.1, z.2)];
-                    let exact = fallbacks == 0 && emphasized(&out) == want;
-                    let plain = fallbacks == 1 && squeeze(&visible(&out)).ends_with("abc");
-                    if !(exact || (!nests(&[x, y, z]) && plain)) {
+                    assert_eq!(
+                        crate::MdDecoder::decode_with_default(&out).unwrap().warnings,
+                        [MdWarning::ContentLost { kind }]
+                    );
+                    let exact = fallbacks == 0 && decoded_emphasis(&out) == want;
+                    if !exact {
                         problems.push(format!("{x:?} {y:?} {z:?} → {out:?} ({fallbacks})"));
                     }
                 }
@@ -1587,10 +1548,9 @@ fn hidden_emphasis_is_not_passed() {
     assert!(problems.is_empty(), "{}:\n{}", problems.len(), problems.join("\n"));
 }
 
-/// One paragraph written as plain text twice — a cell whose emphasis the
-/// writer cannot place, then the Body check for `1` + `. x` — still has one
-/// warning.
-/// 이것을 실패시키는 것: 받침 대체가 같은 규칙을 쓰지 않기.
+/// A marker failure uses tags; the composed list prefix still needs the
+/// final structural fallback, with one warning for its source paragraph.
+/// 이것을 실패시키는 것: 최종 본문 검사 제거 · 경고 중복 억제 제거.
 #[test]
 fn one_warning_per_paragraph() {
     let crossing = vec![
@@ -1603,22 +1563,64 @@ fn one_warning_per_paragraph() {
     let warned =
         out.warnings.iter().filter(|w| matches!(w, MdWarning::MarkupWrittenAsText { .. })).count();
     assert_eq!(warned, 1, "{:?} {}", out.warnings, out.markdown);
+    // 보호 사례: 앞선 검사에서 이미 경고한 출처도 최종 검사에서 한 번만 센다.
+    let mut warnings = vec![MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }];
+    let destinations = std::collections::HashSet::new();
+    let allowed = Allowed {
+        tags: super::guard::STYLED_TAGS,
+        destinations: &destinations,
+        decoder_structure: true,
+    };
+    let block = Block {
+        lists: Vec::new(),
+        markdown: "1. x".into(),
+        source: Some(Source {
+            prefix: String::new(),
+            texts: vec!["1\\. x".into()],
+            at: vec![(0, 0)],
+        }),
+        body: true,
+        tight: false,
+    };
+    let (markdown, _) = checked(vec![block], &allowed, &mut warnings);
+    assert_eq!(markdown, "1\\. x");
+    assert_eq!(warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
 }
 
 /// Many paragraphs written as plain text, each its own warning: whether a
-/// paragraph is reported is looked up, not searched for. Each falls back at
-/// the Body check (`1` + `. x` makes a list), the cheapest way there, so the
-/// search a mutation adds stands out from the drawing.
+/// paragraph is reported is looked up, not searched for. The blocks go to
+/// [`checked`] itself, each from its own paragraph and falling back at the
+/// Body check (`1. x` makes a list), so only the check is timed and the
+/// search a mutation adds stands out from it. Timing the whole styled view
+/// would also time how each paragraph is drawn.
 /// 이것을 실패시키는 것: 경고 목록을 처음부터 찾기.
 #[test]
 #[cfg_attr(coverage, ignore = "fixed time bound; the coverage build is instrumented")]
 fn many_fallbacks_are_linear() {
-    let listed = || body(vec![t("1"), compose(". x")]);
-    let doc = doc((0..N_FALLBACKS).map(|_| listed()).collect());
+    let destinations = std::collections::HashSet::new();
+    let allowed = Allowed {
+        tags: super::guard::STYLED_TAGS,
+        destinations: &destinations,
+        decoder_structure: true,
+    };
+    let listed = |paragraph| Block {
+        lists: Vec::new(),
+        markdown: "1. x".into(),
+        source: Some(Source {
+            prefix: String::new(),
+            texts: vec!["1\\. x".into()],
+            at: vec![(0, paragraph)],
+        }),
+        body: true,
+        tight: false,
+    };
+    let blocks = (0..N_FALLBACKS).map(listed).collect();
+    let mut warnings = Vec::new();
     let started = std::time::Instant::now();
-    let (_, fallbacks) = styled(&doc);
+    let (_, fell_back) = checked(blocks, &allowed, &mut warnings);
     assert!(started.elapsed() < LINEAR_BOUND, "{:?}", started.elapsed());
-    assert_eq!(fallbacks, N_FALLBACKS);
+    assert_eq!(fell_back.len(), N_FALLBACKS);
+    assert_eq!(warnings.len(), N_FALLBACKS);
 }
 
 const N_FALLBACKS: usize = 250_000;
@@ -1635,7 +1637,8 @@ const N_FALLBACKS: usize = 250_000;
 /// - `emphasis_writer_is_linear`: 200,000 empty paragraphs 0.047 s /
 ///   12.6 s; 150,000 text, `!` and link 0.40 s / 11.9 s
 /// - `backslash_links_are_linear`: 100,000 links 0.055 s / 16.6 s
-/// - `many_fallbacks_are_linear`: 250,000 paragraphs 0.33 s / 14.0 s
+/// - `many_fallbacks_are_linear`: 250,000 blocks given to `checked` 0.12 s /
+///   22.5 s (one test thread; 2026-12-13)
 /// - `empty_pieces_after_text_are_linear`: 100,000 pieces 0.030 s / 16.0 s
 /// - `math_check_is_linear`: 300,000 marks 0.14 s / 10.6 s
 /// - `colliding_pictures_take_linear_time`: 8,192 pictures 0.047 s / 19.5 s
@@ -1643,7 +1646,7 @@ const N_FALLBACKS: usize = 250_000;
 /// The slowest linear case times five is 2.0 s, the fastest quadratic one
 /// over three 3.5 s. CI once took six times the local time (a 2 s bound,
 /// 3.51 s for 0.57 s).
-const LINEAR_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
+pub(super) const LINEAR_BOUND: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Backslashes of the document's text, then many controls that draw
 /// nothing: each is left out once, the text's tail is not scanned again.
@@ -1686,27 +1689,46 @@ fn line_start_comments_are_g2_bytes() {
 /// emphasized text: it is checked to read with no emphasis, so markers that
 /// cannot close next to it (after Unicode punctuation, `**a。**b**z**`) or
 /// that would run over it (`~~**p**~~q~~r~~`) are caught. Each here cannot
-/// be written with markers and is plain text with one warning, every
-/// character kept.
-/// 이것을 실패시키는 것: 평문을 검사에서 빼기 · 글 컨트롤을 검사에서 빼기 · 코드 스팬을
-/// 글로 읽지 않기.
+/// be written with markers and uses tags with no encoder warning.
+/// 이것을 실패시키는 것: 태그 재표현 제거 · 평문·글 컨트롤을 검사에서 빼기.
 #[test]
 fn plain_text_keeps_no_emphasis() {
     let strike = |bold| emphasis(bold, false, true);
-    for (runs, want) in [
+    for ((runs, want), formats) in [
         (
             vec![
                 captioned(one_cell(body(vec![t("v")])), vec![body(vec![styled_t("a。", BOLD)])]),
                 t("b"),
                 styled_t("z", BOLD),
             ],
-            "v a。bz",
+            "| v |\n| --- |\n\n<strong>a。</strong>b<strong>z</strong>",
         ),
-        (vec![styled_t("제1조。", BOLD), t("본문"), styled_t("강조", BOLD)], "제1조。본문강조"),
-        (vec![styled_t("p", strike(true)), t("q"), styled_t("r", strike(false))], "pqr"),
-        (vec![styled_t("a。", BOLD), compose("b"), styled_t("z", BOLD)], "a。bz"),
-    ] {
-        assert_eq!(styled(&doc(vec![body(runs)])), (want.to_string(), 1));
+        (
+            vec![styled_t("제1조。", BOLD), t("본문"), styled_t("강조", BOLD)],
+            "<strong>제1조。</strong>본문<strong>강조</strong>",
+        ),
+        (
+            vec![styled_t("p", strike(true)), t("q"), styled_t("r", strike(false))],
+            "<del><strong>p</strong></del>q<del>r</del>",
+        ),
+        (
+            vec![styled_t("a。", BOLD), compose("b"), styled_t("z", BOLD)],
+            "<strong>a。</strong>b<strong>z</strong>",
+        ),
+    ]
+    .into_iter()
+    .zip([
+        vec![("v", false, false), ("a。", true, false), ("b", false, false), ("z", true, false)],
+        vec![("제1조。", true, false), ("본문", false, false), ("강조", true, false)],
+        vec![("p", true, true), ("q", false, false), ("r", false, true)],
+        vec![("a。", true, false), ("b", false, false), ("z", true, false)],
+    ]) {
+        assert_eq!(styled(&doc(vec![body(runs)])), (want.to_string(), 0));
+        let expected: Vec<_> = formats
+            .into_iter()
+            .flat_map(|(text, bold, strike)| text.chars().map(move |c| (c, bold, false, strike)))
+            .collect();
+        assert_eq!(decoded_emphasis(want), expected);
     }
     // A code span (an unknown control) is read as text: bold `a` next to it
     // is written as it is, no warning.
@@ -1714,18 +1736,9 @@ fn plain_text_keeps_no_emphasis() {
     assert_eq!((out.as_str(), fallbacks), ("**a**`[x]`", 0));
 }
 
-/// Caption ranges and table-cell context, pinned by bytes and warnings.
-/// - MA, a caption's text ranges carried into the Body's check: caption
-///   plain `a`, bold strikeout `b`, plain `c`, then strikeout `p`, plain
-///   `q`, `r` cannot be written (plain text, one warning); without the
-///   ranges `c` silently took the strikeout.
-/// - MB, a GFM cell checked in its cell: `**a**<br><br>    *x*` is right
-///   there (in a Body the indent after the blank line would be code).
-/// - MC, spans closed before a caption joins: `p` bold, a caption `c`,
-///   `q` bold stay three spans in the cell, not `**p<br><br>cq**`.
-///
-/// 이것을 실패시키는 것: MA 자식 범위 전달 삭제 · MB 칸을 Body 문맥으로 검사 ·
-/// MC 합류 앞 닫기 삭제.
+/// Caption ranges prevent emphasis from reaching neighbouring plain text.
+/// A complete GFM cell keeps its breaks and the caption join closes spans.
+/// 이것을 실패시키는 것: 태그 재표현 제거 · 자식 글 범위 전달 제거 · 칸을 본문으로 검사.
 #[test]
 fn devices_are_pinned() {
     let cell = |ps: Vec<hwpforge_core::Paragraph>| {
@@ -1740,7 +1753,22 @@ fn devices_are_pinned() {
         t("q"),
         t("r"),
     ])]);
-    assert_eq!(styled(&ma), ("v abcpqr".to_string(), 1));
+    assert_eq!(
+        styled(&ma),
+        ("| v |\n| --- |\n\na<del><strong>b</strong></del>c<del>p</del>qr".to_string(), 0)
+    );
+    assert_eq!(
+        decoded_emphasis(&styled(&ma).0),
+        [
+            ('v', false, false, false),
+            ('a', false, false, false),
+            ('b', true, false, true),
+            ('c', false, false, false),
+            ('p', false, false, true),
+            ('q', false, false, false),
+            ('r', false, false, false)
+        ]
+    );
     let italic = emphasis(false, true, false);
     let mb = cell(vec![
         body(vec![styled_t("a", BOLD)]),
@@ -1798,13 +1826,11 @@ fn math_check_is_linear() {
     assert!(out.starts_with("**x**$"), "{}", &out[..20]);
 }
 
-/// A paragraph written as plain text keeps its content: pictures, note
-/// references and allowed links stay as they were drawn, only the text is
-/// escaped. Every fallback path — a guarded paragraph's emphasis, a GFM
-/// cell's, the Body check, the whole-document check — and the edges: a note
-/// reference at a line start before `:`, a memo in the paragraph (its body is
-/// text, as before), a link not allowed (its text, as before).
-/// 이것을 실패시키는 것: 그림·각주 참조·링크를 남기지 않기 · 둘째 조각부터 앞 공백 지우기.
+/// Stored objects survive tag output and the structural plain-text fallback:
+/// pictures, references and allowed links keep their occurrence and order.
+/// Caption escaping preserves its surrounding blocks, and retained memo
+/// comments have the decoder's existing memo-loss warning.
+/// 이것을 실패시키는 것: 저장한 그림 제거 · 캡션 표시 끄기 · 태그 재표현 제거.
 #[test]
 fn fallback_keeps_pictures_links_and_notes() {
     use hwpforge_core::control::Control;
@@ -1826,8 +1852,7 @@ fn fallback_keeps_pictures_links_and_notes() {
         // A guarded paragraph's emphasis.
         (
             doc(vec![body(with(vec![t(" "), picture(), t(" x"), note()]))]),
-            "abc ![p](images/p.png) x[^1]\n\n[^1]: n",
-            1,
+            "<strong>a</strong><em><strong>b</strong></em><em>c</em>  ![p](images/p.png) x[^1]\n\n[^1]: n", 0,
         ),
         // The Body check (`1` + `. x` makes a list).
         (
@@ -1841,8 +1866,7 @@ fn fallback_keeps_pictures_links_and_notes() {
                 t("z"),
                 table(one_cell(body(with(vec![t(" "), picture(), t(" x"), note()])))),
             ])]),
-            "z\n| abc ![p](images/p.png) x[^1] |\n| --- |\n\n[^1]: n",
-            1,
+            "z\n| <strong>a</strong><em><strong>b</strong></em><em>c</em>  ![p](images/p.png) x[^1] |\n| --- |\n\n[^1]: n", 0,
         ),
         // An allowed link kept, its text escaped; one not allowed is text.
         (
@@ -1850,11 +1874,10 @@ fn fallback_keeps_pictures_links_and_notes() {
                 ctrl(Control::hyperlink("t*", "https://e.invalid/")),
                 ctrl(Control::hyperlink("u", "javascript:x")),
             ]))]),
-            "abc[t\\*](https://e.invalid/)u",
-            1,
+            "<strong>a</strong><em><strong>b</strong></em><em>c</em>[t\\*](https://e.invalid/)u", 0,
         ),
         // A note reference at a line start, `:` after it escaped.
-        (doc(vec![body([vec![note(), t(": x")], cross()].concat())]), "[^1]\\: xabc\n\n[^1]: n", 1),
+        (doc(vec![body([vec![note(), t(": x")], cross()].concat())]), "[^1]\\: x<strong>a</strong><em><strong>b</strong></em><em>c</em>\n\n[^1]: n", 0),
         // The whole-document check (a definition list across blocks).
         (
             doc(vec![
@@ -1862,15 +1885,14 @@ fn fallback_keeps_pictures_links_and_notes() {
                 body(vec![t("a "), picture()]),
                 body(vec![image("", Some(vec![body(vec![t(":b")])]))]),
             ]),
-            "h\n\na ![p](images/p.png)\n\n\\:b",
-            3,
+            "# h\n\na  ![p](images/p.png)\n\n\n\n\\:b",
+            0,
         ),
         // A memo in the paragraph (it is drawn from a copy): the reference
         // still kept; the memo's body is text, as before.
         (
             doc(vec![body([vec![memo(vec![body(vec![t("m")])])], cross(), vec![note()]].concat())]),
-            "mabc[^1]\n\n[^1]: n",
-            1,
+            "<!-- memo: m -->\n<strong>a</strong><em><strong>b</strong></em><em>c</em>[^1]\n\n[^1]: n", 0,
         ),
         // A memo's body was a comment: its picture and link are its text
         // (none kept), even where the same picture is drawn outside it.
@@ -1886,12 +1908,20 @@ fn fallback_keeps_pictures_links_and_notes() {
                 ]
                 .concat(),
             )]),
-            "Labc![p](images/p.png)",
-            1,
+            "<!-- memo: ![p](images/p.png)[L](https://e.invalid/) -->\n<strong>a</strong><em><strong>b</strong></em><em>c</em> ![p](images/p.png)", 0,
         ),
     ];
-    for (doc, want, warnings) in cases {
+    for ((doc, want, warnings), memo) in
+        cases.into_iter().zip([false, false, false, false, false, false, true, true])
+    {
         assert_eq!(styled(&doc), (want.to_string(), warnings));
+        if warnings == 0 {
+            assert!(!forbidden(want).iter().any(|k| k.starts_with("DefinitionList")));
+            assert_eq!(
+                crate::MdDecoder::decode_with_default(want).unwrap().warnings,
+                if memo { vec![MdWarning::ContentLost { kind: "memo" }] } else { vec![] }
+            );
+        }
     }
 }
 
@@ -1900,13 +1930,14 @@ fn fallback_keeps_pictures_links_and_notes() {
 /// it keeps its reference; a picture in the cut cell was never drawn and
 /// gets no asset. Two pictures with one file name and other bytes keep
 /// their own keys, the assets as without the fallback.
-/// 이것을 실패시키는 것: 각주를 개수로 맞추기(어긋나면 모두 글) · 그리지 않은 그림 등록 ·
-/// 키 다시 매기기.
+/// 이것을 실패시키는 것: 평문 대체에서 저장한 그림을 버리기.
 #[test]
 fn fallback_keeps_only_what_was_drawn() {
     use hwpforge_core::{TableCell, TableRow};
     let cross = || {
         vec![
+            t("1"),
+            compose(". x"),
             styled_t("a", emphasis(true, false, false)),
             styled_t("b", emphasis(true, true, false)),
             styled_t("c", emphasis(false, true, false)),
@@ -1920,11 +1951,25 @@ fn fallback_keeps_only_what_was_drawn() {
     ]));
     let doc_cut = doc(vec![body([cross(), vec![table(cut), note("kept")]].concat())]);
     let out = encode_styled(&doc_cut, &Styles);
-    assert_eq!(out.markdown, "abc h v cut[^1]\n\n[^1]: kept");
+    assert_eq!(out.markdown, "1\\. xabc h v cut[^1]\n\n[^1]: kept");
+    assert_eq!(
+        out.warnings,
+        [
+            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]")
+        ]
+    );
     assert!(out.images.is_empty(), "{:?}", out.images.keys());
     let pictures = || vec![image("A/one.png", None), t(" "), image("B/one.png", None)];
     let fell = encode_styled(&doc(vec![body([cross(), pictures()].concat())]), &Styles);
-    assert_eq!(fell.markdown, "abc![one](images/one.png) ![one](images/one-2.png)");
+    assert_eq!(fell.markdown, "1\\. xabc![one](images/one.png) ![one](images/one-2.png)");
+    assert_eq!(
+        fell.warnings,
+        [
+            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            loss("compose", "kind_projected_to_text", "paragraphs[0].runs[1]")
+        ]
+    );
     let drawn = encode_styled(&doc(vec![body(pictures())]), &Styles);
     let keys = |o: &crate::MdOutput| {
         let mut k: Vec<_> = o.images.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -1939,11 +1984,13 @@ fn fallback_keeps_only_what_was_drawn() {
 /// cell, and in a cell of a paragraph that is itself a copy (the copy's
 /// alias resolved to the document's note). A memo in another memo's
 /// anchor draws the anchor from a copy too.
-/// 이것을 실패시키는 것: 별칭 삭제 · 별칭을 문서 주소로 풀지 않기 · 별칭 조회 삭제.
+/// 이것을 실패시키는 것: 복사된 각주 별칭 등록 제거.
 #[test]
 fn fallback_keeps_notes_by_occurrence() {
     let cross = || {
         vec![
+            t("1"),
+            compose(". x"),
             styled_t("a", emphasis(true, false, false)),
             styled_t("b", emphasis(true, true, false)),
             styled_t("c", emphasis(false, true, false)),
@@ -1953,17 +2000,23 @@ fn fallback_keeps_notes_by_occurrence() {
     let m = || memo(vec![body(vec![t("m")])]);
     let cell = || one_cell(body([vec![m()], cross(), vec![note("k")]].concat()));
     let mut cases = vec![
-        (doc(vec![body([vec![m()], cross(), vec![note("k")]].concat())]), "mabc[^1]\n\n[^1]: k"),
-        (doc(vec![body(vec![t("z"), table(cell())])]), "z\n| mabc[^1] |\n| --- |\n\n[^1]: k"),
         (
-            doc(vec![body(vec![t("z"), m(), table(cell())])]),
-            "z<!-- memo: m -->\n| mabc[^1] |\n| --- |\n\n[^1]: k",
+            doc(vec![body([vec![m()], cross(), vec![note("k")]].concat())]),
+            "m1\\. xabc[^1]\n\n[^1]: k",
+        ),
+        (
+            doc(vec![body(vec![t("1"), compose(". x"), table(cell())])]),
+            "1\\. x m1\\. xabc[^1]\n\n[^1]: k",
+        ),
+        (
+            doc(vec![body(vec![t("1"), compose(". x"), m(), table(cell())])]),
+            "1\\. x  m m1\\. xabc[^1]\n\n[^1]: k",
         ),
         (
             doc(vec![body(
                 [cross(), vec![anchored_memo(vec![anchored_memo(vec![note("k")])])]].concat(),
             )]),
-            "abc [^1]\n\n[^1]: k",
+            "1\\. xabc [^1]\n\n[^1]: k",
         ),
     ];
     // A note in a memo's body (inline in the comment) is not paired: the
@@ -1972,7 +2025,10 @@ fn fallback_keeps_notes_by_occurrence() {
         vec![body(vec![note("x")])],
         vec![note("a")],
     ));
-    cases.push((doc(vec![body([vec![both], cross()].concat())]), "[^1] xabc\n\n[^1]: a"));
+    cases.push((
+        doc(vec![body([vec![t("1"), compose(". x"), both], cross()].concat())]),
+        "1\\. x [^1] x1\\. xabc\n\n[^1]: a",
+    ));
     for (doc, want) in cases {
         assert_eq!(styled(&doc), (want.to_string(), 1));
     }
@@ -1986,6 +2042,8 @@ fn fallback_link_labels_keep_their_spaces() {
     use hwpforge_core::control::Control;
     let cross = || {
         vec![
+            t("1"),
+            compose(". x"),
             styled_t("a", emphasis(true, false, false)),
             styled_t("b", emphasis(true, true, false)),
             styled_t("c", emphasis(false, true, false)),
@@ -2005,7 +2063,7 @@ fn fallback_link_labels_keep_their_spaces() {
     assert_eq!(
         styled(&doc),
         (
-            "abc[ L](https://e.invalid/)[\tT](https://e.invalid/)[  ](https://e.invalid/)"
+            "1\\. xabc[ L](https://e.invalid/)[\tT](https://e.invalid/)[  ](https://e.invalid/)"
                 .to_string(),
             1
         )
@@ -2100,9 +2158,9 @@ fn tab_after_a_marker_makes_no_block() {
 /// earlier bytes; read back, the text is the earlier output's, unless the
 /// output carries the warning or the earlier output did not read back (a
 /// definition that reached it); and a new fallback only where the earlier
-/// output did not read back. The same texts in a note body (styled): no
-/// warning, and read back the earlier output's text or the document's own;
-/// only six named texts do not read back, as before.
+/// output did not read back. In a note body the text reads back as the
+/// earlier output's text or the document's own. Indented code-like text
+/// that used to fail is checked separately as literal note text.
 /// 이것을 실패시키는 것: 줄 첫 표지 뒤 탭을 구분자로 받기(코드 안 `[` 에 `\`) ·
 /// 최종 검사의 각주 정의 갈래 삭제 · 각주 본문 탭 뒤 숫자 앞에 `\` · 각주 본문 탭 표지
 /// 이스케이프 삭제(디코드 실패) · 각주 본문 글자 바꾸기(`[r]` → `[s]`).
@@ -2165,12 +2223,8 @@ fn lossy_definition_shapes() {
             }
         }
     }
-    // In a note body (styled only): read back, the text is the earlier
-    // output's, or the document's own where the earlier one read wrong or
-    // not at all (a tab after a list marker, now escaped). Six texts did
-    // not read back before and do not now: a second paragraph indented a
-    // tab and four spaces.
-    let known_failures = [
+    // Code-like note text is now written as plain text with a warning.
+    let literal_cases = [
         "- x\n\n\t    [r]: /u",
         "- x\n\n\t    [^r]: y",
         "- x\n\n\t    [r]\n]: /u",
@@ -2178,8 +2232,10 @@ fn lossy_definition_shapes() {
         "- x\n\n\t    [r]",
         "- x\n\n\t    [",
     ];
-    let mut failures = Vec::new();
     for (raw, base) in texts.iter().zip(&base) {
+        if literal_cases.contains(&raw.as_str()) {
+            continue;
+        }
         let (md, warnings) =
             styled(&doc(vec![body(vec![t("a"), footnote(vec![body(vec![t(raw)])])])]));
         assert_eq!((warnings, base[6].as_str()), (0, "0"), "{raw:?}");
@@ -2187,18 +2243,17 @@ fn lossy_definition_shapes() {
         match (read(&md), read(&base[5])) {
             (None, earlier) => {
                 assert_eq!((md.as_str(), earlier), (base[5].as_str(), None), "{raw:?}");
-                failures.push(raw.as_str());
             }
             (Some(now), earlier) => {
                 assert!(earlier.as_ref() == Some(&now) || now == own, "{raw:?}: {md:?} {now:?}");
             }
         }
     }
-    assert_eq!(failures, known_failures);
     let dests = std::collections::HashSet::new();
     let lossy =
         Allowed { tags: super::guard::LOSSY_TAGS, destinations: &dests, decoder_structure: false };
     let block = Block {
+        lists: Vec::new(),
         markdown: "- x\n\t[^r]: y".into(),
         source: Some(Source {
             prefix: String::new(),
@@ -2822,4 +2877,740 @@ fn comment_only_notes_read_back() {
         .collect();
     assert_eq!(notes, [vec![String::new()], vec![String::new()]], "{markdown}");
     assert!(crate::MdDecoder::decode_with_default("x[^1]\n\n[^1]: <u></u>").is_err());
+}
+
+// 이것을 실패시키는 것: 둘째 정의 문단의 숫자 escape를 숫자 앞으로 복구.
+#[test]
+fn ordered_note_prefixes_keep_continuations() {
+    use hwpforge_core::Control;
+    for (name, expected) in [
+        ("g3_note_paragraphs", "z[^1]\n\n[^1]: \\- x\n\n    1\\. y"),
+        ("g3_note_lines", "z[^1]\n\n[^1]: \\- x\n1\\. y"),
+    ] {
+        assert_eq!(styled(&case(name)), (expected.into(), 0));
+    }
+    for endnote in [false, true] {
+        let note = if endnote {
+            ctrl(Control::endnote(vec![body(vec![t("1. FIRST")]), body(vec![t("12) SECOND")])]))
+        } else {
+            footnote(vec![body(vec![t("1. FIRST")]), body(vec![t("12) SECOND")])])
+        };
+        for cell in [0, 1, 2] {
+            let host = body(vec![t("BEFORE"), note.clone(), t("AFTER")]);
+            let p = match cell {
+                0 => host,
+                1 => body(vec![table(one_cell(host))]),
+                _ => body(vec![table(merged(host))]),
+            };
+            let (md, warnings) = styled(&doc(vec![p]));
+            let definition = if endnote {
+                "[^e1]: 1\\. FIRST\n\n    12\\) SECOND"
+            } else {
+                "[^1]: 1\\. FIRST\n\n    12\\) SECOND"
+            };
+            assert!(md.ends_with(definition), "{md:?}");
+            assert_eq!(warnings, 0);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 줄 끝 숫자 접두만 숫자 앞 escape로 복구.
+#[test]
+fn ordered_note_prefixes_escape_at_line_end() {
+    let (md, warnings) =
+        styled(&doc(vec![body(vec![t("a"), footnote(vec![body(vec![t("1.")])])])]));
+    assert_eq!((md.as_str(), warnings), ("a[^1]\n\n[^1]: 1\\.", 0));
+    assert_eq!(decoded_text(&md), "a|1.");
+}
+
+// 이것을 실패시키는 것: 표 뒤 대상 원문 공백을 다시 join에 전달.
+#[test]
+fn a_table_followed_by_whitespace_stays_a_table() {
+    for spaces in [
+        vec![t("\t")],
+        vec![t(" ")],
+        vec![t(" \t")],
+        vec![t("\u{a0}")],
+        vec![t("\u{3000}")],
+        vec![t(" "), t("\t")],
+    ] {
+        let mut runs = vec![table(one_cell(body(vec![t("CELL")])))];
+        runs.extend(spaces);
+        let output = encode_styled(&doc(vec![body(runs)]), &Styles);
+        assert_eq!(output.markdown, "| CELL |\n| --- |");
+        assert!(output.warnings.is_empty());
+        let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+        assert!(decoded.warnings.is_empty());
+        let paragraphs = &decoded.document.sections()[0].paragraphs;
+        assert_eq!(paragraphs.len(), 1);
+        let table = paragraphs[0].runs[0].content.as_table().unwrap();
+        assert_eq!(table.rows[0].cells[0].paragraphs[0].text_content(), "CELL");
+    }
+}
+
+// 이것을 실패시키는 것: 주석 혼합 문단의 표 종료 표시를 지우기.
+#[test]
+fn note_table_trailing_tabs_keep_their_tail() {
+    use hwpforge_core::Control;
+    for endnote in [false, true] {
+        for second in [false, true] {
+            let mut ps = Vec::new();
+            if second {
+                ps.push(body(vec![t("FIRST")]));
+            }
+            ps.push(body(vec![table(one_cell(body(vec![t("CELL")]))), t("\t"), t("TAIL")]));
+            let note = if endnote { Control::endnote(ps) } else { Control::footnote(ps) };
+            let output =
+                encode_styled(&doc(vec![body(vec![t("BEFORE"), ctrl(note), t("AFTER")])]), &Styles);
+            let expected = match (endnote, second) {
+                (false, false) => "BEFORE[^1]AFTER\n\n[^1]: | CELL |\n    | --- |\n\n    TAIL",
+                (false, true) => {
+                    "BEFORE[^1]AFTER\n\n[^1]: FIRST\n\n    | CELL |\n    | --- |\n\n    TAIL"
+                }
+                (true, false) => "BEFORE[^e1]AFTER\n\n[^e1]: | CELL |\n    | --- |\n\n    TAIL",
+                (true, true) => {
+                    "BEFORE[^e1]AFTER\n\n[^e1]: FIRST\n\n    | CELL |\n    | --- |\n\n    TAIL"
+                }
+            };
+            assert_eq!(output.markdown, expected);
+            assert!(output.warnings.is_empty());
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 생략한 공백 길이를 다음 글 범위 offset에 더함.
+#[test]
+fn table_whitespace_keeps_following_text_offsets() {
+    let output = encode_styled(
+        &doc(vec![body(vec![
+            table(one_cell(body(vec![t("CELL")]))),
+            t(" "),
+            styled_t("BOLD", BOLD),
+        ])]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "| CELL |\n| --- |\n\n**BOLD**");
+    assert!(output.warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 생성 구분자를 원문으로 취급하고 LF 제외 조건 제거.
+#[test]
+fn table_separators_keep_their_bytes() {
+    assert_eq!(
+        styled(&doc(vec![body(vec![
+            table(one_cell(body(vec![t("A")]))),
+            table(one_cell(body(vec![t("B")])))
+        ])])),
+        ("| A |\n| --- |\n\n\n| B |\n| --- |".into(), 0)
+    );
+}
+
+// 이것을 실패시키는 것: 생성 공백 구분자에 원문 공백 표시 설정.
+#[test]
+fn picture_separators_after_tables_keep_their_bytes() {
+    assert_eq!(
+        styled(&doc(vec![body(vec![
+            table(one_cell(body(vec![t("CELL")]))),
+            image("images/image.png", None)
+        ])])),
+        ("| CELL |\n| --- | \n\n![image](images/image.png)".into(), 0)
+    );
+}
+
+// 이것을 실패시키는 것: 원문 공백 표시에서 LF·CR 제외 조건 제거.
+#[test]
+fn table_line_break_pieces_keep_their_bytes() {
+    for (raw, expected) in [
+        ("\n", "| CELL |\n| --- |\n\n\nTAIL"),
+        ("\r", "| CELL |\n| --- |\n\n\nTAIL"),
+        ("\r\n", "| CELL |\n| --- |\n\n\nTAIL"),
+        (" \n ", "| CELL |\n| --- | \n \n\nTAIL"),
+        ("\t\r\n ", "| CELL |\n| --- |\t\n \n\nTAIL"),
+    ] {
+        assert_eq!(
+            styled(&doc(vec![body(vec![
+                table(one_cell(body(vec![t("CELL")]))),
+                t(raw),
+                compose("TAIL")
+            ])])),
+            (expected.into(), 0)
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 일반 정의의 검사에 참조 칸의 변환을 적용하거나
+// 빈 줄 없는 정의 강조 검사에도 라벨 접두사를 붙이기.
+#[test]
+fn note_definitions_ignore_the_reference_cell_context() {
+    for cell in [0, 1, 2] {
+        let host =
+            body(vec![t("a"), footnote(vec![body(vec![styled_t("a|b", BOLD), t("\n---|---")])])]);
+        let host = match cell {
+            0 => host,
+            1 => body(vec![table(one_cell(host))]),
+            _ => body(vec![table(merged(host))]),
+        };
+        let output = encode_styled(&doc(vec![host]), &Styles);
+        assert!(
+            output.markdown.ends_with("[^1]: <strong>a|b</strong>\n---|---"),
+            "{:?}",
+            output.markdown
+        );
+        assert!(output.warnings.is_empty());
+        let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+        assert!(decoded.warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 문단 후처리 전 글과 범위로 검사.
+#[test]
+fn emphasis_checks_follow_paragraph_layout() {
+    let cases = [
+        (
+            doc(vec![cases::p(HEADING, vec![styled_t("“혁\n신”", BOLD), t("을")])]),
+            "# <strong>“혁 신”</strong>을",
+        ),
+        (doc(vec![cases::p(HEADING, vec![t(" \n "), styled_t("BOLD", BOLD)])]), "# **BOLD**"),
+        (
+            doc(vec![body(vec![
+                t("a"),
+                footnote(vec![body(vec![t(" 1. "), styled_t("BOLD", BOLD)])]),
+            ])]),
+            "a[^1]\n\n[^1]: 1\\. **BOLD**",
+        ),
+        (
+            doc(vec![body(vec![captioned(
+                one_cell(body(vec![t("CELL")])),
+                vec![body(vec![chart(), t(" "), styled_t("BOLD", BOLD)])],
+            )])]),
+            "| CELL |\n| --- |\n\n**BOLD**<!-- chart -->",
+        ),
+    ];
+    for (index, (input, expected)) in cases.into_iter().enumerate() {
+        let output = encode_styled(&input, &Styles);
+        assert_eq!(output.markdown, expected);
+        assert_eq!(
+            output.warnings,
+            if index == 3 {
+                vec![loss(
+                    "table_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].table.caption",
+                )]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 태그 재표현 때 개체를 다시 렌더해 주석·자산을 중복 등록.
+#[test]
+fn emphasis_checks_keep_generated_tables_in_place() {
+    let input = doc(vec![cases::p(
+        HEADING,
+        vec![
+            styled_t("“혁신”", BOLD),
+            t("을"),
+            table(one_cell(body(vec![t("CELL")]))),
+            footnote(vec![body(vec![t("NOTE")])]),
+            image("A/one.png", None),
+        ],
+    )]);
+    let output = encode_styled(&input, &Styles);
+    assert_eq!(
+        output.markdown,
+        "# <strong>“혁신”</strong>을 | CELL | | --- |[^1] ![one](images/one.png)\n\n[^1]: NOTE"
+    );
+    assert!(output.warnings.is_empty());
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images["images/one.png"], b"1");
+    let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert!(decoded.warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 검사에 성공한 문단까지 태그로 강제.
+#[test]
+fn safe_emphasis_keeps_existing_markdown() {
+    for (index, (input, expected)) in [
+        (
+            doc(vec![cases::p(
+                HEADING,
+                vec![
+                    styled_t("BOLD", BOLD),
+                    t(" plain "),
+                    styled_t("ITALIC", emphasis(false, true, false)),
+                ],
+            )]),
+            "# **BOLD** plain *ITALIC*",
+        ),
+        (doc(vec![cases::p(HEADING, vec![styled_t("BOLD", BOLD)])]), "# **BOLD**"),
+        (
+            doc(vec![body(vec![t("a"), footnote(vec![body(vec![styled_t("BOLD\nLINE", BOLD)])])])]),
+            "a[^1]\n\n[^1]: **BOLD\nLINE**",
+        ),
+        (
+            doc(vec![body(vec![captioned(
+                one_cell(body(vec![t("CELL")])),
+                vec![body(vec![styled_t("BOLD", BOLD), t(" plain")])],
+            )])]),
+            "| CELL |\n| --- |\n\n**BOLD** plain",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let output = encode_styled(&input, &Styles);
+        assert_eq!(output.markdown, expected);
+        assert_eq!(
+            output.warnings,
+            if index == 3 {
+                vec![loss(
+                    "table_caption",
+                    "container_flattened",
+                    "paragraphs[0].runs[0].table.caption",
+                )]
+            } else {
+                vec![]
+            }
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 줄바꿈을 품은 범위에도 태그 대체 적용.
+#[test]
+fn multiline_captions_keep_each_paragraphs_existing_bytes() {
+    for raw in ["a\n\nb", "a\r\rb", "a\r\n\r\nb"] {
+        let paragraphs =
+            vec![body(vec![styled_t(raw, BOLD)]), body(vec![styled_t("“혁신”", BOLD), t("을")])];
+        for (index, (object, expected)) in [
+            (
+                captioned(one_cell(body(vec![t("CELL")])), paragraphs.clone()),
+                "| CELL |\n| --- |\n\n**a\n\nb**\n\n<strong>“혁신”</strong>을",
+            ),
+            (
+                image("images/image.png", Some(paragraphs.clone())),
+                "![image](images/image.png)\n\n**a\n\nb**\n\n<strong>“혁신”</strong>을",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let output = encode_styled(&doc(vec![body(vec![object])]), &Styles);
+            assert_eq!(output.markdown, expected);
+            assert_eq!(
+                output.warnings,
+                if index == 0 {
+                    vec![loss(
+                        "table_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].table.caption",
+                    )]
+                } else {
+                    vec![loss(
+                        "image_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].image.caption",
+                    )]
+                }
+            );
+            let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+            assert!(decoded.warnings.is_empty());
+            assert_eq!(decoded.document.sections()[0].paragraphs[1].text_content(), "**a");
+            assert_eq!(decoded.document.sections()[0].paragraphs[2].text_content(), "b**");
+            assert_eq!(decoded.document.sections()[0].paragraphs[3].text_content(), "“혁신”을");
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 범위 이동은 둔 채 검사 글에서 제목 표지만 생략.
+#[test]
+fn heading_list_prefixes_keep_emphasis_markers() {
+    for (prefix, expected) in [
+        ("- ", "# - **BOLD**"),
+        ("+ ", "# + **BOLD**"),
+        ("1. ", "# 1. **BOLD**"),
+        ("1) ", "# 1) **BOLD**"),
+    ] {
+        let output = encode_styled(
+            &doc(vec![cases::p(HEADING, vec![t(prefix), styled_t("BOLD", BOLD)])]),
+            &Styles,
+        );
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+        assert!(crate::MdDecoder::decode_with_default(&output.markdown)
+            .unwrap()
+            .warnings
+            .is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 캡션 글을 Md::text로 돌리기.
+#[test]
+fn caption_list_prefixes_keep_emphasis_markers() {
+    for (prefix, expected) in [
+        ("- ", "| CELL |\n| --- |\n\n\\- **BOLD**"),
+        ("+ ", "| CELL |\n| --- |\n\n\\+ **BOLD**"),
+        ("1. ", "| CELL |\n| --- |\n\n1\\. **BOLD**"),
+        ("1) ", "| CELL |\n| --- |\n\n1\\) **BOLD**"),
+    ] {
+        let output = encode_styled(
+            &doc(vec![body(vec![captioned(
+                one_cell(body(vec![t("CELL")])),
+                vec![body(vec![t(prefix), styled_t("BOLD", BOLD)])],
+            )])]),
+            &Styles,
+        );
+        assert_eq!(output.markdown, expected);
+        assert_eq!(
+            output.warnings,
+            vec![loss(
+                "table_caption",
+                "container_flattened",
+                "paragraphs[0].runs[0].table.caption"
+            )]
+        );
+        assert!(crate::MdDecoder::decode_with_default(&output.markdown)
+            .unwrap()
+            .warnings
+            .is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 검사 글에서 제목 표지와 그 길이만큼의 범위 이동 제거.
+#[test]
+fn heading_initial_memo_keeps_emphasis_markers() {
+    let output = encode_styled(
+        &doc(vec![cases::p(
+            HEADING,
+            vec![memo(vec![body(vec![t("NOTE")])]), styled_t("BOLD", BOLD)],
+        )]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "# <!-- memo: NOTE -->**BOLD**");
+    assert!(output.warnings.is_empty());
+    let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    assert_eq!(decoded.warnings, [crate::MdWarning::ContentLost { kind: "memo" }]);
+}
+
+// 이것을 실패시키는 것: 주석 빈 줄 뒤 들여쓰기 또는 캡션 구분 행 escape를 빼기.
+#[test]
+fn plain_block_lines_keep_note_and_caption_emphasis_markers() {
+    for (plain, note_expected, caption_expected) in [
+        (
+            "\n \nTAIL",
+            "a[^1]\n\n[^1]: **BOLD**\n \n    TAIL",
+            "| CELL |\n| --- |\n\n**BOLD**\n \nTAIL",
+        ),
+        (
+            "\n|a|\n|---|",
+            "a[^1]\n\n[^1]: **BOLD**\n|a|\n|---|",
+            "| CELL |\n| --- |\n\n**BOLD**\n|a|\n|\\---|",
+        ),
+    ] {
+        let paragraph = body(vec![styled_t("BOLD", BOLD), t(plain)]);
+        for (index, (host, expected)) in [
+            (body(vec![t("a"), footnote(vec![paragraph.clone()])]), note_expected),
+            (
+                body(vec![captioned(one_cell(body(vec![t("CELL")])), vec![paragraph])]),
+                caption_expected,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let output = encode_styled(&doc(vec![host]), &Styles);
+            assert_eq!(output.markdown, expected);
+            assert_eq!(
+                output.warnings,
+                if index == 0 {
+                    vec![]
+                } else {
+                    vec![loss(
+                        "table_caption",
+                        "container_flattened",
+                        "paragraphs[0].runs[0].table.caption",
+                    )]
+                }
+            );
+            assert!(crate::MdDecoder::decode_with_default(&output.markdown)
+                .unwrap()
+                .warnings
+                .is_empty());
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 캡션 글에 Md::text를 사용하기.
+#[test]
+fn caption_text_escapes_block_openers_and_terminal_ampersands() {
+    for (raw, expected) in [
+        ("- x", "| c |\n| --- |\n\n\\- x"),
+        (": x", "| c |\n| --- |\n\n\\: x"),
+        ("= x", "| c |\n| --- |\n\n\\= x"),
+        ("|---|", "| c |\n| --- |\n\n|\\---|"),
+        ("TAIL&", "| c |\n| --- |\n\nTAIL\\&"),
+    ] {
+        let (actual, warnings) = styled(&doc(vec![body(vec![captioned(
+            one_cell(body(vec![t("c")])),
+            vec![body(vec![t(raw)])],
+        )])]));
+        assert_eq!(actual, expected);
+        assert_eq!(warnings, 0);
+    }
+    assert_eq!(styled(&case("g3_one_table_caption")), ("| c |\n| --- |\n\n\\- x".into(), 0));
+    assert_eq!(styled(&case("g5_caption")), ("| c |\n| --- |\n\n\\&amp;".into(), 0));
+}
+
+// 이것을 실패시키는 것: 정의 본문에 들어갈 때 캡션 글 표시를 끄지 않기.
+#[test]
+fn caption_notes_keep_definition_text_bytes() {
+    let source = doc(vec![body(vec![captioned(
+        one_cell(body(vec![t("CELL")])),
+        vec![body(vec![t("R"), footnote(vec![body(vec![t("&"), compose("amp;")])])])],
+    )])]);
+    assert_eq!(styled(&source), ("| CELL |\n| --- |\n\nR[^1]\n\n[^1]: &amp;".into(), 0));
+}
+
+/// Uses the decoder's actual character properties, including inline HTML tags.
+fn decoded_emphasis(markdown: &str) -> Vec<(char, bool, bool, bool)> {
+    let decoded = crate::MdDecoder::decode_with_default(markdown).expect(markdown);
+    let mut out = Vec::new();
+    decoded.document.for_each_paragraph(|p| {
+        for run in &p.runs {
+            if let Some(text) = run.content.as_text() {
+                let shape = decoded.style_registry.char_shape(run.char_shape_id).unwrap();
+                out.extend(text.chars().filter(|c| !c.is_whitespace()).map(|c| {
+                    (
+                        c,
+                        shape.bold,
+                        shape.italic,
+                        shape.strikeout_shape != hwpforge_foundation::StrikeoutShape::None,
+                    )
+                }));
+            }
+        }
+    });
+    out
+}
+
+// 이것을 실패시키는 것: 빈 줄에서 태그 닫기를 생략 · LF 범위의 태그 재표현 일괄 금지.
+#[test]
+fn tagged_body_lines_close_at_paragraph_boundaries() {
+    for (raw, expected, paragraphs) in [
+        ("“A\n\nB”", "<strong>“A</strong>\n\n<strong>B”</strong>C", vec!["“A", "B”C"]),
+        ("“A\nB”", "<strong>“A\nB”</strong>C", vec!["“A B”C"]),
+    ] {
+        let output = encode_styled(&doc(vec![body(vec![styled_t(raw, BOLD), t("C")])]), &Styles);
+        assert_eq!(output.markdown, expected);
+        assert!(output.warnings.is_empty());
+        let decoded = crate::MdDecoder::decode_with_default(expected).unwrap();
+        assert!(decoded.warnings.is_empty());
+        assert_eq!(
+            decoded.document.sections()[0]
+                .paragraphs
+                .iter()
+                .map(|p| p.text_content())
+                .collect::<Vec<_>>(),
+            paragraphs
+        );
+        assert_eq!(
+            decoded_emphasis(expected),
+            [
+                ('“', true, false, false),
+                ('A', true, false, false),
+                ('B', true, false, false),
+                ('”', true, false, false),
+                ('C', false, false, false)
+            ]
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 태그 후보에 LF→공백 또는 문단 앞 공백 trim 적용.
+#[test]
+fn tagged_cells_keep_breaks_and_leading_spaces() {
+    let mut table = one_cell(body(vec![styled_t("“A\nB”", BOLD), t("C")]));
+    table.rows[0].cells[0].paragraphs.push(body(vec![t("  TAIL")]));
+    let output = encode_styled(&doc(vec![body(vec![cases::table(table)])]), &Styles);
+    assert_eq!(output.markdown, "| <strong>“A<br>B”</strong>C<br>  TAIL |\n| --- |");
+    assert!(output.warnings.is_empty());
+    let (decoded, cell) = read_back_cell(&output.markdown);
+    assert!(decoded.warnings.is_empty());
+    assert_eq!(
+        cell.paragraphs.iter().map(|p| p.text_content()).collect::<Vec<_>>(),
+        ["“A", "B”C", "  TAIL"]
+    );
+    assert_eq!(
+        decoded_emphasis(&output.markdown),
+        [
+            ('“', true, false, false),
+            ('A', true, false, false),
+            ('B', true, false, false),
+            ('”', true, false, false),
+            ('C', false, false, false),
+            ('T', false, false, false),
+            ('A', false, false, false),
+            ('I', false, false, false),
+            ('L', false, false, false)
+        ]
+    );
+}
+
+// 이것을 실패시키는 것: 정상 표지 후보에도 도형 문단 구분자 추가.
+#[test]
+fn successful_shape_emphasis_keeps_existing_bytes() {
+    let source = doc(vec![body(vec![
+        styled_t("a", BOLD),
+        text_box(vec![body(vec![styled_t("b", BOLD)])]),
+        text_box(vec![body(vec![styled_t("c", BOLD)])]),
+    ])]);
+    let output = encode_styled(&source, &Styles);
+    assert_eq!(output.markdown, "**abc**");
+    assert_eq!(
+        output.warnings,
+        vec![MdWarning::RepresentationLost {
+            kind: "text_box",
+            reason: "container_flattened",
+            paths: vec![
+                hwpforge_core::node_path::CorePath::new(0, "paragraphs[0].runs[1]"),
+                hwpforge_core::node_path::CorePath::new(0, "paragraphs[0].runs[2]")
+            ],
+            range: None
+        }]
+    );
+    assert_eq!(
+        decoded_emphasis(&output.markdown),
+        [('a', true, false, false), ('b', true, false, false), ('c', true, false, false)]
+    );
+}
+
+// 이것을 실패시키는 것: 글상자의 앞 출력 여부 전달 제거.
+#[test]
+fn later_shape_tables_keep_their_leading_line_break() {
+    let output = encode_styled(
+        &doc(vec![body(vec![text_box(vec![
+            body(vec![t("A")]),
+            body(vec![table(one_cell(body(vec![t("c")])))]),
+        ])])]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "A \n| c |\n| --- |");
+    assert_eq!(
+        output.warnings,
+        vec![loss("text_box", "container_flattened", "paragraphs[0].runs[0]")]
+    );
+    assert_eq!(count(&output.markdown, |t| matches!(t, Tag::Table(_))), 1);
+}
+
+// 이것을 실패시키는 것: 글상자의 앞 출력 여부 전달 제거.
+#[test]
+fn later_shape_pictures_keep_their_leading_space() {
+    let output = encode_styled(
+        &doc(vec![body(vec![text_box(vec![
+            body(vec![t("A")]),
+            body(vec![image("A/one.png", None)]),
+        ])])]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "A  ![one](images/one.png)");
+    assert_eq!(
+        output.warnings,
+        vec![loss("text_box", "container_flattened", "paragraphs[0].runs[0]")]
+    );
+    assert_eq!(output.images["images/one.png"], b"1");
+}
+
+// 이것을 실패시키는 것: 글상자의 앞 출력 여부 전달 제거 · 태그 재표현 제거.
+#[test]
+fn tagged_shape_objects_keep_generated_separators() {
+    for (object, markdown) in [
+        (table(one_cell(body(vec![t("c")]))), "<strong>“Q”</strong>Z A \n| c |\n| --- |"),
+        (image("A/one.png", None), "<strong>“Q”</strong>Z A  ![one](images/one.png)"),
+    ] {
+        let output = encode_styled(
+            &doc(vec![body(vec![
+                styled_t("“Q”", BOLD),
+                t("Z"),
+                text_box(vec![body(vec![t("A")]), body(vec![object])]),
+            ])]),
+            &Styles,
+        );
+        assert_eq!(output.markdown, markdown);
+        assert_eq!(
+            output.warnings,
+            vec![loss("text_box", "container_flattened", "paragraphs[0].runs[2]")]
+        );
+        assert!(super::super::MdDecoder::decode_with_default(&output.markdown).is_ok());
+    }
+}
+
+// 이것을 실패시키는 것: 빈 정의 본문에도 정의 접두사를 붙이기.
+#[test]
+fn line_break_only_notes_emit_no_definition_bytes() {
+    for (note, expected) in [
+        (footnote(vec![body(vec![t("\n")])]), b"R[^1]Z".as_slice()),
+        (ctrl(hwpforge_core::Control::endnote(vec![body(vec![t("\n")])])), b"R[^e1]Z".as_slice()),
+    ] {
+        let output = encode_styled(&doc(vec![body(vec![t("R"), note, t("Z")])]), &Styles);
+        assert_eq!(output.markdown.as_bytes(), expected);
+        assert!(output.warnings.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 책갈피가 있는 주석 문단을 구조 검사에서 제외하기.
+#[test]
+fn note_bookmarks_do_not_hide_text_block_syntax() {
+    let source = doc(vec![body(vec![
+        t("R"),
+        footnote(vec![body(vec![ctrl(hwpforge_core::Control::bookmark("anchor")), t("A\n---")])]),
+    ])]);
+    let output = encode_styled(&source, &Styles);
+    assert_eq!(output.markdown, "R[^1]\n\n[^1]: A \\-\\-\\-");
+    assert_eq!(
+        output.warnings,
+        vec![
+            MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 },
+            loss(
+                "bookmark",
+                "omitted",
+                "paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[0]"
+            ),
+        ]
+    );
+    let decoded = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    let paragraphs = decoded.document.sections()[0]
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.runs)
+        .find_map(|r| match &r.content {
+            hwpforge_core::RunContent::Control(c) => match c.as_ref() {
+                hwpforge_core::Control::Footnote { paragraphs, .. } => Some(paragraphs),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(paragraphs.len(), 1);
+    assert_eq!(paragraphs[0].text_content(), "A ---");
+    assert_eq!(paragraphs[0].heading_level, None);
+}
+
+// 이것을 실패시키는 것: 빈 줄 뒤 삽입한 네 칸을 강조 범위 이동에서 빼기.
+#[test]
+fn note_blank_line_indentation_keeps_emphasis_ranges() {
+    let output = encode_styled(
+        &doc(vec![body(vec![footnote(vec![body(vec![t("a\n \n"), styled_t("b", BOLD)])])])]),
+        &Styles,
+    );
+    assert_eq!(output.markdown, "[^1]\n\n[^1]: a\n \n    **b**");
+    let read = crate::MdDecoder::decode_with_default(&output.markdown).unwrap();
+    let hwpforge_core::RunContent::Control(c) =
+        &read.document.sections()[0].paragraphs[0].runs[0].content
+    else {
+        panic!()
+    };
+    let hwpforge_core::Control::Footnote { paragraphs, .. } = c.as_ref() else { panic!() };
+    assert_eq!(paragraphs[1].text_content(), "b");
+    assert!(read.style_registry.char_shape(paragraphs[1].runs[0].char_shape_id).unwrap().bold);
 }

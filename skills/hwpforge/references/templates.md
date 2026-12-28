@@ -17,6 +17,8 @@ hwpforge convert input.md -o output.hwpx --preset modern
 
 Only the `--preset` flag (MCP `hwpforge_convert` `preset`, Python `convert_md(preset=…)`) selects a preset. Frontmatter has no `preset` key — unknown keys are parsed and silently ignored ([markdown-guide.md](markdown-guide.md)). MCP also exposes each preset's definition as a resource, `hwpforge://templates/<name>`.
 
+Markdown conversion names automatic note styles `footnote` and `endnote`, including documents without note references. The existing default style slots are retained. A template's styles with those public names now supply the note defaults; explicit note mappings can choose other styles. Declared legacy reserved names remain compatible without public aliases. Hancom keeps them apart from its built-in Footnote/Endnote styles: the document opens without a warning, and saving it again in Hancom keeps all four style names (checked in Hancom Office for macOS). See [note style selection and Rust migration](../../../docs/guide/style-templates.md#markdown-주석-스타일-선택).
+
 ## Changing the preset of an existing file (`restyle`)
 
 MCP `hwpforge_restyle` and Python `Document.restyle(preset=…)` exist; the CLI has no equivalent. What they do is narrow and lossy:
