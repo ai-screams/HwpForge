@@ -4641,7 +4641,7 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Decode",
           "occurrence": 1
         },
@@ -4659,14 +4659,14 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Decode",
           "occurrence": 2,
           "anchor": "입구로 이동한 원본 패키지 읽기"
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Decode",
           "occurrence": 3,
           "anchor": "원본 decode 뒤 패키지 무결성 거부"
@@ -4696,7 +4696,7 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Admission",
           "occurrence": 1
         }
@@ -4727,7 +4727,7 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "declare_insert",
           "stage": "Validation",
           "occurrence": 1
         }
@@ -4789,13 +4789,13 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "encode_new_paragraphs",
           "stage": "Verification",
           "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "encode_new_paragraphs",
           "stage": "Verification",
           "occurrence": 2
         },
@@ -4855,15 +4855,15 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "declare_insert",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 2
+          "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "encode_new_paragraphs",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 3
+          "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
@@ -4885,9 +4885,9 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_preserving",
+          "function": "check_preserving_document",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 2,
+          "occurrence": 1,
           "anchor": "원문 보존 삭제에서 header 정규화 필요 입력 거부"
         },
         {

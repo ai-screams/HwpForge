@@ -238,7 +238,7 @@ fn single_section_metadata_proof_is_required() {
 fn single_section_evidence_rejects_multiple_sections() {
     use crate::decoder::preserved_loss::LossCause;
     let base = header_order(&script_seed());
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     preserved_loss::check_candidates(&base, &p, &d).unwrap();
     let losses = &mut std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap()).losses;
     assert_eq!(losses.len(), 1);
@@ -270,7 +270,7 @@ fn single_section_evidence_matches_source() {
         "absent",
         "location",
     ] {
-        let (mut d, p, _) = admit_delete(&base).unwrap();
+        let (mut d, p, _) = attempt_admission(&base).unwrap();
         preserved_loss::check_candidates(&base, &p, &d).unwrap();
         let basis = std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap());
         assert_eq!(basis.losses.len(), 2);
@@ -311,7 +311,7 @@ fn single_section_evidence_matches_source() {
         let input = if change == "sha" { &different } else { &base };
         assert!(preserved_loss::check_candidates(input, &p, &d).is_err(), "{change}");
     }
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     for w in &mut d.warnings {
         let crate::DecodeWarning::ContentLost { reason, .. } = w else { panic!() };
         *reason = "unrelated opaque diagnostic".into();
@@ -699,7 +699,7 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                 !matches!(expect, Expect::Derived),
                 "{label}"
             );
-            assert!(super::super::delete_layout::check(&p, &xml(&input), 0).is_ok(), "{label}");
+            assert!(super::super::delete_layout::check(&p, &xml(&input)).is_ok(), "{label}");
             let result = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(
                 &input,
                 &[ParagraphLocator { section: 0, index: 1 }],

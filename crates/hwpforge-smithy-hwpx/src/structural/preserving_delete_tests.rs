@@ -335,7 +335,7 @@ fn admission_call_boundaries_and_error_precedence_are_exact() {
     }
     failures(&["compare", "carry"]);
     crate::stamp::ZIP_CARRY_CHECKS.with(|c| c.set(0));
-    let (d, p, e) = admit_delete(&generated()).unwrap();
+    let (d, p, e) = attempt_admission(&generated()).unwrap();
     assert_eq!(e, Some(marker("compare")));
     assert!(!visits().contains(&"carry"));
     assert_eq!(crate::stamp::ZIP_CARRY_CHECKS.with(|c| c.get()), 0);
@@ -501,7 +501,7 @@ fn collection_and_policy_are_scoped_to_preserving_delete() {
 fn source_guards_use_loss_classification_and_header_flag() {
     let base = carry_base();
     for guard in ["loss", "header"] {
-        let (mut d, p, _) = admit_delete(&base).unwrap();
+        let (mut d, p, _) = attempt_admission(&base).unwrap();
         if guard == "loss" {
             d.warnings.push(crate::DecodeWarning::ContentLost {
                 part: "other.xml".into(),
@@ -520,7 +520,7 @@ fn source_guards_use_loss_classification_and_header_flag() {
             "{guard}"
         );
     }
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     d.source_basis = None;
     // The existing branch still normalizes a header if needed.
     delete_admitted(&base, &[TARGET], d, p).unwrap();
@@ -731,7 +731,7 @@ fn semantic_compare_failure_can_delete_without_roundtrip_reencoding() {
         assert_eq!(actual.to_string().matches("; source-preserving deletion: ").count(), 1);
     }
     let both = extra(&base, "Scripts/other.bin", b"carry");
-    assert_eq!(admit_delete(&both).unwrap().2, Some(original));
+    assert_eq!(attempt_admission(&both).unwrap().2, Some(original));
 }
 
 // 이것을 실패시키는 것: 원문 삭제 후 Preview 유지, Preview 경고 중복 또는 descriptor 최종 검증 생략.
@@ -1503,7 +1503,7 @@ fn preserving_delete_exposes_rules_and_admitted_delete_keeps_precedence() {
             &d.image_store,
         )
         .unwrap();
-        assert!(admit_delete(&base).unwrap().2.is_none());
+        assert!(attempt_admission(&base).unwrap().2.is_none());
         for (base, preserving) in
             [(base.clone(), false), (extra(&base, "Scripts/opaque.bin", b"carry"), true)]
         {
@@ -1522,7 +1522,7 @@ fn preserving_delete_exposes_rules_and_admitted_delete_keeps_precedence() {
         "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\"",
         "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"1\"",
     );
-    assert!(admit_delete(&broken).unwrap().2.is_none());
+    assert!(attempt_admission(&broken).unwrap().2.is_none());
     for base in [&broken, &extra(&broken, "Scripts/opaque.bin", b"carry")] {
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),

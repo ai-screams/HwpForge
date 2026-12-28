@@ -8,8 +8,8 @@ fn plain(id: usize, text: &str) -> String {
 
 // 이것을 실패시키는 것: 사유 대조를 Header로 대체.
 fn refuse(base: &[u8], reason: PreservingDeleteReason) {
-    assert!(delete_layout::check(&RawPackage::read(base).unwrap(), &xml(base), 0).is_err());
-    admit_delete(base).expect("must reach source-preserving deletion");
+    assert!(delete_layout::check(&RawPackage::read(base).unwrap(), &xml(base)).is_err());
+    attempt_admission(base).expect("must reach source-preserving deletion");
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),
         refused_error(base, reason),
@@ -17,10 +17,10 @@ fn refuse(base: &[u8], reason: PreservingDeleteReason) {
 }
 
 fn refuse_admission(base: &[u8]) {
-    assert!(delete_layout::check(&RawPackage::read(base).unwrap(), &xml(base), 0).is_err());
+    assert!(delete_layout::check(&RawPackage::read(base).unwrap(), &xml(base)).is_err());
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),
-        admit_delete(base).unwrap_err(),
+        attempt_admission(base).unwrap_err(),
     );
 }
 fn exact_delete(base: &[u8], target: &str, index: usize) {
@@ -298,14 +298,14 @@ fn layout_scope_includes_all_master_pages_only() {
         ),
     ] {
         let input = extra(&base, "Contents/MASTERPAGE-unused.XML", root.as_bytes());
-        assert!(delete_layout::check(&RawPackage::read(&input).unwrap(), &section, 0).is_ok());
+        assert!(delete_layout::check(&RawPackage::read(&input).unwrap(), &section).is_ok());
     }
     let bad = good.replace("TOP_AND_BOTTOM", "SQUARE");
     let input = extra(&base, "Contents/MASTERPAGE-unused.XML", bad.as_bytes());
-    assert!(delete_layout::check(&RawPackage::read(&input).unwrap(), &section, 0).is_err());
+    assert!(delete_layout::check(&RawPackage::read(&input).unwrap(), &section).is_err());
     for path in ["Contents/header-extra.xml", "Contents/section99.xml"] {
         let input = extra(&base, path, bad.as_bytes());
-        assert!(delete_layout::check(&RawPackage::read(&input).unwrap(), &section, 0).is_ok());
+        assert!(delete_layout::check(&RawPackage::read(&input).unwrap(), &section).is_ok());
     }
 }
 
@@ -326,12 +326,12 @@ fn layout_parser_requires_explicit_valid_evidence() {
         ("colCount=\"1\"", "colCountMissing=\"1\""),
     ] {
         assert!(original.contains(from));
-        assert!(delete_layout::check(&package, &original.replacen(from, to, 1), 0).is_err(), "{to}");
+        assert!(delete_layout::check(&package, &original.replacen(from, to, 1)).is_err(), "{to}");
     }
     let alias = original.replace("hp:", "q:").replace("xmlns:hp=", "xmlns:q=");
-    assert!(delete_layout::check(&package, &alias, 0).is_ok());
+    assert!(delete_layout::check(&package, &alias).is_ok());
     let normalized = original.replace("colCount=\"1\"", "colCount=\"&#49;\"");
-    assert!(delete_layout::check(&package, &normalized, 0).is_ok());
+    assert!(delete_layout::check(&package, &normalized).is_ok());
 }
 
 // 이것을 실패시키는 것: 이름공간 선언 수 상한 생략·조정, 열린 요소 스택 상한 생략·조정 또는 빈 요소까지 스택 상한 적용.
@@ -345,19 +345,19 @@ fn layout_parser_bounds_declarations_and_depth() {
         let extra: String = (existing..total).map(|i| format!(" xmlns:x{i}='urn:x{i}'")).collect();
         original.replacen("<hs:sec", &format!("<hs:sec{extra}"), 1)
     };
-    assert!(delete_layout::check(&package, &declare(64), 0).is_ok());
-    assert!(delete_layout::check(&package, &declare(65), 0).is_err());
+    assert!(delete_layout::check(&package, &declare(64)).is_ok());
+    assert!(delete_layout::check(&package, &declare(65)).is_err());
     // The section root and a paragraph sit above the nested chain.
     let nest = |depth: usize| {
         let chain = format!("{}{}", "<hp:x>".repeat(depth - 2), "</hp:x>".repeat(depth - 2));
         original.replacen("</hs:sec>", &format!("<hp:p>{chain}</hp:p></hs:sec>"), 1)
     };
     let limit = crate::decoder::XML_RECURSION_LIMIT;
-    assert!(delete_layout::check(&package, &nest(limit), 0).is_ok());
-    assert!(delete_layout::check(&package, &nest(limit + 1), 0).is_err());
+    assert!(delete_layout::check(&package, &nest(limit)).is_ok());
+    assert!(delete_layout::check(&package, &nest(limit + 1)).is_err());
     // The bound is on open frames: an empty element below a full stack is never pushed.
     let leaf = nest(limit).replacen("</hp:x>", "<hp:x/></hp:x>", 1);
-    assert!(delete_layout::check(&package, &leaf, 0).is_ok());
+    assert!(delete_layout::check(&package, &leaf).is_ok());
 }
 
 // 이것을 실패시키는 것: 삭제와 무관한 정적 정의에 전역 요소 이름 목록 적용, 쪽 번호의 pos 속성을 개체 위치로 오인.
