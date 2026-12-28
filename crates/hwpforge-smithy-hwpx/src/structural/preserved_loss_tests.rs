@@ -760,7 +760,7 @@ fn final_checks_detect_corruption_hidden_by_the_same_decode_loss() {
 
 // 이것을 실패시키는 것: 좁은 면제를 no-op·기존 admission·insert로 확장하거나 한 번 수집 계약을 깨기.
 #[test]
-fn loss_scope_is_confined_to_preserving_delete() {
+fn loss_scope_is_confined_to_preserving_edits() {
     let safe = generated();
     let (d, p, error) = attempt_admission(&safe).unwrap();
     assert!(error.is_none());
@@ -775,16 +775,7 @@ fn loss_scope_is_confined_to_preserving_delete() {
         HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap().value,
         base
     );
-    assert_eq!(
-        HwpxStructuralEditor::insert_paragraphs(
-            &base,
-            TARGET,
-            InsertPosition::After,
-            &["삽입".into()]
-        )
-        .unwrap_err(),
-        original_error(&base)
-    );
+
     crate::derived_values::COLLECTIONS.with(|c| c.set(0));
     succeeds(&base);
     assert_eq!(crate::derived_values::COLLECTIONS.with(std::cell::Cell::get), 1);
@@ -916,7 +907,7 @@ fn preservation_evidence_work_scales_with_losses_and_source_nodes() {
     assert!(small.1 >= 160 && large.1 > small.1 && large.1 <= small.1 * 2 + 64);
 }
 
-fn outline_seed(sections: usize, definitions: usize) -> Vec<u8> {
+pub(in crate::structural) fn outline_seed(sections: usize, definitions: usize) -> Vec<u8> {
     use hwpforge_core::{NumberingDef, ParaHead};
     use hwpforge_foundation::NumberFormatType;
     let store = crate::style_store_for_preset("default").unwrap();
@@ -966,7 +957,7 @@ fn outline_seed(sections: usize, definitions: usize) -> Vec<u8> {
     extra(&base, "Scripts/opaque.bin", b"preserved payload")
 }
 
-pub(super) fn outline_change_heading(
+pub(in crate::structural) fn outline_change_heading(
     base: &[u8],
     inherited: bool,
     kind: &str,

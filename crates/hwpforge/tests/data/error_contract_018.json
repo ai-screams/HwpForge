@@ -4691,6 +4691,10 @@
         {
           "enum": "StructuralEditError",
           "variant": "PreservingDeleteRefused"
+        },
+        {
+          "enum": "StructuralEditError",
+          "variant": "PreservingInsertRefused"
         }
       ],
       "sites": [
@@ -4893,6 +4897,12 @@
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
           "function": "delete_preserving",
+          "variant": "StructuralEditError::Invariant",
+          "occurrence": 1
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
+          "function": "insert_preserving",
           "variant": "StructuralEditError::Invariant",
           "occurrence": 1
         }
@@ -5230,6 +5240,12 @@
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
           "function": "remove_targets",
+          "variant": "StructuralEditError::ProtectedFieldRange",
+          "occurrence": 1
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
+          "function": "insert_preserving",
           "variant": "StructuralEditError::ProtectedFieldRange",
           "occurrence": 1
         }

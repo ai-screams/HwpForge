@@ -328,6 +328,7 @@ pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
         &err,
         OpsError::StructuralEdit(
             hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused { .. }
+                | hwpforge_smithy_hwpx::StructuralEditError::PreservingInsertRefused { .. }
         )
     ) {
         return ToolErrorInfo::new(err.code(), err.to_string(), err.hint().unwrap_or_default());
@@ -1138,6 +1139,45 @@ mod tests {
             detail: "admission".into(),
         }));
         assert_eq!(tool_error(Tool::DeletePara, unwrapped).hint, "Structural edits require a round-trip-safe input; this document has a codec fidelity gap. To change text instead, export the section with hwpforge_to_json and apply it with hwpforge_patch; to fill a click-here field, use hwpforge_fill.");
+    }
+    // 이것을 실패시키는 것: MCP 삽입 거부의 우선 분기 제거.
+    #[test]
+    fn preserving_insert_uses_admission_code_and_its_own_hint() {
+        use hwpforge::ops::OpsError;
+        use hwpforge_smithy_hwpx::{
+            CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E,
+        };
+        for admission in [
+            E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+            E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+            E::Codec(CodecFailure {
+                stage: CodecStage::Decode,
+                code: HwpxErrorCode::XmlParse,
+                detail: "input".into(),
+            }),
+            E::Codec(CodecFailure {
+                stage: CodecStage::Verification,
+                code: HwpxErrorCode::XmlParse,
+                detail: "result".into(),
+            }),
+        ] {
+            let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+            let error = OpsError::StructuralEdit(E::PreservingInsertRefused {
+                admission: Box::new(admission),
+                reason: "unproven source".into(),
+            });
+            assert_eq!(error.to_string().matches("; source-preserving insertion: ").count(), 1);
+            let expected_hint = "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 다른 문단을 기준으로 삼으세요.";
+            let info = tool_error(Tool::InsertPara, error);
+            assert_eq!(info.code, expected_code.as_str());
+            assert_eq!(info.hint, expected_hint);
+        }
+        let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "admission".into(),
+        }));
+        assert_eq!(tool_error(Tool::InsertPara, unwrapped).hint, "Structural edits require a round-trip-safe input; this document has a codec fidelity gap. To change text instead, export the section with hwpforge_to_json and apply it with hwpforge_patch; to fill a click-here field, use hwpforge_fill.");
     }
 }
 

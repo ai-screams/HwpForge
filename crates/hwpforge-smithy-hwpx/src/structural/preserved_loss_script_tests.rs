@@ -730,10 +730,10 @@ fn script_other_editors_and_reencode_unchanged() {
 
     let mut successes = [0; 4];
     for (base, has_order, expected) in [
-        (seed.clone(), true, [false, true, false, false]),
-        (scalar(&seed), true, [false, true, false, false]),
-        (inline(&seed, "남음"), true, [false, true, false, false]),
-        (body_object(&seed, "남음", &shape()), true, [false, true, false, false]),
+        (seed.clone(), true, [false, true, false, true]),
+        (scalar(&seed), true, [false, true, false, true]),
+        (inline(&seed, "남음"), true, [false, true, false, true]),
+        (body_object(&seed, "남음", &shape()), true, [false, true, false, true]),
         (
             body_object(
                 &seed,
@@ -747,10 +747,10 @@ fn script_other_editors_and_reencode_unchanged() {
                 ),
             ),
             true,
-            [false, true, false, false],
+            [false, true, false, true],
         ),
-        (header_order(&seed), true, [false, true, false, false]),
-        (field.clone(), true, [false, true, true, false]),
+        (header_order(&seed), true, [false, true, false, true]),
+        (field.clone(), true, [false, true, true, true]),
         // No opaque payload or order loss; the normal pair differs only by an XML comment.
         // This also lets a mutation target just this input rather than its control.
         (field, false, [true, true, true, true]),
@@ -878,7 +878,7 @@ fn script_other_editors_and_reencode_unchanged() {
             |bytes, _| (bytes, ()),
         );
     }
-    assert_eq!(successes, [1, 8, 2, 1], "stamp/patch/fill/insert success counts");
+    assert_eq!(successes, [1, 8, 2, 8], "stamp/patch/fill/insert success counts");
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 
