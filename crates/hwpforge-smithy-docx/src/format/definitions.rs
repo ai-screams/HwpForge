@@ -444,6 +444,14 @@ impl Definitions {
                                     if table::child_admission("styleTrPr", &e)
                                         == table::Admission::Neutral =>
                                 {
+                                    if e.name == "cantSplit" {
+                                        if let Some(value) =
+                                            attr(&e, "val").map_or(Some(true), table::on_off)
+                                        {
+                                            self.styles[key.0].as_mut().unwrap().table.cant_split =
+                                                Some(value);
+                                        }
+                                    }
                                     definition_warning(&e, part, root, "child subtree", warnings)?;
                                     Frame::TableLeaf(key)
                                 }

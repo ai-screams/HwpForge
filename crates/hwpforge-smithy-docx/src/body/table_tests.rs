@@ -1934,3 +1934,416 @@ fn logical_line_sum_rejects_out_of_range_height() {
     let body = format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", height_cell("", &paragraph));
     assert!(decode_docx(&package(&body, &[])).is_err());
 }
+
+fn assert_row_split_count(d: &DocxDecoded, count: u64) {
+    let groups: Vec<_> = d.warnings.iter().filter(|w| w.loss() == "row_cant_split").collect();
+    assert_eq!(groups.len(), usize::from(count > 0));
+    for warning in groups {
+        let crate::DocxWarning::UnsupportedAttribute { reason, .. } = warning else {
+            panic!("row split loss must use UnsupportedAttribute");
+        };
+        assert_eq!(
+            (warning.code(), warning.loss(), warning.action(), warning.count(), reason.as_str()),
+            (
+                "DOCX_UNSUPPORTED_ATTRIBUTE",
+                "row_cant_split",
+                "omit",
+                count,
+                "Row cantSplit protection is not preserved; rows can split across pages"
+            )
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 직접 cantSplit의 val 생략 기본값을 false로 변경하거나 행 위치 저장을 생략.
+#[test]
+fn cant_split_direct_on_spellings() {
+    for flag in [
+        "<w:cantSplit/>",
+        "<w:cantSplit w:val='1'/>",
+        "<w:cantSplit w:val='true'/>",
+        "<w:cantSplit w:val='on'/>",
+    ] {
+        let d = read(
+            "",
+            &format!(
+                "<w:tbl>{}<w:tr><w:trPr>{flag}</w:trPr>{}</w:tr></w:tbl>",
+                grid(),
+                cell("", "A")
+            ),
+        );
+        assert_row_split_count(&d, 1);
+        let w = d.warnings.iter().find(|w| w.loss() == "row_cant_split").unwrap();
+        assert_eq!((w.part(), w.location()), (Some("text/body.xml"), Some("tr#8")));
+    }
+}
+
+// 이것을 실패시키는 것: off 어휘를 Some(true)로 판독.
+#[test]
+fn cant_split_direct_off_spellings() {
+    for value in ["0", "false", "off"] {
+        let d = read(
+            "",
+            &format!(
+                "<w:tbl>{}<w:tr><w:trPr><w:cantSplit w:val='{value}'/></w:trPr>{}</w:tr></w:tbl>",
+                grid(),
+                cell("", "A")
+            ),
+        );
+        assert_row_split_count(&d, 0);
+    }
+}
+
+// 이것을 실패시키는 것: 유효 값 None도 켬으로 집계.
+#[test]
+fn cant_split_absent_rows() {
+    let d = read(
+        "",
+        &format!(
+            "<w:tbl>{}<w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl><w:tbl>{}<w:tr>{}</w:tr></w:tbl>",
+            grid(),
+            cell("", "A"),
+            cell("", "B"),
+            grid(),
+            cell("", "C")
+        ),
+    );
+    assert_row_split_count(&d, 0);
+}
+
+// 이것을 실패시키는 것: 직접 행 또는 스타일 판독의 cantSplit 이름 가드를 제거.
+#[test]
+fn cant_split_header_flag_is_unrelated() {
+    let d = read(
+        "",
+        &format!(
+            "<w:tbl>{}<w:tr><w:trPr><w:tblHeader/></w:trPr>{}</w:tr></w:tbl>",
+            grid(),
+            cell("", "A")
+        ),
+    );
+    assert_row_split_count(&d, 0);
+    let styles = "<w:style w:type='table' w:default='1' w:styleId='s'><w:trPr><w:tblHeader/></w:trPr></w:style>";
+    assert_row_split_count(
+        &read(styles, &format!("<w:tbl>{}<w:tr>{}</w:tr></w:tbl>", grid(), cell("", "A"))),
+        0,
+    );
+}
+
+// 이것을 실패시키는 것: 정의 RowProperties에서 cantSplit 값을 반전하여 저장.
+#[test]
+fn cant_split_selected_style_and_unused_definition() {
+    let styles = "<w:style w:type='table' w:styleId='s'><w:trPr><w:cantSplit/></w:trPr></w:style>";
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblStyle w:val='s'/></w:tblPr>{}<w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl>",
+        grid(),
+        cell("", "A"),
+        cell("", "B")
+    );
+    assert_row_split_count(&read(styles, &body), 2);
+    assert_row_split_count(&read(styles, &body.replace("<w:tblStyle w:val='s'/>", "")), 0);
+}
+
+// 이것을 실패시키는 것: wholeTable의 trPr를 RowProperties로 진입시키지 않음.
+#[test]
+fn cant_split_whole_table_style_and_input_order() {
+    for properties in [
+        "<w:tblStylePr w:type='wholeTable'><w:trPr><w:cantSplit/></w:trPr></w:tblStylePr>",
+        "<w:trPr><w:cantSplit w:val='0'/></w:trPr><w:tblStylePr w:type='wholeTable'><w:trPr><w:cantSplit/></w:trPr></w:tblStylePr>",
+    ] {
+        let styles = format!("<w:style w:type='table' w:styleId='s'>{properties}</w:style>");
+        let body = format!("<w:tbl><w:tblPr><w:tblStyle w:val='s'/></w:tblPr>{}<w:tr>{}</w:tr></w:tbl>", grid(), cell("", "A"));
+        assert_row_split_count(&read(&styles, &body), 1);
+    }
+}
+
+// 이것을 실패시키는 것: TableProperties::overlay에서 cant_split 운반을 제거하거나 Some(true)만 덮음.
+#[test]
+fn cant_split_based_on_inherits_and_child_off_overrides() {
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblStyle w:val='child'/></w:tblPr>{}<w:tr>{}</w:tr></w:tbl>",
+        grid(),
+        cell("", "A")
+    );
+    for (child, count) in [("", 1), ("<w:trPr><w:cantSplit w:val='off'/></w:trPr>", 0)] {
+        let styles = format!("<w:style w:type='table' w:styleId='parent'><w:trPr><w:cantSplit/></w:trPr></w:style><w:style w:type='table' w:styleId='child'><w:basedOn w:val='parent'/>{child}</w:style>");
+        assert_row_split_count(&read(&styles, &body), count);
+    }
+}
+
+// 이것을 실패시키는 것: 기본 표 스타일 정의의 cant_split 저장을 생략.
+#[test]
+fn cant_split_default_style_and_reference_fallback() {
+    let styles = "<w:style w:type='table' w:default='1' w:styleId='s'><w:trPr><w:cantSplit/></w:trPr></w:style><w:style w:type='paragraph' w:styleId='p'/>";
+    for reference in ["", "<w:tblStyle w:val='missing'/>", "<w:tblStyle w:val='p'/>"] {
+        let d = read(
+            styles,
+            &format!(
+                "<w:tbl><w:tblPr>{reference}</w:tblPr>{}<w:tr>{}</w:tr></w:tbl>",
+                grid(),
+                cell("", "A")
+            ),
+        );
+        assert_row_split_count(&d, 1);
+    }
+}
+
+// 이것을 실패시키는 것: row.cant_split.or(style)를 style.or(row.cant_split)로 반전.
+// 직접 켬과 직접 끔의 우선순위는 같은 결정이므로 함께 검사한다.
+#[test]
+fn cant_split_direct_values_override_style() {
+    for (style, direct, count) in
+        [("off", "on", 1), ("on", "0", 0), ("on", "false", 0), ("on", "off", 0)]
+    {
+        let styles = format!("<w:style w:type='table' w:styleId='s'><w:trPr><w:cantSplit w:val='{style}'/></w:trPr></w:style>");
+        let d = read(&styles, &format!("<w:tbl><w:tblPr><w:tblStyle w:val='s'/></w:tblPr>{}<w:tr><w:trPr><w:cantSplit w:val='{direct}'/></w:trPr>{}</w:tr></w:tbl>", grid(), cell("", "A")));
+        assert_row_split_count(&d, count);
+    }
+}
+
+// 이것을 실패시키는 것: 알 수 없는 bool을 Some(false)로 판독하거나 직접/스타일의 이전 유효 값을 None으로 지움.
+#[test]
+fn cant_split_unknown_values_inherit_without_new_value_diagnostics() {
+    for value in ["future", "", "TRUE"] {
+        for (style, count) in [("", 0), ("<w:trPr><w:cantSplit/></w:trPr>", 1)] {
+            let styles =
+                format!("<w:style w:type='table' w:default='1' w:styleId='s'>{style}</w:style>");
+            let body = format!(
+                "<w:tbl>{}<w:tr><w:trPr><w:cantSplit w:val='{value}'/></w:trPr>{}</w:tr></w:tbl>",
+                grid(),
+                cell("", "A")
+            );
+            let d = read(&styles, &body);
+            assert_row_split_count(&d, count);
+            let existing: Vec<_> =
+                d.warnings.iter().filter(|w| w.loss() != "row_cant_split").cloned().collect();
+            let baseline = read(&styles, &body.replace(&format!("w:val='{value}'"), "w:val='off'"));
+            assert_eq!(existing, baseline.warnings);
+            assert!(!d.warnings.iter().any(|w| w.loss() == "format_value"));
+        }
+        let repeated = format!("<w:tbl>{}<w:tr><w:trPr><w:cantSplit/><w:cantSplit w:val='{value}'/></w:trPr>{}</w:tr></w:tbl>", grid(), cell("", "A"));
+        assert_row_split_count(&read("", &repeated), 1);
+        let styles = format!("<w:style w:type='table' w:default='1' w:styleId='s'><w:trPr><w:cantSplit/><w:cantSplit w:val='{value}'/></w:trPr></w:style>");
+        let body = format!("<w:tbl>{}<w:tr>{}</w:tr></w:tbl>", grid(), cell("", "A"));
+        let d = read(&styles, &body);
+        assert_row_split_count(&d, 1);
+        let baseline = read(&styles.replace(&format!("w:val='{value}'"), "w:val='on'"), &body);
+        assert_eq!(d.warnings, baseline.warnings);
+    }
+}
+
+// 이것을 실패시키는 것: record를 표마다 최초 행에서만 호출.
+#[test]
+fn cant_split_aggregates_rows_and_tables_at_first_row() {
+    let row = format!("<w:tr><w:trPr><w:cantSplit/></w:trPr>{}</w:tr>", cell("", "A"));
+    let off = format!("<w:tr><w:trPr><w:cantSplit w:val='off'/></w:trPr>{}</w:tr>", cell("", "B"));
+    let d = read(
+        "",
+        &format!("<w:tbl>{}{row}{off}{row}</w:tbl><w:tbl>{}{row}</w:tbl>", grid(), grid()),
+    );
+    assert_row_split_count(&d, 3);
+    assert_eq!(
+        d.warnings.iter().find(|w| w.loss() == "row_cant_split").unwrap().location(),
+        Some("tr#8")
+    );
+}
+
+// 이것을 실패시키는 것: record를 칸 반복문 안으로 옮겨 칸마다 기록.
+#[test]
+fn cant_split_counts_one_row_with_multiple_cells() {
+    let d = read(
+        "",
+        &format!(
+            "<w:tbl>{}<w:tr><w:trPr><w:cantSplit/></w:trPr>{}{}{}</w:tr></w:tbl>",
+            grid(),
+            cell("", "A"),
+            cell("", "B"),
+            cell("", "C")
+        ),
+    );
+    assert_row_split_count(&d, 1);
+}
+
+// 이것을 실패시키는 것: 칸이 없거나 텍스트가 없는 행을 집계에서 제외.
+#[test]
+fn cant_split_counts_empty_and_merge_continuation_rows_without_propagation() {
+    let row = "<w:trPr><w:cantSplit/></w:trPr>";
+    let empty = read(
+        "",
+        &format!("<w:tbl>{}<w:tr>{row}{}</w:tr><w:tr>{row}</w:tr></w:tbl>", grid(), cell("", "")),
+    );
+    assert_row_split_count(&empty, 2);
+    for (anchor, continuation) in [("", row), (row, ""), (row, row)] {
+        let d = read("", &format!("<w:tbl><w:tblGrid><w:gridCol w:w='20'/></w:tblGrid><w:tr>{anchor}{}</w:tr><w:tr>{continuation}{}</w:tr></w:tbl>", cell("<w:vMerge w:val='restart'/>", "A"), cell("<w:vMerge/>", "")));
+        assert_row_split_count(
+            &d,
+            u64::from(!anchor.is_empty()) + u64::from(!continuation.is_empty()),
+        );
+        assert_eq!(tables(&d)[0].rows[0].cells[0].row_span, 2);
+        assert!(tables(&d)[0].rows[1].cells.is_empty());
+    }
+}
+
+// 이것을 실패시키는 것: 중첩 표의 record를 생략.
+#[test]
+fn cant_split_nested_tables_count_independently() {
+    let flag = "<w:trPr><w:cantSplit/></w:trPr>";
+    for (inner_flag, count) in [(flag, 3), ("", 1)] {
+        let inner = format!(
+            "<w:tbl>{}<w:tr>{inner_flag}{}</w:tr><w:tr>{inner_flag}{}</w:tr></w:tbl>",
+            grid(),
+            cell("", "B"),
+            cell("", "C")
+        );
+        let body =
+            format!("<w:tbl>{}<w:tr>{flag}<w:tc><w:p/>{inner}</w:tc></w:tr></w:tbl>", grid());
+        let d = read(ZERO_MARGIN_STYLE, &body);
+        assert_row_split_count(&d, count);
+        assert_eq!(tables(&d), tables(&read(ZERO_MARGIN_STYLE, &body.replace(flag, ""))));
+    }
+}
+
+// 이것을 실패시키는 것: 행 판독에서 RowProperties 문맥 가드 또는 W namespace 검사를 제거.
+#[test]
+fn cant_split_wrong_namespace_and_context_do_not_apply() {
+    for row_pr in [
+        "<x:cantSplit xmlns:x='urn:extension'/>",
+        "<x:cantSplit xmlns:x='urn:extension' w:val='on'/>",
+    ] {
+        let d = read(
+            "",
+            &format!(
+                "<w:tbl>{}<w:tr><w:trPr>{row_pr}</w:trPr>{}</w:tr></w:tbl>",
+                grid(),
+                cell("<w:cantSplit/>", "A")
+            ),
+        );
+        assert_row_split_count(&d, 0);
+    }
+}
+
+// 이것을 실패시키는 것: 조건부 firstRow도 wholeTable처럼 적용.
+#[test]
+fn cant_split_conditional_styles_remain_ignored() {
+    for conditional in ["firstRow", "band1Horz"] {
+        for (unconditional, conditional_value, count) in
+            [("", "on", 0), ("<w:trPr><w:cantSplit/></w:trPr>", "off", 2)]
+        {
+            let styles = format!("<w:style w:type='table' w:default='1' w:styleId='s'>{unconditional}<w:tblStylePr w:type='{conditional}'><w:trPr><w:cantSplit w:val='{conditional_value}'/></w:trPr></w:tblStylePr></w:style>");
+            let d = read(
+                &styles,
+                &format!(
+                    "<w:tbl>{}<w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl>",
+                    grid(),
+                    cell("", "A"),
+                    cell("", "B")
+                ),
+            );
+            assert_row_split_count(&d, count);
+            assert!(d
+                .warnings
+                .iter()
+                .any(|w| w.loss() == "conditional_table_style" && w.action() == "ignore"));
+        }
+    }
+}
+
+// 이것을 실패시키는 것: cantSplit의 자식 Frame을 Ignored로 보내 공간 진단을 건너뜀.
+#[test]
+fn cant_split_unknown_children_keep_owner_and_diagnostics() {
+    let border = "<w:tblBorders><w:top w:val='single' w:sz='4'/></w:tblBorders>";
+    for (styles, row) in [
+        (format!("<w:style w:type='table' w:default='1' w:styleId='s'><w:tblPr>{border}</w:tblPr></w:style>"), "<w:trPr><w:cantSplit><w:tblHeader/></w:cantSplit></w:trPr>"),
+        (format!("<w:style w:type='table' w:default='1' w:styleId='s'><w:tblPr>{border}</w:tblPr><w:trPr><w:cantSplit><w:tblHeader/></w:cantSplit></w:trPr></w:style>"), ""),
+    ] {
+        let d = read(&styles, &format!("<w:tbl>{}<w:tr>{row}{}</w:tr></w:tbl>", grid(), cell("", "A")));
+        assert_row_split_count(&d, 1);
+        assert!(d.warnings.iter().any(|w| w.loss() == "table_border_space" && w.message().contains("unsupported_source_format")));
+    }
+}
+
+// 이것을 실패시키는 것: 기존 table_property/omit 호출을 cantSplit에서 건너뜀.
+#[test]
+fn cant_split_preserves_general_omission_diagnostics() {
+    for (flag, attribute_count) in [("<w:cantSplit/>", 0), ("<w:cantSplit w:val='off'/>", 1)] {
+        let d = read(
+            "",
+            &format!(
+                "<w:tbl>{}<w:tr><w:trPr>{flag}</w:trPr>{}</w:tr></w:tbl>",
+                grid(),
+                cell("", "A")
+            ),
+        );
+        let existing: Vec<_> = d
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.loss(), "table_property" | "table_attribute" | "format_value"))
+            .map(|w| (w.code(), w.loss(), w.action(), w.count(), w.location(), w.message()))
+            .collect();
+        let mut expected = Vec::new();
+        for _ in 0..attribute_count {
+            expected.push((
+                "DOCX_UNSUPPORTED_ATTRIBUTE",
+                "table_attribute",
+                "omit",
+                1,
+                Some("cantSplit#10"),
+                "Unsupported table attribute omitted".to_owned(),
+            ));
+        }
+        expected.push((
+            "DOCX_UNSUPPORTED_ATTRIBUTE",
+            "table_property",
+            "omit",
+            1,
+            Some("cantSplit#10"),
+            "Unsupported table structure property omitted".to_owned(),
+        ));
+        assert_eq!(existing, expected);
+    }
+    for style_pr in [
+        "<w:trPr><w:cantSplit/></w:trPr>",
+        "<w:tblStylePr w:type='wholeTable'><w:trPr><w:cantSplit/></w:trPr></w:tblStylePr>",
+    ] {
+        let styles =
+            format!("<w:style w:type='table' w:default='1' w:styleId='s'>{style_pr}</w:style>");
+        let d = read(&styles, &format!("<w:tbl>{}<w:tr>{}</w:tr></w:tbl>", grid(), cell("", "A")));
+        let definitions: Vec<_> = d
+            .warnings
+            .iter()
+            .filter(|w| w.loss() == "style_definition")
+            .map(|w| (w.code(), w.action(), w.count(), w.part(), w.location(), w.message()))
+            .collect();
+        assert_eq!(
+            definitions,
+            [(
+                "DOCX_UNSUPPORTED_ATTRIBUTE",
+                "ignore",
+                1,
+                Some("text/styles.xml"),
+                Some("cantSplit"),
+                "Unsupported definition child subtree on 'cantSplit'".to_owned()
+            )]
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 제외된 중첩 표 진입을 허용하여 그 행도 집계.
+#[test]
+fn cant_split_excluded_nested_and_ancillary_tables_are_not_counted() {
+    use super::header_footer_tests::{part, reference, section};
+    let protected = format!(
+        "<w:tbl>{}<w:tr><w:trPr><w:cantSplit/></w:trPr>{}</w:tr></w:tbl>",
+        grid(),
+        cell("", "hidden")
+    );
+    let body = format!("<w:tbl><w:tblGrid><w:gridCol w:w='20'/></w:tblGrid><w:tr>{}</w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/>{protected}</w:tc></w:tr></w:tbl>{}", cell("<w:vMerge w:val='restart'/>", "A"), section(&(reference("header", "default", "r0") + &reference("footer", "default", "r1")), true));
+    let header = part("hdr", &protected);
+    let footer = part("ftr", &protected);
+    let d =
+        decode_docx(&package(&body, &[("header", "h.xml", &header), ("footer", "f.xml", &footer)]))
+            .unwrap();
+    assert_row_split_count(&d, 0);
+    assert_eq!(d.warnings.iter().find(|w| w.loss() == "header_footer_table").unwrap().count(), 2);
+    assert!(d.warnings.iter().any(|w| w.loss() == "merge_continuation" && w.action() == "omit"));
+}

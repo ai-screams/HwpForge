@@ -1,4 +1,5 @@
 //! Input-local whole-table properties shared by style definitions and direct properties.
+pub(crate) use super::properties::on_off;
 use super::*;
 use crate::xml::{NamespaceId, W14_NS};
 use hwpforge_foundation::HwpUnit;
@@ -22,6 +23,8 @@ impl SpaceUncertainty {
 // left, right, top, bottom, insideH, insideV. None means inherit, not no line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TableProperties {
+    // Diagnostic fact from the selected style, independent of row geometry.
+    pub(crate) cant_split: Option<bool>,
     pub(crate) space_uncertainty: SpaceUncertainty,
     pub(crate) borders: [Option<bool>; 6],
     // Source widths in HwpUnit, independent of the approximated output strokes.
@@ -90,6 +93,9 @@ pub(crate) enum TableProperty {
 }
 impl TableProperties {
     pub(crate) fn overlay(&mut self, other: &Self) {
+        if other.cant_split.is_some() {
+            self.cant_split = other.cant_split;
+        }
         self.space_uncertainty.merge(other.space_uncertainty);
         for (a, b) in self.borders.iter_mut().zip(other.borders) {
             if b.is_some() {
@@ -467,7 +473,7 @@ const TABLE_VOCABULARY: &[(&str, &str, NamespaceId, Admission, bool)] = &[
     ("trPr", "gridBefore gridAfter trHeight", W_NS.0, Admission::Read, false),
     // 반복 머리행은 쪽 나눔 전용이며 기존 출력 정책을 유지한다.
     ("trPr styleTrPr", "tblHeader", W_NS.0, Admission::Neutral, false),
-    // 행 나누지 않음은 쪽 나눔 전용이며 기존 출력 정책을 유지한다.
+    // 공간 admission은 유지하며 유효 cantSplit의 행 보호 손실은 조립에서 별도로 알린다.
     ("trPr styleTrPr", "cantSplit", W_NS.0, Admission::Neutral, false),
     // 조건부 서식·연결 문단·전후 폭·간격·행 위치·숨김·변경 추적은 해석하지 않는다.
     ("trPr", "cnfStyle divId wBefore wAfter tblCellSpacing jc hidden ins del trPrChange", W_NS.0, Admission::Defer, false),
@@ -531,7 +537,7 @@ const TABLE_VOCABULARY: &[(&str, &str, NamespaceId, Admission, bool)] = &[
     ("tblStyleRowBandSize tblStyleColBandSize", "@val", W_NS.0, Admission::Neutral, true),
     // 접근성 문자열은 배치와 무관하다.
     ("tblCaption tblDescription", "@val", W_NS.0, Admission::Neutral, true),
-    // 쪽 나눔 플래그는 기존 출력 정책을 유지한다.
+    // 공간 admission과 기존 속성 진단은 유지하며 cantSplit 값은 별도로 판독한다.
     ("tblHeader cantSplit", "@val", W_NS.0, Admission::Neutral, true),
     // 부동 표 겹침 플래그이며 부동 위치 자체는 별도로 보류한다.
     ("tblOverlap", "@val", W_NS.0, Admission::Neutral, true),

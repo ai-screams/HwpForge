@@ -38,6 +38,8 @@ struct Cell {
 }
 #[derive(Default)]
 struct Row {
+    cant_split: Option<bool>,
+    at: Option<Location>,
     height: Option<i32>,
     exact_at: Option<Location>,
     before: usize,
@@ -275,6 +277,11 @@ impl Body<'_> {
             .stack
             .last_mut()
             .ok_or_else(|| DocxError::invalid(self.part, &at, "missing table"))?;
+        if matches!(parent, Node::RowProperties) && e.name == "cantSplit" {
+            if let Some(value) = attr(e, "val").map_or(Some(true), properties::on_off) {
+                source.rows.last_mut().unwrap().cant_split = Some(value);
+            }
+        }
         let mut next = Node::TableLeaf;
         match (parent, e.name.as_str()) {
             (Node::Table, "tblPr") => next = Node::TableProperties(TableProperty::Root),
@@ -314,7 +321,7 @@ impl Body<'_> {
                     source.rows.len() + 1,
                     MAX_GRID_POSITIONS as usize,
                 )?;
-                source.rows.push(Row::default());
+                source.rows.push(Row { at: Some(frame.location.clone()), ..Row::default() });
                 next = Node::TableRow;
                 self.check_table_budget()?;
             }
@@ -912,6 +919,15 @@ fn assemble(
     let mut minima = Vec::new();
     let mut row_rules = Vec::new();
     for (ri, row) in rows.into_iter().enumerate() {
+        if row.cant_split.or(properties.cant_split) == Some(true) {
+            record(w, Kind::UnsupportedAttribute, "row_cant_split", "omit", || {
+                (
+                    Some(part),
+                    Some(row.at.as_ref().unwrap_or(&at)),
+                    "Row cantSplit protection is not preserved; rows can split across pages",
+                )
+            })?;
+        }
         let mut cell_minima = Vec::new();
         let mut current = vec![None; width];
         let mut cells = Vec::new();

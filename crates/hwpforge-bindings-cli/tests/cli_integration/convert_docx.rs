@@ -892,3 +892,64 @@ fn bounded_mixed_text_cli_preserves_spacing_and_warning_order() {
         }
     }
 }
+
+// 이것을 실패시키는 것: cantSplit 켬이면 TablePageBreak::Table을 설정.
+// 표당 한 번만 기록하는 변이는 cant_split_aggregates_rows_and_tables_at_first_row도 검사한다.
+#[test]
+fn row_split_protection_loss_preserves_hwpx_bytes_and_page_breaking() {
+    use std::io::Read;
+    let tmp = test_tmp();
+    let mut outputs = Vec::new();
+    let mut reports = Vec::new();
+    let mut page_breaks = Vec::new();
+    for (name, flag) in [("protected", "<w:trPr><w:cantSplit/></w:trPr>"), ("plain", "")] {
+        let input = tmp.join(format!("{name}.docx"));
+        let output = tmp.join(format!("{name}.hwpx"));
+        let row = format!("<w:tr>{flag}<w:tc><w:p><w:r><w:t>body</w:t></w:r></w:p></w:tc></w:tr>");
+        std::fs::write(
+            &input,
+            docx::package_with_defaults(
+                &format!("<w:tbl><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid>{row}{row}</w:tbl>"),
+                "",
+            ),
+        )
+        .unwrap();
+        let (value, stderr, code) =
+            run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+        assert_eq!(code, 0, "{value} {stderr}");
+        assert_eq!(stderr, "");
+        let bytes = std::fs::read(output).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut section = String::new();
+        zip.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+        let section = xml::Element::parse(&section);
+        let tables = section.descendants("hp:tbl");
+        assert_eq!(tables.len(), 1);
+        for table in tables {
+            page_breaks.push(table.attr("pageBreak").unwrap().to_owned());
+        }
+        drop(zip);
+        outputs.push(bytes);
+        reports.push(value);
+    }
+    assert_eq!(
+        (outputs[0] == outputs[1], page_breaks),
+        (true, vec!["CELL".to_owned(), "CELL".to_owned()])
+    );
+    let warnings: Vec<_> = reports[0]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["context"]["loss"] == "row_cant_split")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["code"], "DOCX_UNSUPPORTED_ATTRIBUTE");
+    assert_eq!(warnings[0]["context"]["action"], "omit");
+    assert_eq!(warnings[0]["context"]["count"], 2);
+    assert!(warnings[0]["context"]["location"].as_str().unwrap().starts_with("tr#"));
+    assert!(!reports[1]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["context"]["loss"] == "row_cant_split"));
+}

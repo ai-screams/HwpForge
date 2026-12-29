@@ -546,12 +546,22 @@ pub(crate) fn boolean(
 ) -> Result<Option<bool>> {
     match attr(e, key) {
         None => Ok(absent),
-        Some("1" | "true" | "on") => Ok(Some(true)),
-        Some("0" | "false" | "off") => Ok(Some(false)),
-        Some(v) => {
-            Read { e, part, at, warnings }.bad(v)?;
-            Ok(None)
-        }
+        Some(v) => match on_off(v) {
+            Some(value) => Ok(Some(value)),
+            None => {
+                Read { e, part, at, warnings }.bad(v)?;
+                Ok(None)
+            }
+        },
+    }
+}
+
+/// Shared on/off vocabulary without diagnostics; unknown values inherit.
+pub(crate) fn on_off(value: &str) -> Option<bool> {
+    match value {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
     }
 }
 
