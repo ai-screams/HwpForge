@@ -427,7 +427,7 @@ fn warning_text_and_header_default_path_do_not_authorize_loss() {
 
     for base in [scalar(&carry_base()), inline(&carry_base(), "남음"), header_order(&carry_base())]
     {
-        let (mut d, p, error) = admit_delete(&base).unwrap();
+        let (mut d, p, error) = attempt_admission(&base).unwrap();
         assert!(error.is_some());
         for warning in &mut d.warnings {
             if let crate::DecodeWarning::ContentLost { reason, path, .. } = warning {
@@ -469,7 +469,7 @@ fn incomplete_or_stale_private_evidence_is_refused() {
         ] {
             let base = body_object(&carry_base(), "남음", &shape());
             let base = if nonlinear { section_no(&base) } else { base };
-            let (mut d, p, _) = admit_delete(&base).unwrap();
+            let (mut d, p, _) = attempt_admission(&base).unwrap();
             let mut basis = d.source_basis.take().unwrap();
             let evidence = &mut std::sync::Arc::make_mut(&mut basis).losses;
             let body_index = evidence
@@ -646,7 +646,7 @@ fn header_and_package_evidence_cannot_be_relocated() {
                 scalar(&carry_base())
             };
             let base = if nonlinear { section_no(&base) } else { base };
-            let (mut d, p, _) = admit_delete(&base).unwrap();
+            let (mut d, p, _) = attempt_admission(&base).unwrap();
             if change == "absent" {
                 d.source_basis = None;
             } else {
@@ -760,9 +760,9 @@ fn final_checks_detect_corruption_hidden_by_the_same_decode_loss() {
 
 // 이것을 실패시키는 것: 좁은 면제를 no-op·기존 admission·insert로 확장하거나 한 번 수집 계약을 깨기.
 #[test]
-fn loss_scope_is_confined_to_preserving_delete() {
+fn loss_scope_is_confined_to_preserving_edits() {
     let safe = generated();
-    let (d, p, error) = admit_delete(&safe).unwrap();
+    let (d, p, error) = attempt_admission(&safe).unwrap();
     assert!(error.is_none());
     let before = delete_admitted(&safe, &[TARGET], d, p).unwrap();
     let after =
@@ -775,16 +775,7 @@ fn loss_scope_is_confined_to_preserving_delete() {
         HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap().value,
         base
     );
-    assert_eq!(
-        HwpxStructuralEditor::insert_paragraphs(
-            &base,
-            TARGET,
-            InsertPosition::After,
-            &["삽입".into()]
-        )
-        .unwrap_err(),
-        original_error(&base)
-    );
+
     crate::derived_values::COLLECTIONS.with(|c| c.set(0));
     succeeds(&base);
     assert_eq!(crate::derived_values::COLLECTIONS.with(std::cell::Cell::get), 1);
@@ -916,7 +907,7 @@ fn preservation_evidence_work_scales_with_losses_and_source_nodes() {
     assert!(small.1 >= 160 && large.1 > small.1 && large.1 <= small.1 * 2 + 64);
 }
 
-fn outline_seed(sections: usize, definitions: usize) -> Vec<u8> {
+pub(in crate::structural) fn outline_seed(sections: usize, definitions: usize) -> Vec<u8> {
     use hwpforge_core::{NumberingDef, ParaHead};
     use hwpforge_foundation::NumberFormatType;
     let store = crate::style_store_for_preset("default").unwrap();
@@ -966,7 +957,7 @@ fn outline_seed(sections: usize, definitions: usize) -> Vec<u8> {
     extra(&base, "Scripts/opaque.bin", b"preserved payload")
 }
 
-pub(super) fn outline_change_heading(
+pub(in crate::structural) fn outline_change_heading(
     base: &[u8],
     inherited: bool,
     kind: &str,

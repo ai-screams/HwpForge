@@ -805,9 +805,6 @@ def test_preserving_delete_refusal_attributes(
         for name, payload in parts.items():
             target.writestr(name, payload)
     document = Document.from_bytes(output.getvalue())
-    with pytest.raises(HwpForgeError) as admission:
-        document.insert_para(section=0, anchor=index, text=["x"])
-    assert admission.value.code == "INPUT_ENTRIES_NOT_CARRIED"
     with pytest.raises(HwpForgeError) as caught:
         document.delete_para(section=0, indexes=[index])
     error = caught.value
@@ -822,3 +819,59 @@ def test_preserving_delete_refusal_attributes(
             "대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 "
             "`patch`로 문단 텍스트를 비우세요."
         )
+
+
+# 이것을 실패시키는 것: 삽입 전용 안내를 삭제 안내로 변경.
+def test_preserving_insert_keeps_source_and_reports_refusals(generated_bytes: bytes) -> None:
+    def source_with_preview(inline_loss: bool) -> bytes:
+        with zipfile.ZipFile(io.BytesIO(generated_bytes)) as source:
+            parts = {name: source.read(name) for name in source.namelist()}
+        section = parts["Contents/section0.xml"].decode()
+        # Keep an ordinary paragraph as the anchor, independent of Markdown headings.
+        start = section.index("<hp:p ", section.index("</hp:p>") + len("</hp:p>"))
+        if inline_loss:
+            at = section.index("<hp:t>", start)
+            section = section[:at] + section[at:].replace("<hp:t>", "<hp:t charStyleIDRef='0'>", 1)
+        parts["Contents/section0.xml"] = section.encode()
+        parts["Preview/PrvText.txt"] = b"derived"
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as target:
+            for name, payload in parts.items():
+                target.writestr(name, payload)
+        return output.getvalue()
+
+    original = source_with_preview(False)
+    document = Document.from_bytes(original)
+    edited = document.insert_para(section=0, anchor=1, text=["추가"])
+    assert [w["code"] for w in edited.report["warnings"]] == ["PREVIEW_REMOVED"]
+    with (
+        zipfile.ZipFile(io.BytesIO(original)) as before,
+        zipfile.ZipFile(io.BytesIO(edited.document.to_bytes())) as after,
+    ):
+        section = before.read("Contents/section0.xml")
+        changed = after.read("Contents/section0.xml")
+        anchor = section.index(b"<hp:p ", section.index(b"</hp:p>") + len(b"</hp:p>"))
+        at = section.index(b"</hp:p>", anchor) + len(b"</hp:p>")
+        added = len(changed) - len(section)
+        assert added > 0
+        assert changed[:at] + changed[at + added :] == section
+        assert "추가".encode() in changed[at : at + added]
+        assert b"linesegarray" not in changed[at : at + added]
+        for name in before.namelist():
+            if name not in ("Contents/section0.xml", "Preview/PrvText.txt"):
+                assert after.read(name) == before.read(name)
+        assert "Preview/PrvText.txt" not in after.namelist()
+    bad = Document.from_bytes(source_with_preview(True))
+    with pytest.raises(HwpForgeError) as caught:
+        bad.insert_para(section=0, anchor=1, text=["추가"])
+    error = caught.value
+    assert error.code == "INPUT_ENTRIES_NOT_CARRIED"
+    assert error.message.count("; source-preserving insertion: ") == 1
+    assert error.hint == (
+        "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 "
+        "기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 "
+        "다른 문단을 기준으로 삼으세요."
+    )
+    with pytest.raises(HwpForgeError) as caught:
+        document.insert_para(section=0, anchor=0, before=True, text=["추가"])
+    assert caught.value.code == "INSERT_BEFORE_SECTION_PROPERTIES"

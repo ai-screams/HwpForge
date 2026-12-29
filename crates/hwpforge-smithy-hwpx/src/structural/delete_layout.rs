@@ -5,9 +5,7 @@
 //! A table-hosting line's saved height can change when the table splits across
 //! pages. This remains allowed: Hancom lays tables out when opening the document;
 //! floating table splits were observed to be recalculated despite stale heights.
-use super::{
-    verification_error, PreservingDeleteFailure, PreservingDeleteReason, StructuralEditError,
-};
+use super::{verification_error, DocumentGate, StructuralEditError};
 use crate::raw_package::RawPackage;
 use quick_xml::{
     events::{BytesStart, Event},
@@ -120,29 +118,18 @@ fn require(value: bool) -> Result<(), StructuralEditError> {
 pub(super) fn check(
     package: &RawPackage,
     section_xml: &str,
-    section: usize,
-) -> Result<(), PreservingDeleteFailure> {
-    check_xml(section_xml, false).map_err(|e| {
-        PreservingDeleteFailure::new(e, PreservingDeleteReason::SectionLayout { section })
-    })?;
+) -> Result<(), (StructuralEditError, DocumentGate)> {
+    check_xml(section_xml, false).map_err(|e| (e, DocumentGate::SectionLayout))?;
     for path in package.entry_paths() {
         let lower = path.to_ascii_lowercase();
         if lower.starts_with("contents/masterpage") && lower.ends_with(".xml") {
             let bytes = package
                 .read_entry(path)
-                .map_err(|_| {
-                    PreservingDeleteFailure::new(
-                        invalid(),
-                        PreservingDeleteReason::MasterPageLayout,
-                    )
-                })?
+                .map_err(|_| (invalid(), DocumentGate::MasterPageLayout))?
                 .to_vec();
-            let xml = crate::package_xml::text_entry(path, bytes).map_err(|_| {
-                PreservingDeleteFailure::new(invalid(), PreservingDeleteReason::MasterPageLayout)
-            })?;
-            check_xml(&xml, true).map_err(|e| {
-                PreservingDeleteFailure::new(e, PreservingDeleteReason::MasterPageLayout)
-            })?;
+            let xml = crate::package_xml::text_entry(path, bytes)
+                .map_err(|_| (invalid(), DocumentGate::MasterPageLayout))?;
+            check_xml(&xml, true).map_err(|e| (e, DocumentGate::MasterPageLayout))?;
         }
     }
     Ok(())

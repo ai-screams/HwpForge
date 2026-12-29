@@ -6,7 +6,7 @@ fn script_input() -> Vec<u8> {
 
 // 이것을 실패시키는 것: InputLoss 사유 대조를 Header로 대체.
 fn no_script_evidence(base: &[u8], target: ParagraphLocator) {
-    admit_delete(base).expect("must reach source-preserving deletion");
+    attempt_admission(base).expect("must reach source-preserving deletion");
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(),
         refused_error(base, PreservingDeleteReason::InputLoss),
@@ -22,7 +22,7 @@ fn no_script_evidence_admission(base: &[u8], target: ParagraphLocator) {
 fn assert_admission_error(base: &[u8], target: ParagraphLocator) {
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(base, &[target]).unwrap_err(),
-        admit_delete(base).unwrap_err(),
+        attempt_admission(base).unwrap_err(),
     );
 }
 
@@ -425,7 +425,7 @@ fn script_namespace_and_xml_refused() {
         {
             assert_admission_error(&input, TARGET);
         } else {
-            admit_delete(&input).expect("must reach source-preserving deletion");
+            attempt_admission(&input).expect("must reach source-preserving deletion");
             assert_eq!(
                 HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
                 refused_error(&input, PreservingDeleteReason::InputLoss),
@@ -450,7 +450,7 @@ fn script_evidence_is_one_to_one() {
     for change in
         ["missing", "duplicate", "extra", "index", "kind", "part", "sections", "order", "sha"]
     {
-        let (mut d, p, _) = admit_delete(&base).unwrap();
+        let (mut d, p, _) = attempt_admission(&base).unwrap();
         let basis = std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap());
         assert_eq!(basis.losses.len(), 2);
         match change {
@@ -501,7 +501,7 @@ fn script_evidence_is_one_to_one() {
 #[test]
 fn script_warning_text_is_not_policy() {
     let base = scalar(&script_input());
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     let expected = d.warnings.clone();
     assert_eq!(
         d.source_basis.as_ref().unwrap().losses.iter().map(|l| l.warning).collect::<Vec<_>>(),
@@ -730,10 +730,10 @@ fn script_other_editors_and_reencode_unchanged() {
 
     let mut successes = [0; 4];
     for (base, has_order, expected) in [
-        (seed.clone(), true, [false, true, false, false]),
-        (scalar(&seed), true, [false, true, false, false]),
-        (inline(&seed, "남음"), true, [false, true, false, false]),
-        (body_object(&seed, "남음", &shape()), true, [false, true, false, false]),
+        (seed.clone(), true, [false, true, false, true]),
+        (scalar(&seed), true, [false, true, false, true]),
+        (inline(&seed, "남음"), true, [false, true, false, true]),
+        (body_object(&seed, "남음", &shape()), true, [false, true, false, true]),
         (
             body_object(
                 &seed,
@@ -747,10 +747,10 @@ fn script_other_editors_and_reencode_unchanged() {
                 ),
             ),
             true,
-            [false, true, false, false],
+            [false, true, false, true],
         ),
-        (header_order(&seed), true, [false, true, false, false]),
-        (field.clone(), true, [false, true, true, false]),
+        (header_order(&seed), true, [false, true, false, true]),
+        (field.clone(), true, [false, true, true, true]),
         // No opaque payload or order loss; the normal pair differs only by an XML comment.
         // This also lets a mutation target just this input rather than its control.
         (field, false, [true, true, true, true]),
@@ -878,7 +878,7 @@ fn script_other_editors_and_reencode_unchanged() {
             |bytes, _| (bytes, ()),
         );
     }
-    assert_eq!(successes, [1, 8, 2, 1], "stamp/patch/fill/insert success counts");
+    assert_eq!(successes, [1, 8, 2, 8], "stamp/patch/fill/insert success counts");
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 
@@ -946,8 +946,8 @@ fn script_derived_inputs_stay_the_same() {
                 .unwrap();
             (
                 effects.check_derived_values().map_err(|e| e.to_string()),
-                super::super::delete_layout::check(&p, &xml(input), 0)
-                    .map_err(|e| e.error.to_string()),
+                super::super::delete_layout::check(&p, &xml(input))
+                    .map_err(|(error, _)| error.to_string()),
             )
         };
         let expected = decision(&base);

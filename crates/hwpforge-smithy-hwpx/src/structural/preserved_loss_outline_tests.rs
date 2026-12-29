@@ -711,12 +711,12 @@ fn outline_tables_and_caches_stay_scoped() {
 fn outline_other_editors_and_reencode_unchanged() {
     let mut successes = [0; 4];
     for (base, has_loss, expected) in [
-        (outline_input(), true, [false, true, false, false]),
-        (scalar(&outline_input()), true, [false, true, false, false]),
+        (outline_input(), true, [false, true, false, true]),
+        (scalar(&outline_input()), true, [false, true, false, true]),
         (
             scripts(&outline_input(), "<opf:itemref idref='aux-h'/><opf:itemref idref='aux-s'/>"),
             true,
-            [false, true, false, false],
+            [false, true, false, true],
         ),
         // No loss or opaque payload; the input/control differ only by an XML comment.
         (
@@ -894,7 +894,7 @@ fn outline_other_editors_and_reencode_unchanged() {
             |bytes, _| (bytes, ()),
         );
     }
-    assert_eq!(successes, [1, 4, 1, 1], "stamp/patch/fill/insert success counts");
+    assert_eq!(successes, [1, 4, 1, 4], "stamp/patch/fill/insert success counts");
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 

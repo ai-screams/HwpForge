@@ -363,6 +363,11 @@ impl OpsError {
         {
             return Some(PRESERVING_DELETE_REFUSED_HINT);
         }
+        #[cfg(feature = "ops-hwpx")]
+        if matches!(self, Self::StructuralEdit(StructuralEditError::PreservingInsertRefused { .. }))
+        {
+            return Some(PRESERVING_INSERT_REFUSED_HINT);
+        }
         hint_for(self.code())
     }
 
@@ -718,9 +723,12 @@ fn read_code(error: &ReadError) -> OpsCode {
 
 const PRESERVING_DELETE_REFUSED_HINT: &str = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
 
+const PRESERVING_INSERT_REFUSED_HINT: &str = "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 다른 문단을 기준으로 삼으세요.";
+
 fn structural_code(error: &StructuralEditError) -> OpsCode {
     match error {
-        StructuralEditError::PreservingDeleteRefused { admission, .. } => {
+        StructuralEditError::PreservingDeleteRefused { admission, .. }
+        | StructuralEditError::PreservingInsertRefused { admission, .. } => {
             structural_code(admission)
         }
         StructuralEditError::Codec(failure) => codec_code(failure),

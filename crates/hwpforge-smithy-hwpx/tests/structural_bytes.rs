@@ -220,16 +220,28 @@ fn deleted_wire_table_rejects_encoded_surviving_field_targets() {
                 // CROSSREFs reach the final surviving-reference check.
                 let error = result.unwrap_err();
                 if hyperlink {
-                    let admission = HwpxStructuralEditor::insert_paragraphs(
-                        &base,
-                        ParagraphLocator { section: 0, index: 1 },
-                        hwpforge_smithy_hwpx::InsertPosition::After,
-                        &["probe".into()],
-                    )
-                    .unwrap_err();
-                    assert_eq!(error, hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused {
-                        admission: Box::new(admission), reason: "paragraph 0:1 could not be proven to be plain text or empty in the source".into(),
-                    }, "{definition}/{encoded}");
+                    let hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused {
+                        admission,
+                        reason,
+                    } = error
+                    else {
+                        panic!("expected preserving deletion refusal")
+                    };
+                    assert_eq!(
+                        *admission,
+                        hwpforge_smithy_hwpx::StructuralEditError::NotRoundTripSafe {
+                            component: "document".into(),
+                            diff_path:
+                                "$.sections[0].paragraphs[2].runs[1].content.Control.Hyperlink.url"
+                                    .into(),
+                        },
+                        "{definition}/{encoded}"
+                    );
+                    assert_eq!(
+                        reason,
+                        "paragraph 0:1 could not be proven to be plain text or empty in the source",
+                        "{definition}/{encoded}"
+                    );
                 } else {
                     assert!(
                         matches!(

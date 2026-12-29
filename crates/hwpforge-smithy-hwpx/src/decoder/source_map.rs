@@ -103,6 +103,10 @@ impl SourceMap {
         self.nodes.get_mut(path).unwrap().copy = copy;
     }
     #[cfg(test)]
+    pub(crate) fn set_node_ranges(&mut self, path: &CorePath, ranges: Vec<Range<usize>>) {
+        self.nodes.get_mut(path).unwrap().ranges = ranges;
+    }
+    #[cfg(test)]
     pub(crate) fn text_slots_mut(&mut self) -> &mut [PreservedTextSlot] {
         &mut self.slots
     }

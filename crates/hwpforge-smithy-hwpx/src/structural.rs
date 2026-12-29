@@ -121,6 +121,13 @@ pub enum StructuralEditError {
         /// Why the source-preserving deletion could not be completed.
         reason: String,
     },
+    /// Source-preserving insertion could not complete after admission failed.
+    PreservingInsertRefused {
+        /// The unchanged failure captured at the admission comparison or ZIP carry gate.
+        admission: Box<StructuralEditError>,
+        /// Why the source-preserving insertion could not be completed.
+        reason: String,
+    },
     /// Decode / encode failure.
     Codec(CodecFailure),
     /// An internal source-map or provenance contract was violated.
@@ -245,6 +252,9 @@ impl std::fmt::Display for StructuralEditError {
             Self::PreservingDeleteRefused { admission, reason } => {
                 write!(f, "{admission}; source-preserving deletion: {reason}")
             }
+            Self::PreservingInsertRefused { admission, reason } => {
+                write!(f, "{admission}; source-preserving insertion: {reason}")
+            }
             Self::ProtectedFieldRange { detail, .. } => write!(f, "{detail}"),
             Self::Invariant { detail } => write!(f, "internal invariant violated: {detail}"),
             Self::Codec(m) => write!(f, "codec: {}", m.detail),
@@ -311,8 +321,8 @@ fn map_admission(error: StamperError) -> StructuralEditError {
     }
 }
 
-/// Only the two final admission calls can authorize a preserving delete attempt.
-fn admit_delete(
+/// Only the two final admission calls (comparison, ZIP carry) can authorize a source-preserving attempt.
+fn attempt_admission(
     base: &[u8],
 ) -> Result<(HwpxDocument, RawPackage, Option<StructuralEditError>), StructuralEditError> {
     edit_checkpoint!("input-decode");
@@ -344,9 +354,10 @@ fn admit_delete(
     Ok((d0, package, error))
 }
 
-/// Insert retains its immediate admission refusal contract.
+/// Test helper: admission as a plain pass/fail.
+#[cfg(test)]
 fn admit(base: &[u8]) -> Result<(HwpxDocument, RawPackage), StructuralEditError> {
-    let (decoded, package, error) = admit_delete(base)?;
+    let (decoded, package, error) = attempt_admission(base)?;
     match error {
         Some(error) => Err(error),
         None => Ok((decoded, package)),
@@ -388,6 +399,18 @@ fn apply_section_change(
     changes.rewritten.push(change.path.clone());
     package.replace_text_entry(&change.path, out);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentGate {
+    InputLoss,
+    Header,
+    PreviewPlan,
+    ParagraphReferences,
+    DerivedCollect,
+    SectionSource,
+    SectionLayout,
+    MasterPageLayout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,6 +498,95 @@ fn preserving_delete_error(
         | StructuralEditError::EmptySection { .. }
         | StructuralEditError::SectionPropertiesParagraph { .. }) => error,
         _ => StructuralEditError::PreservingDeleteRefused {
+            admission: Box::new(admission),
+            reason: failure.reason.to_string(),
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreservingInsertReason {
+    InputLoss,
+    Header,
+    PreviewPlan,
+    ParagraphReferences,
+    DerivedCollect,
+    SectionSource { section: usize },
+    SectionLayout { section: usize },
+    MasterPageLayout,
+    AnchorStyle { section: usize, index: usize },
+    Declared { section: usize, index: usize },
+    Fragment { section: usize, index: usize },
+    NewParagraphSource { section: usize, index: usize },
+    DerivedEffects { section: usize, index: usize },
+    LossLocation { section: usize, index: usize },
+    DerivedCheck { section: usize, index: usize },
+    AnchorHeading { section: usize, index: usize },
+    Result,
+    RuleChecks,
+}
+impl std::fmt::Display for PreservingInsertReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            // 입력과 손실 근거를 대조했다 / 보존 근거를 확인하지 못했다 / 문서 전체다.
+            Self::InputLoss => write!(f, "could not verify the input source and preservation evidence for content the reader could not carry; no paragraph can be inserted into this document this way"),
+            // header 차단 조건을 확인했다 / header 유지 가능성을 확인하지 못했다 / 문서 전체다.
+            Self::Header => write!(f, "could not confirm that the document header can stay unchanged; no paragraph can be inserted into this document this way"),
+            // Preview 제거를 계획했다 / 연결 제거 계획을 만들지 못했다 / 문서 전체다.
+            Self::PreviewPlan => write!(f, "could not plan removal of the preview and its links; no paragraph can be inserted into this document this way"),
+            // 문단 위치 참조를 검사했다 / 참조 유효성을 증명하지 못했다 / 문서 전체다.
+            Self::ParagraphReferences => write!(f, "could not prove that references to paragraph positions stay valid; no paragraph can be inserted into this document this way"),
+            // 원문과 파생 값을 수집했다 / 검증 가능한 주소와 값을 확보하지 못했다 / 문서 전체다.
+            Self::DerivedCollect => write!(f, "could not verify stored derived values (numbers, page numbers, field results) or original source addresses; no paragraph can be inserted into this document this way"),
+            // 구역 원문과 문단 수를 확인했다 / 원문 대응을 확인하지 못했다 / 해당 구역이다.
+            Self::SectionSource { section } => write!(f, "could not match the source of section {section} with its decoded paragraphs"),
+            // 구역 조판을 검사했다 / 기존 줄 캐시의 유효성을 증명하지 못했다 / 해당 구역이다.
+            Self::SectionLayout { section } => write!(f, "could not prove that the existing line layout caches stay valid under the layout of section {section}; no paragraph can be inserted into this section this way"),
+            // 바탕쪽 조판을 검사했다 / 기존 줄 캐시의 유효성을 증명하지 못했다 / 문서 전체다.
+            Self::MasterPageLayout => write!(f, "could not prove that the existing line layout caches stay valid under the master page layout; no paragraph can be inserted into this document this way"),
+            // 첫 run의 출처와 손실을 검사했다 / 물려줄 글자 서식을 확인하지 못했다 / 기준 문단의 첫 run이다.
+            Self::AnchorStyle { section, index } => write!(f, "could not confirm the source, or the lossless carry, of the character formatting that new paragraphs would inherit from the first run of anchor paragraph {section}:{index}"),
+            // 선언 결과에 Core 검증을 적용했다 / 구조 유효성을 확인하지 못했다 / 삽입 요청이다.
+            Self::Declared { section, index } => write!(f, "could not validate the document structure after inserting at {section}:{index}"),
+            // 새 문단을 인코딩하고 수를 확인했다 / 새 문단 조각을 얻지 못했다 / 삽입 요청이다.
+            Self::Fragment { section, index } => write!(f, "could not obtain the encoded form of the new paragraphs for {section}:{index}"),
+            // 실제 삽입 자리의 문법을 검사했다 / 평문 조각임을 증명하지 못했다 / 삽입 요청이다.
+            Self::NewParagraphSource { section, index } => write!(f, "the new paragraphs for {section}:{index} could not be proven to be plain text under the namespaces of the insertion point"),
+            // 본문 경계와 영향을 계산했다 / 저장 값 영향을 증명하지 못했다 / 삽입 요청이다.
+            Self::DerivedEffects { section, index } => write!(f, "could not prove how inserting at {section}:{index} affects stored numbering and derived values"),
+            // 손실의 위치와 영향 표를 검사했다 / 위치 또는 영향 없음을 증명하지 못했다 / 다른 위치에도 적용될 수 있다.
+            Self::LossLocation { section, index } => write!(f, "could not locate, or prove unaffected, the content the reader could not carry when inserting at {section}:{index}; this may also prevent inserting elsewhere in the document"),
+            // 저장 값을 검사했다 / 삽입 뒤 불변성을 증명하지 못했다 / 다른 위치에도 적용될 수 있다.
+            Self::DerivedCheck { section, index } => write!(f, "could not verify stored derived values, result-like content or numbering after inserting at {section}:{index}; this may also prevent inserting elsewhere in the document"),
+            // 기준 문단과 스타일의 제목 의미를 검사했다 / 번호나 개요 의미 없음을 증명하지 못했다 / 기준 문단이다.
+            Self::AnchorHeading { section, index } => write!(f, "could not prove that anchor paragraph {section}:{index} carries no heading or list meaning"),
+            // 결과 생성과 최종 검증을 시도했다 / 안전한 결과를 완성하지 못했다 / 출력은 없다.
+            Self::Result => write!(f, "could not produce or verify the source-preserving result; no output was returned"),
+            // These checks return only the four rule variants, so this text is never public.
+            Self::RuleChecks => write!(f, "could not complete the insertion rule checks for this request"),
+        }
+    }
+}
+#[derive(Debug)]
+struct PreservingInsertFailure {
+    error: StructuralEditError,
+    reason: PreservingInsertReason,
+}
+impl PreservingInsertFailure {
+    fn new(error: StructuralEditError, reason: PreservingInsertReason) -> Self {
+        Self { error, reason }
+    }
+}
+fn preserving_insert_error(
+    admission: StructuralEditError,
+    failure: PreservingInsertFailure,
+) -> StructuralEditError {
+    match failure.error {
+        error @ (StructuralEditError::SectionOutOfRange { .. }
+        | StructuralEditError::ParagraphOutOfRange { .. }
+        | StructuralEditError::ProtectedFieldRange { .. }
+        | StructuralEditError::InsertBeforeSectionProperties { .. }) => error,
+        _ => StructuralEditError::PreservingInsertRefused {
             admission: Box::new(admission),
             reason: failure.reason.to_string(),
         },
@@ -649,13 +761,49 @@ fn delete_admitted(
     ))
 }
 
+fn check_preserving_document<'a>(
+    base: &[u8],
+    package: &RawPackage,
+    d0: &'a HwpxDocument,
+    section: usize,
+    deleted: Vec<usize>,
+) -> Result<
+    (
+        crate::raw_package::preview::PreviewRemoval,
+        crate::derived_values::DerivedFacts<'a>,
+        SectionChange,
+    ),
+    (StructuralEditError, DocumentGate),
+> {
+    use crate::derived_values::DerivedFacts;
+    edit_checkpoint!("input-loss" => preserved_loss::check_candidates(base, package, d0) .map_err(verification_error))
+        .map_err(|e| (e, DocumentGate::InputLoss))?;
+    let header = if d0.header_blocks_preserving_delete() {
+        Err(StructuralEditError::Invariant { detail: "header normalization required".into() })
+    } else {
+        Ok(())
+    };
+    edit_checkpoint!("header" => header).map_err(|e| (e, DocumentGate::Header))?;
+    let preview = edit_checkpoint!("preview-plan" => crate::raw_package::preview::PreviewRemoval::plan(package) .map_err(verification_error))
+        .map_err(|e| (e, DocumentGate::PreviewPlan))?;
+    edit_checkpoint!("paragraph-references" => paragraph_refs::check(package))
+        .map_err(|e| (e, DocumentGate::ParagraphReferences))?;
+    let facts = edit_checkpoint!("derived-collect" => DerivedFacts::collect(package, d0) .map_err(verification_error))
+        .map_err(|e| (e, DocumentGate::DerivedCollect))?;
+    let change = edit_checkpoint!("section-source" => prepare_delete_section(package, d0, section, deleted, ParagraphIds::Preserve))
+        .map_err(|e| (e, DocumentGate::SectionSource))?;
+    edit_checkpoint!("delete-layout" => Ok(())).map_err(|e| (e, DocumentGate::SectionLayout))?;
+    delete_layout::check(package, &change.original)?;
+    Ok((preview, facts, change))
+}
+
 fn delete_preserving(
     base: &[u8],
     targets: &[ParagraphLocator],
     d0: HwpxDocument,
     mut package: RawPackage,
 ) -> Result<crate::diagnostics::WithCodecWarnings<Vec<u8>>, PreservingDeleteFailure> {
-    use crate::derived_values::{DerivedEdit, DerivedFacts};
+    use crate::derived_values::DerivedEdit;
     use PreservingDeleteReason as R;
     let sections = d0.document.sections();
     let mut seen = std::collections::BTreeSet::new();
@@ -674,25 +822,22 @@ fn delete_preserving(
     }
     let target = targets[0];
     let ParagraphLocator { section, index } = target;
-    edit_checkpoint!("input-loss" => preserved_loss::check_candidates(base, &package, &d0) .map_err(verification_error))
-        .map_err(|e| PreservingDeleteFailure::new(e, R::InputLoss))?;
-    let header = if d0.header_blocks_preserving_delete() {
-        Err(StructuralEditError::Invariant { detail: "header normalization required".into() })
-    } else {
-        Ok(())
-    };
-    edit_checkpoint!("header" => header).map_err(|e| PreservingDeleteFailure::new(e, R::Header))?;
-    let preview = edit_checkpoint!("preview-plan" => crate::raw_package::preview::PreviewRemoval::plan(&package) .map_err(verification_error))
-        .map_err(|e| PreservingDeleteFailure::new(e, R::PreviewPlan))?;
-    edit_checkpoint!("paragraph-references" => paragraph_refs::check(&package))
-        .map_err(|e| PreservingDeleteFailure::new(e, R::ParagraphReferences))?;
-    let facts = edit_checkpoint!("derived-collect" => DerivedFacts::collect(&package, &d0) .map_err(verification_error))
-        .map_err(|e| PreservingDeleteFailure::new(e, R::DerivedCollect))?;
-    let mut change = edit_checkpoint!("section-source" => prepare_delete_section(&package, &d0, section, vec![index], ParagraphIds::Preserve))
-        .map_err(|e| PreservingDeleteFailure::new(e, R::SectionSource { section }))?;
-    edit_checkpoint!("delete-layout" => Ok(()))
-        .map_err(|e| PreservingDeleteFailure::new(e, R::SectionLayout { section }))?;
-    delete_layout::check(&package, &change.original, section)?;
+    let (preview, facts, mut change) =
+        check_preserving_document(base, &package, &d0, section, vec![index]).map_err(
+            |(error, gate)| {
+                let reason = match gate {
+                    DocumentGate::InputLoss => R::InputLoss,
+                    DocumentGate::Header => R::Header,
+                    DocumentGate::PreviewPlan => R::PreviewPlan,
+                    DocumentGate::ParagraphReferences => R::ParagraphReferences,
+                    DocumentGate::DerivedCollect => R::DerivedCollect,
+                    DocumentGate::SectionSource => R::SectionSource { section },
+                    DocumentGate::SectionLayout => R::SectionLayout { section },
+                    DocumentGate::MasterPageLayout => R::MasterPageLayout,
+                };
+                PreservingDeleteFailure::new(error, reason)
+            },
+        )?;
     let fields = hwpforge_core::field_inventory::FieldInventory::from_sections(sections);
     check_delete_paragraph(&sections[section].paragraphs[index], &fields, target)
         .map_err(|e| PreservingDeleteFailure::new(e, R::RuleChecks))?;
@@ -729,6 +874,178 @@ fn delete_preserving(
         d0.warnings,
         preview_warning.into_iter().collect(),
     ))
+}
+
+fn insert_preserving(
+    base: &[u8],
+    anchor: ParagraphLocator,
+    position: InsertPosition,
+    texts: &[String],
+    d0: HwpxDocument,
+    mut package: RawPackage,
+) -> Result<crate::diagnostics::WithCodecWarnings<Vec<u8>>, PreservingInsertFailure> {
+    use crate::derived_values::{DerivedEdit, FlowBoundary};
+    use PreservingInsertReason as R;
+    let sections = d0.document.sections();
+    let section = sections.get(anchor.section).ok_or_else(|| {
+        PreservingInsertFailure::new(
+            StructuralEditError::SectionOutOfRange {
+                section: anchor.section,
+                available: sections.len(),
+            },
+            R::RuleChecks,
+        )
+    })?;
+    section.paragraphs.get(anchor.index).ok_or_else(|| {
+        PreservingInsertFailure::new(
+            StructuralEditError::ParagraphOutOfRange {
+                section: anchor.section,
+                index: anchor.index,
+                available: section.paragraphs.len(),
+            },
+            R::RuleChecks,
+        )
+    })?;
+    let (preview, facts, mut change) =
+        check_preserving_document(base, &package, &d0, anchor.section, Vec::new()).map_err(
+            |(error, gate)| {
+                let reason = match gate {
+                    DocumentGate::InputLoss => R::InputLoss,
+                    DocumentGate::Header => R::Header,
+                    DocumentGate::PreviewPlan => R::PreviewPlan,
+                    DocumentGate::ParagraphReferences => R::ParagraphReferences,
+                    DocumentGate::DerivedCollect => R::DerivedCollect,
+                    DocumentGate::SectionSource => R::SectionSource { section: anchor.section },
+                    DocumentGate::SectionLayout => R::SectionLayout { section: anchor.section },
+                    DocumentGate::MasterPageLayout => R::MasterPageLayout,
+                };
+                PreservingInsertFailure::new(error, reason)
+            },
+        )?;
+    let insert_index = match position {
+        InsertPosition::Before => anchor.index,
+        InsertPosition::After => anchor.index + 1,
+    };
+    let map = &d0.source_maps[anchor.section];
+    let at = map.paragraphs.get(insert_index).map_or_else(
+        || map.paragraphs.last().expect("validated anchor").outer.end,
+        |p| p.outer.start,
+    );
+    let protected = hwpforge_core::field_inventory::FieldInventory::from_sections(sections)
+        .protects_insertion(anchor.section, "paragraphs", insert_index, None)
+        || facts
+            .field_encloses(anchor.section, at)
+            .map_err(|e| PreservingInsertFailure::new(verification_error(e), R::DerivedCollect))?;
+    if protected {
+        return Err(PreservingInsertFailure::new(
+            StructuralEditError::ProtectedFieldRange {
+                section: anchor.section,
+                index: insert_index,
+                detail: "protected field range: paragraph insertion".into(),
+            },
+            R::RuleChecks,
+        ));
+    }
+    if position == InsertPosition::Before && map.paragraphs[anchor.index].has_properties {
+        return Err(PreservingInsertFailure::new(
+            StructuralEditError::InsertBeforeSectionProperties {
+                section: anchor.section,
+                index: anchor.index,
+            },
+            R::RuleChecks,
+        ));
+    }
+    edit_checkpoint!("anchor-style" => preserved_loss::check_first_run(&d0, anchor.section, anchor.index, &change.path).map_err(verification_error))
+        .map_err(|e| PreservingInsertFailure::new(e, R::AnchorStyle { section: anchor.section, index: anchor.index }))?;
+    let mut encode_warnings = Vec::new();
+    let texts = sanitize_insert_texts(texts, &change.path, insert_index, &mut encode_warnings);
+    let expected =
+        edit_checkpoint!("core-validation" => declare_insert(&d0, anchor, insert_index, &texts))
+            .map_err(|e| {
+                PreservingInsertFailure::new(
+                    e,
+                    R::Declared { section: anchor.section, index: insert_index },
+                )
+            })?;
+    let fragment = (|| {
+        let (fragment, count) =
+            encode_new_paragraphs(&d0, &expected, anchor.section, insert_index, texts.len())?;
+        if count != section.paragraphs.len() + texts.len() {
+            return Err(StructuralEditError::SpanCountMismatch {
+                section: anchor.section,
+                decoded: section.paragraphs.len() + texts.len(),
+                wire: count,
+            });
+        }
+        Ok(with_anchor_prefix(&fragment, &map.paragraphs[anchor.index].prefix))
+    })();
+    let fragment = edit_checkpoint!("insert-fragment" => fragment).map_err(|e| {
+        PreservingInsertFailure::new(
+            e,
+            R::Fragment { section: anchor.section, index: insert_index },
+        )
+    })?;
+    change.inserted = Some((insert_index, texts.len(), fragment.clone()));
+    let spliced = (|| {
+        let edits = change.replacements(map)?;
+        if edits.len() != 1 || edits[0].0 != (at..at) {
+            return Err(StructuralEditError::Invariant {
+                detail:
+                    "source-preserving insertion requires one insertion at the declared boundary"
+                        .into(),
+            });
+        }
+        let spliced =
+            crate::cache_flow::splice(&change.original, edits).map_err(verification_error)?;
+        let inserted_range = at..at + fragment.len();
+        delete_source::check_inserted_markup(&spliced, std::slice::from_ref(&inserted_range))?;
+        Ok(spliced)
+    })();
+    let spliced = edit_checkpoint!("insert-markup" => spliced).map_err(|e| {
+        PreservingInsertFailure::new(
+            e,
+            R::NewParagraphSource { section: anchor.section, index: insert_index },
+        )
+    })?;
+    let boundary = if insert_index < section.paragraphs.len() {
+        facts
+            .body_ordinal(anchor.section, insert_index)
+            .map(FlowBoundary::Before)
+            .map_err(verification_error)
+    } else {
+        Ok(FlowBoundary::EndOfBody)
+    };
+    let boundary = edit_checkpoint!("body-ordinal" => boundary).map_err(|e| {
+        PreservingInsertFailure::new(
+            e,
+            R::DerivedEffects { section: anchor.section, index: insert_index },
+        )
+    })?;
+    let effects = edit_checkpoint!("derived-effects" => facts.effects(&[DerivedEdit::Insert { section: anchor.section, at: boundary, fragment: &fragment }]).map_err(verification_error))
+        .map_err(|e| PreservingInsertFailure::new(e, R::DerivedEffects { section: anchor.section, index: insert_index }))?;
+    edit_checkpoint!("loss-location" => preserved_loss::check_locations(&d0, &effects).map_err(verification_error))
+        .map_err(|e| PreservingInsertFailure::new(e, R::LossLocation { section: anchor.section, index: insert_index }))?;
+    edit_checkpoint!("derived-check" => effects.check_derived_values().map_err(verification_error))
+        .map_err(|e| {
+            PreservingInsertFailure::new(
+                e,
+                R::DerivedCheck { section: anchor.section, index: insert_index },
+            )
+        })?;
+    edit_checkpoint!("anchor-heading" => facts.check_plain_heading(&d0, anchor.section, anchor.index).map_err(verification_error))
+        .map_err(|e| PreservingInsertFailure::new(e, R::AnchorHeading { section: anchor.section, index: anchor.index }))?;
+    package.replace_text_entry(&change.path, spliced);
+    let mut changes = crate::raw_package::OutputChanges::default();
+    changes.rewritten.push(change.path.clone());
+    edit_checkpoint!("preview-apply" => preview.apply(&mut package, &mut changes).map_err(verification_error))
+        .map_err(|e| PreservingInsertFailure::new(e, R::Result))?;
+    let bytes = finish_edit(base, package, &d0, expected, &changes, &[change])
+        .map_err(|e| PreservingInsertFailure::new(e, R::Result))?;
+    let bytes = edit_test!(bytes => preserving_delete_tests::tamper_preview(bytes));
+    let preview_warning = edit_checkpoint!("preview-final" => preview.verify_final(&bytes).map_err(verification_error))
+        .map_err(|e| PreservingInsertFailure::new(e, R::Result))?;
+    encode_warnings.extend(preview_warning);
+    Ok(crate::diagnostics::WithCodecWarnings::new(bytes, d0.warnings, encode_warnings))
 }
 
 /// Byte-splice structural editor (preserve-first, admission-gated).
@@ -834,7 +1151,7 @@ impl HwpxStructuralEditor {
                 Vec::new(),
             ));
         }
-        let (d0, package, error) = admit_delete(base)?;
+        let (d0, package, error) = attempt_admission(base)?;
         match error {
             Some(error) => delete_preserving(base, targets, d0, package)
                 .map_err(|failure| preserving_delete_error(error, failure)),
@@ -842,7 +1159,7 @@ impl HwpxStructuralEditor {
         }
     }
 
-    /// Inserts a paragraph, invalidating affected caches and removing derived Preview
+    /// Inserts a paragraph, invalidating affected caches on admission-approved input and removing derived Preview
     /// and its connections when present; unrelated content is retained.
     ///
     /// Delegates to [`Self::insert_paragraphs`] with a single-text batch —
@@ -850,7 +1167,9 @@ impl HwpxStructuralEditor {
     ///
     /// # Errors
     ///
-    /// See [`StructuralEditError`].
+    /// See [`Self::insert_paragraphs_with_codec_diagnostics`] for
+    /// [`StructuralEditError::PreservingInsertRefused`] and the four rule-error
+    /// exceptions returned directly by source-preserving insertion.
     pub fn insert_paragraph(
         base: &[u8],
         insertion: &Insertion,
@@ -864,7 +1183,7 @@ impl HwpxStructuralEditor {
     }
 
     /// Inserts a contiguous block at one anchor, retaining unrelated content
-    /// while invalidating affected caches and removing Preview (batch form of
+    /// while invalidating affected caches on admission-approved input and removing Preview (batch form of
     /// [`Self::insert_paragraph`]).
     ///
     /// Every inserted paragraph **uniformly** inherits the anchor's paragraph
@@ -872,10 +1191,16 @@ impl HwpxStructuralEditor {
     /// sibling paragraphs, not Markdown task-item continuations); only the texts are new. `texts[0]` lands first, the rest
     /// follow in order. The paragraphs are encoded by the real encoder — so
     /// escaping and element order are correct — and their bytes are spliced
-    /// into the original section XML in one splice, leaving untouched
-    /// paragraphs (and their Hancom line-layout caches) exactly as they were.
-    /// Paragraphs from the insertion point down have their now-stale caches
-    /// stripped so the renderer recomputes them.
+    /// into the original section XML in one splice. On admission-approved
+    /// input, paragraphs from the insertion point down have their now-stale
+    /// caches stripped and the section's body paragraph IDs are renumbered.
+    ///
+    /// When only the no-change round-trip comparison or ZIP carry check fails,
+    /// insertion splices only the new paragraphs into the original section XML.
+    /// Existing line caches, table heights, IDs, the header and unrelated payloads
+    /// stay byte-for-byte. New paragraphs have no line layout cache, so `to-pdf`
+    /// skips them (`PARAGRAPH_SKIPPED`) until saved again in Hancom. Preview and
+    /// its connections are removed with `PREVIEW_REMOVED`.
     ///
     /// An empty `texts` returns the original bytes without package validation.
     ///
@@ -884,6 +1209,10 @@ impl HwpxStructuralEditor {
     /// See [`StructuralEditError`]; each text must be a single paragraph
     /// (no newline), else [`StructuralEditError::MultiParagraphText`]. Package
     /// size limits: see [`Self::insert_paragraphs_with_diagnostics`].
+    /// Source-preserving refusals return [`StructuralEditError::PreservingInsertRefused`],
+    /// except the four rule errors: [`StructuralEditError::SectionOutOfRange`],
+    /// [`StructuralEditError::ParagraphOutOfRange`], [`StructuralEditError::ProtectedFieldRange`]
+    /// and [`StructuralEditError::InsertBeforeSectionProperties`].
     pub fn insert_paragraphs(
         base: &[u8],
         anchor: ParagraphLocator,
@@ -943,6 +1272,18 @@ impl HwpxStructuralEditor {
     /// self-verify expects; a text left empty is inserted as an empty
     /// paragraph.
     ///
+    /// When only the no-change round-trip comparison or ZIP carry check fails,
+    /// insertion splices only the new paragraphs into the original section XML.
+    /// Existing line caches, table heights, IDs, the header and unrelated payloads
+    /// stay byte-for-byte. New paragraphs have no line layout cache, so `to-pdf`
+    /// skips them (`PARAGRAPH_SKIPPED`) until saved again in Hancom.
+    /// Preview and its connections are removed with `PREVIEW_REMOVED`.
+    /// Numbered, bulleted or outline anchors, unreadable inline character styles
+    /// in the anchor's first run, and layouts with unproven position-dependent
+    /// line widths are refused. A missing source for that first run also refuses
+    /// inheritance when inline style loss needs to be attributed.
+    /// No bytes are returned on failure.
+    ///
     /// # Errors
     ///
     /// See [`StructuralEditError`]; each text must be a single paragraph
@@ -951,6 +1292,11 @@ impl HwpxStructuralEditor {
     /// package entry is read and counted, including ones the decoder ignores:
     /// an entry past 50 MiB, or a package past 500 MiB decompressed, is
     /// refused with [`StructuralEditError::Codec`].
+    /// Source-preserving refusals return [`StructuralEditError::PreservingInsertRefused`]
+    /// with the admission error and `; source-preserving insertion: <reason>`,
+    /// except the four rule errors: [`StructuralEditError::SectionOutOfRange`],
+    /// [`StructuralEditError::ParagraphOutOfRange`], [`StructuralEditError::ProtectedFieldRange`]
+    /// and [`StructuralEditError::InsertBeforeSectionProperties`].
     ///
     /// # Examples
     ///
@@ -992,7 +1338,11 @@ impl HwpxStructuralEditor {
         }
 
         // ── input admission ──
-        let (d0, mut package) = admit(base)?;
+        let (d0, mut package, error) = attempt_admission(base)?;
+        if let Some(error) = error {
+            return insert_preserving(base, anchor, position, texts, d0, package)
+                .map_err(|failure| preserving_insert_error(error, failure));
+        }
         let preview = crate::raw_package::preview::PreviewRemoval::plan(&package)
             .map_err(verification_error)?;
         let decode_warnings = d0.warnings.clone();
@@ -1003,20 +1353,12 @@ impl HwpxStructuralEditor {
                 section: anchor.section,
                 available: sections.len(),
             })?;
-        let anchor_para = section.paragraphs.get(anchor.index).ok_or(
-            StructuralEditError::ParagraphOutOfRange {
-                section: anchor.section,
-                index: anchor.index,
-                available: section.paragraphs.len(),
-            },
-        )?;
+        section.paragraphs.get(anchor.index).ok_or(StructuralEditError::ParagraphOutOfRange {
+            section: anchor.section,
+            index: anchor.index,
+            available: section.paragraphs.len(),
+        })?;
 
-        // Every new paragraph uniformly inherits the anchor's shapes; each is
-        // a plain text paragraph (no inherited breaks, heading, or controls).
-        let char_shape = anchor_para
-            .runs
-            .first()
-            .map_or(hwpforge_foundation::CharShapeIndex::new(0), |r| r.char_shape_id);
         let insert_index = match position {
             InsertPosition::Before => anchor.index,
             InsertPosition::After => anchor.index + 1,
@@ -1039,99 +1381,11 @@ impl HwpxStructuralEditor {
             .section_path(anchor.section)
             .map_err(|e| StructuralEditError::Invariant { detail: e.to_string() })?;
         let mut encode_warnings = Vec::new();
-        let texts: Vec<String> = texts
-            .iter()
-            .enumerate()
-            .map(|(offset, text)| {
-                crate::wire_xml::sanitize_edit_text(
-                    text,
-                    &path,
-                    &format!("new paragraph {}", insert_index + offset),
-                    &mut encode_warnings,
-                )
-            })
-            .collect();
-        let new_paras: Vec<Paragraph> = texts
-            .iter()
-            .map(|text| {
-                let mut p = Paragraph::with_runs(
-                    vec![Run::text(text, char_shape)],
-                    anchor_para.para_shape_id,
-                );
-                p.style_ref = anchor_para.style_ref;
-                p
-            })
-            .collect();
+        let texts = sanitize_insert_texts(texts, &path, insert_index, &mut encode_warnings);
+        let expected = declare_insert(&d0, anchor, insert_index, &texts)?;
 
-        // ── declared delta: the new paragraphs spliced into the Core doc ──
-        let mut expected = d0.document.clone();
-        {
-            let count = new_paras.len();
-            if !hwpforge_core::field_inventory::FieldInventory::insert_paragraphs(
-                expected.sections_mut(),
-                anchor.section,
-                insert_index,
-                new_paras,
-            ) {
-                return Err(StructuralEditError::Invariant {
-                    detail: "invalid paragraph insertion provenance".into(),
-                });
-            }
-            let section = &mut expected.sections_mut()[anchor.section];
-            // A header/footer control sits in its anchor paragraph's bytes, so
-            // it moves down with that paragraph.
-            // 이것을 실패시키는 것: 이 이동을 지우기 — 새 문단이 앵커 자리에
-            // 인코드되어 꼬리말이 둘이 된다(self-verify 거부,
-            // `structural_edits_move_an_anchored_footer_with_its_paragraph`).
-            for hf in section.headers.iter_mut().chain(section.footers.iter_mut()) {
-                if let Some(anchor_paragraph) = hf.anchor_paragraph {
-                    if anchor_paragraph >= insert_index {
-                        hf.anchor_paragraph = Some(anchor_paragraph + count);
-                    }
-                }
-            }
-        }
-        expected.clone().validate().map_err(|e| {
-            StructuralEditError::Codec(CodecFailure::core(CodecStage::Validation, &e))
-        })?;
-
-        // Encode the declared delta once; its section XML holds the new
-        // paragraph in the exact form the codec round-trips.
-        let encoded = encode_insert_fragment(&HwpxDocument {
-            source_maps: Vec::new(),
-            source_basis: None,
-            warnings: Vec::new(),
-            document: expected.clone(),
-            style_store: d0.style_store.clone(),
-            image_store: d0.image_store.clone(),
-        })?;
-        let encoded_pkg = RawPackage::read(&encoded).map_err(|e| {
-            StructuralEditError::Codec(CodecFailure::hwpx(CodecStage::Verification, &e))
-        })?;
-        let encoded_path = encoded_pkg
-            .section_path(anchor.section)
-            .map_err(|e| StructuralEditError::Invariant { detail: e.to_string() })?;
-        let encoded_xml = encoded_pkg.read_text_entry(&encoded_path).map_err(|e| {
-            StructuralEditError::Codec(CodecFailure::hwpx(CodecStage::Verification, &e))
-        })?;
-        let encoded_spans = encoded_paragraph_spans(&encoded_xml)?;
-        // The encoded doc has `texts.len()` more paragraphs than the base;
-        // guard the whole block range (`insert_index + N`, not `insert_index`
-        // — off-by-one) so an encoder invariant break fails gracefully
-        // instead of panicking.
-        if insert_index + texts.len() > encoded_spans.len() {
-            return Err(StructuralEditError::SpanCountMismatch {
-                section: anchor.section,
-                decoded: section.paragraphs.len() + texts.len(),
-                wire: encoded_spans.len(),
-            });
-        }
-        // Sibling `<hp:p>` elements are adjacent with no separator bytes, so
-        // the block splices as one contiguous string.
-        let new_para_bytes: String = encoded_spans[insert_index..insert_index + texts.len()]
-            .iter()
-            .map(|span| &encoded_xml[span.clone()])
-            .collect();
+        let (new_para_bytes, _) =
+            encode_new_paragraphs(&d0, &expected, anchor.section, insert_index, texts.len())?;
 
         // ── splice the new paragraph's bytes into the ORIGINAL section XML ──
         let xml = package
@@ -1156,10 +1410,7 @@ impl HwpxStructuralEditor {
         }
 
         let prefix = &map.paragraphs[anchor.index].prefix;
-        let replacement = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
-        let new_para_bytes = new_para_bytes
-            .replace("<hp:", &format!("<{replacement}"))
-            .replace("</hp:", &format!("</{replacement}"));
+        let new_para_bytes = with_anchor_prefix(&new_para_bytes, prefix);
         let change = SectionChange {
             section: anchor.section,
             path: path.clone(),
@@ -1182,6 +1433,142 @@ impl HwpxStructuralEditor {
         encode_warnings.extend(preview_warning);
         Ok(crate::diagnostics::WithCodecWarnings::new(bytes, decode_warnings, encode_warnings))
     }
+}
+
+fn sanitize_insert_texts(
+    texts: &[String],
+    path: &str,
+    insert_index: usize,
+    warnings: &mut Vec<crate::EncodeWarning>,
+) -> Vec<String> {
+    texts
+        .iter()
+        .enumerate()
+        .map(|(offset, text)| {
+            crate::wire_xml::sanitize_edit_text(
+                text,
+                path,
+                &format!("new paragraph {}", insert_index + offset),
+                warnings,
+            )
+        })
+        .collect()
+}
+
+fn declare_insert(
+    d0: &HwpxDocument,
+    anchor: ParagraphLocator,
+    insert_index: usize,
+    texts: &[String],
+) -> Result<Document, StructuralEditError> {
+    let anchor_para = &d0.document.sections()[anchor.section].paragraphs[anchor.index];
+    // Every new paragraph uniformly inherits the anchor's shapes; each is
+    // a plain text paragraph (no inherited breaks, heading, or controls).
+    let char_shape = anchor_para
+        .runs
+        .first()
+        .map_or(hwpforge_foundation::CharShapeIndex::new(0), |r| r.char_shape_id);
+    let new_paras: Vec<Paragraph> = texts
+        .iter()
+        .map(|text| {
+            let mut p =
+                Paragraph::with_runs(vec![Run::text(text, char_shape)], anchor_para.para_shape_id);
+            p.style_ref = anchor_para.style_ref;
+            p
+        })
+        .collect();
+
+    // ── declared delta: the new paragraphs spliced into the Core doc ──
+    let mut expected = d0.document.clone();
+    {
+        let count = new_paras.len();
+        if !hwpforge_core::field_inventory::FieldInventory::insert_paragraphs(
+            expected.sections_mut(),
+            anchor.section,
+            insert_index,
+            new_paras,
+        ) {
+            return Err(StructuralEditError::Invariant {
+                detail: "invalid paragraph insertion provenance".into(),
+            });
+        }
+        let section = &mut expected.sections_mut()[anchor.section];
+        // A header/footer control sits in its anchor paragraph's bytes, so
+        // it moves down with that paragraph.
+        // 이것을 실패시키는 것: 이 이동을 지우기 — 새 문단이 앵커 자리에
+        // 인코드되어 꼬리말이 둘이 된다(self-verify 거부,
+        // `structural_edits_move_an_anchored_footer_with_its_paragraph`).
+        for hf in section.headers.iter_mut().chain(section.footers.iter_mut()) {
+            if let Some(anchor_paragraph) = hf.anchor_paragraph {
+                if anchor_paragraph >= insert_index {
+                    hf.anchor_paragraph = Some(anchor_paragraph + count);
+                }
+            }
+        }
+    }
+    expected
+        .clone()
+        .validate()
+        .map_err(|e| StructuralEditError::Codec(CodecFailure::core(CodecStage::Validation, &e)))?;
+
+    Ok(expected)
+}
+
+fn encode_new_paragraphs(
+    d0: &HwpxDocument,
+    expected: &Document,
+    section: usize,
+    insert_index: usize,
+    count: usize,
+) -> Result<(String, usize), StructuralEditError> {
+    // Encode the declared delta once; its section XML holds the new
+    // paragraph in the exact form the codec round-trips.
+    let encoded = encode_insert_fragment(&HwpxDocument {
+        source_maps: Vec::new(),
+        source_basis: None,
+        warnings: Vec::new(),
+        document: expected.clone(),
+        style_store: d0.style_store.clone(),
+        image_store: d0.image_store.clone(),
+    })?;
+    let encoded_pkg = RawPackage::read(&encoded).map_err(|e| {
+        StructuralEditError::Codec(CodecFailure::hwpx(CodecStage::Verification, &e))
+    })?;
+    let encoded_path = encoded_pkg
+        .section_path(section)
+        .map_err(|e| StructuralEditError::Invariant { detail: e.to_string() })?;
+    let encoded_xml = encoded_pkg.read_text_entry(&encoded_path).map_err(|e| {
+        StructuralEditError::Codec(CodecFailure::hwpx(CodecStage::Verification, &e))
+    })?;
+    let encoded_spans = encoded_paragraph_spans(&encoded_xml)?;
+    let encoded_spans =
+        edit_test!(encoded_spans => preserving_insert_tests::tamper_spans(encoded_spans));
+    // The encoded doc has `count` more paragraphs than the base;
+    // guard the whole block range (`insert_index + N`, not `insert_index`
+    // — off-by-one) so an encoder invariant break fails gracefully
+    // instead of panicking.
+    if insert_index + count > encoded_spans.len() {
+        return Err(StructuralEditError::SpanCountMismatch {
+            section,
+            decoded: d0.document.sections()[section].paragraphs.len() + count,
+            wire: encoded_spans.len(),
+        });
+    }
+    // Sibling `<hp:p>` elements are adjacent with no separator bytes, so
+    // the block splices as one contiguous string.
+    let new_para_bytes: String = encoded_spans[insert_index..insert_index + count]
+        .iter()
+        .map(|span| &encoded_xml[span.clone()])
+        .collect();
+
+    Ok((new_para_bytes, encoded_spans.len()))
+}
+
+fn with_anchor_prefix(fragment: &str, prefix: &str) -> String {
+    let replacement = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
+    fragment
+        .replace("<hp:", &format!("<{replacement}"))
+        .replace("</hp:", &format!("</{replacement}"))
 }
 
 /// Writes the edited package, then checks the bytes against the declared delta
@@ -1561,3 +1948,6 @@ mod tests;
 
 #[cfg(test)]
 mod preserving_delete_tests;
+
+#[cfg(test)]
+mod preserving_insert_tests;

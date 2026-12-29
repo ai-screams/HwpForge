@@ -5,10 +5,10 @@ use std::io::{Cursor, Read, Write};
 const SECTION: &str = "Contents/section0.xml";
 const TARGET: ParagraphLocator = ParagraphLocator { section: 0, index: 1 };
 
-fn paragraph(text: &str) -> Paragraph {
+pub(super) fn paragraph(text: &str) -> Paragraph {
     Paragraph::with_runs(vec![Run::text(text, CharShapeIndex::new(0))], ParaShapeIndex::new(0))
 }
-fn generated() -> Vec<u8> {
+pub(super) fn generated() -> Vec<u8> {
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
         vec![paragraph("처음"), paragraph("가 & <나>끝"), paragraph("남음")],
@@ -21,14 +21,14 @@ fn generated() -> Vec<u8> {
     )
     .unwrap()
 }
-fn replace(base: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
+pub(super) fn replace(base: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
     let mut package = RawPackage::read(base).unwrap();
     let xml = package.read_text_entry(part).unwrap();
     assert!(xml.contains(from), "missing {from}");
     package.replace_text_entry(part, xml.replacen(from, to, 1));
     package.write().unwrap()
 }
-fn extra(base: &[u8], part: &str, value: &[u8]) -> Vec<u8> {
+pub(super) fn extra(base: &[u8], part: &str, value: &[u8]) -> Vec<u8> {
     let mut input = zip::ZipArchive::new(Cursor::new(base)).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..input.len() {
@@ -46,13 +46,13 @@ fn extra(base: &[u8], part: &str, value: &[u8]) -> Vec<u8> {
     out.write_all(value).unwrap();
     out.finish().unwrap().into_inner()
 }
-fn carry_base() -> Vec<u8> {
+pub(super) fn carry_base() -> Vec<u8> {
     extra(&generated(), "Scripts/opaque.bin", b"unrelated payload")
 }
-fn xml(base: &[u8]) -> String {
+pub(super) fn xml(base: &[u8]) -> String {
     RawPackage::read(base).unwrap().read_text_entry(SECTION).unwrap()
 }
-fn original_error(base: &[u8]) -> StructuralEditError {
+pub(super) fn original_error(base: &[u8]) -> StructuralEditError {
     match admit(base) {
         Err(e) => e,
         Ok(_) => panic!("admission unexpectedly succeeded"),
@@ -137,16 +137,6 @@ fn carry_failure_deletes_plain_source_and_preserves_ids_and_parts() {
     for path in before.entry_paths().filter(|p| *p != SECTION) {
         assert_eq!(before.read_entry(path).unwrap(), after.read_entry(path).unwrap(), "{path}");
     }
-    assert_eq!(
-        HwpxStructuralEditor::insert_paragraphs(
-            &base,
-            TARGET,
-            InsertPosition::After,
-            &["추가".into()]
-        )
-        .unwrap_err(),
-        original_error(&base)
-    );
 }
 
 // 이것을 실패시키는 것: 실패 지점의 사유 누락 또는 미지 태그/속성/namespace/control 삭제 승인.
@@ -289,7 +279,7 @@ thread_local! {
     static FAIL: std::cell::RefCell<Vec<&'static str>> = const {std::cell::RefCell::new(Vec::new())};
     static VISITS: std::cell::RefCell<Vec<&'static str>> = const {std::cell::RefCell::new(Vec::new())};
 }
-fn marker(stage: &str) -> StructuralEditError {
+pub(super) fn marker(stage: &str) -> StructuralEditError {
     StructuralEditError::NotRoundTripSafe {
         component: format!("injected {stage}"),
         diff_path: "unchanged ordering and fields".into(),
@@ -312,11 +302,11 @@ pub(super) fn checkpoint(stage: &'static str) -> Result<(), StructuralEditError>
         Ok(())
     }
 }
-fn failures(stages: &[&'static str]) {
+pub(super) fn failures(stages: &[&'static str]) {
     FAIL.with(|f| *f.borrow_mut() = stages.to_vec());
     VISITS.with(|v| v.borrow_mut().clear());
 }
-fn visits() -> Vec<&'static str> {
+pub(super) fn visits() -> Vec<&'static str> {
     VISITS.with(|v| v.borrow().clone())
 }
 
@@ -335,7 +325,7 @@ fn admission_call_boundaries_and_error_precedence_are_exact() {
     }
     failures(&["compare", "carry"]);
     crate::stamp::ZIP_CARRY_CHECKS.with(|c| c.set(0));
-    let (d, p, e) = admit_delete(&generated()).unwrap();
+    let (d, p, e) = attempt_admission(&generated()).unwrap();
     assert_eq!(e, Some(marker("compare")));
     assert!(!visits().contains(&"carry"));
     assert_eq!(crate::stamp::ZIP_CARRY_CHECKS.with(|c| c.get()), 0);
@@ -501,7 +491,7 @@ fn collection_and_policy_are_scoped_to_preserving_delete() {
 fn source_guards_use_loss_classification_and_header_flag() {
     let base = carry_base();
     for guard in ["loss", "header"] {
-        let (mut d, p, _) = admit_delete(&base).unwrap();
+        let (mut d, p, _) = attempt_admission(&base).unwrap();
         if guard == "loss" {
             d.warnings.push(crate::DecodeWarning::ContentLost {
                 part: "other.xml".into(),
@@ -520,7 +510,7 @@ fn source_guards_use_loss_classification_and_header_flag() {
             "{guard}"
         );
     }
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     d.source_basis = None;
     // The existing branch still normalizes a header if needed.
     delete_admitted(&base, &[TARGET], d, p).unwrap();
@@ -609,7 +599,7 @@ fn plain_source_requires_decoder_owned_identity() {
     }
 }
 
-fn table_host() -> Paragraph {
+pub(super) fn table_host() -> Paragraph {
     use hwpforge_core::{Table, TableCell, TableRow};
     let cell =
         TableCell::new(vec![paragraph("칸")], hwpforge_foundation::HwpUnit::new(9000).unwrap());
@@ -618,8 +608,8 @@ fn table_host() -> Paragraph {
         ParaShapeIndex::new(0),
     )
 }
-const CACHE: &str = r#"<hp:linesegarray><hp:lineseg textpos="0" vertpos="99" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="9000" flags="393216"/></hp:linesegarray>"#;
-fn table_base() -> Vec<u8> {
+pub(super) const CACHE: &str = r#"<hp:linesegarray><hp:lineseg textpos="0" vertpos="99" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="9000" flags="393216"/></hp:linesegarray>"#;
+pub(super) fn table_base() -> Vec<u8> {
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
         vec![table_host(), paragraph("삭제"), table_host(), paragraph("뒤")],
@@ -731,7 +721,7 @@ fn semantic_compare_failure_can_delete_without_roundtrip_reencoding() {
         assert_eq!(actual.to_string().matches("; source-preserving deletion: ").count(), 1);
     }
     let both = extra(&base, "Scripts/other.bin", b"carry");
-    assert_eq!(admit_delete(&both).unwrap().2, Some(original));
+    assert_eq!(attempt_admission(&both).unwrap().2, Some(original));
 }
 
 // 이것을 실패시키는 것: 원문 삭제 후 Preview 유지, Preview 경고 중복 또는 descriptor 최종 검증 생략.
@@ -798,7 +788,7 @@ fn multiple_sections_and_targets_keep_original_id_spellings() {
 }
 
 thread_local! {
-    static FINAL_CHANGES:std::cell::RefCell<crate::raw_package::OutputChanges>=const{std::cell::RefCell::new(crate::raw_package::OutputChanges{rewritten:Vec::new(),deleted:Vec::new()})};
+    pub(super) static FINAL_CHANGES:std::cell::RefCell<crate::raw_package::OutputChanges>=const{std::cell::RefCell::new(crate::raw_package::OutputChanges{rewritten:Vec::new(),deleted:Vec::new()})};
     static TAMPER:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
 }
 pub(super) fn record_changes(changes: &crate::raw_package::OutputChanges) {
@@ -1072,7 +1062,7 @@ fn batch_plain_source_work_scales_with_paragraphs_and_deletions() {
 }
 
 #[path = "preserved_loss_tests.rs"]
-mod losses;
+pub(super) mod losses;
 
 // 이것을 실패시키는 것: 생존 줄 캐시 제거 또는 표 높이 0 치환 복원.
 #[test]
@@ -1503,7 +1493,7 @@ fn preserving_delete_exposes_rules_and_admitted_delete_keeps_precedence() {
             &d.image_store,
         )
         .unwrap();
-        assert!(admit_delete(&base).unwrap().2.is_none());
+        assert!(attempt_admission(&base).unwrap().2.is_none());
         for (base, preserving) in
             [(base.clone(), false), (extra(&base, "Scripts/opaque.bin", b"carry"), true)]
         {
@@ -1522,7 +1512,7 @@ fn preserving_delete_exposes_rules_and_admitted_delete_keeps_precedence() {
         "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\"",
         "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"1\"",
     );
-    assert!(admit_delete(&broken).unwrap().2.is_none());
+    assert!(attempt_admission(&broken).unwrap().2.is_none());
     for base in [&broken, &extra(&broken, "Scripts/opaque.bin", b"carry")] {
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),

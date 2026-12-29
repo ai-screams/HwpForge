@@ -364,7 +364,7 @@ hwpforge patch [OPTIONS] --section <SECTION> --output <OUTPUT> <BASE> <SECTION_J
 
 ### insert-para
 
-기준 문단 앞이나 뒤에 새 최상위 문단을 삽입합니다. 관련 없는 내용을 유지하며, 영향을 받는 조판 캐시를 고칩니다. 한컴 저장 문서는 아래 사전 검사에서 거부됩니다.
+기준 문단 앞이나 뒤에 새 최상위 문단을 삽입합니다. 관련 없는 내용을 유지합니다. 사전 검사를 통과한 입력에서는 영향을 받는 조판 캐시를 고칩니다.
 
 ```console
 hwpforge insert-para [OPTIONS] --section <SECTION> --anchor <ANCHOR> --text <TEXTS> --output <OUTPUT> <FILE>
@@ -378,7 +378,11 @@ hwpforge insert-para [OPTIONS] --section <SECTION> --anchor <ANCHOR> --text <TEX
 | `--text <TEXTS>`      | 새 문단의 한 줄 일반 텍스트. 반복하면 연속된 블록을 한 번의 검증된 편집으로 삽입합니다 |
 | `-o`, `--output`      | 출력 HWPX 경로(필수)                                                                   |
 
-섹션의 첫 문단(secPr를 담은 문단) 앞 삽입은 거부됩니다. 왕복 안전한 입력만 편집할 수 있습니다.
+구역 속성(secPr)을 담은 첫 문단 앞 삽입은 거부합니다.
+
+한컴 저장 HWPX처럼 무변경 왕복 비교 또는 ZIP carry 검사만 실패한 입력에는 원문 보존 경로로 새 문단만 끼워 넣습니다. 기존 문단의 줄 조판 캐시·표 높이·ID와 header, 관련 없는 부속 데이터는 바이트 그대로 유지합니다. 새 문단에는 줄 조판 캐시를 넣지 않습니다. 한컴에서 다시 저장하기 전에 `to-pdf`로 렌더하면 새 문단을 `PARAGRAPH_SKIPPED` 경고와 함께 건너뜁니다. 기존 Preview와 관련 연결을 제거하고 `PREVIEW_REMOVED`를 알립니다.
+
+번호·글머리표·개요 문단을 기준으로 삼은 삽입을 거부합니다. 기준 문단의 첫 글자 구간에 읽지 못한 글자 스타일이 있어도 거부합니다. 위치에 따라 줄 폭이 바뀔 수 있어 기존 줄 조판 캐시의 안전성을 증명할 수 없는 문서도 거부합니다. 범위 밖 구역·문단, 필드 구간 안 삽입, 구역 속성 문단 앞 삽입은 그 검사에 도달하면 각 규칙 코드를 반환합니다. 문서·구역 단위 한계가 먼저 발견되면 같은 요청도 admission 코드로 거부될 수 있습니다. 나머지 거부에는 admission 코드(`INPUT_NOT_ROUNDTRIP_SAFE`, `INPUT_ENTRIES_NOT_CARRIED` 또는 해당 admission의 codec 코드)를 유지하고 메시지 끝에 `; source-preserving insertion: <사유>`를 붙입니다. 실패하면 출력 파일을 만들지 않습니다. 사유가 붙은 거부에는 삽입 전용 안내 하나만 제공하며 미리보기 후첨을 붙이지 않습니다.
 
 ### delete-para
 
@@ -487,6 +491,8 @@ CLI JSON의 `code`, MCP 도구 오류의 `code`, Python `HwpForgeError.code`는 
 0.18에서 바뀌는 종료 값은 다음 일곱 변경군입니다.
 
 `delete-para`의 사전 validate·encode·재decode 실패도 `INPUT_NOT_ROUNDTRIP_SAFE` / 1입니다. 마지막 의미 왕복 비교 또는 ZIP carry 호출의 실패만 원문 보존 삭제를 시도하며, 그 시도가 거부되면 위의 여덟 문단·요청 규칙 코드 또는 사유가 붙은 admission 코드로 나뉩니다.
+
+`insert-para`도 마지막 의미 왕복 비교 또는 ZIP carry 호출의 실패에서만 원문 보존 삽입을 시도합니다. 거부하면 [삽입 규칙](#insert-para)의 네 규칙 코드 또는 사유가 붙은 admission 코드를 반환합니다.
 
 | 명령·실패                                                               |    이전 | 0.18 코드·종료                 |
 | ----------------------------------------------------------------------- | ------: | ------------------------------ |

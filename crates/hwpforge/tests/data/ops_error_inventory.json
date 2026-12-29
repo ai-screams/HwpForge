@@ -387,6 +387,12 @@
           "discriminant": null
         },
         {
+          "name": "PreservingInsertRefused",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
           "name": "Codec",
           "shape": "tuple",
           "cfg": [],
