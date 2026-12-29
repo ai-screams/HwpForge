@@ -99,7 +99,7 @@ sha2 = "0.11"
 
 # === Type System Enhancement ===
 derive_more = { version = "2", features = ["full"] }
-smallvec = { version = "1.13", features = ["serde", "union"] }
+smallvec = { version = "2.0", features = ["serde", "union"] }
 string_cache = "0.9"
 strum = { version = "0.28", features = ["derive"] }
 
