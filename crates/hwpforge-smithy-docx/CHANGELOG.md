@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Word's setting to keep a row together (`cantSplit`) is not preserved in HWPX, so rows can split across pages. `DOCX_UNSUPPORTED_ATTRIBUTE` with `row_cant_split`/`omit` reports this loss; the occurrence count is the number of output rows whose effective setting is enabled after table style inheritance and direct overrides. Conditional table styles are not applied and retain their separate existing warnings.
+
 - 첫 쪽·짝홀 머리말·꼬리말 구분 경고는 활성 참조나 유효한 default가 있는 구역에서만 낸다. 참조 없이 플래그만 켜진 구역은 표시 손실로 진단하지 않는다.
 
 - DOCX 표 칸의 인라인 그림 높이를 줄별 최소 높이와 세로 병합 높이에 반영한다. 쪽 나누기 앞뒤 조각을 포함한 원본 문단에서 exact 줄 간격 또는 exact 행 높이가 그림보다 작을 때만 `image_line_height` 근사 경고를 내고 고정 간격은 유지한다.

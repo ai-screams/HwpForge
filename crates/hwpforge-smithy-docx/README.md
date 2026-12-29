@@ -51,6 +51,8 @@ for warning in &decoded.warnings {
 - Content controls retain displayed content without lock, binding or checkbox behavior. Alternate content selects the first Fallback branch with a warning.
 - Rejects tracked changes, Strict DOCX, encrypted or malformed packages, unsafe XML, ambiguous field boundaries and exceeded resource limits. Accept tracked changes in Word before retrying.
 
+Word's setting to keep a row together (`cantSplit`) is not preserved in HWPX, so rows can split across pages. `DOCX_UNSUPPORTED_ATTRIBUTE` with `row_cant_split`/`omit` reports this loss; the occurrence count is the number of output rows whose effective setting is enabled after table style inheritance and direct overrides. Conditional table styles are not applied and retain their separate existing warnings.
+
 Warnings preserve first-occurrence order and aggregate by code, loss and action. Each decoder warning exposes its first part/location when known and total occurrence count. Inspect warnings before saving or editing output. No external relationships are fetched. ODT import is not supported.
 
 See the [Word import guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) for interface examples, font placement limits and layout differences.
