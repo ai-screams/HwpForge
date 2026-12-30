@@ -29,11 +29,6 @@ pub(super) fn check_candidates(
     use sha2::Digest;
     let header_digest: [u8; 32] =
         sha2::Sha256::digest(package.read_entry(crate::encoder::package::HEADER_PART)?).into();
-    let mut section_paths = std::collections::HashMap::<String, usize>::new();
-    for section in 0..decoded.source_maps.len() {
-        *section_paths.entry(package.section_path(section)?).or_default() += 1;
-    }
-    let mut section_properties = std::collections::HashSet::new();
     for (index, warning) in decoded.warnings.iter().enumerate() {
         crate::work::tick();
         if !warning.is_content_loss() {
@@ -57,18 +52,6 @@ pub(super) fn check_candidates(
                 LossLocation::Body { part: original, .. },
             ) => {
                 require(part == original)?;
-            }
-            (
-                LossCause::SectionOutlineSelection,
-                LossLocation::SectionProperty { part: original, span, .. },
-            ) => {
-                require(part == original)?;
-                // resolve_spine_with_mode rejects duplicate spine targets;
-                // PackageOrder::resolve falls back to unique ZIP paths. The count-2 defense
-                // is exercised by outline_duplicate_section_path_refused with
-                // only RawPackage's private resolved order changed.
-                require(section_paths.get(original) == Some(&1))?;
-                require(section_properties.insert((original, span.start, span.end)))?;
             }
             (
                 LossCause::HeaderOnlyNonlinearOrder
@@ -109,35 +92,6 @@ pub(super) fn check_locations(
             }
         })
         .peekable();
-    let properties: Vec<_> = basis
-        .losses
-        .iter()
-        .filter_map(|loss| match &loss.location {
-            LossLocation::SectionProperty { part, span, digest } => Some((part, span, digest)),
-            _ => None,
-        })
-        .collect();
-    if !properties.is_empty() {
-        let mut owners = std::collections::HashMap::<&str, std::collections::HashSet<usize>>::new();
-        for (section, map) in decoded.source_maps.iter().enumerate() {
-            for node in map.nodes() {
-                crate::work::tick();
-                if !node.part().is_empty() {
-                    owners.entry(node.part()).or_default().insert(section);
-                }
-            }
-        }
-        let locations = properties
-            .into_iter()
-            .map(|(part, span, digest)| {
-                let sections =
-                    owners.get(part.as_str()).ok_or_else(|| invalid("missing section owner"))?;
-                require(sections.len() == 1)?;
-                Ok((*sections.iter().next().unwrap(), span.clone(), *digest))
-            })
-            .collect::<HwpxResult<Vec<_>>>()?;
-        effects.check_section_outline_losses(decoded, &locations)?;
-    }
     // Header/package-only evidence needs no body location index.
     if body_losses.peek().is_none() {
         return Ok(());
@@ -166,4 +120,40 @@ pub(super) fn check_locations(
         effects.check_preserved_loss(section, span, digest)?;
     }
     Ok(())
+}
+
+// Only exact contributing ranges belong to the first run; descendants of a
+// table/control range do not describe the formatting the new text inherits.
+pub(super) fn check_first_run(
+    decoded: &HwpxDocument,
+    section: usize,
+    index: usize,
+    part: &str,
+) -> HwpxResult<()> {
+    use hwpforge_core::node_path::{CorePath, NodeKind};
+    let basis = decoded.source_basis.as_ref().ok_or_else(|| invalid("missing input source"))?;
+    let spans: Vec<_> = basis
+        .losses
+        .iter()
+        .filter_map(|loss| match (&loss.cause, &loss.location) {
+            (LossCause::InlineStyle, LossLocation::Body { part: p, span, .. }) if p == part => {
+                Some(span)
+            }
+            _ => None,
+        })
+        .collect();
+    if spans.is_empty() {
+        return Ok(());
+    }
+    let map = decoded.source_maps.get(section).ok_or_else(|| invalid("missing input source"))?;
+    let path = format!("paragraphs[{index}].runs[0]");
+    if map.synthetic_empty_texts.contains(&format!("{path}.text")) {
+        return Ok(());
+    }
+    let node = map
+        .node(&CorePath::new(section, &path))
+        .ok_or_else(|| invalid("unproven first run source"))?;
+    // Kind and part defend the source-map invariants at this lookup.
+    require(node.kind() == NodeKind::Run && node.part() == part && !node.ranges().is_empty())?;
+    require(!spans.iter().any(|span| node.ranges().iter().any(|range| range == *span)))
 }

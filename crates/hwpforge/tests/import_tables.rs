@@ -3,7 +3,7 @@
 use hwpforge::ops::convert_docx;
 #[path = "support/docx.rs"]
 mod docx;
-#[path = "support/xml.rs"]
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
 mod xml;
 use std::io::{Cursor, Read};
 fn trees(bytes: Vec<u8>) -> (xml::Element, xml::Element) {

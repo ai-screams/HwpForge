@@ -216,16 +216,31 @@ fn deleted_wire_table_rejects_encoded_surviving_field_targets() {
                     &base,
                     &[ParagraphLocator { section: 0, index: 1 }],
                 );
-                // Bare internal HYPERLINKs retain the existing admission refusal;
+                // Bare internal HYPERLINKs report the failed plain-source proof;
                 // CROSSREFs reach the final surviving-reference check.
                 let error = result.unwrap_err();
                 if hyperlink {
-                    assert!(
-                        matches!(
-                            error,
-                            hwpforge_smithy_hwpx::StructuralEditError::NotRoundTripSafe { .. }
-                        ),
-                        "{definition}/{encoded}: {error:?}"
+                    let hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused {
+                        admission,
+                        reason,
+                    } = error
+                    else {
+                        panic!("expected preserving deletion refusal")
+                    };
+                    assert_eq!(
+                        *admission,
+                        hwpforge_smithy_hwpx::StructuralEditError::NotRoundTripSafe {
+                            component: "document".into(),
+                            diff_path:
+                                "$.sections[0].paragraphs[2].runs[1].content.Control.Hyperlink.url"
+                                    .into(),
+                        },
+                        "{definition}/{encoded}"
+                    );
+                    assert_eq!(
+                        reason,
+                        "paragraph 0:1 could not be proven to be plain text or empty in the source",
+                        "{definition}/{encoded}"
                     );
                 } else {
                     assert!(

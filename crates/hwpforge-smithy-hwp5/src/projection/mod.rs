@@ -43,7 +43,7 @@ use hwpforge_core::Control;
 use hwpforge_core::ObjectId;
 use hwpforge_core::PageSettings;
 use hwpforge_foundation::{
-    BookmarkType, BorderLineType, CharShapeIndex, Color, HwpUnit, NumberFormatType,
+    BookmarkType, BorderLineType, CharShapeIndex, Color, HwpUnit, NumberFormatType, NumberingIndex,
     PageNumberPosition, ParaShapeIndex, RefContentType, RefType, StyleRef, VerticalAlign,
 };
 
@@ -225,11 +225,22 @@ enum ActiveField {
 /// Project decoded HWP5 sections into a Core `Document<Draft>`.
 ///
 /// Returns the document and any warnings accumulated during projection.
+#[cfg(test)]
 pub(crate) fn project_to_core(
     sections: Vec<SectionResult>,
 ) -> Hwp5Result<(Document<Draft>, Vec<Hwp5Warning>)> {
+    project_to_core_with_numbering_count(sections, 0)
+}
+
+/// Project decoded HWP5 sections into Core using the source DocInfo numbering
+/// slot count, including slots that failed to parse.
+pub(crate) fn project_to_core_with_numbering_count(
+    sections: Vec<SectionResult>,
+    numbering_count: usize,
+) -> Hwp5Result<(Document<Draft>, Vec<Hwp5Warning>)> {
     let (document, _image_store, warnings) = project_to_core_internal(
         sections,
+        numbering_count,
         None,
         None,
         DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
@@ -239,13 +250,15 @@ pub(crate) fn project_to_core(
 
 /// Project decoded HWP5 sections into Core with the current image support enabled.
 ///
+/// `numbering_count` is the source DocInfo numbering slot count, including failed slots.
 /// `budget` is the document decompression budget left by the image join.
 pub(crate) fn project_to_core_with_images(
     sections: Vec<SectionResult>,
+    numbering_count: usize,
     image_assets: &Hwp5JoinedImageAssetPlan,
     budget: DecompressBudget,
 ) -> Hwp5Result<(Document<Draft>, ImageStore, Vec<Hwp5Warning>)> {
-    project_to_core_internal(sections, Some(image_assets), None, budget)
+    project_to_core_internal(sections, numbering_count, Some(image_assets), None, budget)
 }
 
 /// Project decoded HWP5 sections into Core with both image and OLE asset plans.
@@ -254,19 +267,28 @@ pub(crate) fn project_to_core_with_images(
 /// chart payload extraction from `/BinData/BIN*.OLE` entries and emit
 /// [`hwpforge_core::Control::EmbeddedChart`] runs (carry).
 ///
+/// `numbering_count` is the source DocInfo numbering slot count, including failed slots.
 /// `budget` is the document decompression budget left by the OLE join; every
 /// chart extraction is charged to it, and exhausting it fails the document.
 pub(crate) fn project_to_core_with_images_and_ole(
     sections: Vec<SectionResult>,
+    numbering_count: usize,
     image_assets: &Hwp5JoinedImageAssetPlan,
     ole_assets: &Hwp5OleAssetPlan,
     budget: DecompressBudget,
 ) -> Hwp5Result<(Document<Draft>, ImageStore, Vec<Hwp5Warning>)> {
-    project_to_core_internal(sections, Some(image_assets), Some(ole_assets), budget)
+    project_to_core_internal(
+        sections,
+        numbering_count,
+        Some(image_assets),
+        Some(ole_assets),
+        budget,
+    )
 }
 
 fn project_to_core_internal(
     sections: Vec<SectionResult>,
+    numbering_count: usize,
     image_assets: Option<&Hwp5JoinedImageAssetPlan>,
     ole_assets: Option<&Hwp5OleAssetPlan>,
     budget: DecompressBudget,
@@ -288,6 +310,21 @@ fn project_to_core_internal(
             .unwrap_or_else(PageSettings::a4);
 
         let mut section = Section::new(page_settings);
+        if let Some(id) = section_result.section_def_outline_numbering {
+            section.outline_numbering = match usize::from(id) {
+                0 => None,
+                position if position <= numbering_count => Some(NumberingIndex::new(position - 1)),
+                _ => {
+                    all_warnings.push(Hwp5Warning::ParserFallback {
+                        subject: Hwp5Warning::OUTLINE_SHAPE_SUBJECT,
+                        reason: format!(
+                            "section {section_index}: original numbering {id} names no numbering definition (the source has {numbering_count}); the first numbering definition is selected"
+                        ),
+                    });
+                    Some(NumberingIndex::new(0))
+                }
+            };
+        }
         // Carry only confirmed section semantics; unknown numbering settings
         // continue with a warning rather than inventing restart behavior.
         if let Some(properties) = section_result.section_def_properties {
@@ -1116,38 +1153,23 @@ fn resolve_image_dimensions(
 /// HWP 5.0 표 70 공통 개체 속성 DWORD 의 bit0 (글자처럼 취급) 마스크.
 const CTRL_PROPERTY_TREAT_AS_CHAR_BIT: u32 = 0x1;
 
-/// 표 70 공통 개체 속성 DWORD 을 Core [`ObjectPlacement`] 로 디코드한다 (
-/// projection 관례를 바이트-그라운드 실측으로 승격).
+/// 표 70 공통 개체 속성 DWORD 을 Core [`ObjectPlacement`] 로 읽는다.
 ///
-/// bit0(글자처럼 취급)=1 이면 나머지 축 비트는 의미가 없으므로
-/// [`ObjectPlacement::legacy_inline_defaults`] 를 반환한다 (도형은 `None` 으로
-/// collapse, 이미지는 인라인 유지 — 계약 보존). bit0=0(부유)일 때만 축을
-/// 디코드한다 (비트 배치는 한컴이 저장한 떠 있는 글상자·그림의 속성 word 와
-/// HWPX `<hp:pos>` 바이트 대조로 검증):
+/// 한컴이 저장한 HWP5·HWPX 짝에서 확인한 대로 기준(bits 3-4·8-9),
+/// 정렬(bits 5-7·10-12), signed 오프셋과 bit 13·14 를 글자처럼 취급 여부와
+/// 무관하게 그대로 싣는다. 한컴은 flowWithText·allowOverlap 을 기준과도
+/// 무관하게 각각 bit 13·14 그대로 쓴다.
 ///
-/// - `vertRelTo` bits 3-4 (`0`=Paper `1`=Page `2`=Para)
-/// - `horzRelTo` bits 8-9 (`0`=Paper `1`=Page `2`=Column `3`=Para)
-/// - `flowWithText` bit 13 (`vertRelTo`=Para 일 때만 유의 — 그 외엔 false)
-/// - `allowOverlap` bit 14 (`flowWithText`=1 이면 표 70 규약상 강제 false)
-/// - `textWrap` bits 21-23 (`0`=Square `1`=TopAndBottom `2`=BehindText
-///   `3`=InFrontOfText — **한컴 저장본의 4값**이다. 공식 스펙 rev1.3 표 70
-///   의 6값(Square·Tight·Through·TopAndBottom·BehindText·
-///   InFrontOfText)은 한컴이 쓰는 값과 다르다: 배치 방식 실측
-///   결과는 이 4값과 일치한다)
-/// - `textFlow` bits 24-25 (`0`=BothSides `1`=LeftOnly `2`=RightOnly
-///   `3`=LargestOnly — `textWrap`=Square 일 때만 유의)
+/// 떠 있는 개체의 textWrap(bits 21-23)은 한컴의 4값(0=Square,
+/// 1=TopAndBottom, 2=BehindText, 3=InFrontOfText)이다. 글자처럼 취급이면
+/// 감싸기 비트를 읽거나 경고하지 않고 TopAndBottom 으로 둔다. textFlow
+/// (bits 24-25)는 어울림 계열에서만 읽고 나머지는 BothSides 로 둔다.
 ///
-/// `align`(bits 5-7·10-12)·`width/heightRelTo`(15-19)·`protect`(20)·
-/// `numbering`(26-28) 은 Core 가 carry 하지 않으므로 무시한다. `offset_x`/
-/// `offset_y` 는 CtrlHeader 오프셋 필드(이미 signed `i32` 로 디코드됨 —
-/// corpus 의 음수 오프셋 실재)를 그대로 싣는다.
-///
-/// **Fail-closed (no-fake-support)**: `vertRelTo`(bits 3-4)에서 정의되지
-/// 않은 값 `3`, 또는
-/// `textWrap`(bits 21-23)에서 한컴이 쓰지 않는 `4`–`7` 이 나오면 임의 known
-/// 값으로 정규화하지 않고 [`Hwp5Warning::ProjectionFallback`] 를 방출한 뒤 가장
-/// 보수적인 기본값(Paper/Square)으로 폴백한다 — 코퍼스 HWP5 에는 없는 값이라
-/// 실무엔 안 뜨지만, 뜨면 속성 word 오프셋 오정렬의 canary 로 표면화한다.
+/// 미정의 세로 기준·정렬·떠 있는 개체의 감싸기는
+/// [`Hwp5Warning::ProjectionFallback`] 경고와 보수 기본값으로 읽는다.
+/// `affectLSpacing`(bit 2)은 매핑을 확인하지 못해 싣지 않는다.
+/// `width/heightRelTo`(15-19)·`protect`(20)·`numbering`(26-28)은
+/// Core `ObjectPlacement` 에 없으므로 여기서는 읽지 않는다.
 fn object_placement_from_ctrl_properties(
     ctrl_properties: u32,
     offset_x: i32,
@@ -1159,7 +1181,7 @@ fn object_placement_from_ctrl_properties(
 
 /// 표 70 개체 속성 word 의 placement 비트를 정규화 없이 읽은 것.
 /// 표는 이 wire 값을 그대로 Core 에 싣고([`table_placement_from_wire`]), 도형·
-/// 그림은 렌더 의미로 정규화한다([`effective_placement`]).
+/// 그림은 글자처럼 취급의 감싸기만 정규화한다([`effective_placement`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WirePlacement {
     treat_as_char: bool,
@@ -1202,21 +1224,21 @@ fn parse_object_placement_wire(ctrl_properties: u32, x: i32, y: i32) -> WirePlac
     }
 }
 
-/// 도형·그림의 렌더 의미 placement (규칙 그대로): 글자처럼 취급이면
-/// inline 기본값, 아니면 flowWithText 는 vertRelTo=Para 일 때만, overlap 은
-/// flow 가 거짓일 때만 읽는다. 정렬(bits 5-7·10-12)은 떠 있는 개체에 싣는다.
+/// 도형·그림의 placement: 원본 기준·정렬·오프셋·플래그를 싣고,
+/// 글자처럼 취급의 감싸기만 TopAndBottom 으로 둔다.
+/// 이것을 실패시키는 것: 글자처럼 취급 조기 반환 / 감싸기 비트를 그대로 읽기.
 fn effective_placement(wire: &WirePlacement, warnings: &mut Vec<Hwp5Warning>) -> ObjectPlacement {
-    if wire.treat_as_char {
-        return ObjectPlacement::legacy_inline_defaults();
-    }
     let vert_rel_to = checked_vert_relative_to(wire.vert_rel_bits, warnings);
     let horz_rel_to = horz_relative_to_from_bits(wire.horz_rel_bits);
-    let text_wrap = checked_text_wrap(wire.wrap_bits, warnings);
-    // 표 70: flowWithText 는 vertRelTo=Para 일 때만 정의된다. 그 외 기준에서는
-    // bit 13 을 읽지 않고 false 로 둔다.
-    let flow_with_text = vert_rel_to == ObjectRelativeTo::Para && wire.flow_with_text;
-    // 표 70: flowWithText 가 참이면 allowOverlap 은 무조건 false 로 간주한다.
-    let allow_overlap = if flow_with_text { false } else { wire.allow_overlap };
+    // 이것을 실패시키는 것: 글자처럼 취급에도 checked_text_wrap 을 호출하기.
+    let text_wrap = if wire.treat_as_char {
+        ObjectTextWrap::TopAndBottom
+    } else {
+        checked_text_wrap(wire.wrap_bits, warnings)
+    };
+    // 한컴은 bit 13·14 를 기준·글자처럼 취급과 무관하게 그대로 쓴다.
+    let flow_with_text = wire.flow_with_text;
+    let allow_overlap = wire.allow_overlap;
     // textFlow 는 글이 개체 옆으로 흐르는 wrap 에서만 의미가 있다. 한컴 4값
     // 중 그런 것은 Square 뿐이고(Tight/Through 는 이 표에서 나오지 않는다),
     // 다른 wrap 에서는 bits 24-25 가 무의미하므로 기본값 BothSides 로 둔다
@@ -1228,6 +1250,7 @@ fn effective_placement(wire: &WirePlacement, warnings: &mut Vec<Hwp5Warning>) ->
         _ => ObjectTextFlow::BothSides,
     };
     ObjectPlacement::new(text_wrap, vert_rel_to, horz_rel_to)
+        .with_treat_as_char(wire.treat_as_char)
         .with_text_flow(text_flow)
         .with_flow_with_text(flow_with_text)
         .with_allow_overlap(allow_overlap)
@@ -1237,14 +1260,14 @@ fn effective_placement(wire: &WirePlacement, warnings: &mut Vec<Hwp5Warning>) ->
         .with_horz_align(horz_align_from_bits(wire.horz_align_bits, warnings))
 }
 
-/// 표의 placement: wire 값을 정규화 없이 싣는다 (글자처럼
-/// 취급 표의 기준·정렬·flow 도 보존). HWPX 인코더가 `None` 에 쓰는 기본 flow
-/// 와 모든 필드가 같을 때만 `None`. `holdAnchorAndSO` 는 HWP5 비트가 확인되지
-/// 않아 기본값(false).
+/// 표의 placement: wire 값을 정규화 없이 싣는다. 도형·그림의 `effective_placement`
+/// 와 달리 글자처럼 취급 표도 감싸기·textFlow 비트를 그대로 읽고 affectLSpacing
+/// (bit 2)을 싣는다. HWPX 인코더가 `None` 에 쓰는 기본 flow 와 모든 필드가 같을
+/// 때만 `None`. `holdAnchorAndSO` 는 HWP5 비트가 확인되지 않아 기본값(false).
 ///
 /// 이것을 실패시키는 것: 접기 조건에서 필드 하나를 빼거나 기본값을 바꾸기
 /// (`table_placement_carries_wire_values_and_folds_the_default`) / 표에
-/// `effective_placement` 를 쓰기(글자처럼 취급 표의 기준이 사라짐).
+/// `effective_placement` 를 쓰기(affectLSpacing 이 사라짐).
 fn table_placement_from_wire(
     wire: &WirePlacement,
     warnings: &mut Vec<Hwp5Warning>,
@@ -1263,13 +1286,17 @@ fn table_placement_from_wire(
     .with_horz_offset(HwpUnit::new(wire.x).unwrap_or(HwpUnit::ZERO))
     .with_vert_align(vert_align_from_bits(wire.vert_align_bits, warnings))
     .with_horz_align(horz_align_from_bits(wire.horz_align_bits, warnings));
-    let default = ObjectPlacement::new(
+    (placement != table_default_placement()).then_some(placement)
+}
+
+/// The placement represented by an absent table placement.
+fn table_default_placement() -> ObjectPlacement {
+    ObjectPlacement::new(
         ObjectTextWrap::TopAndBottom,
         ObjectRelativeTo::Para,
         ObjectRelativeTo::Column,
     )
-    .with_flow_with_text(true);
-    (placement != default).then_some(placement)
+    .with_flow_with_text(true)
 }
 
 fn checked_vert_relative_to(bits: u32, warnings: &mut Vec<Hwp5Warning>) -> ObjectRelativeTo {
@@ -1405,6 +1432,8 @@ fn object_text_flow_from_bits(bits: u32) -> ObjectTextFlow {
 /// body/텍스트박스 이미지의 [`ObjectPlacement`] 를 `gso ` CtrlHeader 속성 word
 /// 에서 바이트-그라운드로 판정한다.
 ///
+/// 글자처럼 취급이어도 기준·정렬·오프셋·플래그를 보존하며, 감싸기는
+/// TopAndBottom 이다. 그림 배치는 접지 않고 호출부에서 늘 Some 으로 싣는다.
 /// 축(relTo·wrap·flow·overlap)은 전부
 /// [`object_placement_from_ctrl_properties`] 가 속성 word 실비트로 디코드하며,
 /// 이전의 projection-context 별 관례(Flow=Paper/InFrontOfText,
@@ -1422,6 +1451,7 @@ fn image_placement_from_wire(
     let mut placement =
         object_placement_from_ctrl_properties(ctrl_properties, geometry.x, geometry.y, warnings);
     placement.out_margin = shapes::outer_margin(geometry, warnings);
+    placement.z_order = geometry.z_order;
     placement
 }
 
@@ -4213,7 +4243,11 @@ fn project_ole_object_run(
                     ole_bytes: payload.ole_bytes,
                     width,
                     height,
-                    placement: offset_placement(ole.geometry.x, ole.geometry.y),
+                    placement: shapes::with_z_order(
+                        offset_placement(ole.geometry.x, ole.geometry.y),
+                        ole.geometry.z_order,
+                        ObjectPlacement::legacy_inline_defaults,
+                    ),
                 },
                 CharShapeIndex::new(0),
             ))
@@ -4615,7 +4649,11 @@ fn project_text_art_run(text_art: &Hwp5TextArtControl, warnings: &mut Vec<Hwp5Wa
         char_spacing: ta.char_spacing,
         width,
         height,
-        placement: offset_placement(text_art.geometry.x, text_art.geometry.y),
+        placement: shapes::with_z_order(
+            offset_placement(text_art.geometry.x, text_art.geometry.y),
+            text_art.geometry.z_order,
+            ObjectPlacement::legacy_inline_defaults,
+        ),
         fill_color: None,
         inst_id,
     };
@@ -5041,7 +5079,11 @@ fn apply_table_projection_metadata(
     // 표 자신의 CtrlHeader 속성 word·오프셋 → `Table::placement`.
     if let Some(ctrl) = &table.ctrl {
         let wire = parse_object_placement_wire(ctrl.properties, ctrl.geometry.x, ctrl.geometry.y);
-        core_table.placement = table_placement_from_wire(&wire, warnings);
+        core_table.placement = shapes::with_z_order(
+            table_placement_from_wire(&wire, warnings),
+            ctrl.geometry.z_order,
+            table_default_placement,
+        );
         // the size lock (bit 20). 이것을 실패시키는 것: 읽지 않기
         // (`size_lock_is_carried`).
         core_table.frame.size_protect =
@@ -5295,6 +5337,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 10,
                 y: 20,
@@ -5326,6 +5369,7 @@ mod tests {
         let art = |original: Option<(u32, u32)>, properties: u32| Hwp5TextArtControl {
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -5371,6 +5415,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -5399,6 +5444,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -5681,11 +5727,69 @@ mod tests {
             page_def,
             section_def_properties: None,
             section_def_start_numbers: None,
+            section_def_outline_numbering: None,
             section_def_line_numbers: None,
             page_border_fills: Vec::new(),
             column_def: None,
             warnings: vec![],
         }
+    }
+
+    #[test]
+    fn section_outline_selection_uses_the_source_numbering_slot_count() {
+        // 이것을 실패시키는 것: 범위 검사 삭제, 위치의 1 차감 누락, 0 선택 변경,
+        // 상한의 등호 삭제 또는 필드가 없는 구역의 기본 선택 제거.
+        for (count, id, expected, warning_count) in [
+            (3, Some(0), None, 0),
+            (3, Some(1), Some(0), 0),
+            (3, Some(3), Some(2), 0),
+            (3, Some(4), Some(0), 1),
+            (0, Some(1), Some(0), 1),
+            (0, Some(0), None, 0),
+            (3, None, Some(0), 0),
+        ] {
+            let mut section = make_section(vec![], None);
+            section.section_def_properties = Some(0);
+            section.section_def_start_numbers =
+                Some(Hwp5SectionStartNumbers { page: 0, pic: 0, tbl: 0, equation: 0 });
+            section.section_def_outline_numbering = id;
+            let (doc, warnings) =
+                project_to_core_with_numbering_count(vec![section], count).unwrap();
+            assert_eq!(
+                doc.sections()[0].outline_numbering,
+                expected.map(NumberingIndex::new),
+                "{count}/{id:?}"
+            );
+            assert_eq!(warnings.len(), warning_count, "{count}/{id:?}: {warnings:?}");
+            for warning in &warnings {
+                let Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", reason } =
+                    warning
+                else {
+                    panic!("unexpected warning: {warning:?}");
+                };
+                assert!(reason.contains(&format!("original numbering {}", id.unwrap())));
+                assert!(reason.contains(&format!("source has {count}")));
+                assert!(reason.contains("first numbering definition"));
+            }
+        }
+    }
+
+    #[test]
+    fn each_section_keeps_its_own_outline_selection() {
+        // 이것을 실패시키는 것: 첫 구역의 선택만 모든 구역에 반영.
+        let sections = [1, 3, 0]
+            .map(|id| {
+                let mut section = make_section(vec![], None);
+                section.section_def_outline_numbering = Some(id);
+                section
+            })
+            .to_vec();
+        let (doc, warnings) = project_to_core_with_numbering_count(sections, 3).unwrap();
+        assert_eq!(
+            doc.sections().iter().map(|s| s.outline_numbering).collect::<Vec<_>>(),
+            [Some(NumberingIndex::new(0)), Some(NumberingIndex::new(2)), None]
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     fn image_plan<'a>(
@@ -6276,6 +6380,7 @@ mod tests {
             page_def: None,
             section_def_properties: None,
             section_def_start_numbers: None,
+            section_def_outline_numbering: None,
             section_def_line_numbers: None,
             page_border_fills: Vec::new(),
             column_def: None,
@@ -6291,6 +6396,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6331,6 +6437,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6352,8 +6459,10 @@ mod tests {
         let placement = image.placement.as_ref().expect("placement should be attached");
         assert!(placement.treat_as_char);
         assert_eq!(placement.text_wrap, ObjectTextWrap::TopAndBottom);
-        assert_eq!(placement.horz_rel_to, ObjectRelativeTo::Para);
-        assert_eq!(placement.vert_rel_to, ObjectRelativeTo::Para);
+        // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
+        // word 0x1 의 기준 비트는 0 이므로 가로·세로 모두 종이 기준이다.
+        assert_eq!(placement.horz_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(placement.vert_rel_to, ObjectRelativeTo::Paper);
         assert_eq!(document.sections()[0].content_counts().images, 1);
     }
 
@@ -6371,6 +6480,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6407,6 +6517,7 @@ mod tests {
             image_plan([(1, "BIN0001.png", Hwp5SemanticImageFormat::Png, vec![0x89, 0x50])]);
         let (document, _, _) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6431,6 +6542,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6472,6 +6584,7 @@ mod tests {
             image_plan([(1, "BIN0001.png", Hwp5SemanticImageFormat::Png, vec![0x89, 0x50])]);
         let (document, _, _) = project_to_core_with_images(
             vec![make_section(vec![paragraph], None)],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6490,6 +6603,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6551,6 +6665,7 @@ mod tests {
 
         let (document, image_store, _) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6576,6 +6691,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6599,6 +6715,7 @@ mod tests {
             look: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 50,
                 y: 60,
@@ -6643,6 +6760,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6687,6 +6805,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6719,6 +6838,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_plan([]),
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6740,6 +6860,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6780,6 +6901,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6805,6 +6927,7 @@ mod tests {
                 standalone_render: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -6844,6 +6967,7 @@ mod tests {
             );
             let (document, _, warnings) = project_to_core_with_images(
                 vec![section],
+                0,
                 &assets,
                 DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
             )
@@ -6873,6 +6997,7 @@ mod tests {
             standalone_render: None,
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -6907,6 +7032,7 @@ mod tests {
 
         let (document, image_store, warnings) = project_to_core_with_images(
             vec![section],
+            0,
             &image_assets,
             DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
         )
@@ -6926,9 +7052,11 @@ mod tests {
 
     #[test]
     fn image_placement_from_wire_byte_grounds_floating_axes() {
+        // 이것을 실패시키는 것: flow_with_text 를 늘 false 로 두기.
         // 속성 word bit0=0 → 부유. relTo/wrap/flow/overlap 이 실비트로
         // 디코드된다 (이전 Flow 관례 Paper/Paper/InFrontOfText 폐기).
         let zero_origin = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 0,
             y: 0,
@@ -6952,7 +7080,7 @@ mod tests {
         assert_eq!(zeroed.horz_offset, HwpUnit::ZERO);
 
         // 실측 속성 word (한컴이 저장한 개체,
-        // attr=0x040a2310) → Para/Para/Square, flow=true → overlap 강제 false.
+        // attr=0x040a2310) → Para/Para/Square, flow=true, bit 14=0 → overlap=false.
         let img = image_placement_from_wire(
             &zero_origin,
             ImageProjectionContext::Flow,
@@ -6969,6 +7097,7 @@ mod tests {
         // 오프셋은 signed CtrlHeader 필드를 그대로 싣는다 (음수 포함 —
         // corpus 의 문단 위 돌출 offset).
         let neg = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: -1_234,
             y: -5_678,
@@ -6986,9 +7115,10 @@ mod tests {
     }
 
     #[test]
-    fn image_placement_from_wire_bit0_inline_collapses_to_legacy_default() {
-        // bit0=1 → 좌표·다른 비트 무관 인라인 (legacy default). 계약 보존.
+    fn image_placement_from_wire_inline_preserves_axes_and_offsets() {
+        // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
         let non_zero = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 1_234,
             y: 5_678,
@@ -7002,16 +7132,29 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(inline.treat_as_char);
-        assert_eq!(inline, ObjectPlacement::legacy_inline_defaults());
-        // 다른 비트가 전부 켜져도 bit0 이 인라인 판정을 지배한다.
+        assert_eq!(inline.vert_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(inline.horz_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(inline.horz_offset.as_i32(), 1234);
+        assert_eq!(inline.vert_offset.as_i32(), 5678);
+        assert_eq!(inline.text_wrap, ObjectTextWrap::TopAndBottom);
+        let mut warnings = Vec::new();
+        // 정의되지 않은 기준·정렬은 글자처럼 취급이어도 경고한다.
         let inline_all = image_placement_from_wire(
             &non_zero,
             ImageProjectionContext::Flow,
             0xFFFF_FFFF,
-            &mut Vec::new(),
+            &mut warnings,
         );
         assert!(inline_all.treat_as_char);
-        assert_eq!(inline_all, ObjectPlacement::legacy_inline_defaults());
+        assert_eq!(inline_all.vert_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(inline_all.horz_rel_to, ObjectRelativeTo::Para);
+        assert_eq!(inline_all.text_wrap, ObjectTextWrap::TopAndBottom);
+        assert_eq!(inline_all.text_flow, ObjectTextFlow::BothSides);
+        assert_eq!(inline_all.horz_offset.as_i32(), 1234);
+        assert_eq!(inline_all.vert_offset.as_i32(), 5678);
+        assert!(inline_all.flow_with_text);
+        assert!(inline_all.allow_overlap);
+        assert_eq!(warnings.len(), 3);
     }
 
     #[test]
@@ -7019,6 +7162,7 @@ mod tests {
         // 배치는 속성 word 로만 결정된다 — Flow/TextBox context 는 더
         // 이상 축을 바꾸지 않는다 (이전 TextBox 관례 Para/Square 폐기).
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 8_503,
             y: 2_834,
@@ -7050,11 +7194,13 @@ mod tests {
 
     #[test]
     fn image_placement_from_wire_textbox_context_respects_bit0_inline() {
+        // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
         // 선재 결함 수정 잠금: TextBox 컨텍스트가 bit0 을 무시하고
         // treat_as_char=false 로 강제하던 구거동을 제거했다 — 글상자 안 진짜
         // 인라인 이미지(bit0=1)는 이제 TextBox 컨텍스트에서도 inline 으로
         // 판정된다 (구 테스트 `..._textbox_context_ignores_bit` 대체).
         let geometry = crate::schema::section::Hwp5ShapeComponentGeometry {
+            z_order: 0,
             outer_margin: [0; 4],
             x: 0,
             y: 0,
@@ -7068,7 +7214,9 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(placement.treat_as_char, "TextBox context must respect bit0=1 (inline)");
-        assert_eq!(placement, ObjectPlacement::legacy_inline_defaults());
+        assert_eq!(placement.vert_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(placement.horz_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(placement.text_wrap, ObjectTextWrap::TopAndBottom);
     }
 
     /// Bits 21–23 are Hancom's four-value table (fixture and the
@@ -7112,18 +7260,99 @@ mod tests {
         }
     }
 
-    /// 떠 있는 도형·그림은 정렬 비트를 싣고, 글자처럼 취급이면 그대로 inline
-    /// 기본값이다(예측 집합 보호). 이것을 실패시키는 것: 도형 경로에서
-    /// 정렬을 빼기 / 글자처럼 취급에도 정렬을 싣기.
+    // 이것을 실패시키는 것: 글자처럼 취급에서 정렬을 기본값으로 두기.
     #[test]
-    fn floating_object_gets_alignment_and_inline_object_does_not() {
-        let floating = (1u32 << 10) | (2 << 3);
-        let mut w = Vec::new();
-        let p = object_placement_from_ctrl_properties(floating, 0, 0, &mut w);
-        assert_eq!(p.horz_align, HorzAlign::Center);
-        assert!(w.is_empty(), "{w:?}");
-        let inline = object_placement_from_ctrl_properties(floating | 1, 0, 0, &mut w);
-        assert_eq!(inline, ObjectPlacement::legacy_inline_defaults());
+    fn object_placement_preserves_alignment_for_inline_and_floating() {
+        let mut warnings = Vec::new();
+        for word in [0x0000_0410, 0x0000_0411] {
+            let placement = object_placement_from_ctrl_properties(word, 0, 0, &mut warnings);
+            assert_eq!(placement.horz_align, HorzAlign::Center);
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
+    #[test]
+    fn inline_placement_preserves_paper_offsets_and_overlap() {
+        let mut warnings = Vec::new();
+        let placement =
+            object_placement_from_ctrl_properties(0x046a_4001, 18977, 36512, &mut warnings);
+        assert!(placement.treat_as_char);
+        assert_eq!(placement.vert_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(placement.horz_rel_to, ObjectRelativeTo::Paper);
+        assert_eq!(placement.horz_offset.as_i32(), 18977);
+        assert_eq!(placement.vert_offset.as_i32(), 36512);
+        assert!(placement.allow_overlap);
+        assert!(!placement.flow_with_text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    // 이것을 실패시키는 것: 글자처럼 취급에도 checked_text_wrap 값을 싣기.
+    #[test]
+    fn inline_placement_ignores_wrap_and_side_flow_without_warning() {
+        for word in [0x0000_0001, 0x0040_0001, 0x0060_0001, 0x00c0_0001, 0x0300_0001] {
+            let mut warnings = Vec::new();
+            let placement = object_placement_from_ctrl_properties(word, 0, 0, &mut warnings);
+            assert_eq!(placement.text_wrap, ObjectTextWrap::TopAndBottom);
+            assert_eq!(placement.text_flow, ObjectTextFlow::BothSides);
+            assert!(warnings.is_empty(), "{word:x}: {warnings:?}");
+        }
+    }
+
+    // 이것을 실패시키는 것: 문단 기준일 때만 flow 를 읽기 / flow 일 때 overlap 을 끄기.
+    #[test]
+    fn placement_flow_and_overlap_are_independent_of_anchor_and_inline() {
+        for word in [0x040a_6000, 0x0000_6008, 0x040a_6001] {
+            let placement = object_placement_from_ctrl_properties(word, 0, 0, &mut Vec::new());
+            assert!(placement.flow_with_text, "{word:x}");
+            assert!(placement.allow_overlap, "{word:x}");
+        }
+    }
+
+    // 이것을 실패시키는 것: 글자처럼 취급 조기 반환을 되살리기.
+    #[test]
+    fn inline_image_preserves_horizontal_offset_and_flow() {
+        let geometry = Hwp5ShapeComponentGeometry {
+            z_order: 0,
+            outer_margin: [0; 4],
+            x: 3344,
+            y: 0,
+            width: 100,
+            height: 200,
+        };
+        let placement = image_placement_from_wire(
+            &geometry,
+            ImageProjectionContext::Flow,
+            0x040a_2311,
+            &mut Vec::new(),
+        );
+        assert!(placement.treat_as_char);
+        assert_eq!(placement.horz_offset.as_i32(), 3344);
+        assert!(placement.flow_with_text);
+        assert!(!placement.allow_overlap);
+    }
+
+    // 이것을 실패시키는 것: 글자처럼 취급의 세로 기준을 경고 없이 읽기.
+    #[test]
+    fn inline_placement_warns_on_undefined_vertical_anchor() {
+        let mut warnings = Vec::new();
+        let placement = object_placement_from_ctrl_properties(0x0000_0019, 0, 0, &mut warnings);
+        assert_eq!(placement.vert_rel_to, ObjectRelativeTo::Paper);
+        assert!(matches!(
+            warnings.as_slice(),
+            [Hwp5Warning::ProjectionFallback { subject: "object_placement.vert_rel_to", .. }]
+        ));
+    }
+
+    // 이것을 실패시키는 것: text_flow 를감싸기와 무관하게 싣기.
+    #[test]
+    fn placement_side_flow_is_only_used_for_side_wrapping() {
+        for (word, expected) in
+            [(0x0120_0000, ObjectTextFlow::BothSides), (0x0100_0000, ObjectTextFlow::LeftOnly)]
+        {
+            let placement = object_placement_from_ctrl_properties(word, 0, 0, &mut Vec::new());
+            assert_eq!(placement.text_flow, expected);
+        }
     }
 
     #[test]
@@ -7446,6 +7675,7 @@ mod tests {
                 standalone_render: None,
                 ctrl_id: id(b"gso "),
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -7733,6 +7963,7 @@ mod tests {
                 outer_margin: None,
                 properties,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x,
                     y,
@@ -7777,6 +8008,7 @@ mod tests {
                 standalone_render: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -7816,6 +8048,7 @@ mod tests {
             );
             let (document, _, _) = project_to_core_with_images(
                 vec![section],
+                0,
                 &assets,
                 DecompressBudget::new(MAX_TOTAL_DECOMPRESSED),
             )
@@ -7857,9 +8090,9 @@ mod tests {
     /// flowWithText — 글자처럼 취급 표도 wire 기준·flow 를 그대로 싣는다(한컴
     /// 짝 중 살펴본 것 전부). 기본 flow word 는 `None`.
     ///
-    /// 이것을 실패시키는 것: 표에 `effective_placement` 를 쓰기(머리 표가 inline
-    /// 기본값) / 속성 word 를 표에 안 넘기기(둘 다 `None`) / 접기 기본값에서
-    /// flowWithText 를 빼기(기본 word 가 `Some`).
+    /// 이것을 실패시키는 것: 표에 `effective_placement` 를 쓰기(bit 2 의
+    /// affectLSpacing 이 사라짐) / 속성 word 를 표에 안 넘기기(둘 다 `None`) / 접기
+    /// 기본값에서 flowWithText 를 빼기(기본 word 가 `Some`).
     #[test]
     fn table_placement_carries_wire_values_and_folds_the_default() {
         let (body, _) = projected_table_placement(table_with_ctrl(0x082a_4310, 13, 27_415));
@@ -8661,6 +8894,7 @@ mod tests {
                 look: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 9_884,
                     y: 11_980,
@@ -8712,6 +8946,7 @@ mod tests {
                 list_header_properties: None,
                 text_margin: None,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 17_804,
                     y: 13_900,
@@ -8768,6 +9003,7 @@ mod tests {
                 look: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 13_200,
                     y: 14_280,
@@ -9183,6 +9419,7 @@ mod tests {
         Hwp5Control::OleObject(Hwp5OleObjectControl {
             ctrl_id: 0x6773_6F20,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -9223,6 +9460,7 @@ mod tests {
     ) -> Hwp5Result<(Document<Draft>, ImageStore, Vec<Hwp5Warning>)> {
         project_to_core_with_images_and_ole(
             sections,
+            0,
             &image_plan([]),
             &chart_ole_plan(ole_ids),
             DecompressBudget::new(budget_max),
@@ -9327,6 +9565,7 @@ mod tests {
                 look: None,
                 ctrl_id: 0x6773_6F20,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,
@@ -9536,6 +9775,7 @@ mod shape_style_tests {
             look: Some(look(0, 1, colour_fill(0x00DC_AF86, Hwp5FillPatternKind::None))),
             ctrl_id: 0,
             geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                z_order: 0,
                 outer_margin: [0; 4],
                 x: 0,
                 y: 0,
@@ -9584,6 +9824,7 @@ mod shape_style_tests {
                 standalone_render: None,
                 ctrl_id: 0,
                 geometry: crate::schema::section::Hwp5ShapeComponentGeometry {
+                    z_order: 0,
                     outer_margin: [0; 4],
                     x: 0,
                     y: 0,

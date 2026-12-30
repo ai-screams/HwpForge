@@ -76,6 +76,11 @@ pub(crate) struct ShapeCommon {
     pub shadow: HxShadow,
 }
 
+/// Stacking order written for an object without changing its geometry.
+pub(crate) fn placement_z_order(p: Option<&ObjectPlacement>) -> i32 {
+    p.map_or(0, |p| p.z_order)
+}
+
 /// `<hp:*>` `numberingType` for a shape.
 ///
 /// `None` (the historical inline default) and an inline (`treat_as_char`)
@@ -257,8 +262,8 @@ pub(crate) fn size_protect(ctrl: &Control) -> u32 {
 /// Builds the shape-common block for a drawing object.
 ///
 /// Defaults match 한글's output for a newly created shape:
-/// - zero offset, orgSz = the plan's original box, curSz = the control's
-///   dimensions, `scaMatrix` = the plan's scale
+/// - zero offset, orgSz = the plan's original box, curSz = zero on each
+///   unchanged axis (the current dimension otherwise), `scaMatrix` = the plan's scale
 /// - identity rotation/rendering matrices
 /// - solid black border, white fill, no shadow
 ///
@@ -440,7 +445,10 @@ pub(crate) fn build_shape_common(
         size: (width, height),
         offset: HxOffset { x: 0, y: 0 },
         org_sz: HxSizeAttr { width: org_w, height: org_h },
-        cur_sz: HxSizeAttr { width, height },
+        cur_sz: HxSizeAttr {
+            width: wire_rules::current_size_axis(width, org_w),
+            height: wire_rules::current_size_axis(height, org_h),
+        },
         flip: hx_flip,
         rotation_info: HxRotationInfo {
             angle,
@@ -538,7 +546,7 @@ pub(crate) fn encode_textbox_to_rect(
 
     Ok(HxRect {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -632,7 +640,7 @@ pub(crate) fn encode_rect_to_hx(
 
     Ok(HxRect {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -705,7 +713,7 @@ pub(crate) fn encode_line_to_hx(
 
     Ok(HxLine {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -832,7 +840,7 @@ pub(crate) fn encode_ellipse_to_hx(
     Ok(HxEllipse {
         axis_endpoints: false,
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -951,7 +959,7 @@ pub(crate) fn encode_polygon_to_hx(
 
     Ok(HxPolygon {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1054,7 +1062,7 @@ pub(crate) fn encode_arc_to_hx(
             Control::Arc { definition: hwpforge_core::control::ArcDefinition::AxisEndpoints, .. }
         ),
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1169,7 +1177,7 @@ pub(crate) fn encode_curve_to_hx(
 
     Ok(HxCurve {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1266,7 +1274,7 @@ pub(crate) fn encode_connect_line_to_hx(
 
     Ok(HxConnectLine {
         id: generate_instid(),
-        z_order: 0,
+        z_order: placement_z_order(placement.as_ref()),
         numbering_type: shape_numbering_type(placement.as_ref()),
         text_wrap: shape_text_wrap(placement.as_ref()),
         text_flow: shape_text_flow(placement.as_ref()),
@@ -1380,6 +1388,7 @@ fn set_group_child_offset(xml: &str, x: i32, y: i32) -> String {
 /// at zero for the group encoder to fill in.
 pub(crate) fn encode_text_art_to_xml(ctrl: &Control, as_group_child: bool) -> HwpxResult<String> {
     let (
+        z,
         text,
         shape,
         font_name,
@@ -1419,6 +1428,7 @@ pub(crate) fn encode_text_art_to_xml(ctrl: &Control, as_group_child: bool) -> Hw
                 .map(|p| (p.horz_offset.as_i32(), p.vert_offset.as_i32()))
                 .unwrap_or((0, 0));
             (
+                placement_z_order(placement.as_ref()),
                 text,
                 shape,
                 font_name,
@@ -1471,7 +1481,7 @@ pub(crate) fn encode_text_art_to_xml(ctrl: &Control, as_group_child: bool) -> Hw
     };
 
     Ok(format!(
-        r##"<hp:textart id="{id}" zOrder="0" numberingType="{numbering}" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="0" instid="{instid}" text="{text}"><hp:offset x="{hx}" y="{vy}"/><hp:orgSz width="{org_w}" height="{org_h}"/><hp:curSz width="{cur_w}" height="{cur_h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{center_x}" centerY="{center_y}" rotateimage="1"/><hp:renderingInfo>{trans}{scale}{rot}</hp:renderingInfo><hp:lineShape color="#000000" width="0" style="NONE" endCap="ROUND" headStyle="NORMAL" tailStyle="NORMAL" headfill="0" tailfill="0" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="INNER" alpha="0"/><hc:fillBrush><hc:winBrush {brush}/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>{points}<hp:textartPr fontName="{font_name}" fontStyle="{font_style}" fontType="TTF" textShape="{shape}" lineSpacing="{line_spacing}" charSpacing="{char_spacing}" align="{align}"><hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/></hp:textartPr>{placement}<hp:outMargin left="56" right="56" top="0" bottom="0"/><hp:shapeComment>글맵시</hp:shapeComment></hp:textart>"##,
+        r##"<hp:textart id="{id}" zOrder="{z}" numberingType="{numbering}" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="0" instid="{instid}" text="{text}"><hp:offset x="{hx}" y="{vy}"/><hp:orgSz width="{org_w}" height="{org_h}"/><hp:curSz width="{cur_w}" height="{cur_h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{center_x}" centerY="{center_y}" rotateimage="1"/><hp:renderingInfo>{trans}{scale}{rot}</hp:renderingInfo><hp:lineShape color="#000000" width="0" style="NONE" endCap="ROUND" headStyle="NORMAL" tailStyle="NORMAL" headfill="0" tailfill="0" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="INNER" alpha="0"/><hc:fillBrush><hc:winBrush {brush}/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>{points}<hp:textartPr fontName="{font_name}" fontStyle="{font_style}" fontType="TTF" textShape="{shape}" lineSpacing="{line_spacing}" charSpacing="{char_spacing}" align="{align}"><hp:shadow type="NONE" color="#000000" offsetX="0" offsetY="0" alpha="0"/></hp:textartPr>{placement}<hp:outMargin left="56" right="56" top="0" bottom="0"/><hp:shapeComment>글맵시</hp:shapeComment></hp:textart>"##,
         dropcap = crate::encoder::wire_rules::DEFAULT_DROP_CAP,
         id = id,
         instid = instid,
@@ -1821,7 +1831,7 @@ fn encode_group_picture_xml(
 ///
 /// Layout mirrors the native fixture: container attributes, the shape-common
 /// block (`offset`/`orgSz`/`curSz`/`flip`/`rotationInfo`/`renderingInfo`),
-/// the child shapes in z-order (each with `groupLevel` = parent + 1), then
+/// the child shapes in stored order (each with `groupLevel` = parent + 1), then
 /// `sz`/`pos`/`outMargin`/`shapeComment`. Children carry absolute geometry —
 /// no rescaling (geometry stays in the `hc:` namespace, which the
 /// per-shape encoders already honor).
@@ -1903,7 +1913,7 @@ fn encode_group_at(
     common.push_str(&serialize_with_root(&sc.rotation_info, "hp:rotationInfo")?);
     common.push_str(&serialize_with_root(&sc.rendering_info, "hp:renderingInfo")?);
 
-    // Children in z-order, each at the next group level. `emitted_idx` only
+    // Children in stored order, each at the next group level. `emitted_idx` only
     // advances for children that actually produce XML — a dropped control
     // (Equation/EmbeddedChart/… — see `encode_group_child_xml`) is reported
     // at the index the next written child takes, so every warning's path
@@ -1966,8 +1976,9 @@ fn encode_group_at(
     let id = generate_instid();
     let instid = super::object_ids::core_or_drawn_at(id_slot, "group", inst_id);
     Ok(format!(
-        r#"<hp:container id="{id}" zOrder="0" numberingType="{numbering}" textWrap="{wrap}" textFlow="{flow}" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="{group_level}" instid="{instid}">{common}{children_xml}{sz}{pos}{out_margin}{shape_comment}</hp:container>"#,
+        r#"<hp:container id="{id}" zOrder="{z}" numberingType="{numbering}" textWrap="{wrap}" textFlow="{flow}" lock="0" dropcapstyle="{dropcap}" href="" groupLevel="{group_level}" instid="{instid}">{common}{children_xml}{sz}{pos}{out_margin}{shape_comment}</hp:container>"#,
         dropcap = crate::encoder::wire_rules::DEFAULT_DROP_CAP,
+        z = placement_z_order(placement),
         numbering = shape_numbering_type(placement),
         wrap = shape_text_wrap(placement),
         flow = shape_text_flow(placement),
@@ -2175,11 +2186,12 @@ mod tests {
         assert_eq!(sc.org_sz.height, 4000);
     }
 
+    // 이것을 실패시키는 것: 공통 도형 curSz 에 표시 크기를 그대로 쓰기.
     #[test]
-    fn build_shape_common_cur_sz_matches_dimensions() {
+    fn build_shape_common_cur_sz_elides_unchanged_dimensions() {
         let sc = common(8000, 4000, None);
-        assert_eq!(sc.cur_sz.width, 8000);
-        assert_eq!(sc.cur_sz.height, 4000);
+        assert_eq!(sc.cur_sz.width, 0);
+        assert_eq!(sc.cur_sz.height, 0);
     }
 
     #[test]
@@ -2243,9 +2255,10 @@ mod tests {
         // Children carry groupLevel=1; only the container itself owns <hp:pos>.
         assert!(xml.contains(r#"groupLevel="1""#), "child groupLevel not set");
         assert_eq!(xml.matches("<hp:pos ").count(), 1, "only the container has <hp:pos>");
+        // 이것을 실패시키는 것: 최상위 묶음 curSz 에 표시 크기를 쓰기.
         assert_eq!(
             normalize_ids(&xml),
-            r##"<hp:container id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="#"><hp:offset x="0" y="0"/><hp:orgSz width="24358" height="12426"/><hp:curSz width="24358" height="12426"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="12179" centerY="6213" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:rect id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#" ratio="0"><hp:offset x="0" y="1365"/><hp:orgSz width="14922" height="7780"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="7461" centerY="3890" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="1365"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="14922" y="0"/><hc:pt2 x="14922" y="7780"/><hc:pt3 x="0" y="7780"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>사각형입니다.</hp:shapeComment></hp:rect><hp:rect id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#" ratio="0"><hp:offset x="17360" y="0"/><hp:orgSz width="6998" height="12426"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="3499" centerY="6213" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="17360" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="6998" y="0"/><hc:pt2 x="6998" y="12426"/><hc:pt3 x="0" y="12426"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>사각형입니다.</hp:shapeComment></hp:rect><hp:sz width="24358" widthRelTo="ABSOLUTE" height="12426" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="0" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>묶음 개체입니다.</hp:shapeComment></hp:container>"##
+            r##"<hp:container id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="#"><hp:offset x="0" y="0"/><hp:orgSz width="24358" height="12426"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="12179" centerY="6213" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:rect id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#" ratio="0"><hp:offset x="0" y="1365"/><hp:orgSz width="14922" height="7780"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="7461" centerY="3890" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="1365"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="14922" y="0"/><hc:pt2 x="14922" y="7780"/><hc:pt3 x="0" y="7780"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>사각형입니다.</hp:shapeComment></hp:rect><hp:rect id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#" ratio="0"><hp:offset x="17360" y="0"/><hp:orgSz width="6998" height="12426"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="3499" centerY="6213" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="17360" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="6998" y="0"/><hc:pt2 x="6998" y="12426"/><hc:pt3 x="0" y="12426"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>사각형입니다.</hp:shapeComment></hp:rect><hp:sz width="24358" widthRelTo="ABSOLUTE" height="12426" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="0" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>묶음 개체입니다.</hp:shapeComment></hp:container>"##
         );
     }
 
@@ -2435,9 +2448,10 @@ mod tests {
         );
         // Only the outermost container owns <hp:pos>; nested ones omit it.
         assert_eq!(xml.matches("<hp:pos ").count(), 1, "only the outer container has <hp:pos>");
+        // 이것을 실패시키는 것: 최상위 묶음 curSz 에 표시 크기를 쓰기.
         assert_eq!(
             normalize_ids(&xml),
-            r##"<hp:container id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="#"><hp:offset x="0" y="0"/><hp:orgSz width="42520" height="13422"/><hp:curSz width="42520" height="13422"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="21260" centerY="6711" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:container id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#"><hp:offset x="0" y="0"/><hp:orgSz width="13604" height="12512"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="6802" centerY="6256" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:rect id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="2" instid="#" ratio="0"><hp:offset x="0" y="0"/><hp:orgSz width="12440" height="6000"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="6220" centerY="3000" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="12440" y="0"/><hc:pt2 x="12440" y="6000"/><hc:pt3 x="0" y="6000"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>사각형입니다.</hp:shapeComment></hp:rect><hp:ellipse id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="2" instid="#" intervalDirty="0" hasArcPr="0" arcType="NORMAL"><hp:offset x="1164" y="6512"/><hp:orgSz width="10232" height="6000"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="5116" centerY="3000" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="1164" e4="0" e5="1" e6="6512"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:center x="5116" y="3000"/><hc:ax1 x="10232" y="3000"/><hc:ax2 x="5116" y="6000"/><hc:start1 x="0" y="0"/><hc:end1 x="0" y="0"/><hc:start2 x="0" y="0"/><hc:end2 x="0" y="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>타원입니다.</hp:shapeComment></hp:ellipse><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>묶음 개체입니다.</hp:shapeComment></hp:container><hp:line id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#" isReverseHV="0"><hp:offset x="525" y="13422"/><hp:orgSz width="20000" height="0"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="10000" centerY="0" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="525" e4="0" e5="1" e6="13422"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:startPt x="0" y="0"/><hc:endPt x="20000" y="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>선입니다.</hp:shapeComment></hp:line><hp:sz width="42520" widthRelTo="ABSOLUTE" height="13422" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="0" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>묶음 개체입니다.</hp:shapeComment></hp:container>"##
+            r##"<hp:container id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="#"><hp:offset x="0" y="0"/><hp:orgSz width="42520" height="13422"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="21260" centerY="6711" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:container id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#"><hp:offset x="0" y="0"/><hp:orgSz width="13604" height="12512"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="6802" centerY="6256" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:rect id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="2" instid="#" ratio="0"><hp:offset x="0" y="0"/><hp:orgSz width="12440" height="6000"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="6220" centerY="3000" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="12440" y="0"/><hc:pt2 x="12440" y="6000"/><hc:pt3 x="0" y="6000"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>사각형입니다.</hp:shapeComment></hp:rect><hp:ellipse id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="2" instid="#" intervalDirty="0" hasArcPr="0" arcType="NORMAL"><hp:offset x="1164" y="6512"/><hp:orgSz width="10232" height="6000"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="5116" centerY="3000" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="1164" e4="0" e5="1" e6="6512"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:fillBrush><hc:winBrush faceColor="#FFFFFF" hatchColor="#000000" alpha="0"/></hc:fillBrush><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:center x="5116" y="3000"/><hc:ax1 x="10232" y="3000"/><hc:ax2 x="5116" y="6000"/><hc:start1 x="0" y="0"/><hc:end1 x="0" y="0"/><hc:start2 x="0" y="0"/><hc:end2 x="0" y="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>타원입니다.</hp:shapeComment></hp:ellipse><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>묶음 개체입니다.</hp:shapeComment></hp:container><hp:line id="#" zOrder="0" numberingType="NONE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="1" instid="#" isReverseHV="0"><hp:offset x="525" y="13422"/><hp:orgSz width="20000" height="0"/><hp:curSz width="0" height="0"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="10000" centerY="0" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="525" e4="0" e5="1" e6="13422"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/><hc:startPt x="0" y="0"/><hc:endPt x="20000" y="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>선입니다.</hp:shapeComment></hp:line><hp:sz width="42520" widthRelTo="ABSOLUTE" height="13422" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="0" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>묶음 개체입니다.</hp:shapeComment></hp:container>"##
         );
     }
 

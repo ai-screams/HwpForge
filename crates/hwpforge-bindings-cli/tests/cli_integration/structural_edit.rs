@@ -489,8 +489,163 @@ fn preserving_delete_matches_codec_and_preserves_failed_output() {
             "-o",
             path.to_str().unwrap(),
         ]);
-        assert_eq!(code, 1);
+        assert_eq!(code, 2);
     }
     assert_eq!(std::fs::read(&output).unwrap(), codec);
+    assert!(!absent.exists());
+}
+
+// 이것을 실패시키는 것: 규칙 코드 가림, 삭제 안내 누락, 거부 뒤 출력 파일 생성.
+#[test]
+fn preserving_delete_refusals_keep_public_codes_and_no_output() {
+    use super::errors::cell_package as package;
+    use hwpforge_smithy_hwpx::{HwpxStructuralEditor, ParagraphLocator, StructuralEditError};
+    let dir = test_tmp();
+    let input = dir.join("refusal.hwpx");
+    let output = dir.join("absent.hwpx");
+    let base = preserving_fixture::paragraph_base();
+
+    for (bytes, index, expected) in [
+        (
+            package::splice(
+                &base,
+                "id=\"701\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\"",
+                "id=\"701\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"1\"",
+            ),
+            1,
+            "HARD_BREAK_LOSS",
+        ),
+        (base.clone(), 0, "PROTECTED_FIELD_RANGE"),
+        (
+            package::splice(&base, "id=\"701\"", "id=\"701\" mystery='1'"),
+            1,
+            "INPUT_ENTRIES_NOT_CARRIED",
+        ),
+    ] {
+        std::fs::write(&input, &bytes).unwrap();
+        let (info, _, exit) = run_json(&[
+            "delete-para",
+            input.to_str().unwrap(),
+            "--section",
+            "0",
+            "--index",
+            &index.to_string(),
+            "-o",
+            output.to_str().unwrap(),
+        ]);
+        assert_eq!(exit, if expected == "PROTECTED_FIELD_RANGE" { 2 } else { 1 }, "{info}");
+        assert_eq!(info["code"], expected);
+        if expected == "INPUT_ENTRIES_NOT_CARRIED" {
+            let StructuralEditError::PreservingDeleteRefused { admission, reason } =
+                HwpxStructuralEditor::delete_paragraphs(
+                    &bytes,
+                    &[ParagraphLocator { section: 0, index }],
+                )
+                .unwrap_err()
+            else {
+                panic!("expected preserving deletion refusal")
+            };
+            assert!(matches!(*admission, StructuralEditError::UncarriedZipEntries { .. }));
+            assert_eq!(
+                reason,
+                "paragraph 0:1 could not be proven to be plain text or empty in the source"
+            );
+            assert_eq!(
+                info["hint"],
+                hwpforge::ops::OpsError::StructuralEdit(
+                    StructuralEditError::PreservingDeleteRefused {
+                        admission: Box::new(StructuralEditError::UncarriedZipEntries {
+                            entries: Vec::new()
+                        }),
+                        reason: "source".into()
+                    }
+                )
+                .hint()
+                .unwrap()
+            );
+        }
+        assert!(!output.exists());
+    }
+}
+
+// 이것을 실패시키는 것: CLI 삽입 거부의 우선 분기 제거.
+#[test]
+fn preserving_insert_matches_codec_and_writes_no_output_on_refusal() {
+    use super::errors::cell_package as package;
+    use hwpforge_smithy_hwpx::{HwpxStructuralEditor, InsertPosition, ParagraphLocator};
+    let dir = test_tmp();
+    let input = dir.join("insert-input.hwpx");
+    let output = dir.join("insert-output.hwpx");
+    let absent = dir.join("insert-absent.hwpx");
+    let base = preserving_fixture::paragraph_base();
+    std::fs::write(&input, &base).unwrap();
+    let codec = HwpxStructuralEditor::insert_paragraphs(
+        &base,
+        ParagraphLocator { section: 0, index: 1 },
+        InsertPosition::After,
+        &["추가".into()],
+    )
+    .unwrap();
+    let (info, _, code) = run_json(&[
+        "insert-para",
+        input.to_str().unwrap(),
+        "--section",
+        "0",
+        "--anchor",
+        "1",
+        "--text",
+        "추가",
+        "-o",
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{info}");
+    assert_eq!(std::fs::read(&output).unwrap(), codec);
+    assert_eq!(
+        info["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w.as_str().unwrap().split(':').next().unwrap())
+            .collect::<Vec<_>>(),
+        ["PREVIEW_REMOVED"]
+    );
+    let bad = package::splice(&base, "<hp:t>삭제할 문단", "<hp:t charStyleIDRef='0'>삭제할 문단");
+    std::fs::write(&input, &bad).unwrap();
+    let (info, _, code) = run_json(&[
+        "insert-para",
+        input.to_str().unwrap(),
+        "--section",
+        "0",
+        "--anchor",
+        "1",
+        "--text",
+        "추가",
+        "-o",
+        absent.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(info["code"], "INPUT_ENTRIES_NOT_CARRIED");
+    assert_eq!(
+        info["message"].as_str().unwrap().matches("; source-preserving insertion: ").count(),
+        1
+    );
+    assert_eq!(info["hint"], "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 다른 문단을 기준으로 삼으세요.");
+    assert!(!absent.exists());
+    std::fs::write(&input, &base).unwrap();
+    let (info, _, code) = run_json(&[
+        "insert-para",
+        input.to_str().unwrap(),
+        "--section",
+        "0",
+        "--anchor",
+        "0",
+        "--before",
+        "--text",
+        "추가",
+        "-o",
+        absent.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(info["code"], "INSERT_BEFORE_SECTION_PROPERTIES");
     assert!(!absent.exists());
 }

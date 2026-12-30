@@ -71,6 +71,22 @@ crates.io 패키지 이름은 `hwpforge-bindings-mcp`이고 설치되는 바이�
 | `hwpforge_restyle`   | 기존 HWPX에 다른 스타일 프리셋을 적용합니다              | `file_path`, `preset`, `output_path`(.hwpx)                                                                             |
 | `hwpforge_templates` | 스타일 프리셋 목록을 돌려줍니다                          | `name`(선택, 프리셋 이름 필터)                                                                                          |
 
+#### hwpforge_to_md
+
+이 도구는 styled Markdown을 씁니다. 종류·소속·생략 손실은 `data.warnings`의 `{code,message,hint?}` 객체에서 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 메시지로 받습니다. 원래 빈 일반 각주·미주는 참조·정의 없이 생략하고 번호를 소비하지 않습니다. 종류·이유와 적용 조건은 [Markdown 쓰기 손실 경고](../guide/markdown-bridge.md#markdown-쓰기-손실-경고)를 참고하세요.
+
+styled 쓰기는 각주·미주의 실제 목록·이어지는 문단·제목·코드·표·그림을 정의 안에 보존합니다. 메모 밖 중첩 주석은 별도 참조·정의로 쓰고, 보존한 중첩 발생처마다 `PLACEMENT_INCOMPATIBLE`을 냅니다. 다만 원래 빈 주석은 생략하며, 원래 빈 주석은 아니지만 그린 본문이 빈 중첩 주석(LF·CR·비분리 공백·책갈피만 있는 경우 등)은 `(주: …)` 인라인 표현으로 쓰고 `REPRESENTATION_LOST`의 `container_flattened`를 냅니다. 쓰기 경고는 원래 Core run 경로를 가리키며 Rust에서는 `path: Some(…)`, `range: None`입니다. 메모 본문 안 주석은 기존 `(주: …)` 표현을 유지합니다. 경고는 기존 순서와 `data.warnings`의 `{code,message,hint?}` 형식을 유지합니다.
+
+#### hwpforge_convert
+
+`hwpforge_convert`가 Markdown을 읽으면서 허용하지 않는 링크 주소를 버리면 같은 경고 객체에 `REPRESENTATION_LOST`와 원문 UTF-8 바이트 범위가 남습니다.
+
+일반 HTML 주석은 본문, 각주 정의, HTML 표 칸 안에서는 버리고 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`) 경고에 원문 바이트 범위를 남깁니다. HTML 표의 칸 사이에 놓인 주석은 오류입니다.
+
+`hwpforge_convert`는 각주·미주 정의의 블록·링크·그림·표와 반복·유한 중첩 참조를 읽습니다. 정의 안 참조는 원문 사용처마다 `data.warnings`의 `{code,message,hint?}` 객체로 `PLACEMENT_INCOMPATIBLE`을 알립니다. 메시지 범위는 BOM·frontmatter를 포함한 전체 원문의 UTF-8 바이트이고 정의 복제로 늘지 않습니다. 경고의 기존 순서를 유지합니다. 순환·참조 사슬 32개 초과(Rust `E6003`)와 글·구조·복제 문자열을 센 문서당 8 MiB 예산 초과(`E6016`)는 기존 `MD_DECODE_FAILED`로 실패합니다. [지원 블록과 쓰기 제한](../guide/markdown-bridge.md#markdown-안의-html)을 참고하세요.
+
+#### hwpforge_to_json
+
 `hwpforge_to_json`의 인라인 응답은 직렬화된 응답이 1 MB 미만일 때만 가능하며, 더 큰 내보내기는 `OUTPUT_TOO_LARGE`로 거부되므로 `output_path`를 주세요. 전체 문서 내보내기는 `hwpforge_from_json`이, `section`을 준 내보내기는 `hwpforge_patch`가 읽습니다.
 
 MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 패키지의 서명·암호화 상태는 승계되지 않습니다.
@@ -134,9 +150,11 @@ MCP `hwpforge_from_json`이나 Markdown으로 HWPX를 재생성할 때 원본 �
 
 편집 도구의 동작 규칙은 [CLI 레퍼런스](./cli.md)의 대응하는 명령(예: `hwpforge_insert_para`는 `insert-para`)과 같습니다. 주의할 점은 다음과 같습니다.
 
+- 원문 보존 patch·fill과 원문 보존 경로로 처리되는 set-cell은, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지 않고 header를 바이트 그대로 둡니다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만 출력에서 그 내용이 빠진다는 뜻은 아닙니다. 정의 번호를 다시 매겨야 하거나 그 밖의 header 차이가 있어 문서 전체를 다시 써야 하는 patch·fill은, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 patch도 이 경우 거부됩니다. `format_version`이 없는 이전 판 JSON으로 hwpforge_patch하면 문서 전체를 다시 쓰며, 입력에 읽지 못한 내용(CONTENT_LOST 등)이 있으면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 구역을 다시 내보내 hwpforge_patch하세요.
 - `hwpforge_patch`는 문단 구조를 바꾸지 못합니다. 의미 텍스트 슬롯의 개수나 경로가 다르면 거부되며, 문단 추가·삭제는 `hwpforge_insert_para`·`hwpforge_delete_para`, 표 셀은 `hwpforge_set_cell`, 구조가 바뀐 문서 재구성은 `hwpforge_from_json`을 씁니다.
-- `hwpforge_delete_para`: 한컴 저장 HWPX에서도 검증 가능한 최상위 본문 평문·빈 문단을 삭제할 수 있습니다. 문단 번호는 입력 문서의 위치 기준입니다. 원문 보존 경로는 한 요청에 한 문단을 받아 대상 문단만 제거하며, 생존 문단의 줄 조판 캐시·표 높이·ID와 관련 없는 부속 데이터를 유지합니다. 위치에 따라 줄 폭이 바뀔 수 있는 문서는 원래 admission 오류로 거부합니다. header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다른 문서도 이 경로로 지울 수 있습니다. header는 바이트 그대로 남고, 입력을 읽을 때 생긴 `PARAGRAPH_MEASURE_NORMALIZED` 경고는 그대로 보고될 수 있습니다. 기존 Preview와 관련 연결은 제거하고 `PREVIEW_REMOVED`를 알립니다. 한컴에서 다시 저장하면 미리보기가 만들어집니다. 검증할 수 없는 입력은 기존 오류로 거부하며 출력하지 않습니다.
-- `hwpforge_insert_para`·`hwpforge_stamp`와 보존 범위 밖 `hwpforge_set_cell`은 왕복 안전한 입력만 편집합니다. 인코더가 ZIP 엔트리를 모두 실어 보낼 수 없는 문서, 곧 한컴이 저장하며 `Preview/*`와 `META-INF/container.rdf`를 더한 문서는 거부됩니다. 이런 문서에도 `hwpforge_to_json` + `hwpforge_patch`(텍스트)와 `hwpforge_fill`(누름틀)은 쓸 수 있습니다.
+- `hwpforge_delete_para`: 한컴 저장 HWPX에서도 검증 가능한 최상위 본문 평문·빈 문단을 삭제할 수 있습니다. 문단 번호는 입력 문서의 위치 기준입니다. 원문 보존 경로는 한 요청에 한 문단을 받아 대상 문단만 제거하며, 생존 문단의 줄 조판 캐시·표 높이·ID와 관련 없는 부속 데이터를 유지합니다. 위치에 따라 줄 폭이 바뀔 수 있어 남는 줄 조판 캐시의 안전성을 증명할 수 없는 문서는 원문 보존 삭제를 거부합니다. header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다른 문서도 이 경로로 지울 수 있습니다. header는 바이트 그대로 남고, 입력을 읽을 때 생긴 `PARAGRAPH_MEASURE_NORMALIZED` 경고는 그대로 보고될 수 있습니다. 기존 Preview와 관련 연결은 제거하고 `PREVIEW_REMOVED`를 알립니다. 한컴에서 다시 저장하면 미리보기가 만들어집니다. 무변경 왕복 비교 또는 ZIP carry 검사에 실패한 뒤 원문 보존 삭제가 거부되면, 도달한 문단·요청 규칙(범위 밖 구역·문단, 중복 대상, 참조, 보호 필드, 쪽·단 나누기, 빈 구역, 구역 속성 문단)의 코드를 반환합니다. 나머지 거부는 admission 코드(`INPUT_NOT_ROUNDTRIP_SAFE`, `INPUT_ENTRIES_NOT_CARRIED` 또는 해당 admission의 codec 코드)를 유지하고 메시지 끝에 `; source-preserving deletion: <사유>`를 붙입니다. 문서·구역 단위 한계가 먼저 발견될 수 있으므로 같은 쪽 나누기 문단도 문서에 따라 규칙 코드나 admission 코드로 거부될 수 있습니다. 다른 문단이 같은 사유로 거부된다고 보장하지 않습니다. 실패하면 출력 파일이 없으며, CLI 종료 코드는 보호 필드 거부가 2, 나머지 삭제 거부가 1입니다. 사유가 붙은 거부에는 삭제 전용 안내 하나만 제공하며 미리보기 후첨은 붙이지 않습니다.
+- `hwpforge_insert_para`: 무변경 왕복 비교 또는 ZIP carry 검사만 실패하면 원문 보존 삽입을 시도합니다. 기존 문단은 유지하고 새 문단에 줄 조판 캐시를 넣지 않습니다. 거부 조건과 규칙 오류 예외는 [CLI 삽입 규칙](cli.md#insert-para)에서 확인합니다.
+- `hwpforge_stamp`와 보존 범위 밖 `hwpforge_set_cell`은 왕복 안전한 입력만 편집합니다. 인코더가 ZIP 엔트리를 모두 실어 보낼 수 없는 문서, 곧 한컴이 저장하며 `Preview/*`와 `META-INF/container.rdf`를 더한 문서는 거부됩니다. 이런 문서에도 `hwpforge_to_json` + `hwpforge_patch`(텍스트)와 `hwpforge_fill`(누름틀)은 쓸 수 있습니다.
 - `hwpforge_stamp`는 `hwpforge_stamp_plan`이 준 후보 객체를 그대로 복사해 `action`(`{"field":{"name":"…"}}` 또는 `"ignore"`)만 더합니다. 지침 문맥의 후보는 자동 적용되지 않습니다.
 
 요청한 모든 칸이 본문 직속 표의 한 문단·한 텍스트 run(빈 run 포함)이고 원문 위치와 header 보존을 확인할 수 있으면 텍스트 슬롯만 바꿉니다. 문단·표 속성과 슬롯 밖 미해석 원문은 유지합니다. 실제 값이 바뀌면 기존 Preview와 연결을 제거하고 `PREVIEW_REMOVED`를 알리며, 같은 값은 원본 바이트를 반환합니다. 입력 경고는 한 번 남으며 header 수선을 뜻하지 않습니다. 한 칸이라도 이 범위 밖이거나 텍스트 치환을 지원하지 않으면 파일 전체에 기존 왕복 안전성·패키지 보존 검사와 재인코드를 적용합니다. 주소 오류와 검증 실패는 오류로 끝납니다.

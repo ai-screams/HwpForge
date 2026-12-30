@@ -20,8 +20,8 @@ use hwpforge_core::table::{
 };
 use hwpforge_core::PageSettings;
 use hwpforge_foundation::{
-    ApplyPageType, BorderLineType, CharShapeIndex, Color, HwpUnit, PageNumberPosition,
-    ParaShapeIndex, StyleRef, TextDirection,
+    ApplyPageType, BorderLineType, CharShapeIndex, Color, HwpUnit, NumberingIndex,
+    PageNumberPosition, ParaShapeIndex, StyleRef, TextDirection,
 };
 
 use crate::color::parse_hex_color_raw;
@@ -39,6 +39,12 @@ use crate::schema::section::{
 /// deeply nested table structures. 32 levels is far beyond any
 /// legitimate document.
 pub(crate) const MAX_NESTING_DEPTH: usize = hwpforge_core::MAX_NESTING_DEPTH;
+
+/// Why a chart's stored placement is replaced when written.
+const CHART_PLACEMENT_NOT_CARRIED_REASON: &str = concat!(
+    "stored zOrder, wrap, position, margin, size basis or protection, lock, numbering ",
+    "or drop cap differs from the fixed values a chart is written with",
+);
 
 fn decode_table_page_break(value: &str) -> HwpxResult<TablePageBreak> {
     match value {
@@ -99,6 +105,8 @@ fn decode_optional_hwp_unit(value: i32, field_name: &str) -> HwpxResult<Option<H
 /// Result of parsing a section XML file.
 #[derive(Debug)]
 pub struct SectionParseResult {
+    pub(crate) image_references: Vec<String>,
+    pub(crate) outline_numbering: Option<NumberingIndex>,
     pub(crate) master_page_cnt: u32,
     pub(crate) has_memo: bool,
     pub(crate) source: super::source_map::SourceRecorder,
@@ -290,6 +298,16 @@ pub(crate) fn parse_section_with_references(
                     if let Some(case) = &switch.case {
                         if let Some(hx_chart) = &case.chart {
                             if let Some(run) = decode_chart(hx_chart, char_shape_id, chart_xmls)? {
+                                if !crate::encoder::section::chart_placement_is_what_the_writer_stores(hx_chart) {
+                                    ctx.enter(super::PathSeg::BodyParagraph(para_idx));
+                                    ctx.enter(super::PathSeg::Run(run_idx));
+                                    ctx.placement_not_carried(
+                                        "chart",
+                                        CHART_PLACEMENT_NOT_CARRIED_REASON,
+                                    );
+                                    ctx.leave();
+                                    ctx.leave();
+                                }
                                 para.runs.push(run);
                             } else {
                                 // The run conversion left this chart to this
@@ -314,6 +332,8 @@ pub(crate) fn parse_section_with_references(
 
     let page_number = PageNumber::first_in(&paragraphs);
     Ok(SectionParseResult {
+        image_references: ctx.image_references,
+        outline_numbering: ctx.source.outline_numbering(),
         master_page_cnt,
         has_memo: ctx.has_memo,
         paragraphs,
@@ -341,6 +361,7 @@ pub(crate) fn parse_section_with_references(
 /// [`enter`]: DecodeCtx::enter
 /// [`leave`]: DecodeCtx::leave
 pub(crate) struct DecodeCtx {
+    image_references: Vec<String>,
     source_node: usize,
     has_memo: bool,
     references: Option<crate::header_references::HeaderReferences>,
@@ -393,6 +414,14 @@ pub(crate) struct GroupCalls {
 }
 
 impl DecodeCtx {
+    /// 비어 있지 않은 그림 참조를 기록하고 Core 키를 돌려준다.
+    pub(crate) fn image_key(&mut self, reference: &str) -> String {
+        if !reference.is_empty() {
+            self.image_references.push(reference.to_string());
+        }
+        super::image_size::image_core_key(reference)
+    }
+
     fn char_index(&self, id: u32) -> HwpxResult<CharShapeIndex> {
         self.references
             .as_ref()
@@ -425,6 +454,7 @@ impl DecodeCtx {
             source: super::source_map::SourceRecorder::default(),
             last_origins: Vec::new(),
             warnings: Vec::new(),
+            image_references: Vec::new(),
             path: vec![super::PathSeg::Section(section_index)],
             part: part.into(),
             group_child_depth: 0,
@@ -449,6 +479,7 @@ impl DecodeCtx {
             source: super::source_map::SourceRecorder::default(),
             last_origins: Vec::new(),
             warnings: Vec::new(),
+            image_references: Vec::new(),
             path: vec![super::PathSeg::Section(section_index), super::PathSeg::MasterPage(global)],
             part: crate::encoder::package::masterpage_part_name(global),
             group_child_depth: 0,
@@ -517,6 +548,20 @@ impl DecodeCtx {
                 "element inside a run is not carried by Core",
             );
         }
+    }
+
+    /// Reports a stored placement that the writer replaces without losing content.
+    pub(crate) fn placement_not_carried(
+        &mut self,
+        element: &'static str,
+        reason: impl Into<String>,
+    ) {
+        self.warnings.push(super::DecodeWarning::PlacementNotCarried {
+            part: self.part.clone(),
+            path: super::ParagraphPath(self.path.clone()),
+            element,
+            reason: reason.into(),
+        });
     }
 
     /// 현재 자리에 [`DecodeWarning::ContentLost`](super::DecodeWarning::ContentLost)
@@ -1776,7 +1821,11 @@ fn convert_table(hx: &HxTable, depth: usize, ctx: &mut DecodeCtx) -> HwpxResult<
         saved_sz_height,
         table_pos_is_default_flow(hx.pos.as_ref()),
     ));
-    if let Some(placement) = decode_table_placement(hx, ctx) {
+    if let Some(placement) = super::shapes::with_z_order(
+        decode_table_placement(hx, ctx),
+        hx.z_order,
+        crate::encoder::table_default_placement,
+    ) {
         table = table.with_placement(placement);
     }
     // the size lock. 이것을 실패시키는 것: 읽지 않기
@@ -2019,7 +2068,7 @@ pub(crate) fn convert_picture(
     let path = if img.binary_item_id_ref.is_empty() {
         String::new()
     } else {
-        format!("BinData/{}", img.binary_item_id_ref)
+        ctx.image_key(&img.binary_item_id_ref)
     };
     let format = guess_image_format(&img.binary_item_id_ref);
 
@@ -2051,6 +2100,13 @@ pub(crate) fn convert_picture(
         decode_image_placement(hx, ctx),
         hx.out_margin.as_ref(),
     )?;
+    if placement.is_none() && hx.z_order != 0 && !ctx.is_direct_group_child() {
+        ctx.placement_not_carried(
+            "pic",
+            format!("zOrder {} on a picture without hp:pos; it is written as 0", hx.z_order),
+        );
+    }
+    let placement = placement.map(|p| p.with_z_order(hx.z_order));
 
     let mut image: Image = Image::new(path, width, height, format);
     if let Some(value) = caption {
@@ -2399,8 +2455,8 @@ fn decode_note_paragraphs(
 /// 쌍 시그니처 (인코더 `inject_note_autonum_head` 와 대칭):
 /// run[0] = autoNum(FOOTNOTE/ENDNOTE)-전용 ctrl 만 담은 run (텍스트·개체 없음),
 /// run[1] = 정확히 한 칸 공백(`" "`) 텍스트만 담은 spacer run.
-/// titleMark 첫 run 문단에는 인코더가 주입하지 않으므로 (NoteHeadSkipped
-/// 경고) offset 변형은 없다 — 오탐 범위를 넓히지 않는다.
+/// 제목 여부와 관계없이 선두 두 run만 인식한다. 뒤쪽의 유사 쌍은
+/// 저작 내용일 수 있으므로 offset 탐색으로 오탐 범위를 넓히지 않는다.
 /// Returns how many leading runs of the first paragraph the pair takes.
 pub(crate) fn injected_head_range(sub_list: &HxSubList) -> Option<usize> {
     let first = sub_list.paragraphs.first()?;
@@ -3475,7 +3531,7 @@ pub(crate) fn parse_master_page(
     image_pixels: &HashMap<String, (u32, u32)>,
 ) -> HwpxResult<(hwpforge_core::section::MasterPage, Vec<super::DecodeWarning>)> {
     parse_master_page_with_references(xml, section_index, global, image_pixels, None)
-        .map(|(master, warnings, _)| (master, warnings))
+        .map(|(master, warnings, _, _)| (master, warnings))
 }
 
 pub(crate) fn parse_master_page_with_references(
@@ -3484,7 +3540,8 @@ pub(crate) fn parse_master_page_with_references(
     global: usize,
     image_pixels: &HashMap<String, (u32, u32)>,
     references: Option<&crate::header_references::HeaderReferences>,
-) -> HwpxResult<(hwpforge_core::section::MasterPage, Vec<super::DecodeWarning>, bool)> {
+) -> HwpxResult<(hwpforge_core::section::MasterPage, Vec<super::DecodeWarning>, bool, Vec<String>)>
+{
     use hwpforge_core::section::{MasterPage, MasterPageSpecial};
 
     let file = crate::encoder::package::masterpage_part_name(global);
@@ -3592,7 +3649,7 @@ pub(crate) fn parse_master_page_with_references(
     master.special = special;
     master.page_duplicate = page_duplicate;
     master.page_front = page_front;
-    Ok((master, ctx.warnings, ctx.has_memo))
+    Ok((master, ctx.warnings, ctx.has_memo, ctx.image_references))
 }
 
 /// Reads an `xs:boolean` master page attribute (`0`/`1`/`false`/`true`,
@@ -3745,40 +3802,45 @@ mod tests {
         );
     }
 
-    /// titleMark 첫 run 문단에는 인코더가 주입하지 않으므로
-    /// (`NoteHeadSkipped`) 디코더도 offset 변형 없이 선두 쌍만 드롭한다 —
-    /// titleMark 문단의 후속 run 들은 오탐 없이 그대로 보존돼야 한다.
+    /// Only the leading pair is synthetic; later lookalikes may be authored content.
+    // 이것을 실패시키는 것: 쌍 인식 제거, 걷어 내기 전 runs[0]만 제목 판정,
+    // 임의 offset 탐색, spacer를 두 칸까지 허용.
     #[test]
-    fn injected_head_range_honors_title_mark_offset() {
-        use crate::schema::section::{
-            HxAutoNum, HxCtrl, HxParagraph, HxSubList, HxText, HxTitleMark,
-        };
-        let head = crate::decoder::section::tests::head_run();
+    fn injected_head_pair_preserves_heading_and_authored_lookalikes() {
+        use crate::schema::section::{HxFootNote, HxParagraph, HxSubList, HxText, HxTitleMark};
+        let head = head_run();
         let mut spacer = empty_hx_run();
         spacer.texts = vec![HxText::new(" ")];
         let mut title = empty_hx_run();
         title.title_mark = Some(HxTitleMark { ignore: false });
+        title.texts = vec![HxText::new("제목")];
+        let make = |runs| HxSubList {
+            paragraphs: vec![HxParagraph { runs, ..Default::default() }],
+            ..Default::default()
+        };
+        let leading = make(vec![head.clone(), spacer.clone(), title.clone()]);
+        assert_eq!(super::injected_head_range(&leading), Some(2));
+        let note = HxFootNote { sub_list: leading, number: None, suffix_char: None, inst_id: None };
+        let decoded =
+            super::decode_note_paragraphs(&note, 0, &mut super::DecodeCtx::new(0)).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].heading_level, Some(1));
+        assert_eq!(decoded[0].text_content(), "제목");
+        assert_eq!(decoded[0].runs.len(), 1);
         let mut body = empty_hx_run();
         body.texts = vec![HxText::new("본문")];
-
-        let make = |runs: Vec<crate::schema::section::HxRun>| HxSubList {
-            paragraphs: vec![HxParagraph { runs, ..HxParagraph::default() }],
-            ..HxSubList::default()
-        };
-        let _ = HxCtrl::default();
-        let _ = HxAutoNum { num: 0, num_type: String::new(), auto_num_format: None };
-
-        assert_eq!(
-            super::injected_head_range(&make(vec![head.clone(), spacer.clone(), body.clone()])),
-            Some(2),
-            "기본 offset 0"
-        );
-        assert_eq!(
-            super::injected_head_range(&make(vec![title, head, spacer, body])),
-            None,
-            "titleMark 첫 run 문단은 인코더가 주입하지 않으므로 쌍 미탐지 — \
-             후속 run 을 오탐 삭제하면 저작 내용 손실 (오탐 확대 방지)"
-        );
+        let later = make(vec![title, head.clone(), spacer.clone(), body]);
+        assert_eq!(super::injected_head_range(&later), None);
+        let later_note =
+            HxFootNote { sub_list: later, number: None, suffix_char: None, inst_id: None };
+        let read =
+            super::decode_note_paragraphs(&later_note, 0, &mut super::DecodeCtx::new(0)).unwrap();
+        assert_eq!(read[0].text_content(), "제목 본문");
+        let mut fused = head.clone();
+        fused.texts = vec![HxText::new("저작 글")];
+        assert_eq!(super::injected_head_range(&make(vec![fused, spacer.clone()])), None);
+        spacer.texts = vec![HxText::new("  ")];
+        assert_eq!(super::injected_head_range(&make(vec![head, spacer])), None);
     }
 
     /// autoNum(FOOTNOTE)-전용 head run (offset 대칭 테스트 공용).
@@ -7751,5 +7813,18 @@ mod loss_evidence_tests {
         assert_eq!(span.start, original.find("<rect/>").unwrap());
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].warning, 0);
+    }
+}
+
+#[cfg(test)]
+mod image_reference_tests {
+    use super::DecodeCtx;
+
+    // 이것을 실패시키는 것: image_key 의 빈 참조 거르기 삭제.
+    #[test]
+    fn empty_references_are_not_reported() {
+        let mut ctx = DecodeCtx::new(0);
+        assert_eq!(ctx.image_key(""), "BinData/");
+        assert!(ctx.image_references.is_empty());
     }
 }

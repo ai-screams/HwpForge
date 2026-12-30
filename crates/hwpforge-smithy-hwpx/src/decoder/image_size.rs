@@ -5,57 +5,87 @@
 //! this reads that size from PNG, JPEG, GIF and BMP headers. Any other
 //! format, or a header that does not parse, gives `None`.
 
-use hwpforge_core::image::ImageFormat;
+use hwpforge_core::image::{ImageFormat, ImageStore};
+use std::collections::HashMap;
 
-/// Pixel sizes of the package's images, keyed by every reference that
-/// resolves to one: each stored name (`logo.png`) and each name without its
-/// extension (`image1`, Hancom's form), resolved by the crate's one image
-/// rule ([`resolve_image_key`](crate::style_lookup_bridge::resolve_image_key):
-/// an exact name first, else a stem only one image has). A reference is
-/// given the size of the image it resolves to and no other; when that
-/// image's header cannot be read, or the reference resolves to none, it
-/// gets no size.
+/// 시험용 그림 크기 표 래퍼.
+#[cfg(test)]
+pub(crate) fn pixel_sizes_by_reference(store: &ImageStore) -> HashMap<String, (u32, u32)> {
+    ImageIndex::new(store).pixel_sizes()
+}
+
+/// Index of package image names and extensionless names to one stored name,
+/// using the crate's one image rule
+/// ([`resolve_image_key`](crate::style_lookup_bridge::resolve_image_key)):
+/// an exact name first, else a unique stem. Ambiguous stems have no mapping.
 ///
-/// The rule is applied through one index of the stored names and stems, and
-/// each image's header is read once, so the work grows with the image count
-/// (resolving every reference by scanning the store was
-/// quadratic).
+/// Building the name/stem index takes expected linear work in the number of
+/// stored images. Each `resolve` call removes at most one `BinData/` prefix
+/// and performs one hash lookup, with expected constant lookup cost.
+///
+/// `pixel_sizes` additionally reads each resolved image's header once and
+/// retrieves its bytes from the tree-backed store: O(N log N) store work,
+/// plus header parsing. The work counter detects repeated full-store scans;
+/// it does not count tree comparisons or header bytes.
 /// 이것을 실패시키는 것: 참조마다 저장소 훑기(`sizes_stay_linear`), 해석 규칙
 /// 어긋남(`references_resolve_by_the_image_rule`).
-pub(crate) fn pixel_sizes_by_reference(
-    store: &hwpforge_core::image::ImageStore,
-) -> std::collections::HashMap<String, (u32, u32)> {
-    use std::collections::HashMap;
-    // Stem → the one stored name with it, `None` when several share it.
-    let mut stems: HashMap<&str, Option<&str>> = HashMap::new();
-    for (key, _) in store.iter() {
-        crate::work::tick();
-        if let Some((stem, _)) = key.rsplit_once('.') {
-            stems.entry(stem).and_modify(|only| *only = None).or_insert(Some(key));
-        }
-    }
-    let mut sizes: HashMap<&str, Option<(u32, u32)>> = HashMap::new();
-    let mut out = HashMap::new();
-    for (key, _) in store.iter() {
-        let stem = key.rsplit_once('.').map(|(stem, _)| stem);
-        for reference in std::iter::once(key).chain(stem) {
+pub(crate) struct ImageIndex<'s> {
+    store: &'s ImageStore,
+    references: HashMap<&'s str, Option<&'s str>>,
+}
+
+impl<'s> ImageIndex<'s> {
+    pub(crate) fn new(store: &'s ImageStore) -> Self {
+        let mut references = HashMap::new();
+        for (key, _) in store.iter() {
             crate::work::tick();
-            // `resolve_image_key`: the exact name first, else a stem only one
-            // image has.
-            let stripped = reference.strip_prefix("BinData/").unwrap_or(reference);
-            let resolved = match store.get(stripped) {
-                Some(_) => Some(stripped),
-                None => stems.get(stripped).copied().flatten(),
-            };
-            let Some(resolved) = resolved else { continue };
-            let size =
-                *sizes.entry(resolved).or_insert_with(|| store.get(resolved).and_then(pixel_size));
-            if let Some(size) = size {
-                out.insert(reference.to_string(), size);
+            if let Some((stem, _)) = key.rsplit_once('.') {
+                references.entry(stem).and_modify(|only| *only = None).or_insert(Some(key));
             }
         }
+        // 정확 이름은 다른 이미지의 줄기와 같아도 우선한다.
+        for (key, _) in store.iter() {
+            references.insert(key, Some(key));
+        }
+        Self { store, references }
     }
-    out
+
+    pub(crate) fn resolve(&self, key: &str) -> Option<&'s str> {
+        crate::work::tick();
+        let stripped = key.strip_prefix("BinData/").unwrap_or(key);
+        self.references.get(stripped).copied().flatten()
+    }
+
+    /// Pixel sizes of the package's images, keyed by every reference that
+    /// resolves to one: each stored name (`logo.png`) and each name without its
+    /// extension (`image1`, Hancom's form), resolved by the crate's one image
+    /// rule ([`resolve_image_key`](crate::style_lookup_bridge::resolve_image_key):
+    /// an exact name first, else a stem only one image has). A reference is
+    /// given the size of the image it resolves to and no other; when that
+    /// image's header cannot be read, or the reference resolves to none, it
+    /// gets no size.
+    pub(crate) fn pixel_sizes(&self) -> HashMap<String, (u32, u32)> {
+        let mut sizes: HashMap<&str, Option<(u32, u32)>> = HashMap::new();
+        let mut out = HashMap::new();
+        for (key, _) in self.store.iter() {
+            let stem = key.rsplit_once('.').map(|(stem, _)| stem);
+            for reference in std::iter::once(key).chain(stem) {
+                let Some(resolved) = self.resolve(reference) else { continue };
+                let size = *sizes
+                    .entry(resolved)
+                    .or_insert_with(|| self.store.get(resolved).and_then(pixel_size));
+                if let Some(size) = size {
+                    out.insert(reference.to_string(), size);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Core 가 사용하는 그림 키.
+pub(crate) fn image_core_key(reference: &str) -> String {
+    format!("BinData/{reference}")
 }
 
 /// `(width, height)` in pixels, or `None` when the header cannot be read.
@@ -111,6 +141,51 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::with_cases(64) })]
+
+        // 이것을 실패시키는 것: 모호한 줄기의 첫 이름 반환, 접두사 두 번 제거, 정확 이름 우선 제거.
+        #[test]
+        fn index_answers_as_the_crate_image_resolver(
+            names in prop::collection::vec("[ab]{1,3}(\\.[ab]{1,2})?", 0..32),
+        ) {
+            let mut store = ImageStore::new();
+            for name in names.iter().map(String::as_str).chain(["a", "a.png", "b.png", "b.jpg"]) {
+                store.insert(name, png(1, 1));
+            }
+            let index = ImageIndex::new(&store);
+            for name in store.iter().map(|(key, _)| key).chain(["missing", "BinData/a"]) {
+                for name in std::iter::once(name).chain(name.rsplit_once('.').map(|(stem, _)| stem)) {
+                    for prefix in ["", "BinData/", "BinData/BinData/"] {
+                        let key = format!("{prefix}{name}");
+                        prop_assert_eq!(index.resolve(&key), crate::style_lookup_bridge::resolve_image_key(&store, &key));
+                    }
+                }
+            }
+            prop_assert_eq!(image_core_key("a"), "BinData/a");
+        }
+    }
+
+    // 이것을 실패시키는 것: 조회마다 resolve_image_key 로 저장소를 훑기.
+    #[test]
+    fn index_lookups_stay_linear() {
+        for n in [1000, 2000] {
+            let mut store = ImageStore::new();
+            for i in 0..n {
+                store.insert(format!("image{i}.png"), png(1, 1));
+            }
+            crate::work::WORK.with(|w| w.set(0));
+            let index = ImageIndex::new(&store);
+            for i in 0..n {
+                assert_eq!(index.resolve(&format!("missing{i}")), None);
+            }
+            let work = crate::work::WORK.with(std::cell::Cell::get);
+            assert!(work <= 2 * n, "{work} work units for {n} images and lookups");
+        }
+    }
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];

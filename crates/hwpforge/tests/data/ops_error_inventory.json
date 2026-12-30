@@ -503,6 +503,12 @@
           "discriminant": null
         },
         {
+          "name": "SemanticLoss",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
           "name": "Invariant",
           "shape": "struct",
           "cfg": [],
@@ -652,6 +658,18 @@
       "non_exhaustive": true,
       "wrapped": true,
       "variants": [
+        {
+          "name": "PreservingDeleteRefused",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
+          "name": "PreservingInsertRefused",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
         {
           "name": "Codec",
           "shape": "tuple",
@@ -1259,6 +1277,18 @@
           "shape": "struct",
           "cfg": [],
           "discriminant": null
+        },
+        {
+          "name": "ImageReferenceUnresolved",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
+          "name": "PlacementNotCarried",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
         }
       ]
     },
@@ -1636,6 +1666,18 @@
       "non_exhaustive": true,
       "wrapped": true,
       "variants": [
+        {
+          "name": "RepresentationLost",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
+          "name": "PlacementIncompatible",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
         {
           "name": "HeadingListConflict",
           "shape": "struct",

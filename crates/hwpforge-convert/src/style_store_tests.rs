@@ -2369,7 +2369,8 @@ fn apply_outline_style_level_overrides_skips_char_kind_styles() {
 // ──────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn numbering_slot_none_emits_parser_fallback_warning() {
+fn failed_numbering_slot_keeps_its_position_with_the_default_outline_definition() {
+    // 이것을 실패시키는 것: 실패 칸을 빼거나 자리 채움에 원본 칸 id를 싣지 않음.
     let store = Hwp5StyleStore {
         id_mappings: None,
         fonts: vec![],
@@ -2383,15 +2384,118 @@ fn numbering_slot_none_emits_parser_fallback_warning() {
     };
 
     let (hwpx_store, warnings) = crate::hwp5_style_store_to_hwpx(&store).unwrap();
-    assert_eq!(hwpx_store.numbering_count(), 0, "failed slot must not produce a numbering entry");
+    assert_eq!(hwpx_store.numbering_count(), 1);
+    let definition = hwpx_store.iter_numberings().next().unwrap();
+    assert_eq!(definition.id, 3);
+    assert_eq!(definition.start, 0);
+    assert_eq!(definition.levels.len(), 10);
+    assert_eq!(definition.levels[0].text, "^1.");
     assert!(
         warnings.iter().any(|w| matches!(
             w,
             Hwp5Warning::ParserFallback { subject, reason }
                 if *subject == "numbering.slot" && reason.contains("slot 3")
+                    && reason.contains("default outline definition")
         )),
         "must emit ParserFallback for failed numbering slot: {warnings:?}"
     );
+}
+
+#[test]
+fn sole_failed_numbering_slot_encodes_the_same_default_as_an_empty_store() {
+    // 이것을 실패시키는 것: 자리 채움을 빈 정의나 다른 내용으로 만들거나 표지 속성 부여.
+    use hwpforge_smithy_hwpx::PackageReader;
+    let mut source = Hwp5StyleStore::from_doc_info(&empty_doc_info());
+    source.char_shapes.push(default_char_shape());
+    source.para_shapes.push(default_para_shape());
+    let (empty, _) = crate::hwp5_style_store_to_hwpx(&source).unwrap();
+    source.numberings = vec![Hwp5DocInfoNumberingSlot { id: 1, numbering: None }];
+    let (failed, _) = crate::hwp5_style_store_to_hwpx(&source).unwrap();
+    let empty_bytes = encode_test_header(&empty);
+    let failed_bytes = encode_test_header(&failed);
+    let empty_header = PackageReader::new(&empty_bytes).unwrap().read_header_xml().unwrap();
+    let failed_header = PackageReader::new(&failed_bytes).unwrap().read_header_xml().unwrap();
+    let empty_start = empty_header.find("<hh:numberings").unwrap();
+    let empty_end = empty_header.find("</hh:numberings>").unwrap() + "</hh:numberings>".len();
+    let failed_start = failed_header.find("<hh:numberings").unwrap();
+    let failed_end = failed_header.find("</hh:numberings>").unwrap() + "</hh:numberings>".len();
+    assert_eq!(&empty_header[empty_start..empty_end], &failed_header[failed_start..failed_end]);
+    let tree = xml::Element::parse(&failed_header);
+    let numberings = tree.find("hh:numberings");
+    assert_eq!(numberings.attr("itemCnt"), Some("1"));
+    assert_eq!(numberings.child_names(), ["hh:numbering"]);
+    let definition = numberings.child("hh:numbering");
+    assert_eq!(definition.attr("id"), Some("1"));
+    assert_eq!(definition.attr("start"), Some("0"));
+    let heads = definition.descendants("hh:paraHead");
+    assert_eq!(heads.len(), 10);
+    assert_eq!(heads[0].attr("level"), Some("1"));
+    assert_eq!(heads[0].attr("numFormat"), Some("DIGIT"));
+    assert_eq!(heads[0].text, "^1.");
+}
+
+#[test]
+fn failed_numbering_slots_preserve_source_order_in_the_header() {
+    // 이것을 실패시키는 것: 실패 칸 생략 또는 자리 채움을 원래 자리 대신 끝에 추가.
+    use hwpforge_smithy_hwpx::PackageReader;
+    for (failed_id, slots) in [
+        (None, vec![None, Some(("A^1", 7)), Some(("B^1", 9))]),
+        (None, vec![Some(("A^1", 7)), None, Some(("B^1", 9))]),
+        (None, vec![Some(("A^1", 7)), Some(("B^1", 9)), None]),
+        (None, vec![None, None]),
+        // 이것을 실패시키는 것: 출력 번호 id로 저장소의 원본 id를 그대로 사용.
+        (Some(9), vec![None, Some(("A^1", 7)), Some(("B^1", 9))]),
+    ] {
+        let mut source = Hwp5StyleStore::from_doc_info(&empty_doc_info());
+        source.char_shapes.push(default_char_shape());
+        source.para_shapes.push(default_para_shape());
+        for (position, slot) in slots.iter().enumerate() {
+            let id = position as u32 + 1;
+            source.numberings.push(match slot {
+                Some((text, start)) => {
+                    let mut head = Hwp5RawBulletDef::parse(&make_bullet_def_bytes(false))
+                        .unwrap()
+                        .paragraph_head;
+                    head.text = (*text).into();
+                    numbering_slot(
+                        id,
+                        Hwp5RawNumberingDef { start: *start, paragraph_heads: vec![head] },
+                    )
+                }
+                None => Hwp5DocInfoNumberingSlot { id: failed_id.unwrap_or(id), numbering: None },
+            });
+        }
+        let (store, warnings) = crate::hwp5_style_store_to_hwpx(&source).unwrap();
+        let bytes = encode_test_header(&store);
+        let header = PackageReader::new(&bytes).unwrap().read_header_xml().unwrap();
+        let tree = xml::Element::parse(&header);
+        let definitions = tree.descendants("hh:numbering");
+        assert_eq!(definitions.len(), slots.len());
+        for (position, (definition, slot)) in definitions.iter().zip(&slots).enumerate() {
+            assert_eq!(definition.attr("id"), Some(["1", "2", "3"][position]));
+            let (text, start) = match slot {
+                Some(("A^1", 7)) => ("A^1", "7"),
+                Some(("B^1", 9)) => ("B^1", "9"),
+                None => ("^1.", "0"),
+                _ => unreachable!(),
+            };
+            assert_eq!(definition.attr("start"), Some(start));
+            assert_eq!(definition.descendants("hh:paraHead")[0].text, text);
+        }
+        let failures: Vec<_> = warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                Hwp5Warning::ParserFallback { subject: "numbering.slot", reason } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failures.len(), slots.iter().filter(|slot| slot.is_none()).count());
+        assert!(failures.iter().all(|reason| reason.contains("default outline definition")));
+        assert!(!warnings.iter().any(|warning| matches!(
+            warning,
+            Hwp5Warning::ParserFallback { subject: "section.outlineShapeIDRef", .. }
+        )));
+    }
 }
 
 #[test]
@@ -2426,7 +2530,8 @@ fn bullet_slot_none_emits_parser_fallback_warning() {
 
 #[test]
 fn numbering_count_mismatch_emits_projection_fallback_warning() {
-    // id_mappings declares 3 but only 1 slot is present.
+    // 이것을 실패시키는 것: 선언 수를 파싱 성공 칸 수와 비교하여 실패 칸을 누락.
+    // The declared count is three, but the source has two slots, one failed.
     let numbering = Hwp5RawNumberingDef {
         start: 1,
         paragraph_heads: vec![Hwp5RawNumberingParaHead {
@@ -2466,7 +2571,10 @@ fn numbering_count_mismatch_emits_projection_fallback_warning() {
         fonts: vec![],
         char_shapes: vec![],
         para_shapes: vec![],
-        numberings: vec![numbering_slot(1, numbering)],
+        numberings: vec![
+            Hwp5DocInfoNumberingSlot { id: 1, numbering: None },
+            numbering_slot(2, numbering),
+        ],
         bullets: vec![],
         tab_defs: vec![],
         styles: vec![],
@@ -2480,7 +2588,7 @@ fn numbering_count_mismatch_emits_projection_fallback_warning() {
             Hwp5Warning::ProjectionFallback { subject, reason }
                 if *subject == "numbering.count"
                     && reason.contains("declares 3")
-                    && reason.contains("parsed 1")
+                    && reason.contains("parsed 2")
         )),
         "must warn on numbering count mismatch: {warnings:?}"
     );
@@ -3088,9 +3196,9 @@ fn list_head_char_reference_survives_parsing_until_lookup() {
 }
 
 #[test]
-fn failed_list_slots_rebind_later_references_and_reject_failed_slot() {
-    // 이것을 실패시키는 것: 실패 슬롯 압축 후 참조 유지, 실패 슬롯을 뒤 정의로 대체,
-    // 0 sentinel 재결합, NUMBER/BULLET 재결합 누락 또는 OUTLINE 상속 계약 변경.
+fn failed_numbering_slots_keep_positions_and_failed_bullet_slots_are_rebound() {
+    // 이것을 실패시키는 것: 번호 실패 칸 압축, 글머리표 실패 칸 위치 보존,
+    // NUMBER 실패 칸 참조 허용, 0 sentinel 또는 OUTLINE 상속 계약 변경.
     for heading in [HeadingType::Number, HeadingType::Outline, HeadingType::Bullet] {
         let mut store = Hwp5StyleStore::from_doc_info(&empty_doc_info());
         store.char_shapes.push(default_char_shape());
@@ -3123,7 +3231,22 @@ fn failed_list_slots_rebind_later_references_and_reject_failed_slot() {
         for (source, expected) in [(0, 0), (2, 1), (4, 2)] {
             store.para_shapes[0].numbering_bullet_id = source;
             let (out, warnings) = crate::hwp5_style_store_to_hwpx(&store).unwrap();
-            let expected = if heading == HeadingType::Outline { 0 } else { expected };
+            let expected = match heading {
+                HeadingType::Outline => 0,
+                HeadingType::Number => u32::from(source),
+                _ => expected,
+            };
+            assert_eq!(out.numbering_count(), 4);
+            let definitions: Vec<_> = out.iter_numberings().collect();
+            for (position, start) in [(1, 7), (3, 9)] {
+                assert_eq!(definitions[position].start, start);
+                assert_eq!(definitions[position].levels[0].text, "survivor");
+            }
+            for position in [0, 2] {
+                assert_eq!(definitions[position].levels.len(), 10);
+                assert_eq!(definitions[position].levels[0].text, "^1.");
+            }
+            assert_eq!(out.bullet_count(), 2);
             assert_eq!(out.para_shape(ParaShapeIndex::new(0)).unwrap().heading_id_ref, expected);
             assert!(warnings.iter().any(|w| matches!(
                 w,
@@ -3278,7 +3401,7 @@ fn next_style_recovery_matches_hwpx_and_preserves_valid_boundaries() {
 }
 
 // 이것을 실패시키는 것: signed widthAdjust/textOffset 또는 같은 레코드 속성을 버리기,
-// source slot ID로 metrics를 연결하기, JSON에서 보존값을 잃기.
+// 번호 표지 속성을 앞의 자리 채움에 연결하기, JSON에서 보존값을 잃기.
 #[test]
 fn paragraph_head_metrics_survive_hwp5_conversion_json_and_hwpx() {
     use hwpforge_smithy_hwpx::{HwpxDecoder, HwpxStyleStore, PackageReader};
@@ -3334,6 +3457,19 @@ fn paragraph_head_metrics_survive_hwp5_conversion_json_and_hwpx() {
                 if attributes & 3 == 2 { r#"align="RIGHT""# } else { r#"align="LEFT""# },
             ] {
                 assert!(header.contains(attr), "{kind}/{attr}: {header}");
+            }
+            if kind == "numbering" {
+                let tree = xml::Element::parse(&header);
+                let definitions = tree.descendants("hh:numbering");
+                assert_eq!(definitions.len(), 2);
+                let placeholder = definitions[0].descendants("hh:paraHead")[0];
+                assert_eq!(placeholder.attr("widthAdjust"), Some("0"));
+                assert_eq!(placeholder.attr("textOffset"), Some("50"));
+                assert_eq!(placeholder.attr("charPrIDRef"), Some("4294967295"));
+                let survivor = definitions[1].descendants("hh:paraHead")[0];
+                assert_eq!(survivor.attr("widthAdjust"), Some("-700"));
+                assert_eq!(survivor.attr("textOffset"), Some("-25"));
+                assert_eq!(survivor.attr("charPrIDRef"), Some("0"));
             }
             let reread = HwpxDecoder::decode(&bytes).unwrap();
             let output = encode_test_header(&reread.style_store);

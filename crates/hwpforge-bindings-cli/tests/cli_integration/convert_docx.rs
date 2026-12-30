@@ -1,8 +1,6 @@
 use super::*;
 #[path = "../../../hwpforge/tests/support/docx.rs"]
 mod docx;
-#[path = "../../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod xml;
 
 // 이것을 실패시키는 것: 확장자로 거부, ImportMeta 대신 경고 문자열/횟수 요약 출력.
 #[test]

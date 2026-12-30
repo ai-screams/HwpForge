@@ -3,7 +3,7 @@
 
 #[path = "support/document.rs"]
 mod document;
-use document::{encode, text_para, two_candidates};
+use document::{encode, text_para, two_candidates, unresolved_image_document};
 #[path = "support/fixtures.rs"]
 mod fixtures;
 use fixtures::warning_fixture;
@@ -26,8 +26,8 @@ use hwpforge::ops::stamp::{stamp, stamp_plan, StampOptions, StampedManifest};
 use hwpforge::ops::OpsError;
 use json::sorted_keys as keys;
 
-/// A document with no candidates whose re-encode loses a note number head.
-fn title_mark_note() -> Vec<u8> {
+/// A note whose first paragraph is a heading, for successful editing.
+fn heading_note() -> Vec<u8> {
     let mut heading_body = text_para("제목 각주");
     heading_body.heading_level = Some(1);
     let note = Paragraph::with_runs(
@@ -187,8 +187,15 @@ fn turning_the_manifest_off_omits_it_from_the_output_and_the_wire() {
 /// no bytes, even when the map asks for nothing at all.
 #[test]
 fn a_semantic_loss_on_re_encode_produces_no_bytes() {
-    let err = stamp(&title_mark_note(), &StampMap::Legacy(Vec::new()), &StampOptions::default())
-        .expect_err("a silent success here would ship a damaged document");
+    // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
+    let mut doc = Document::new();
+    doc.add_section(Section::with_paragraphs(vec![text_para("본문")], PageSettings::a4()));
+    let err = stamp(
+        &unresolved_image_document(doc),
+        &StampMap::Legacy(Vec::new()),
+        &StampOptions::default(),
+    )
+    .expect_err("a silent success here would ship a damaged document");
 
     assert_eq!(err.code(), OpsCode::EncodeSemanticLoss, "{err}");
     assert_eq!(err.code().as_str(), "ENCODE_SEMANTIC_LOSS");
@@ -198,11 +205,11 @@ fn a_semantic_loss_on_re_encode_produces_no_bytes() {
     };
     assert!(!warnings.is_empty(), "the envelope names what was lost");
     assert!(
-        warnings.iter().all(|w| w.code == "NOTE_HEAD_SKIPPED"),
-        "the note number head is what this fixture loses: {warnings:?}"
+        warnings.iter().all(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED"),
+        "the missing image is what this input loses: {warnings:?}"
     );
     assert!(
-        others.iter().all(|w| w.code != "NOTE_HEAD_SKIPPED"),
+        others.iter().all(|w| w.code != "IMAGE_REFERENCE_UNRESOLVED"),
         "no semantic loss leaks into the other list: {others:?}"
     );
 }
@@ -356,3 +363,26 @@ fn a_cell_stamp_lands_in_stamped_cells_not_the_text_list() {
     assert_eq!(out.ignored, 0);
     assert_eq!(out.skipped_guarded, 0);
 }
+
+// 이것을 실패시키는 것: 제목 note 주입 가드 복원.
+#[test]
+fn normal_heading_note_edit_preserves_number_title_and_text() {
+    let out =
+        stamp(&heading_note(), &StampMap::Legacy(Vec::new()), &StampOptions::default()).unwrap();
+    let root = note_xml::Element::parse(&note_package::section_xml(&out.bytes));
+    assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
+    let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let note = read.document.sections()[0].paragraphs[0]
+        .runs
+        .iter()
+        .find_map(|r| r.content.as_control())
+        .unwrap();
+    let Control::Footnote { paragraphs, .. } = note else { panic!("note") };
+    assert_eq!(paragraphs[0].heading_level, Some(1));
+    assert_eq!(paragraphs[0].text_content(), "제목 각주");
+}
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod note_xml;
+
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod note_package;

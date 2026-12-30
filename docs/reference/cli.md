@@ -59,7 +59,7 @@ hwpforge fill form.hwp --set name=홍길동 -o form.filled.hwpx --json
 
 읽기 명령은 변환 경고를 보고합니다. 편집 5개 명령은 의미 손실이 있으면 쓰기 전에 `HWP5_CONVERSION_LOSS`로 거부합니다. 거부된 경고를 확인한 뒤 `--accept-conversion-loss`로 변환 손실을 명시적으로 허용합니다. 이 옵션은 편집 자체의 admission 검사나 인코드 의미 손실 거부(`ENCODE_SEMANTIC_LOSS`)를 해제하지 않습니다.
 
-글꼴 분류 정보(`style.font.type_info`)와 메모 모양 정의(`header.memo_shape_definition`)의 생략은 정책상 비손실이며 경고는 남습니다. 시각적으로 차이가 없다는 보장은 아닙니다. 조판 캐시 생략도 의미 손실 거부 대상이 아닙니다. 개요 번호 모양 참조(`section.outlineShapeIDRef`), 변경 추적 정의, 중첩 구역 설정, 언어별 장평, 자동 간격과 미분류 경고는 손실로 취급합니다.
+글꼴 분류 정보(`style.font.type_info`)와 메모 모양 정의(`header.memo_shape_definition`)의 생략은 정책상 비손실이며 경고는 남습니다. 시각적으로 차이가 없다는 보장은 아닙니다. 조판 캐시 생략도 의미 손실 거부 대상이 아닙니다. 구역이 고른 개요 번호 정의는 변환 결과에 그대로 옮깁니다. 원본에 없는 번호 정의를 고른 구역의 선택(`section.outlineShapeIDRef`), 변경 추적 정의, 중첩 구역 설정, 언어별 장평, 자동 간격과 미분류 경고는 손실로 취급합니다.
 
 새 HWPX 생성과 DOCX 변환의 `LIST_NUMBERING_SPLIT`은 항목별 번호·글머리표 표현을 보존하기 위해 출력 정의를 나눴다는 경고입니다. 현재 번호와 표현은 보존되며 의미 손실 거부 대상이 아니므로 성공 출력에도 나타납니다. 번호 목록의 나뉜 구간은 시작값이 고정되어 앞 구간의 편집이 뒤 구간 번호에 자동 반영되지 않습니다. 편집 뒤 번호를 확인하십시오. 원본 보존 base 인코드는 이 분리를 적용하지 않으며 표현 충돌을 기존 `CONTENT_LOST`로 보고합니다.
 
@@ -175,6 +175,12 @@ hwpforge convert [OPTIONS] --output <OUTPUT> <INPUT>
 
 사용 가능한 프리셋은 `templates list`로 확인합니다.
 
+Markdown 링크의 주소가 허용되지 않으면 표시 글만 읽고 `REPRESENTATION_LOST` 경고를 냅니다. 경고는 JSON 결과의 `warnings`와 stderr의 `[convert]` 줄에 코드와 원문 바이트 범위를 함께 담습니다.
+
+일반 HTML 주석은 본문, 각주 정의, HTML 표 칸 안에서는 버리고 `REPRESENTATION_LOST`(`html_comment` / `comment_discarded`) 경고에 원문 바이트 범위를 남깁니다. HTML 표의 칸 사이에 놓인 주석은 오류입니다.
+
+`convert`는 각주·미주 정의의 블록·링크·그림·표와 반복·유한 중첩 참조를 읽습니다. 정의 안 참조의 `PLACEMENT_INCOMPATIBLE` 경고는 JSON 결과의 `warnings`와 stderr의 `[convert]` 줄에서 원문 전체 UTF-8 바이트 범위(BOM·frontmatter 포함)를 알립니다. 원문 사용처마다 하나이며 정의 복제로 늘지 않습니다. 순환·참조 사슬 32개 초과(Rust `E6003`)와 글·구조·복제 문자열을 센 문서당 8 MiB 예산 초과(`E6016`)는 기존 `MD_DECODE_FAILED`·exit 2로 실패합니다. [지원 블록과 쓰기 제한](../guide/markdown-bridge.md#markdown-안의-html)을 참고하세요.
+
 ### to-json
 
 HWPX 또는 HWP5를 편집 가능한 JSON으로 내보냅니다.
@@ -232,6 +238,10 @@ hwpforge from-json [OPTIONS] --output <OUTPUT> <INPUT>
 ### to-md
 
 HWPX 또는 HWP5를 Markdown으로 변환합니다.
+
+styled·lossy는 종류·소속·생략 손실을 `REPRESENTATION_LOST`로 보고합니다. styled는 원래 빈 일반 각주·미주를 참조·정의 없이 생략하고 번호를 소비하지 않습니다. 경고는 일반 모드에서 stderr의 `Warning: {message}` 줄, `--json`에서는 stderr의 `{status,code,message}` JSON 줄로 나옵니다. 정확한 종류·이유, 위치·묶음과 빈 주석 조건은 [Markdown 쓰기 손실 경고](../guide/markdown-bridge.md#markdown-쓰기-손실-경고)를 참고하세요.
+
+styled 쓰기는 각주·미주의 실제 목록·이어지는 문단·제목·코드·표·그림을 정의 안에 보존합니다. 메모 밖 중첩 주석은 별도 참조·정의로 쓰고, 보존한 중첩 발생처마다 `PLACEMENT_INCOMPATIBLE`을 냅니다. 다만 원래 빈 주석은 생략하며, 원래 빈 주석은 아니지만 그린 본문이 빈 중첩 주석(LF·CR·비분리 공백·책갈피만 있는 경우 등)은 `(주: …)` 인라인 표현으로 쓰고 `REPRESENTATION_LOST`의 `container_flattened`를 냅니다. 쓰기 경고는 원래 Core run 경로를 가리키며 Rust에서는 `path: Some(…)`, `range: None`입니다. 메모 본문 안 주석은 기존 `(주: …)` 표현을 유지합니다. `to-md`는 이 경고도 기존 stderr 경고 채널로 내보냅니다.
 
 ```console
 hwpforge to-md [OPTIONS] <INPUT>
@@ -330,7 +340,7 @@ hwpforge validate [OPTIONS] <FILE>
 
 ### fill
 
-이름 있는 누름틀을 값으로 채웁니다. 기존 한컴 미리보기가 있던 문서에서 내용을 실제로 바꾸면 미리보기(Preview)를 지우고 PREVIEW_REMOVED 경고를 냅니다. 한컴에서 다시 저장하면 미리보기가 다시 만들어집니다. 내용이 같으면 원본 파일을 돌려줍니다. 머리글 정규화·스타일 정의 변경 등 문서 재인코드가 필요하거나 이전 형식의 문서 전체 JSON을 쓰는 경우는 이 보장 밖입니다.
+이름 있는 누름틀을 값으로 채웁니다. 기존 한컴 미리보기가 있던 문서에서 내용을 실제로 바꾸면 미리보기(Preview)를 지우고 PREVIEW_REMOVED 경고를 냅니다. 한컴에서 다시 저장하면 미리보기가 다시 만들어집니다. 문서 재인코드가 필요 없고 내용이 같으면 원본 파일을 돌려줍니다. 정의 번호 재할당·스타일 정의 변경 등 문서 재인코드가 필요하거나 이전 형식의 문서 전체 JSON을 쓰는 경우는 이 보장 밖입니다. 원문 보존 patch·fill과 원문 보존 경로로 처리되는 set-cell은, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지 않고 header를 바이트 그대로 둡니다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만 출력에서 그 내용이 빠진다는 뜻은 아닙니다. 정의 번호를 다시 매겨야 하거나 그 밖의 header 차이가 있어 문서 전체를 다시 써야 하는 patch·fill은, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 patch도 이 경우 거부됩니다.
 
 ```console
 hwpforge fill [OPTIONS] --output <OUTPUT> <FILE>
@@ -346,6 +356,8 @@ hwpforge fill [OPTIONS] --output <OUTPUT> <FILE>
 ### set-cell
 
 요청한 모든 칸이 본문 직속 표의 한 문단·한 텍스트 run(빈 run 포함)이고 원문 위치와 header 보존을 확인할 수 있으면 텍스트 슬롯만 바꿉니다. 문단·표 속성과 슬롯 밖 미해석 원문은 유지합니다. 실제 값이 바뀌면 기존 Preview와 연결을 제거하고 `PREVIEW_REMOVED`를 알리며, 같은 값은 원본 바이트를 반환합니다. 입력 경고는 한 번 남으며 header 수선을 뜻하지 않습니다. 한 칸이라도 이 범위 밖이거나 텍스트 치환을 지원하지 않으면 파일 전체에 기존 왕복 안전성·패키지 보존 검사와 재인코드를 적용합니다. 주소 오류와 검증 실패는 오류로 끝납니다.
+
+set-cell은 원문 보존 경로로 처리될 때, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지 않고 header를 바이트 그대로 둡니다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만 출력에서 그 내용이 빠진다는 뜻은 아닙니다.
 
 표 셀을 논리 격자 주소로 편집하며, batch는 전부 성공하거나 아무것도 쓰지 않습니다.
 
@@ -365,7 +377,7 @@ hwpforge set-cell [OPTIONS] --output <OUTPUT> <FILE>
 
 ### patch
 
-기존 HWPX의 섹션 하나를 교체합니다.
+기존 HWPX의 섹션 하나를 교체합니다. 원문 보존 patch·fill과 원문 보존 경로로 처리되는 set-cell은, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지 않고 header를 바이트 그대로 둡니다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만 출력에서 그 내용이 빠진다는 뜻은 아닙니다. 정의 번호를 다시 매겨야 하거나 그 밖의 header 차이가 있어 문서 전체를 다시 써야 하는 patch·fill은, 다시 쓰면 읽지 못한 내용을 잃게 되면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 텍스트를 바꾸지 않은 patch도 이 경우 거부됩니다. `format_version`이 없는 이전 판 JSON으로 patch하면 문서 전체를 다시 쓰며, 입력에 읽지 못한 내용(CONTENT_LOST 등)이 있으면 결과를 만들지 않고 `ENCODE_SEMANTIC_LOSS`로 거부합니다. 구역을 다시 내보내 patch하세요.
 
 ```console
 hwpforge patch [OPTIONS] --section <SECTION> --output <OUTPUT> <BASE> <SECTION_JSON>
@@ -375,7 +387,7 @@ hwpforge patch [OPTIONS] --section <SECTION> --output <OUTPUT> <BASE> <SECTION_J
 
 ### insert-para
 
-기준 문단 앞이나 뒤에 새 최상위 문단을 삽입합니다. 관련 없는 내용을 유지하며, 영향을 받는 조판 캐시를 고칩니다. 한컴 저장 문서는 아래 사전 검사에서 거부됩니다.
+기준 문단 앞이나 뒤에 새 최상위 문단을 삽입합니다. 관련 없는 내용을 유지합니다. 사전 검사를 통과한 입력에서는 영향을 받는 조판 캐시를 고칩니다.
 
 ```console
 hwpforge insert-para [OPTIONS] --section <SECTION> --anchor <ANCHOR> --text <TEXTS> --output <OUTPUT> <FILE>
@@ -389,13 +401,17 @@ hwpforge insert-para [OPTIONS] --section <SECTION> --anchor <ANCHOR> --text <TEX
 | `--text <TEXTS>`      | 새 문단의 한 줄 일반 텍스트. 반복하면 연속된 블록을 한 번의 검증된 편집으로 삽입합니다 |
 | `-o`, `--output`      | 출력 HWPX 경로(필수)                                                                   |
 
-섹션의 첫 문단(secPr를 담은 문단) 앞 삽입은 거부됩니다. 왕복 안전한 입력만 편집할 수 있습니다.
+구역 속성(secPr)을 담은 첫 문단 앞 삽입은 거부합니다.
+
+한컴 저장 HWPX처럼 무변경 왕복 비교 또는 ZIP carry 검사만 실패한 입력에는 원문 보존 경로로 새 문단만 끼워 넣습니다. 기존 문단의 줄 조판 캐시·표 높이·ID와 header, 관련 없는 부속 데이터는 바이트 그대로 유지합니다. 새 문단에는 줄 조판 캐시를 넣지 않습니다. 한컴에서 다시 저장하기 전에 `to-pdf`로 렌더하면 새 문단을 `PARAGRAPH_SKIPPED` 경고와 함께 건너뜁니다. 기존 Preview와 관련 연결을 제거하고 `PREVIEW_REMOVED`를 알립니다.
+
+번호·글머리표·개요 문단을 기준으로 삼은 삽입을 거부합니다. 기준 문단의 첫 글자 구간에 읽지 못한 글자 스타일이 있어도 거부합니다. 위치에 따라 줄 폭이 바뀔 수 있어 기존 줄 조판 캐시의 안전성을 증명할 수 없는 문서도 거부합니다. 범위 밖 구역·문단, 필드 구간 안 삽입, 구역 속성 문단 앞 삽입은 그 검사에 도달하면 각 규칙 코드를 반환합니다. 문서·구역 단위 한계가 먼저 발견되면 같은 요청도 admission 코드로 거부될 수 있습니다. 나머지 거부에는 admission 코드(`INPUT_NOT_ROUNDTRIP_SAFE`, `INPUT_ENTRIES_NOT_CARRIED` 또는 해당 admission의 codec 코드)를 유지하고 메시지 끝에 `; source-preserving insertion: <사유>`를 붙입니다. 실패하면 출력 파일을 만들지 않습니다. 사유가 붙은 거부에는 삽입 전용 안내 하나만 제공하며 미리보기 후첨을 붙이지 않습니다.
 
 ### delete-para
 
-최상위 본문 문단을 인덱스로 삭제합니다. 전부 성공하거나 전부 취소됩니다. 한컴 저장 HWPX에서도 검증 가능한 최상위 본문 평문·빈 문단을 삭제할 수 있습니다. 문단 번호는 입력 문서의 위치 기준입니다. 원문 보존 경로는 한 요청에 한 문단을 받아 대상 문단만 제거하며, 생존 문단의 줄 조판 캐시·표 높이·ID와 관련 없는 부속 데이터를 유지합니다. 위치에 따라 줄 폭이 바뀔 수 있는 문서는 원래 admission 오류로 거부합니다. header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다른 문서도 이 경로로 지울 수 있습니다. header는 바이트 그대로 남고, 입력을 읽을 때 생긴 `PARAGRAPH_MEASURE_NORMALIZED` 경고는 그대로 보고될 수 있습니다. 기존 Preview와 관련 연결은 제거하고 `PREVIEW_REMOVED`를 알립니다. 한컴에서 다시 저장하면 미리보기가 만들어집니다. 검증할 수 없는 입력은 기존 오류로 거부하며 출력하지 않습니다.
+최상위 본문 문단을 인덱스로 삭제합니다. 전부 성공하거나 전부 취소됩니다. 한컴 저장 HWPX에서도 검증 가능한 최상위 본문 평문·빈 문단을 삭제할 수 있습니다. 문단 번호는 입력 문서의 위치 기준입니다. 원문 보존 경로는 한 요청에 한 문단을 받아 대상 문단만 제거하며, 생존 문단의 줄 조판 캐시·표 높이·ID와 관련 없는 부속 데이터를 유지합니다. 위치에 따라 줄 폭이 바뀔 수 있어 남는 줄 조판 캐시의 안전성을 증명할 수 없는 문서는 원문 보존 삭제를 거부합니다. header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다른 문서도 이 경로로 지울 수 있습니다. header는 바이트 그대로 남고, 입력을 읽을 때 생긴 `PARAGRAPH_MEASURE_NORMALIZED` 경고는 그대로 보고될 수 있습니다. 기존 Preview와 관련 연결은 제거하고 `PREVIEW_REMOVED`를 알립니다. 한컴에서 다시 저장하면 미리보기가 만들어집니다. 무변경 왕복 비교 또는 ZIP carry 검사에 실패한 뒤 원문 보존 삭제가 거부되면, 도달한 문단·요청 규칙(범위 밖 구역·문단, 중복 대상, 참조, 보호 필드, 쪽·단 나누기, 빈 구역, 구역 속성 문단)의 코드를 반환합니다. 나머지 거부는 admission 코드(`INPUT_NOT_ROUNDTRIP_SAFE`, `INPUT_ENTRIES_NOT_CARRIED` 또는 해당 admission의 codec 코드)를 유지하고 메시지 끝에 `; source-preserving deletion: <사유>`를 붙입니다. 문서·구역 단위 한계가 먼저 발견될 수 있으므로 같은 쪽 나누기 문단도 문서에 따라 규칙 코드나 admission 코드로 거부될 수 있습니다. 다른 문단이 같은 사유로 거부된다고 보장하지 않습니다. 실패하면 출력 파일이 없으며, CLI 종료 코드는 보호 필드 거부가 2, 나머지 삭제 거부가 1입니다. 사유가 붙은 거부에는 삭제 전용 안내 하나만 제공하며 미리보기 후첨은 붙이지 않습니다.
 
-`CONTENT_LOST`는 입력을 Core로 읽을 때 표현하지 못한 정보가 있다는 경고입니다. 원문 보존 삭제는 그 정보가 출력 원문에 보존되고 삭제 판정에 영향을 주지 않음을 별도로 확인한 경우에만 성공하며, 입력 decode 경고는 순서와 횟수 그대로 남습니다. 이는 원문 XML에 정보가 남는 일부 손실(예: 언어별 글자 값)에만 해당하며, 그 밖의 `CONTENT_LOST` 입력은 기존 거부를 유지합니다. 전체 재인코드 편집의 입력 손실 거부는 유지됩니다.
+`CONTENT_LOST`는 입력을 Core로 읽을 때 표현하지 못한 정보가 있다는 경고입니다. 원문 보존 삭제는 그 정보가 출력 원문에 보존되고 삭제 판정에 영향을 주지 않음을 별도로 확인한 경우에만 성공하며, 입력 decode 경고는 순서와 횟수 그대로 남습니다. 이는 원문 XML에 정보가 남는 일부 손실(예: 언어별 글자 값)에만 해당합니다. `CONTENT_LOST` 입력을 일반적으로 허용하지 않으며, 보존을 검증할 수 없으면 문단·요청 규칙 코드 또는 원문 보존 삭제 사유가 붙은 admission 코드로 거부합니다. 전체 재인코드 편집의 입력 손실 거부는 유지됩니다.
 
 ```console
 hwpforge delete-para [OPTIONS] --section <SECTION> --output <OUTPUT> <FILE>
@@ -497,7 +513,9 @@ CLI JSON의 `code`, MCP 도구 오류의 `code`, Python `HwpForgeError.code`는 
 
 0.18에서 바뀌는 종료 값은 다음 일곱 변경군입니다.
 
-`delete-para`의 사전 validate·encode·재decode 실패도 `INPUT_NOT_ROUNDTRIP_SAFE` / 1입니다. 마지막 의미 왕복 비교 또는 ZIP carry 호출의 실패만 원문 보존 삭제를 시도하며, 그 시도에서 어느 검증이든 실패하면 원래 오류를 그대로 반환합니다.
+`delete-para`의 사전 validate·encode·재decode 실패도 `INPUT_NOT_ROUNDTRIP_SAFE` / 1입니다. 마지막 의미 왕복 비교 또는 ZIP carry 호출의 실패만 원문 보존 삭제를 시도하며, 그 시도가 거부되면 위의 여덟 문단·요청 규칙 코드 또는 사유가 붙은 admission 코드로 나뉩니다.
+
+`insert-para`도 마지막 의미 왕복 비교 또는 ZIP carry 호출의 실패에서만 원문 보존 삽입을 시도합니다. 거부하면 [삽입 규칙](#insert-para)의 네 규칙 코드 또는 사유가 붙은 admission 코드를 반환합니다.
 
 | 명령·실패                                                               |    이전 | 0.18 코드·종료                 |
 | ----------------------------------------------------------------------- | ------: | ------------------------------ |

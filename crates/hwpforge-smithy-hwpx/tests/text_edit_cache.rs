@@ -190,6 +190,42 @@ fn patch_at(bytes: &[u8], section_index: usize, paragraph: usize, text: &str) ->
         .unwrap()
 }
 
+// 이것을 실패시키는 것: switch 없는 직접 여백·줄 간격의 캐시 허용 가지를 return None으로 바꾸기.
+#[test]
+fn direct_header_short_edit_keeps_line_cache() {
+    let base = input(vec![para("앞"), para("원래 값"), para("뒤")]);
+    let header = package::part(&base, "Contents/header.xml");
+    let mut direct = header.clone();
+    while let Some(start) = direct.find("<hp:switch>") {
+        let end = start + direct[start..].find("</hp:switch>").unwrap() + "</hp:switch>".len();
+        let sw = &direct[start..end];
+        let fallback = sw
+            .split_once("<hp:default>")
+            .unwrap()
+            .1
+            .split_once("</hp:default>")
+            .unwrap()
+            .0
+            .to_owned();
+        direct.replace_range(start..end, &fallback);
+    }
+    let bytes = package::splice_part(&base, "Contents/header.xml", &header, &direct);
+    assert!(HwpxDecoder::decode(&bytes)
+        .unwrap()
+        .warnings
+        .iter()
+        .any(|w| w.code() == "PARAGRAPH_MEASURE_NORMALIZED"));
+    let original = caches(&package::section_xml(&bytes));
+    assert!(original[1].is_some());
+    let out = patch(&bytes, "가");
+    assert_eq!(caches(&package::section_xml(&out)), original);
+    assert_eq!(package::part(&out, "Contents/header.xml"), direct);
+    assert_eq!(
+        HwpxDecoder::decode(&out).unwrap().document.sections()[0].paragraphs[1].text_content(),
+        "가"
+    );
+}
+
 /// 이것을 실패시키는 것: patch에서 기존 stale_caches 호출, 폭 초과 편집 캐시까지 보존,
 /// patch에서 필드 범위 투영 호출 삭제.
 #[test]
@@ -1431,4 +1467,40 @@ fn nested_tables_inside_notes_stay_unproven() {
         tree.children[0].child("hp:linesegarray").child("hp:lineseg").attr("vertpos"),
         Some("9000")
     );
+}
+
+// 이것을 실패시키는 것: 재인코드에서 개요 선택 0을 해결할 수 없는 번호 참조로 취급.
+#[test]
+fn section_outline_zero_reencoding_keeps_unchanged_line_caches() {
+    let bytes = input(vec![para("앞"), para("그대로"), para("원래 값")]);
+    let bytes = package::splice(&bytes, "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\"");
+    let mut decoded = HwpxDecoder::decode(&bytes).unwrap();
+    decoded.document.sections_mut()[0].paragraphs[2].runs[0].content =
+        RunContent::Text("새 값".into());
+    let out = HwpxEncoder::encode_with_base(
+        &bytes,
+        &decoded.document.validate().unwrap(),
+        &decoded.style_store,
+        &decoded.image_store,
+        EncodeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        package::part(&out.bytes, "Contents/header.xml"),
+        package::part(&bytes, "Contents/header.xml")
+    );
+    assert!(!out
+        .warnings
+        .iter()
+        .any(|warning| warning.to_string().contains("policy: unresolved reference")));
+    let tree = Element::parse(&package::section_xml(&out.bytes));
+    assert_eq!(tree.find("hp:secPr").attr("outlineShapeIDRef"), Some("0"));
+    assert_eq!(tree.children[2].find("hp:t").text, "새 값");
+    let before = caches(&package::section_xml(&bytes));
+    let after = caches(&package::section_xml(&out.bytes));
+    for index in [0, 1] {
+        assert!(before[index].is_some());
+        assert_eq!(after[index], before[index]);
+    }
+    assert!(after[2].is_none());
 }

@@ -206,7 +206,7 @@ fn opaque_gate_fill() {
 // 이것을 실패시키는 것: insert_para 최종 게이트 호출 제거.
 #[test]
 fn opaque_gate_insert_para() {
-    check_admission(|b| {
+    check_preserving(|b| {
         insert_para(b, &InsertParaOptions::default().with_text(vec!["inserted".into()]))
             .map(|o| o.bytes)
     });

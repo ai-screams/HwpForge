@@ -936,26 +936,34 @@ value 2(CENTER) byte-identical 확인.
 관례 Flow=Paper/InFrontOfText·TextBox=Para/Square 로 채웠음). 비트 배치는
 아래 native fixture 바이트로 검증:
 
-| bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                                   |
-| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | 글자처럼 취급 (treatAsChar)  | `1` → `treat_as_char`=true = `legacy_inline_defaults` (도형 `None`-collapse·이미지 inline). `0`(부유) 일 때만 아래 축 디코드       |
-| 2     | affectLSpacing (줄간격 영향) | treatAsChar=1 일 때만 유의 — **Core 미carry**                                                                                      |
-| 3-4   | vertRelTo                    | `vert_rel_to`: `0`=Paper `1`=Page `2`=Para (`3` 미정의 → Paper)                                                                    |
-| 5-7   | vertAlign (세로 배열)        | `vert_align`: `0`=Top `1`=Center `2`=Bottom(한컴 짝으로 확인), `3`=Inside `4`=Outside 는 스펙 순서로 읽고 경고, `5`–`7` 경고 + Top |
-| 8-9   | horzRelTo                    | `horz_rel_to`: `0`=Paper `1`=Page `2`=Column `3`=Para                                                                              |
-| 10-12 | horzAlign (가로 배열)        | `horz_align`: `0`=Left `1`=Center `2`=Right `3`=Inside `4`=Outside(한컴 짝으로 확인), `5`–`7` 경고 + Left                          |
-| 13    | flowWithText                 | `flow_with_text`: vertRelTo=Para 일 때만 유의, 그 외 false                                                                         |
-| 14    | allowOverlap                 | `allow_overlap`: flowWithText=1 이면 강제 false (표 70 규약)                                                                       |
-| 15-17 | widthRelTo                   | **Core 미carry**                                                                                                                   |
-| 18-19 | heightRelTo                  | **Core 미carry**                                                                                                                   |
-| 20    | protect (크기 보호)          | vertRelTo=Para 일 때만 — **Core 미carry**                                                                                          |
-| 21-23 | textWrap                     | `text_wrap`: `0`=Square `1`=TopAndBottom `2`=BehindText `3`=InFrontOfText — 한컴 4값 (스펙 6값 아님, 아래). `4`–`7` → Square       |
-| 24-25 | textFlow                     | `text_flow`: `0`=BothSides `1`=LeftOnly `2`=RightOnly `3`=LargestOnly (wrap=Square 일 때만)                                        |
-| 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                           |
+| bits  | 필드 (표 70)                 | HWP5 값 → Core `ObjectPlacement`                                                                                                                                                        |
+| ----- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | 글자처럼 취급 (treatAsChar)  | `treat_as_char` 에 그대로 싣는다. 글자처럼 취급이어도 아래 기준·정렬·오프셋·플래그를 읽는다                                                                                             |
+| 2     | affectLSpacing (줄간격 영향) | treatAsChar=1 일 때만 유의 — **Core 미carry**                                                                                                                                           |
+| 3-4   | vertRelTo                    | `vert_rel_to`: `0`=Paper `1`=Page `2`=Para (`3` 미정의 → Paper)                                                                                                                         |
+| 5-7   | vertAlign (세로 배열)        | `vert_align`: `0`=Top `1`=Center `2`=Bottom(한컴 짝으로 확인), `3`=Inside `4`=Outside 는 스펙 순서로 읽고 경고, `5`–`7` 경고 + Top                                                      |
+| 8-9   | horzRelTo                    | `horz_rel_to`: `0`=Paper `1`=Page `2`=Column `3`=Para                                                                                                                                   |
+| 10-12 | horzAlign (가로 배열)        | `horz_align`: `0`=Left `1`=Center `2`=Right `3`=Inside `4`=Outside(한컴 짝으로 확인), `5`–`7` 경고 + Left                                                                               |
+| 13    | flowWithText                 | `flow_with_text`: 기준·글자처럼 취급과 무관하게 bit 13 그대로                                                                                                                           |
+| 14    | allowOverlap                 | `allow_overlap`: flowWithText·기준·글자처럼 취급과 무관하게 bit 14 그대로                                                                                                               |
+| 15-17 | widthRelTo                   | **Core 미carry**                                                                                                                                                                        |
+| 18-19 | heightRelTo                  | **Core 미carry**                                                                                                                                                                        |
+| 20    | protect (크기 보호)          | vertRelTo=Para 일 때만 — **Core 미carry**                                                                                                                                               |
+| 21-23 | textWrap                     | `text_wrap`: `0`=Square `1`=TopAndBottom `2`=BehindText `3`=InFrontOfText — 한컴 4값 (스펙 6값 아님, 아래). `4`–`7` → 경고 + Square. 글자처럼 취급이면 비트 무시·경고 없이 TopAndBottom |
+| 24-25 | textFlow                     | `text_flow`: `0`=BothSides `1`=LeftOnly `2`=RightOnly `3`=LargestOnly (wrap=Square·Tight·Through 일 때만, 글자처럼 취급은 BothSides)                                                    |
+| 26-28 | numbering (번호 범주, mod 4) | Figure/Table/Equation — **Core 미carry**                                                                                                                                                |
 
 - **오프셋** (속성 DWORD 직후 `[8..12]` vertOffset · `[12..16]` horzOffset)
   은 이미 `read_i32` (signed) — 실제 문서에 음수 실재(문단 위 돌출), u32 로
   읽지 말 것 (기존 디코드 정상, 정정 불요).
+- **쌓임 순서** (`[24..28]`, i32) 는 HWPX `zOrder` 와 같은 값이다. 큰 값이
+  위에 그려지고 같은 값은 파일 순서를 따른다. `parse_from_ctrl_header`
+  (schema/section.rs)가 헤더가 28바이트 이상일 때 읽어 Core
+  `ObjectPlacement.z_order` 에 싣고, 24바이트 헤더는 0 으로 둔다. 묶음
+  자식의 기하는 구성 요소 레코드에서 오므로 이 값을 읽지 않고 0 으로 둔다.
+  근거: 한컴에서 겹친 사각형 셋 가운데 하나를 맨 앞으로, 하나를 맨 뒤로
+  보내 저장한 `.hwp` 의 세 `gso` 헤더 `[24..28]` 이 2·1·0 으로 HWPX 짝의
+  `zOrder` 와 같았고, 개체의 파일 순서는 바뀌지 않았다.
 - **textWrap 은 한컴 4값이다**: 공식 스펙 rev1.3 표 70 은
   6값(Square·Tight·Through·TopAndBottom·
   BehindText·InFrontOfText) 순서로 읽지만, 한컴 저장본은 `0` 어울림·`1`
@@ -975,15 +983,19 @@ value 2(CENTER) byte-identical 확인.
   1/4/5 = 실재하지 않는 값이라 미매핑 arm 이 갭이 아닌 사례), 런타임
   불가능값 출현의 무음 정규화는 warning-first / no-fake-support
   ("unknown semantic 을 조용히 임의 기본값으로 정규화 금지") 위반이다.
-- `align`(5-7·10-12)·`width/heightRelTo`(15-19)·`protect`(20)·
+- `width/heightRelTo`(15-19)·`protect`(20)·
   `numbering`(26-28) 은 Core `ObjectPlacement` 가 carry 하지 않으므로 무시한다.
+
+도형은 모든 필드가 `legacy_inline_defaults` 와 같을 때만 `None` 으로 접고,
+그림은 늘 배치를 싣는다. 한컴은 글자처럼 취급 개체도 기준·오프셋·bit 13·14 를
+그대로 쓰며, 감싸기만 `TOP_AND_BOTTOM` 으로 쓴다.
 
 **바이트 검증 (native `.hwp` 속성 word ↔ 한컴 `.hwpx` 쌍 `<hp:pos>`/`textWrap`)**:
 
 | fixture               | attr word    | 디코드 (실측 일치)                                                                           |
 | --------------------- | ------------ | -------------------------------------------------------------------------------------------- |
 | 떠 있는 글상자 (rect) | `0x040a4110` | treatAsChar=0·vertRelTo=PARA·horzRelTo=PAGE·wrap=SQUARE·overlap=1·flow=0·vOff=2834·hOff=8503 |
-| 원점에 배치한 그림    | `0x040a2310` | treatAsChar=0·vertRelTo=PARA·horzRelTo=PARA·wrap=SQUARE·flow=1→overlap 강제 0·off (0,0)      |
+| 원점에 배치한 그림    | `0x040a2310` | treatAsChar=0·vertRelTo=PARA·horzRelTo=PARA·wrap=SQUARE·flow=1·overlap=0(bit 14=0)·off (0,0) |
 
 두 fixture 모두 native `.hwp` 디코드 == companion `.hwpx` 디코드 (전-축
 parity, `crates/hwpforge-convert/src/tests.rs`).
@@ -1289,7 +1301,7 @@ All multi-byte values below are little-endian.
 | Offset     | Width | Field                                                                 | Status                                    |
 | ---------- | ----- | --------------------------------------------------------------------- | ----------------------------------------- |
 | `[4..8]`   | u32   | property word (bits below)                                            | confirmed                                 |
-| `[18..20]` | u16   | outline numbering id                                                  | confirmed; existing warning when > 1      |
+| `[18..20]` | u16   | outline numbering id                                                  | confirmed; carried                        |
 | `[20..22]` | u16   | page start number                                                     | confirmed                                 |
 | `[22..24]` | u16   | picture start number                                                  | confirmed                                 |
 | `[24..26]` | u16   | table start number                                                    | confirmed                                 |
@@ -1316,6 +1328,15 @@ length rather than version and reads line numbers only when `[38..47]` is
 complete. Shorter variants lack these fields; their length alone is not
 corruption. The first `secd` owns all captured settings, even when it lacks a
 tail and a later record has one.
+
+The outline numbering id is the one-based position of a numbering record in
+DocInfo; 0 selects none. Projection carries 0 as no selection and an id up to the
+number of numbering records (records that failed to parse included) as that
+definition. A larger id selects the first definition with a
+`section.outlineShapeIDRef` warning. An owning first `secd` of 8–19 bytes keeps the
+default selection, the first definition. The HWPX conversion writes a numbering
+record that failed to parse as the default outline definition, so positions in the
+output equal positions in the source.
 
 `Section.line_number_shape` is populated only when bit 24 is set or at least
 one of the four tail values is nonzero. `restartType` stays unchanged,
@@ -1357,20 +1378,33 @@ characters (HWPX `treatAsChar="1"`) were observed.
 
 `CTRL_HEADER` payload:
 
-| Offset     | Width   | Field                                                    | Status                                |
-| ---------- | ------- | -------------------------------------------------------- | ------------------------------------- |
-| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                     | confirmed                             |
-| `[4..8]`   | u32     | property word; `0x002A6211` and `0x002A6311` observed    | observed values only; bits unverified |
-| `[8..16]`  | 2 × u32 | 0 observed                                               | unverified, not read                  |
-| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`           | confirmed                             |
-| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`         | confirmed for one observed height     |
-| `[24..28]` | u32     | small integers observed (0–5)                            | unverified, not read                  |
-| `[28..36]` | 8 bytes | 0 observed                                               | unverified, not read                  |
-| `[36..40]` | u32     | differs per form; observed consecutive within a document | unverified, not read                  |
-| `[40..48]` | 8 bytes | 0 observed                                               | unverified, not read                  |
+| Offset     | Width   | Field                                                                                                             | Status                                                                     |
+| ---------- | ------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `[0..4]`   | u32     | ctrl id `form` (bytes `6D 72 6F 66`)                                                                              | confirmed                                                                  |
+| `[4..8]`   | u32     | property word in the common object layout (§22.5); `0x002A6211` and `0x002A6311` observed                         | bits 8–9 confirmed; other fields one value each                            |
+| `[8..16]`  | 2 × u32 | 0 observed                                                                                                        | unverified, not read                                                       |
+| `[16..20]` | u32     | width (HwpUnit), equal to HWPX `<hp:sz width>`                                                                    | confirmed                                                                  |
+| `[20..24]` | u32     | height (HwpUnit), equal to HWPX `<hp:sz height>`                                                                  | confirmed for one observed height                                          |
+| `[24..28]` | i32     | stacking-order slot of the common object header (§22.5); small integers observed (0–5); not the tab order (below) | not read (forms are not decoded); not compared with the HWPX form `zOrder` |
+| `[28..36]` | 8 bytes | 0 observed                                                                                                        | unverified, not read                                                       |
+| `[36..40]` | u32     | differs per form; observed consecutive within a document                                                          | unverified, not read                                                       |
+| `[40..48]` | 8 bytes | 0 observed                                                                                                        | unverified, not read                                                       |
 
-The two observed property words differ in bit 8 only; what that bit selects
-is unverified.
+The two observed property words differ in bit 8 only. The word follows the
+common object property layout of §22.5: bits 8–9 are `horzRelTo`, 2
+(`COLUMN`) in `0x002A6211` and 3 (`PARA`) in `0x002A6311`, matching
+`<hp:pos horzRelTo>` of each HWPX companion. The other fields read
+treatAsChar 1, vertRelTo 2 (`PARA`), vertAlign and horzAlign 0 (`TOP`,
+`LEFT`), flowWithText 1, allowOverlap 1, widthRelTo 4 and heightRelTo 2
+(both `ABSOLUTE`). These agree with the companions, but each was observed
+with one value only. Bits 21–23 read 1 (`TopAndBottom` in §22.5); HWPX form
+elements carry no `textWrap`, so that field has no companion value.
+
+`[24..28]` sits where the common object header keeps the stacking order
+(§22.5); it is not the tab order. In one document it reads 0, 1, 2, 3, 4, 5
+in record order while the companion's `tabOrder` values are 2, 3, 4, 5, 6,
+1; in another it is 0 for six forms whose `tabOrder` values are 1, 1, 2, 2,
+3, 4.
 
 `FORM_OBJECT` payload, with `len == 14 + 2N` in every record:
 
@@ -1463,14 +1497,14 @@ control slot (§8) whose ctrl id is `gso`. The observed record lengths are 160,
 
 `CTRL_HEADER` payload, only the fields compared with the HWPX companion:
 
-| Offset        | Width    | Field                                                                | Status                         |
-| ------------- | -------- | -------------------------------------------------------------------- | ------------------------------ |
-| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                   | observed values only           |
-| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                      | confirmed                      |
-| `[24..28]`    | u32      | equal to HWPX `zOrder`; 1 observed                                   | observed values only           |
-| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                      | confirmed                      |
-| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units             | confirmed; one length observed |
-| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included | confirmed; one string observed |
+| Offset        | Width    | Field                                                                                      | Status                                                          |
+| ------------- | -------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `[4..8]`      | u32      | common object property word; `0x040A2210` observed                                         | observed values only                                            |
+| `[16..24]`    | 2 × u32  | shown width and height, equal to HWPX `<hp:sz>`                                            | confirmed                                                       |
+| `[24..28]`    | i32      | stacking order, the common object header field (§22.5); equal to HWPX `zOrder`, 1 observed | not carried: these objects are dropped (a chart OLE carries it) |
+| `[36..40]`    | u32      | instance id (§6.1), equal to HWPX `<hp:ole id>`                                            | confirmed                                                       |
+| `[44..46]`    | u16      | L, length of the object description in UTF-16 code units                                   | confirmed; one length observed                                  |
+| `[46..46+2L]` | UTF-16LE | object description, equal to HWPX `<hp:shapeComment>`, CRLF included                       | confirmed; one string observed                                  |
 
 `SHAPE_COMPONENT` (`0x4C`) payload. The type tag is written twice:
 

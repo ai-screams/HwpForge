@@ -270,8 +270,8 @@ pub struct HxRect {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type: NONE, TABLE, FIGURE, EQUATION.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -495,8 +495,8 @@ pub struct HxLine {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type: NONE, TABLE, FIGURE, EQUATION.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -671,8 +671,8 @@ pub struct HxEllipse {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -892,8 +892,8 @@ pub struct HxPolygon {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -1058,8 +1058,8 @@ pub struct HxCurve {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -1298,8 +1298,8 @@ pub struct HxConnectLine {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,

@@ -284,9 +284,10 @@ fn nearest_declarations_and_first_entry_reach_public_decoder() {
                 parent.styles.insert("root_only".into(), style);
             }
             if mapping {
-                let md = hwpforge_blueprint::template::MarkdownMapping {
-                    body: Some("parent_only".into()),
-                    ..Default::default()
+                let md = {
+                    let mut mapping = hwpforge_blueprint::template::MarkdownMapping::default();
+                    mapping.body = Some("parent_only".into());
+                    mapping
                 };
                 parent.markdown_mapping = Some(md);
             }
@@ -331,7 +332,7 @@ fn list_notes_tables_and_inline_runs_keep_selected_identity() {
     let decoded = MdDecoder::decode(md, &builtin_default().unwrap()).unwrap();
     decoded.document.for_each_paragraph(|p| {
         assert!(p.style_ref.is_some(), "{}", p.text_content());
-        for (text, name) in [("note", "__hwpforge_md_footnote"), ("end", "__hwpforge_md_endnote")] {
+        for (text, name) in [("note", "footnote"), ("end", "endnote")] {
             if p.text_content().ends_with(text) {
                 assert_eq!(
                     p.style_ref,
@@ -477,9 +478,10 @@ fn builtin_candidates_respect_provider_and_user_declarations() {
         decoded.document.sections()[0].paragraphs[0].style_ref,
         Some(decoded.style_registry.get_style("heading4").unwrap().style_ref())
     );
-    child.markdown_mapping = Some(hwpforge_blueprint::template::MarkdownMapping {
-        heading6: Some("heading6".into()),
-        ..Default::default()
+    child.markdown_mapping = Some({
+        let mut mapping = hwpforge_blueprint::template::MarkdownMapping::default();
+        mapping.heading6 = Some("heading6".into());
+        mapping
     });
     let resolved = resolve_template(&child, &provider).unwrap();
     assert_eq!(resolved.markdown_mapping.unwrap().heading6.as_deref(), Some("heading6"));
@@ -544,9 +546,10 @@ fn same_field_and_mapping_overrides_reach_selected_reference() {
                 leaf.styles.insert("heading3".into(), partial);
             }
             if mapping {
-                leaf.markdown_mapping = Some(hwpforge_blueprint::template::MarkdownMapping {
-                    heading3: Some("leaf_alias".into()),
-                    ..Default::default()
+                leaf.markdown_mapping = Some({
+                    let mut mapping = hwpforge_blueprint::template::MarkdownMapping::default();
+                    mapping.heading3 = Some("leaf_alias".into());
+                    mapping
                 });
             }
             let resolved = resolve_template(&leaf, &vec![root, parent]).unwrap();
@@ -946,13 +949,11 @@ fn item_blocks_roundtrip_in_their_item() {
     }
 }
 
-/// Code-font text a list holds stays in its item in the styled view: a
-/// continuation in the list item's code font is a fence at its item's
-/// content column, a numbered item in a code font is its marker holding the
-/// fence; neither is reported lost, and what follows still joins the item.
-/// 이것을 실패시키는 것: 코드 글꼴 판정을 소유 항목 판정보다 먼저.
+/// A list style's own code font keeps ordinary text in its item, including
+/// continuations; it adds no code fence and loses no list semantics.
+/// 이것을 실패시키는 것: 스타일 기본 글꼴 비교 삭제.
 #[test]
-fn code_font_list_text_stays_in_its_item() {
+fn list_style_code_font_is_plain_item_text() {
     let code_font = |styles: &str| {
         Template::from_yaml(&format!(
             "meta:\n  name: mono\n  version: 1.0.0\n  extends: default\nstyles:\n{styles}"
@@ -960,26 +961,16 @@ fn code_font_list_text_stays_in_its_item() {
         .unwrap()
     };
     let font = "    char_shape:\n      font: D2Coding\n";
-    for (template, md, code, items) in [
-        (
-            code_font(&format!("  list_item:\n{font}")),
-            "1. parent\n\n   tail\n\n   more",
-            vec![("tail\n".to_string(), 1), ("more\n".to_string(), 1)],
-            vec![("parent".to_string(), 1, true, None)],
-        ),
-        (
-            code_font(&format!("  numbered_item:\n{font}")),
-            "1. x\n2. y",
-            vec![("x\n".to_string(), 1), ("y\n".to_string(), 1)],
-            vec![(String::new(), 1, true, None), (String::new(), 1, true, None)],
-        ),
+    for (template, md) in [
+        (code_font(&format!("  list_item:\n{font}")), "1. parent\n\n   tail\n\n   more"),
+        (code_font(&format!("  numbered_item:\n{font}")), "1. x\n2. y"),
     ] {
         let bytes = wire(md, &template, HancomStyleSet::Modern);
         let back = HwpxDecoder::decode(&bytes).unwrap();
         let lookup = HwpxStyleLookup::new(&back.style_store, &back.image_store);
         let out = MdEncoder::encode_styled(&back.document.validate().unwrap(), &lookup);
-        assert_eq!(parsed_blocks(&out.markdown).0, code, "{:?}", out.markdown);
-        assert_eq!(parsed_items(&out.markdown), items, "{:?}", out.markdown);
+        assert!(parsed_blocks(&out.markdown).0.is_empty(), "{:?}", out.markdown);
+        assert_eq!(parsed_items(&out.markdown), parsed_items(md), "{:?}", out.markdown);
         assert!(
             !out.warnings
                 .iter()
@@ -1197,8 +1188,8 @@ fn markdown_output_styles_name_their_next_style() {
             "__hwpforge_md_list_continuation_level_0",
             "__hwpforge_md_code_continuation_level_9",
             "__hwpforge_md_list_plain",
-            "__hwpforge_md_footnote",
-            "__hwpforge_md_endnote",
+            "footnote",
+            "endnote",
         ]
         .into_iter()
         .zip(next)
@@ -1210,11 +1201,11 @@ fn markdown_output_styles_name_their_next_style() {
     let header = Element::parse(&part(&bytes, "Contents/header.xml"));
     let styles = nodes(&header, "hh:style");
     assert_eq!(styles.len(), 57);
-    for (name, next) in [("__hwpforge_md_footnote", "55"), ("__hwpforge_md_endnote", "56")] {
-        assert_eq!(
-            styles.iter().find(|s| s.attr("name") == Some(name)).unwrap().attr("nextStyleIDRef"),
-            Some(next)
-        );
+    for (name, next) in [("footnote", "55"), ("endnote", "56")] {
+        let style = styles.iter().find(|s| s.attr("name") == Some(name)).unwrap();
+        // 이것을 실패시키는 것: 주석 스타일 등록 순서 교환.
+        assert_eq!(style.attr("id"), Some(next));
+        assert_eq!(style.attr("nextStyleIDRef"), Some(next));
     }
 }
 
@@ -1298,4 +1289,281 @@ fn template_note_styles_shared_with_headings_name_themselves_as_next() {
     let section = Element::parse(&part(&bytes, "Contents/section0.xml"));
     assert_eq!(section.find("hp:footNote").find("hp:p").attr("styleIDRef"), Some("23"));
     assert_eq!(section.find("hp:endNote").find("hp:p").attr("styleIDRef"), Some("24"));
+}
+
+fn body_priority_template(mapping: &str, include_body: bool) -> Template {
+    let body =
+        if include_body { "  body:\n    char_shape: {font: Body, size: 10pt}\n" } else { "" };
+    let yaml = format!("meta:\n  name: body_selection\nstyles:\n  alpha:\n    char_shape: {{font: Alpha, size: 11pt, bold: true}}\n{body}  chosen:\n    char_shape: {{font: Chosen, size: 12pt}}\n{mapping}");
+    Template::from_yaml(&yaml).unwrap()
+}
+
+// 이것을 실패시키는 것: 명시 body mapping을 다른 유효 스타일로 바꾸기.
+#[test]
+fn body_style_selection_keeps_its_priority() {
+    for (template, name, font, size) in [
+        (
+            body_priority_template("markdown_mapping:\n  body: chosen", true),
+            "chosen",
+            "Chosen",
+            1200,
+        ),
+        (body_priority_template("", true), "body", "Body", 1000),
+        (body_priority_template("", false), "alpha", "Alpha", 1100),
+    ] {
+        assert_eq!(resolve_markdown_style_names(&template).unwrap().body.as_deref(), Some(name));
+        let decoded = MdDecoder::decode("BODY", &template).unwrap();
+        let entry = decoded.style_registry.get_style(name).unwrap();
+        assert_eq!(decoded.style_registry.body_style(), Some(entry.style_ref()));
+        let p = &decoded.document.sections()[0].paragraphs[0];
+        assert_eq!(p.style_ref, Some(entry.style_ref()));
+        let shape = decoded.style_registry.char_shape(p.runs[0].char_shape_id).unwrap();
+        assert_eq!(shape.font, font);
+        assert_eq!(shape.size.as_i32(), size);
+    }
+}
+
+// 이것을 실패시키는 것: 공유 템플릿의 body mapping을 서식이 다른 alpha로 바꾸기.
+#[test]
+fn notes_do_not_replace_document_body_style() {
+    use hwpforge_core::{classify_paragraph, ParaKind};
+    let template = body_priority_template("markdown_mapping:\n  body: chosen", true);
+    for markdown in ["BEFORE\n\nAFTER", "BEFORE[^a][^e1]\n\nAFTER\n\n[^a]: FOOT\n\n[^e1]: END\n"] {
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        let body = decoded.style_registry.get_style("chosen").unwrap();
+        assert_eq!(decoded.style_registry.body_style(), Some(body.style_ref()));
+        let bridge =
+            HwpxRegistryBridge::from_registry_with(&decoded.style_registry, HancomStyleSet::Modern)
+                .unwrap();
+        let original = bridge.rebind_draft_document(decoded.document).unwrap();
+        let images = ImageStore::new();
+        let source_lookup = HwpxStyleLookup::new(bridge.style_store(), &images);
+        let paragraph_semantics = |p: &hwpforge_core::Paragraph, lookup: &dyn StyleLookup| {
+            (
+                p.text_content(),
+                p.page_break,
+                p.column_break,
+                classify_paragraph(p, lookup),
+                p.runs
+                    .iter()
+                    .map(|run| {
+                        (
+                            std::mem::discriminant(&run.content),
+                            lookup.char_font_name(run.char_shape_id).map(str::to_owned),
+                            lookup.char_font_size(run.char_shape_id),
+                            lookup.char_bold(run.char_shape_id),
+                            lookup.char_italic(run.char_shape_id),
+                            lookup.char_underline(run.char_shape_id),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut source_paragraphs = Vec::new();
+        original.for_each_paragraph(|p| {
+            source_paragraphs.push(paragraph_semantics(p, &source_lookup));
+        });
+        for p in &original.sections()[0].paragraphs {
+            assert_eq!(classify_paragraph(p, &source_lookup), ParaKind::Body);
+            assert_eq!(source_lookup.char_font_name(p.runs[0].char_shape_id), Some("Chosen"));
+            assert_eq!(
+                source_lookup.char_font_size(p.runs[0].char_shape_id).unwrap().as_i32(),
+                1200
+            );
+            assert_eq!(source_lookup.char_bold(p.runs[0].char_shape_id), Some(false));
+        }
+        let bytes = HwpxEncoder::encode(
+            &original.validate().unwrap(),
+            bridge.style_store(),
+            &ImageStore::new(),
+        )
+        .unwrap();
+        let reread = HwpxDecoder::decode(&bytes).unwrap();
+        assert!(reread.warnings.is_empty());
+        let lookup = HwpxStyleLookup::new(&reread.style_store, &reread.image_store);
+        let mut reread_paragraphs = Vec::new();
+        reread.document.for_each_paragraph(|p| {
+            reread_paragraphs.push(paragraph_semantics(p, &lookup));
+        });
+        assert_eq!(reread_paragraphs, source_paragraphs);
+        assert_eq!(
+            reread.document.sections()[0]
+                .paragraphs
+                .iter()
+                .map(|p| p.text_content())
+                .collect::<Vec<_>>(),
+            ["BEFORE", "AFTER"]
+        );
+        let header = Element::parse(&part(&bytes, "Contents/header.xml"));
+        let section = Element::parse(&part(&bytes, "Contents/section0.xml"));
+        let styles = nodes(&header, "hh:style");
+        let shapes = nodes(&header, "hh:charPr");
+        let chosen = styles.iter().find(|s| s.attr("name") == Some("chosen")).unwrap();
+        let char_id = chosen.attr("charPrIDRef").unwrap().parse::<usize>().unwrap();
+        assert_eq!(shapes[char_id].attr("height"), Some("1200"));
+        for p in section.children.iter().filter(|e| e.name == "hp:p") {
+            assert_eq!(p.attr("styleIDRef"), chosen.attr("id"));
+        }
+    }
+}
+
+#[test]
+fn user_style_links_resolve_after_builtin_template_extension() {
+    // 이것을 실패시키는 것: `extends` 병합 뒤와 registry 생성의 스타일 연결 해석을 모두 건너뛰기.
+    let template = Template::from_yaml(
+        r#"
+meta: {name: custom, extends: default}
+styles:
+  child:
+    based_on: parent
+    char_shape: {font: Arial}
+  parent:
+    char_shape: {font: Arial, size: 17pt, italic: true}
+"#,
+    )
+    .unwrap();
+    let decoded = MdDecoder::decode("본문", &template).unwrap();
+    let entry = decoded.style_registry.get_style("child").unwrap();
+    let chars = decoded.style_registry.char_shape(entry.char_shape_id).unwrap();
+    assert_eq!(chars.size.as_i32(), 1700);
+    assert!(chars.italic);
+}
+
+// 이것을 실패시키는 것: 명시→공개→예약→자동 우선순위 교환, 사용자 기본값 강제 또는 별칭 등록.
+#[test]
+fn selected_note_styles_reach_note_paragraphs_without_public_aliases() {
+    for (extra, mapping, expected, absent) in [
+        ("", "", [("footnote", 900), ("endnote", 900)], false),
+        (
+            concat!(
+                "  __hwpforge_md_footnote: {char_shape: {font: Arial, size: 19pt}}\n",
+                "  __hwpforge_md_endnote: {char_shape: {font: Arial, size: 20pt}}\n",
+            ),
+            "",
+            [("__hwpforge_md_footnote", 1900), ("__hwpforge_md_endnote", 2000)],
+            true,
+        ),
+        (
+            concat!(
+                "  footnote: {char_shape: {font: Arial, size: 17pt}}\n",
+                "  endnote: {char_shape: {font: Arial, size: 18pt}}\n",
+                "  __hwpforge_md_footnote: {char_shape: {font: Arial, size: 19pt}}\n",
+                "  __hwpforge_md_endnote: {char_shape: {font: Arial, size: 20pt}}\n",
+            ),
+            "",
+            [("footnote", 1700), ("endnote", 1800)],
+            false,
+        ),
+        (
+            concat!(
+                "  footnote: {char_shape: {font: Arial, size: 17pt}}\n",
+                "  endnote: {char_shape: {font: Arial, size: 18pt}}\n",
+                "  note_text: {char_shape: {font: Arial, size: 11pt}}\n",
+                "  end_text: {char_shape: {font: Arial, size: 12pt}}\n",
+            ),
+            "markdown_mapping: {footnote: note_text, endnote: end_text}\n",
+            [("note_text", 1100), ("end_text", 1200)],
+            false,
+        ),
+    ] {
+        let input = Template::from_yaml(&format!(
+            concat!(
+                "meta: {{name: notes}}\n",
+                "styles:\n",
+                "  body: {{char_shape: {{font: Arial, size: 10pt}}}}\n",
+                "{extra}{mapping}",
+            ),
+            extra = extra,
+            mapping = mapping
+        ))
+        .unwrap();
+        let decoded =
+            MdDecoder::decode("body[^1] and[^e1]\n\n[^1]: note text\n\n[^e1]: end text\n", &input)
+                .unwrap();
+        let mut actual = Vec::new();
+        decoded.document.for_each_paragraph(|paragraph| {
+            if ["note text", "end text"].contains(&paragraph.text_content().as_str()) {
+                let name = decoded
+                    .style_registry
+                    .style_entries()
+                    .iter()
+                    .find(|(_, e)| Some(e.style_ref()) == paragraph.style_ref)
+                    .unwrap()
+                    .0
+                    .as_str();
+                let size = decoded
+                    .style_registry
+                    .char_shape(paragraph.runs[0].char_shape_id)
+                    .unwrap()
+                    .size
+                    .as_i32();
+                actual.push((name, size));
+            }
+        });
+        assert_eq!(actual, expected);
+        if !mapping.is_empty() {
+            for (name, size) in [("footnote", 1700), ("endnote", 1800)] {
+                let entry = decoded.style_registry.get_style(name).unwrap();
+                assert_eq!(
+                    decoded.style_registry.char_shape(entry.char_shape_id).unwrap().size.as_i32(),
+                    size
+                );
+            }
+        }
+        if absent {
+            assert_eq!(decoded.style_registry.get_style("footnote"), None);
+            assert_eq!(decoded.style_registry.get_style("endnote"), None);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 명시 주석 매핑보다 공개 이름을 먼저 선택.
+// 안내서의 완결된 YAML 예시를 복사하며, 문서 파일은 읽지 않는다.
+#[test]
+fn documented_note_mapping_selects_the_named_user_shapes() {
+    let yaml = r#"
+meta:
+  name: note_styles
+styles:
+  body:
+    char_shape: {font: Arial, size: 10pt}
+  footnote:
+    char_shape: {font: Arial, size: 17pt}
+  endnote:
+    char_shape: {font: Arial, size: 18pt}
+  note_text:
+    based_on: body
+    char_shape: {size: 11pt}
+  end_text:
+    based_on: body
+    char_shape: {size: 12pt}
+markdown_mapping:
+  footnote: note_text
+  endnote: end_text
+"#;
+    let input = Template::from_yaml(yaml).unwrap();
+    let decoded =
+        MdDecoder::decode("body[^1] and[^e1]\n\n[^1]: note text\n\n[^e1]: end text\n", &input)
+            .unwrap();
+    let mut actual = Vec::new();
+    decoded.document.for_each_paragraph(|paragraph| {
+        if ["note text", "end text"].contains(&paragraph.text_content().as_str()) {
+            let name = decoded
+                .style_registry
+                .style_entries()
+                .iter()
+                .find(|(_, entry)| Some(entry.style_ref()) == paragraph.style_ref)
+                .unwrap()
+                .0
+                .as_str();
+            let height = decoded
+                .style_registry
+                .char_shape(paragraph.runs[0].char_shape_id)
+                .unwrap()
+                .size
+                .as_i32();
+            actual.push((name, height));
+        }
+    });
+    assert_eq!(actual, [("note_text", 1100), ("end_text", 1200)]);
 }

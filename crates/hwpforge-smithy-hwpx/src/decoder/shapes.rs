@@ -824,6 +824,7 @@ pub(crate) fn decode_textbox(
         decode_object_placement(rect.pos.as_ref(), &rect.text_wrap, &rect.text_flow, ctx),
         rect.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, rect.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let caption = rect
         .caption
@@ -949,6 +950,7 @@ pub(crate) fn decode_line(
         decode_object_placement(line.pos.as_ref(), &line.text_wrap, &line.text_flow, ctx),
         line.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, line.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let mut control = Control::Line {
         frame: hwpforge_core::ObjectFrame::new(),
@@ -1041,6 +1043,8 @@ pub(crate) fn decode_ellipse(
         decode_object_placement(ellipse.pos.as_ref(), &ellipse.text_wrap, &ellipse.text_flow, ctx),
         ellipse.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, ellipse.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let mut control = Control::Ellipse {
         frame: hwpforge_core::ObjectFrame::new(),
@@ -1123,6 +1127,8 @@ pub(crate) fn decode_polygon(
         decode_object_placement(polygon.pos.as_ref(), &polygon.text_wrap, &polygon.text_flow, ctx),
         polygon.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, polygon.z_order, ObjectPlacement::legacy_inline_defaults);
 
     let mut control = Control::Polygon {
         frame: hwpforge_core::ObjectFrame::new(),
@@ -1300,6 +1306,13 @@ pub(crate) fn decode_shape_style_full(
 
     // Decode advanced fill (gradient or pattern)
     let fill: Option<Fill> = fill_brush.as_ref().and_then(|fb| {
+        // 입력 그림 참조는 선택되는 채우기와 무관하게 기록한다.
+        let picture = fb
+            .img_brush
+            .as_ref()
+            .and_then(|brush| brush.img.as_ref().map(|img| (brush, img)))
+            .filter(|(_, img)| !img.binary_item_id_ref.is_empty())
+            .map(|(brush, img)| (brush, ctx.image_key(&img.binary_item_id_ref)));
         // Gradient takes priority (xs:choice — only one child)
         if let Some(g) = fb.gradation.as_ref() {
             let gradient_type = match g.gradation_type.as_str() {
@@ -1331,19 +1344,13 @@ pub(crate) fn decode_shape_style_full(
         // Picture fill: the image a Core `Fill::Image` names the way a
         // picture names its image (`BinData/{binaryItemIDRef}`). What Core
         // cannot hold is reported by `decode_shape_style`.
-        if let Some(img) = fb
-            .img_brush
-            .as_ref()
-            .and_then(|b| b.img.as_ref().map(|img| (b, img)))
-            .filter(|(_, img)| !img.binary_item_id_ref.is_empty())
-        {
-            let (brush, img) = img;
+        if let Some((brush, image_id)) = picture {
             let mode = IMAGE_FILL_MODES
                 .iter()
                 .find(|(wire, _)| *wire == brush.mode)
                 .map_or(hwpforge_foundation::ImageFillMode::Tile, |(_, mode)| *mode);
             return Some(Fill::Image {
-                image_id: format!("BinData/{}", img.binary_item_id_ref),
+                image_id,
                 mode,
             });
         }
@@ -1531,6 +1538,8 @@ pub(crate) fn decode_arc(
         decode_object_placement(ellipse.pos.as_ref(), &ellipse.text_wrap, &ellipse.text_flow, ctx),
         ellipse.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, ellipse.z_order, ObjectPlacement::legacy_inline_defaults);
     let caption = ellipse
         .caption
         .as_ref()
@@ -1623,6 +1632,7 @@ pub(crate) fn decode_curve(
         decode_object_placement(curve.pos.as_ref(), &curve.text_wrap, &curve.text_flow, ctx),
         curve.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, curve.z_order, ObjectPlacement::legacy_inline_defaults);
     let caption = curve
         .caption
         .as_ref()
@@ -1693,6 +1703,8 @@ pub(crate) fn decode_textart(
             .with_vert_offset(HwpUnit::new(oy).unwrap_or(HwpUnit::ZERO));
         (candidate != ObjectPlacement::legacy_inline_defaults()).then_some(candidate)
     };
+    let placement =
+        with_z_order(placement, text_art.z_order, ObjectPlacement::legacy_inline_defaults);
     let inst_id =
         text_art.instid.parse::<u64>().ok().filter(|v| *v != 0).map(hwpforge_core::ObjectId::new);
     let pr = text_art.textart_pr.clone().unwrap_or_default();
@@ -1850,6 +1862,7 @@ pub(crate) fn decode_connect_line(
         decode_object_placement(cl.pos.as_ref(), &cl.text_wrap, &cl.text_flow, ctx),
         cl.out_margin.as_ref(),
     )?;
+    let placement = with_z_order(placement, cl.z_order, ObjectPlacement::legacy_inline_defaults);
     let caption = cl
         .caption
         .as_ref()
@@ -2409,6 +2422,8 @@ fn decode_container_once(
         ),
         container.out_margin.as_ref(),
     )?;
+    let placement =
+        with_z_order(placement, container.z_order, ObjectPlacement::legacy_inline_defaults);
     Ok(Some(Run {
         content: RunContent::Control(Box::new(Control::Group {
             frame: group_frame(container, (width, height), true, ctx),
@@ -2814,7 +2829,11 @@ fn decode_group_picture(
     }
     image.width = HwpUnit::new(fold.width()).unwrap_or(HwpUnit::ZERO);
     image.height = HwpUnit::new(fold.height()).unwrap_or(HwpUnit::ZERO);
-    image.placement = group_child_placement(fold.offset().0, fold.offset().1);
+    image.placement = with_z_order(
+        group_child_placement(fold.offset().0, fold.offset().1),
+        pic.z_order,
+        ObjectPlacement::legacy_inline_defaults,
+    );
     // the original box is judged against the FINAL
     // displayed size, once the chain has scaled the picture. `convert_picture`
     // judged it against a provisional size (`orgSz` itself when there is no
@@ -2958,7 +2977,11 @@ fn decode_nested_container(
         children,
         width: HwpUnit::new(w).unwrap_or(HwpUnit::ZERO),
         height: HwpUnit::new(h).unwrap_or(HwpUnit::ZERO),
-        placement: group_child_placement(x, y),
+        placement: with_z_order(
+            group_child_placement(x, y),
+            nested.z_order,
+            ObjectPlacement::legacy_inline_defaults,
+        ),
         inst_id: container_inst_id(nested),
     }))
 }
@@ -3050,7 +3073,12 @@ fn shift_child(child: &mut GroupChild, dx: i32, dy: i32) {
     };
     let (x, y) =
         placement.as_ref().map_or((0, 0), |p| (p.horz_offset.as_i32(), p.vert_offset.as_i32()));
-    *placement = group_child_placement(x + dx, y + dy);
+    let z = placement.as_ref().map_or(0, |p| p.z_order);
+    *placement = with_z_order(
+        group_child_placement(x + dx, y + dy),
+        z,
+        ObjectPlacement::legacy_inline_defaults,
+    );
 }
 
 /// Whether `container` or a group under it has a child Core cannot carry
@@ -3326,6 +3354,19 @@ fn report_shape_text_margin(
                 fallback: "283",
             });
         }
+    }
+}
+
+/// Attaches stacking order after all placement folding and margins are settled.
+pub(super) fn with_z_order(
+    placement: Option<ObjectPlacement>,
+    z: i32,
+    none_means: fn() -> ObjectPlacement,
+) -> Option<ObjectPlacement> {
+    if z == 0 {
+        placement
+    } else {
+        Some(placement.unwrap_or_else(none_means).with_z_order(z))
     }
 }
 
@@ -7293,6 +7334,86 @@ mod group_tests {
             let ((w4, k4), (w8, k8)) = (counts[0], counts[1]);
             assert!(w8 <= 2 * w4 + 4 && k8 <= 2 * k4 + 8, "{bad_outer}: {counts:?}");
         }
+    }
+
+    // 이것을 실패시키는 것: 참조 기록을 재시도 때 되감는 경고 목록에 넣기.
+    #[test]
+    fn retried_groups_report_a_missing_picture_once() {
+        for take_retry in [false, true] {
+            for names in [vec!["missing"], vec!["missing", "other", "missing"]] {
+                let pictures = names
+                    .iter()
+                    .map(|name| pic((500, 500), &ri(ID, &[(ID, ID), (ID, ID)]), name, ""))
+                    .collect::<String>();
+                let group = if take_retry {
+                    let scale = [0.000200498, 0.0, 0.0, 0.0, 1.0, 0.0];
+                    let leaf = rect((5_000_000, 100), &ri(ID, &[(ID, ID), (scale, ID)]));
+                    container((2000, 200), &format!("{leaf}{pictures}"))
+                } else {
+                    container_with((1000, 1000), (800, 800), &ri(ID, &[(ID, ID)]), &pictures)
+                };
+                let doc = HwpxDecoder::decode(&package_with_group(&group)).unwrap();
+                let refs: Vec<_> = doc
+                    .warnings
+                    .iter()
+                    .filter_map(|w| match w {
+                        crate::DecodeWarning::ImageReferenceUnresolved { reference, .. } => {
+                            Some(reference.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    refs,
+                    if names.len() == 1 { vec!["missing"] } else { vec!["missing", "other"] }
+                );
+                let first = doc
+                    .warnings
+                    .iter()
+                    .position(|w| {
+                        matches!(w, crate::DecodeWarning::ImageReferenceUnresolved { .. })
+                    })
+                    .unwrap();
+                assert!(doc.warnings[first..]
+                    .iter()
+                    .all(|w| matches!(w, crate::DecodeWarning::ImageReferenceUnresolved { .. })));
+                assert!(lost_kinds(&doc.warnings).iter().any(|kind| kind
+                    == if take_retry { "object_original_size" } else { "shape_drawn_extent" }));
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 재사용한 중첩 묶음의 참조가 사라지거나 두 번 남기.
+    #[test]
+    fn a_reused_nested_group_reports_a_missing_picture_once() {
+        let picture = pic((500, 500), &ri(ID, &[(ID, ID), (ID, ID)]), "missing", "");
+        let inner = container_with((1000, 1000), (800, 800), &ri(ID, &[(ID, ID)]), &picture);
+        let text = format!(
+            r#"<hp:drawText lastWidth="0" name="" editable="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0"><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">{inner}</hp:run></hp:p></hp:subList></hp:drawText>"#
+        );
+        let carrier = polygon(
+            (500, 500),
+            &ri(ID, &[(ID, ID), (ID, ID)]),
+            &[(0, 0), (500, 0), (500, 500)],
+            &text,
+        );
+        let outer = container_with((1000, 1000), (800, 800), &ri(ID, &[(ID, ID)]), &carrier);
+        let doc = HwpxDecoder::decode(&package_with_group(&outer)).unwrap();
+        let refs: Vec<_> = doc
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                crate::DecodeWarning::ImageReferenceUnresolved { reference, .. } => {
+                    Some(reference.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refs, ["missing"]);
+        assert_eq!(
+            lost_kinds(&doc.warnings).iter().filter(|kind| *kind == "shape_drawn_extent").count(),
+            2
+        );
     }
 
     /// The same through retries, both ways — each

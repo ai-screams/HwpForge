@@ -1276,7 +1276,7 @@ fn outline_heading_references_are_strict() {
     assert!(check_outline_plain_heading(&store, &different, &tag).is_err());
 }
 
-// 이것을 실패시키는 것: 삭제 changed/deleted/본문 index 대응 또는 secPr 소유 paragraph 유일성 검사 생략.
+// 이것을 실패시키는 것: 삭제 changed/deleted/본문 index 대응 또는 source map 수·중복 검사 생략.
 #[test]
 fn outline_deletion_effects_require_complete_original_ownership() {
     use hwpforge_core::{
@@ -1302,35 +1302,15 @@ fn outline_deletion_effects_require_complete_original_ownership() {
     }
     let base =
         crate::HwpxEncoder::encode(&doc.validate().unwrap(), &store, &ImageStore::new()).unwrap();
-    let mut package = crate::raw_package::RawPackage::read(&base).unwrap();
-    let xml = package
-        .read_text_entry("Contents/section1.xml")
-        .unwrap()
-        .replace("outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"2\"");
-    package.replace_text_entry("Contents/section1.xml", xml);
-    let base = package.write().unwrap();
+    let package = crate::raw_package::RawPackage::read(&base).unwrap();
     let decoded = crate::HwpxDecoder::decode(&base).unwrap();
     let facts = DerivedFacts::collect(&package, &decoded).unwrap();
-    let part = facts.parts.iter().find(|p| p.section == Some(1)).unwrap();
-    let id = crate::decoder::source_map::section_property_origin(&part.xml, &part.source).unwrap();
-    let span = part.source.element(id).unwrap().outer();
-    use sha2::Digest;
-    let locations =
-        [(1, span.clone(), <[u8; 32]>::from(sha2::Sha256::digest(&part.xml.as_bytes()[span])))];
     let ordinals = [facts.body_ordinal(0, 1).unwrap()];
     let edits = [DerivedEdit::Delete { section: 0, paragraphs: &ordinals }];
-    facts.effects(&edits).unwrap().check_section_outline_losses(&decoded, &locations).unwrap();
-    for change in [
-        "empty",
-        "changed-count",
-        "changed-ordinal",
-        "not-body",
-        "map-count",
-        "map-duplicate",
-        "property-owner",
-        "property-owner-duplicate",
-        "duplicate-location",
-    ] {
+    facts.effects(&edits).unwrap().check_deleted_plain_headings(&decoded).unwrap();
+    for change in
+        ["empty", "changed-count", "changed-ordinal", "not-body", "map-count", "map-duplicate"]
+    {
         let mut decoded = crate::HwpxDecoder::decode(&base).unwrap();
         match change {
             "map-count" => {
@@ -1338,13 +1318,6 @@ fn outline_deletion_effects_require_complete_original_ownership() {
             }
             "map-duplicate" => {
                 decoded.source_maps[0].paragraphs[2] = decoded.source_maps[0].paragraphs[1].clone()
-            }
-            "property-owner" => {
-                decoded.source_maps[1].paragraphs.remove(0);
-            }
-            "property-owner-duplicate" => {
-                let p = decoded.source_maps[1].paragraphs[0].clone();
-                decoded.source_maps[1].paragraphs.push(p);
             }
             _ => {}
         }
@@ -1368,11 +1341,7 @@ fn outline_deletion_effects_require_complete_original_ownership() {
             }
             _ => {}
         }
-        let claims = match change {
-            "duplicate-location" => vec![locations[0].clone(), locations[0].clone()],
-            _ => locations.to_vec(),
-        };
-        assert!(effects.check_section_outline_losses(&decoded, &claims).is_err(), "{change}");
+        assert!(effects.check_deleted_plain_headings(&decoded).is_err(), "{change}");
     }
 }
 

@@ -66,9 +66,9 @@ fn legacy_list_outputs_are_byte_stable() {
         &legacy_parts(11079467270218028339, 13958206635349407338),
     );
     for (preset, expected, header) in [
-        ("default", 3588389642123731648_u64, 3711261436030952839),
-        ("modern", 8859233832946099221, 3260906229926139562),
-        ("classic", 17375204207834597139, 10360386665152120309),
+        ("default", 18108105671402690174_u64, 16659794437367614385),
+        ("modern", 17538751220640949752, 14079186069819636676),
+        ("classic", 5897753526423884104, 15397495270450656183),
     ] {
         let out = hwpforge::ops::convert_md(
             "1. one\n2. two\n\n- circle\n\n    continuation\n",
@@ -158,18 +158,18 @@ fn auto_spacing_none_preserves_existing_output_bytes() {
         &Default::default(),
     )
     .unwrap();
-    assert_eq!(package::fingerprint(&out.bytes), 3887092947327871137);
+    assert_eq!(package::fingerprint(&out.bytes), 908879664382307785);
     let json = hwpforge::ops::to_json(&out.bytes, &Default::default()).unwrap();
     assert_eq!(
         package::fingerprint(&serde_json::to_vec_pretty(&json.document).unwrap()),
-        12237582666718337717
+        865661567102295563
     );
     let roundtrip = hwpforge::ops::from_json(
         &serde_json::to_string(&json.document).unwrap(),
         &Default::default(),
     )
     .unwrap();
-    assert_eq!(package::fingerprint(&roundtrip.bytes), 3887092947327871137);
+    assert_eq!(package::fingerprint(&roundtrip.bytes), 908879664382307785);
     let template=hwpforge::blueprint::template::Template::from_yaml("meta:\n  name: custom\n  version: 1.0.0\nstyles:\n  body:\n    char_shape: {font: Test, size: 11pt}\n    para_shape: {alignment: Left, spacing: {after: 2pt}}\nmarkdown_mapping:\n  body: body\n").unwrap();
     let registry = hwpforge::blueprint::registry::StyleRegistry::from_template(&template).unwrap();
     assert_eq!(package::fingerprint(&serde_json::to_vec(&registry).unwrap()), 15825799211649702142);
@@ -178,7 +178,7 @@ fn auto_spacing_none_preserves_existing_output_bytes() {
         hwpforge::hwpx::HwpxRegistryBridge::from_registry(&decoded.style_registry).unwrap();
     assert_eq!(
         package::fingerprint(&serde_json::to_vec(bridge.style_store()).unwrap()),
-        12082916987097253696
+        10020615252114221982
     );
     let doc = bridge.rebind_draft_document(decoded.document).unwrap().validate().unwrap();
     let bytes = hwpforge::hwpx::HwpxEncoder::encode(
@@ -190,13 +190,13 @@ fn auto_spacing_none_preserves_existing_output_bytes() {
     assert_legacy_bytes(
         "template",
         &bytes,
-        3184676653956469703,
+        15518531153313512848,
         &[
             ("version.xml", 14611401900661807598),
             ("META-INF/container.xml", 4559238386486593401),
             ("META-INF/manifest.xml", 15859762740291687696),
             ("settings.xml", 14377881348694768885),
-            ("Contents/header.xml", 14797252755746874154),
+            ("Contents/header.xml", 6425372976460019844),
             ("Contents/section0.xml", 6831112335007471991),
         ],
     );

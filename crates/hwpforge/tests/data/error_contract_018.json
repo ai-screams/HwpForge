@@ -3935,6 +3935,26 @@
       }
     },
     {
+      "id": "patch.semantic_loss",
+      "expected_code": "ENCODE_SEMANTIC_LOSS",
+      "surfaces": {
+        "rust": {
+          "mode": "injected",
+          "operation": "patch.semantic_loss"
+        },
+        "mcp": {
+          "mode": "injected",
+          "operation": "patch"
+        }
+      },
+      "inventory": [
+        {
+          "enum": "PatchError",
+          "variant": "SemanticLoss"
+        }
+      ]
+    },
+    {
       "id": "patch.invariant",
       "sites": [
         {
@@ -4309,6 +4329,20 @@
       }
     },
     {
+      "id": "fill.patch.semantic_loss",
+      "expected_code": "ENCODE_SEMANTIC_LOSS",
+      "surfaces": {
+        "rust": {
+          "mode": "injected",
+          "operation": "fill.patch.semantic_loss"
+        },
+        "mcp": {
+          "mode": "injected",
+          "operation": "fill"
+        }
+      }
+    },
+    {
       "id": "fill.patch.invariant",
       "expected_code": "INTERNAL_INVARIANT",
       "surfaces": {
@@ -4607,13 +4641,13 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Decode",
           "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "prepare_delete_section",
           "stage": "Decode",
           "occurrence": 1
         },
@@ -4625,14 +4659,14 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Decode",
           "occurrence": 2,
           "anchor": "입구로 이동한 원본 패키지 읽기"
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Decode",
           "occurrence": 3,
           "anchor": "원본 decode 뒤 패키지 무결성 거부"
@@ -4653,12 +4687,20 @@
           "enum": "StructuralEditError",
           "variant": "Codec",
           "stage": "Admission"
+        },
+        {
+          "enum": "StructuralEditError",
+          "variant": "PreservingDeleteRefused"
+        },
+        {
+          "enum": "StructuralEditError",
+          "variant": "PreservingInsertRefused"
         }
       ],
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "admit_delete",
+          "function": "attempt_admission",
           "stage": "Admission",
           "occurrence": 1
         }
@@ -4683,13 +4725,13 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "declared_delete",
           "stage": "Validation",
           "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "declare_insert",
           "stage": "Validation",
           "occurrence": 1
         }
@@ -4751,13 +4793,13 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "encode_new_paragraphs",
           "stage": "Verification",
           "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "encode_new_paragraphs",
           "stage": "Verification",
           "occurrence": 2
         },
@@ -4805,9 +4847,9 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "prepare_delete_section",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 2
+          "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
@@ -4817,15 +4859,15 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "declare_insert",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 2
+          "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "HwpxStructuralEditor::insert_paragraphs_with_codec_diagnostics",
+          "function": "encode_new_paragraphs",
           "variant": "StructuralEditError::Invariant",
-          "occurrence": 3
+          "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
@@ -4847,10 +4889,22 @@
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "check_preserving_document",
           "variant": "StructuralEditError::Invariant",
           "occurrence": 1,
           "anchor": "원문 보존 삭제에서 header 정규화 필요 입력 거부"
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
+          "function": "delete_preserving",
+          "variant": "StructuralEditError::Invariant",
+          "occurrence": 1
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
+          "function": "insert_preserving",
+          "variant": "StructuralEditError::Invariant",
+          "occurrence": 1
         }
       ]
     },
@@ -5173,7 +5227,7 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
-          "function": "delete_admitted",
+          "function": "check_delete_paragraph",
           "variant": "StructuralEditError::ProtectedFieldRange",
           "occurrence": 1
         },
@@ -5186,6 +5240,12 @@
         {
           "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
           "function": "remove_targets",
+          "variant": "StructuralEditError::ProtectedFieldRange",
+          "occurrence": 1
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/structural.rs",
+          "function": "insert_preserving",
           "variant": "StructuralEditError::ProtectedFieldRange",
           "occurrence": 1
         }

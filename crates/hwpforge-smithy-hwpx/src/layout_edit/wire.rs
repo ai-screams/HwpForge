@@ -764,7 +764,12 @@ fn references(n: &Node) -> Vec<Result<Key, ()>> {
             "paraPrIDRef" => "paraPr",
             "styleIDRef" => "style",
             "tabPrIDRef" => "tabPr",
-            "outlineShapeIDRef" => "numbering",
+            "outlineShapeIDRef" => {
+                if value == "0" {
+                    continue;
+                }
+                "numbering"
+            }
             "memoShapeIDRef" => {
                 if value == "0" {
                     continue;
@@ -1235,6 +1240,17 @@ fn package_bytes(parts: &[(&str, &str)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 개요 선택 0을 번호 정의 참조로 취급.
+    #[test]
+    fn section_outline_zero_is_not_a_numbering_reference() {
+        assert!(references(&node("<secPr outlineShapeIDRef='0' memoShapeIDRef='0'/>").children[0])
+            .is_empty());
+        assert_eq!(
+            references(&node("<secPr outlineShapeIDRef='2' memoShapeIDRef='0'/>").children[0]),
+            vec![Ok(("numbering".into(), "2".into()))]
+        );
+    }
 
     fn node(xml: &str) -> Node {
         Node::parse_body(xml).unwrap()

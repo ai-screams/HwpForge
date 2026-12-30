@@ -31,6 +31,8 @@ pub(crate) const VERT_ALIGN: &str = "data-vert-align";
 pub(crate) const HORZ_ALIGN: &str = "data-horz-align";
 pub(crate) const AFFECT_LINE_SPACING: &str = "data-affect-line-spacing";
 pub(crate) const HOLD_ANCHOR: &str = "data-hold-anchor";
+/// Optional signed stacking order, only alongside PLACE.
+pub(crate) const Z_ORDER: &str = "data-z-order";
 /// The PLACE attributes that must all be present (or all absent).
 pub(crate) const PLACE: [&str; 13] = [
     TEXT_WRAP,
@@ -223,6 +225,7 @@ pub(crate) fn shape_attributes() -> Vec<&'static str> {
     v.extend(BOX_MM);
     v.extend(FRAME);
     v.extend(PLACE);
+    v.push(Z_ORDER);
     v.extend(PLACE_MM);
     v.extend(OUT_MARGIN);
     v.extend(style_attributes());
@@ -497,6 +500,7 @@ pub(crate) fn group_attributes() -> Vec<&'static str> {
     v.extend(BOX_MM);
     v.extend(FRAME);
     v.extend(PLACE);
+    v.push(Z_ORDER);
     v.extend(PLACE_MM);
     v.extend(OUT_MARGIN);
     v

@@ -38,6 +38,7 @@ pub(super) fn build_embedded_chart_run_xml(
     height: i32,
     horz_offset: i32,
     vert_offset: i32,
+    z_order: i32,
 ) -> String {
     // The `id` attributes are render-time instance identifiers; they only
     // need to be unique within the document and stay below i32::MAX (the
@@ -50,7 +51,7 @@ pub(super) fn build_embedded_chart_run_xml(
             r#"<hp:switch>"#,
             // ── <hp:case> with the OOXML chart reference ────────────────
             r#"<hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/ooxmlchart">"#,
-            r#"<hp:chart id="{id}" zOrder="0" numberingType="PICTURE" "#,
+            r#"<hp:chart id="{id}" zOrder="{z_order}" numberingType="PICTURE" "#,
             r#"textWrap="SQUARE" textFlow="BOTH_SIDES" lock="0" "#,
             r#"dropcapstyle="{dropcap}" chartIDRef="{chart_ref}">"#,
             r#"<hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/>"#,
@@ -62,7 +63,7 @@ pub(super) fn build_embedded_chart_run_xml(
             r#"</hp:case>"#,
             // ── <hp:default> with the OLE fallback ──────────────────────
             r#"<hp:default>"#,
-            r#"<hp:ole id="{id}" zOrder="0" numberingType="PICTURE" "#,
+            r#"<hp:ole id="{id}" zOrder="{z_order}" numberingType="PICTURE" "#,
             r#"textWrap="SQUARE" textFlow="BOTH_SIDES" lock="0" "#,
             r#"dropcapstyle="{dropcap}" href="" groupLevel="0" instid="0" "#,
             r#"objectType="UNKNOWN" binaryItemIDRef="{ole}" hasMoniker="0" "#,
@@ -105,6 +106,7 @@ pub(super) fn build_embedded_chart_run_xml(
             crate::encoder::wire_rules::IDENTITY
         ),
         dropcap = crate::encoder::wire_rules::DEFAULT_DROP_CAP,
+        z_order = z_order,
         cpr = char_pr_id_ref,
         id = shared_id,
         chart_ref = chart_ref,
@@ -127,40 +129,56 @@ pub(super) fn encode_chart_switch(ctrl: &Control, chart_ref: &str) -> HxRunSwitc
         _ => unreachable!("encode_chart_switch called with non-Chart"),
     };
 
+    let mut chart = chart_with_fixed_placement(width.as_i32(), height.as_i32(), chart_ref);
+    chart.id = generate_instid();
     HxRunSwitch {
         case: Some(HxRunCase {
             required_namespace: "http://www.hancom.co.kr/hwpml/2016/ooxmlchart".to_string(),
-            chart: Some(HxChart {
-                id: generate_instid(),
-                z_order: 0,
-                numbering_type: "PICTURE".to_string(),
-                text_wrap: "TOP_AND_BOTTOM".to_string(),
-                text_flow: "BOTH_SIDES".to_string(),
-                lock: 0,
-                dropcap_style: crate::encoder::wire_rules::DEFAULT_DROP_CAP.to_string(),
-                chart_id_ref: chart_ref.to_string(),
-                sz: Some(HxTableSz {
-                    width: width.as_i32(),
-                    width_rel_to: "ABSOLUTE".to_string(),
-                    height: height.as_i32(),
-                    height_rel_to: "ABSOLUTE".to_string(),
-                    protect: 0,
-                }),
-                pos: Some(HxTablePos {
-                    treat_as_char: 0,
-                    affect_l_spacing: 0,
-                    flow_with_text: 1,
-                    allow_overlap: 0,
-                    hold_anchor_and_so: 0,
-                    vert_rel_to: "PARA".to_string(),
-                    horz_rel_to: "COLUMN".to_string(),
-                    vert_align: "TOP".to_string(),
-                    horz_align: "LEFT".to_string(),
-                    vert_offset: 0,
-                    horz_offset: 0,
-                }),
-                out_margin: Some(HxTableMargin { left: 0, right: 0, top: 0, bottom: 0 }),
-            }),
+            chart: Some(chart),
         }),
     }
+}
+
+/// The fixed floating placement used by the structured chart writer.
+fn chart_with_fixed_placement(width: i32, height: i32, chart_ref: &str) -> HxChart {
+    HxChart {
+        id: String::new(),
+        z_order: 0,
+        numbering_type: "PICTURE".to_string(),
+        text_wrap: "TOP_AND_BOTTOM".to_string(),
+        text_flow: "BOTH_SIDES".to_string(),
+        lock: 0,
+        dropcap_style: crate::encoder::wire_rules::DEFAULT_DROP_CAP.to_string(),
+        chart_id_ref: chart_ref.to_string(),
+        sz: Some(HxTableSz {
+            width,
+            width_rel_to: "ABSOLUTE".to_string(),
+            height,
+            height_rel_to: "ABSOLUTE".to_string(),
+            protect: 0,
+        }),
+        pos: Some(HxTablePos {
+            treat_as_char: 0,
+            affect_l_spacing: 0,
+            flow_with_text: 1,
+            allow_overlap: 0,
+            hold_anchor_and_so: 0,
+            vert_rel_to: "PARA".to_string(),
+            horz_rel_to: "COLUMN".to_string(),
+            vert_align: "TOP".to_string(),
+            horz_align: "LEFT".to_string(),
+            vert_offset: 0,
+            horz_offset: 0,
+        }),
+        out_margin: Some(HxTableMargin { left: 0, right: 0, top: 0, bottom: 0 }),
+    }
+}
+
+/// Whether the chart's stored placement is exactly what re-encoding will keep.
+pub(crate) fn chart_placement_is_what_the_writer_stores(read: &HxChart) -> bool {
+    let (width, height) = read.sz.as_ref().map_or((0, 0), |sz| (sz.width, sz.height));
+    let mut expected = chart_with_fixed_placement(width, height, "");
+    expected.id.clone_from(&read.id);
+    expected.chart_id_ref.clone_from(&read.chart_id_ref);
+    expected == *read
 }

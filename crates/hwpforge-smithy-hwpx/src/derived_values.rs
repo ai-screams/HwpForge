@@ -12,7 +12,6 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FlowOrdinal(usize);
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code, reason = "insertion boundaries are not consumed by deletion")]
 pub(crate) enum FlowBoundary {
     Before(FlowOrdinal),
     EndOfBody,
@@ -22,7 +21,6 @@ pub(crate) enum DerivedEdit<'a> {
         section: usize,
         paragraphs: &'a [FlowOrdinal],
     },
-    #[allow(dead_code, reason = "insert retains its existing admission contract")]
     Insert {
         section: usize,
         at: FlowBoundary,
@@ -203,6 +201,29 @@ impl<'a> DerivedFacts<'a> {
     }
     fn section(&self, section: usize) -> HwpxResult<&Part<'a>> {
         self.parts.iter().find(|p| p.section == Some(section)).ok_or_else(invalid)
+    }
+    pub(crate) fn field_encloses(&self, section: usize, offset: usize) -> HwpxResult<bool> {
+        let part = self.section(section)?;
+        let elements = part.source.elements();
+        Ok(part.fields.iter().any(|(&begin, field)| {
+            elements[begin].outer().end < offset && offset < elements[field.end].outer().start
+        }))
+    }
+    pub(crate) fn check_plain_heading(
+        &self,
+        decoded: &crate::HwpxDocument,
+        section: usize,
+        index: usize,
+    ) -> HwpxResult<()> {
+        let part = self.section(section)?;
+        let map = part.map.ok_or_else(invalid)?;
+        let paragraphs = &decoded.document.sections().get(section).ok_or_else(invalid)?.paragraphs;
+        require(paragraphs.len() == map.paragraphs.len())?;
+        let span = &map.paragraphs.get(index).ok_or_else(invalid)?.outer;
+        part.ordinal_at(span.start, true)?;
+        let element = &part.source.elements()[part.element_at(span.start)?];
+        require(element.outer() == *span)?;
+        check_plain_heading_element(part, element, &decoded.style_store, &paragraphs[index])
     }
     /// Resolve a body locator by its decoder span, never by casting an index.
     pub(crate) fn body_ordinal(&self, section: usize, index: usize) -> HwpxResult<FlowOrdinal> {
@@ -633,7 +654,9 @@ fn effects(
                 let source = XmlSource::read(&xml).map_err(|_| invalid())?.1;
                 let flow = ParagraphFlow::from_source(&source);
                 let fragment = Part::read(None, xml, source, flow, None)?;
-                // Inherited heading policy can change surviving outline/number references.
+                // Only the fragment's own elements are recorded. The caller must already
+                // have proven the fragment is plain text; a heading, field or object
+                // inside it is not modelled here.
                 for (id, e) in fragment.source.elements().iter().enumerate().skip(1) {
                     record_delta(effect, e, &fragment.tags[id]);
                 }
@@ -796,71 +819,11 @@ impl<'source> DerivedFacts<'source> {
         Ok(DerivedEffects { facts: self, effects, affected_tables, flow, kinds, page_restart })
     }
 }
-#[cfg(test)]
-thread_local! {pub(crate) static OUTLINE_BATCHES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
-
 impl DerivedEffects<'_, '_> {
-    /// Selection loss is safe only outside every edited section, with a wholly plain deletion batch.
-    pub(crate) fn check_section_outline_losses(
-        &self,
-        decoded: &crate::HwpxDocument,
-        locations: &[(usize, Range<usize>, [u8; 32])],
-    ) -> HwpxResult<()> {
-        #[cfg(test)]
-        OUTLINE_BATCHES.with(|count| count.set(count.get() + 1));
-        use crate::decoder::source_map::section_property_origin;
-        use sha2::Digest;
-        let parts: HashMap<_, _> = self
-            .facts
-            .parts
-            .iter()
-            .filter_map(|part| {
-                crate::work::tick();
-                part.section.map(|section| (section, part))
-            })
-            .collect();
-        let mut seen = BTreeSet::new();
-        for (section, span, digest) in locations {
-            require(seen.insert(section))?;
-            require(!self.effects.contains_key(section))?;
-            let part = parts.get(section).ok_or_else(invalid)?;
-            let id = part.element_at(span.start)?;
-            let element = &part.source.elements()[id];
-            require(element.outer() == *span)?;
-            require(
-                <[u8; 32]>::from(sha2::Sha256::digest(
-                    part.xml.as_bytes().get(span.clone()).ok_or_else(invalid)?,
-                )) == *digest,
-            )?;
-            crate::work::tick_n(part.source.elements().len());
-            require(section_property_origin(&part.xml, &part.source) == Some(id))?;
-            let owner = part
-                .source
-                .element(element.parent())
-                .and_then(|run| part.source.element(run.parent()))
-                .ok_or_else(invalid)?;
-            let map = part.map.ok_or_else(invalid)?;
-            require(
-                map.paragraphs
-                    .iter()
-                    .filter(|p| {
-                        crate::work::tick();
-                        p.outer == owner.outer()
-                    })
-                    .count()
-                    == 1,
-            )?;
-        }
-        // Intentional second heading check: outline-loss acceptance stays sound on its own,
-        // even though every preserving delete runs the same check again afterwards.
-        self.check_deleted_plain_headings(decoded)
-    }
-
     pub(crate) fn check_deleted_plain_headings(
         &self,
         decoded: &crate::HwpxDocument,
     ) -> HwpxResult<()> {
-        use crate::decoder::source_map::original_opening;
         let parts: HashMap<_, _> = self
             .facts
             .parts
@@ -889,12 +852,12 @@ impl DerivedEffects<'_, '_> {
                 let ordinal = part.ordinal_at(span.start, true)?;
                 require(effect.changed.contains(&ordinal.0))?;
                 let element = &part.source.elements()[part.element_at(span.start)?];
-                let root = part.source.element(element.parent()).ok_or_else(invalid)?;
-                require(root.parent() == 0)?;
-                let (_, scope) = original_opening(&part.xml, root, &NamespaceBindings::new())
-                    .ok_or_else(invalid)?;
-                let (tag, _) = original_opening(&part.xml, element, &scope).ok_or_else(invalid)?;
-                check_outline_plain_heading(&decoded.style_store, &paragraphs[index], &tag)?;
+                check_plain_heading_element(
+                    part,
+                    element,
+                    &decoded.style_store,
+                    &paragraphs[index],
+                )?;
             }
         }
         Ok(())
@@ -1233,6 +1196,21 @@ fn crossref_unchanged(changes: &DerivedEffects<'_, '_>, f: &Field) -> HwpxResult
         }
         _ => Err(invalid()),
     }
+}
+
+fn check_plain_heading_element(
+    part: &Part<'_>,
+    element: &XmlElement,
+    store: &crate::HwpxStyleStore,
+    paragraph: &hwpforge_core::Paragraph,
+) -> HwpxResult<()> {
+    use crate::decoder::source_map::original_opening;
+    let root = part.source.element(element.parent()).ok_or_else(invalid)?;
+    require(root.parent() == 0)?;
+    let (_, scope) =
+        original_opening(&part.xml, root, &NamespaceBindings::new()).ok_or_else(invalid)?;
+    let (tag, _) = original_opening(&part.xml, element, &scope).ok_or_else(invalid)?;
+    check_outline_plain_heading(store, paragraph, &tag)
 }
 
 fn check_outline_plain_heading(

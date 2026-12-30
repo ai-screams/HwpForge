@@ -270,7 +270,7 @@ pub struct HxRun {
     /// All `<hp:container>` elements in this run (group / 묶음 객체).
     ///
     /// Serialization is NOT driven by this field — the encoder builds the
-    /// container fragment as raw XML (heterogeneous, z-ordered children that
+    /// container fragment as raw XML (heterogeneous children in stored order that
     /// serde cannot express) and injects it via marker substitution. This
     /// field exists for the decode side so a round-tripped `<hp:container>`
     /// deserializes back into a `Control::Group`.
@@ -568,6 +568,9 @@ impl<'de> serde::Deserialize<'de> for HxRun {
 /// brush, and the `<hp:textartPr>` typography sub-element.
 #[derive(Debug, Default, Clone, Deserialize, PartialEq)]
 pub struct HxTextArt {
+    /// Stacking order among overlapping objects.
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Displayed text content.
     #[serde(rename = "@text", default)]
     pub text: String,
@@ -690,6 +693,8 @@ fn textart_default_char_spacing() -> i32 {
 /// not needed by the decoder and are skipped.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct HxContainer {
+    /// Stacking order among overlapping objects.
+    pub z_order: i32,
     /// Group nesting level (`0` = outermost).
     pub group_level: u32,
     /// Instance identifier (mirrors HWP5 / Core `inst_id`).
@@ -832,6 +837,8 @@ impl<'de> serde::Deserialize<'de> for HxContainer {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct HxContainerDe {
+            #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+            z_order: i32,
             #[serde(rename = "@groupLevel", default)]
             group_level: u32,
             #[serde(rename = "@instid", default)]
@@ -849,6 +856,7 @@ impl<'de> serde::Deserialize<'de> for HxContainer {
         use HxContainerChildKind as K;
         let de = HxContainerDe::deserialize(deserializer)?;
         let mut c = HxContainer {
+            z_order: de.z_order,
             group_level: de.group_level,
             instid: de.instid,
             text_wrap: de.text_wrap,
@@ -2002,8 +2010,8 @@ pub struct HxTable {
     // ── Attributes ──
     #[serde(rename = "@id", default)]
     pub id: String,
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
     #[serde(rename = "@textWrap", default)]
@@ -2365,7 +2373,7 @@ pub struct HxSubList {
 ///
 /// Element order matches 한글's expected serialization:
 /// offset → orgSz → curSz → flip → rotationInfo → renderingInfo →
-/// imgRect → imgClip → inMargin → imgDim → img → sz → pos → outMargin → caption
+/// img → imgRect → imgClip → inMargin → imgDim → effects → sz → pos → outMargin → caption
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HxPic {
     // ── AbstractShapeObjectType attrs ──
@@ -2373,8 +2381,8 @@ pub struct HxPic {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type: NONE, PICTURE, TABLE, EQUATION.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -2420,7 +2428,7 @@ pub struct HxPic {
         skip_serializing_if = "Option::is_none"
     )]
     pub org_sz: Option<HxSizeAttr>,
-    /// Current display size.
+    /// Current size, with each axis zero when equal to the original size.
     #[serde(
         rename(serialize = "hp:curSz", deserialize = "curSz"),
         default,
@@ -2448,6 +2456,13 @@ pub struct HxPic {
         skip_serializing_if = "Option::is_none"
     )]
     pub rendering_info: Option<HxRenderingInfo>,
+    /// Image binary reference (uses `hc:` core namespace).
+    #[serde(
+        rename(serialize = "hc:img", deserialize = "img"),
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub img: Option<HxImg>,
     /// Image bounding rectangle (4 corner points).
     #[serde(
         rename(serialize = "hp:imgRect", deserialize = "imgRect"),
@@ -2476,13 +2491,13 @@ pub struct HxPic {
         skip_serializing_if = "Option::is_none"
     )]
     pub img_dim: Option<HxImgDim>,
-    /// Image binary reference (uses `hc:` core namespace).
+    /// Picture effects are read for loss reporting and written as an empty element.
     #[serde(
-        rename(serialize = "hc:img", deserialize = "img"),
+        rename(serialize = "hp:effects", deserialize = "effects"),
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub img: Option<HxImg>,
+    pub effects: Option<HxPicEffects>,
     /// Size specification.
     #[serde(
         rename(serialize = "hp:sz", deserialize = "sz"),
@@ -2515,17 +2530,13 @@ pub struct HxPic {
     /// Core keeps no picture border and the writer draws none.
     #[serde(rename(deserialize = "lineShape"), default, skip_serializing)]
     pub line_shape: Option<HxLineShape>,
-    /// `<hp:effects>` (shadow, glow, soft edge, reflection). Read only, to
-    /// judge a group picture: Core keeps none of them.
-    #[serde(rename(deserialize = "effects"), default, skip_serializing)]
-    pub effects: Option<HxPicEffects>,
 }
 
-/// `<hp:effects>` of a picture — only whether it has any child is read.
-#[derive(Debug, Default, Clone, Deserialize, PartialEq)]
+/// `<hp:effects>` records children for loss reporting; the writer emits it empty.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HxPicEffects {
-    /// One entry per child element.
-    #[serde(rename = "$value", default)]
+    /// One entry per child element, retained only while reading.
+    #[serde(rename = "$value", default, skip_serializing)]
     pub items: Vec<HxAnyElement>,
 }
 
@@ -2764,8 +2775,8 @@ pub struct HxEquation {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type: NONE, EQUATION, etc.
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -2894,8 +2905,8 @@ pub struct HxChart {
     #[serde(rename = "@id", default)]
     pub id: String,
     /// Z-order for overlapping objects.
-    #[serde(rename = "@zOrder", default)]
-    pub z_order: u32,
+    #[serde(rename = "@zOrder", default, deserialize_with = "deser_i32_or_u32")]
+    pub z_order: i32,
     /// Numbering type (typically "PICTURE" for charts).
     #[serde(rename = "@numberingType", default)]
     pub numbering_type: String,
@@ -2999,6 +3010,21 @@ mod tests {
 
     fn parse_section(xml: &str) -> HxSection {
         quick_xml::de::from_str(xml).expect("failed to parse HxSection")
+    }
+
+    // 이것을 실패시키는 것: effects 의 읽기 전용 items 를 직렬화하기.
+    #[test]
+    fn picture_effects_omit_read_only_items_when_serialized() {
+        let picture = HxPic {
+            effects: Some(HxPicEffects { items: vec![HxAnyElement::Element] }),
+            ..Default::default()
+        };
+        let xml = quick_xml::se::to_string_with_root("hp:pic", &picture).unwrap();
+        let root = crate::test_support::xml::Element::parse(&xml);
+        let effects = root.child("hp:effects");
+        assert!(effects.attributes.is_empty());
+        assert!(effects.children.is_empty());
+        assert!(effects.text.is_empty());
     }
 
     #[test]

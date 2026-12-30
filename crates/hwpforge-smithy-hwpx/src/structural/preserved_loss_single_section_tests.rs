@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::xml as selection_xml;
 
 // 이것을 실패시키는 것: 단일 비선형 section의 좁은 허용 비트 비활성화.
 #[test]
@@ -52,7 +53,7 @@ fn single_section_nonlinear_preserves_source() {
 
 fn no_single_evidence(base: &[u8], section: usize) {
     assert!(package_causes(base).is_empty());
-    let expected = original_error(base);
+    let expected = refused_error(base, PreservingDeleteReason::InputLoss);
     let actual =
         HwpxStructuralEditor::delete_paragraphs(base, &[ParagraphLocator { section, index: 1 }])
             .unwrap_err();
@@ -228,7 +229,7 @@ fn single_section_metadata_proof_is_required() {
             &[ParagraphLocator { section: 0, index: 1 }]
         )
         .unwrap_err(),
-        original_error(&dropped)
+        refused_error(&dropped, PreservingDeleteReason::InputLoss)
     );
 }
 
@@ -237,7 +238,7 @@ fn single_section_metadata_proof_is_required() {
 fn single_section_evidence_rejects_multiple_sections() {
     use crate::decoder::preserved_loss::LossCause;
     let base = header_order(&script_seed());
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     preserved_loss::check_candidates(&base, &p, &d).unwrap();
     let losses = &mut std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap()).losses;
     assert_eq!(losses.len(), 1);
@@ -269,7 +270,7 @@ fn single_section_evidence_matches_source() {
         "absent",
         "location",
     ] {
-        let (mut d, p, _) = admit_delete(&base).unwrap();
+        let (mut d, p, _) = attempt_admission(&base).unwrap();
         preserved_loss::check_candidates(&base, &p, &d).unwrap();
         let basis = std::sync::Arc::make_mut(d.source_basis.as_mut().unwrap());
         assert_eq!(basis.losses.len(), 2);
@@ -310,7 +311,7 @@ fn single_section_evidence_matches_source() {
         let input = if change == "sha" { &different } else { &base };
         assert!(preserved_loss::check_candidates(input, &p, &d).is_err(), "{change}");
     }
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     for w in &mut d.warnings {
         let crate::DecodeWarning::ContentLost { reason, .. } = w else { panic!() };
         *reason = "unrelated opaque diagnostic".into();
@@ -341,12 +342,30 @@ fn single_section_other_losses_stay_scoped() {
         "outlineShapeIDRef=\"1\"",
         "outlineShapeIDRef='2'",
     );
+    let outline = section_no(&outline);
+    succeeds(&outline);
+    let output = HwpxStructuralEditor::delete_paragraphs(
+        &outline,
+        &[ParagraphLocator { section: 0, index: 1 }],
+    )
+    .unwrap();
+    assert!(visits().contains(&"plain-source"));
+    let source =
+        RawPackage::read(&output).unwrap().read_text_entry("Contents/section0.xml").unwrap();
+    assert_eq!(
+        selection_xml::Element::parse(&source).find("hp:secPr").attr("outlineShapeIDRef"),
+        Some("2")
+    );
+    assert_eq!(
+        HwpxDecoder::decode(&output).unwrap().document.sections()[0].outline_numbering,
+        Some(hwpforge_foundation::NumberingIndex::new(1))
+    );
     let table = body_object(
         &replace(&table_base(), "Contents/section0.xml", "<hp:t>칸", "<hp:t>앞칸"),
         "칸",
         &shape(),
     );
-    for bad in [
+    for (case, bad) in [
         inline(&carry_base(), "가"),
         body_object(&carry_base(), "가 &amp; &lt;나&gt;끝", &shape()),
         table,
@@ -356,8 +375,10 @@ fn single_section_other_losses_stay_scoped() {
             "<hp:t>남음",
             "<hp:unknown/><hp:t>남음",
         ),
-        outline,
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let bad = section_no(&bad);
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(
@@ -365,21 +386,27 @@ fn single_section_other_losses_stay_scoped() {
                 &[ParagraphLocator { section: 0, index: 1 }]
             )
             .unwrap_err(),
-            original_error(&bad)
+            refused_error(
+                &bad,
+                match case {
+                    0 | 1 => PreservingDeleteReason::PlainSource { section: 0, index: 1 },
+                    2 => PreservingDeleteReason::LossLocation { section: 0, index: 1 },
+                    _ => PreservingDeleteReason::InputLoss,
+                }
+            )
         );
     }
 }
 
-// 이것을 실패시키는 것: 보존 삭제 내부 오류를 원래 admission 오류로 복원하는 경계 제거.
+// 이것을 실패시키는 것: 보존 삭제 내부 오류의 사유와 admission 보존 경계 제거.
 // 이것을 실패시키는 것: delete-layout 체크포인트 제거.
 #[test]
-fn single_section_failure_keeps_admission_error() {
+fn single_section_failure_reason_and_noop() {
     let base = section_no(&carry_base());
     let out = HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[]).unwrap();
     assert_eq!(out.value, base);
     assert!(out.decode_warnings.is_empty());
     assert!(out.encode_warnings.is_empty());
-    let expected = original_error(&base);
     for gate in [
         "header",
         "plain-source",
@@ -395,6 +422,7 @@ fn single_section_failure_keeps_admission_error() {
             &[ParagraphLocator { section: 0, index: 1 }],
         )
         .unwrap_err();
+        let expected = refused_error(&base, gate_reason(gate));
         assert_eq!(actual, expected);
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
         assert_eq!(actual.to_string(), expected.to_string());
@@ -719,7 +747,22 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                 }
                 Expect::Derived | Expect::Source => {
                     let actual = result.unwrap_err();
-                    let expected = original_error(&input);
+                    let expected = refused_error(
+                        &input,
+                        match (label.as_str(), expect) {
+                            (name, _) if name.contains("changed=true") => {
+                                PreservingDeleteReason::PlainSource { section: 0, index: 1 }
+                            }
+                            ("unknown number", _) => PreservingDeleteReason::InputLoss,
+                            (_, Expect::Derived) => {
+                                PreservingDeleteReason::DerivedCheck { section: 0, index: 1 }
+                            }
+                            (_, Expect::Source) => {
+                                PreservingDeleteReason::PlainSource { section: 0, index: 1 }
+                            }
+                            _ => unreachable!(),
+                        },
+                    );
                     assert_eq!(actual, expected, "{label}");
                     assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
                     assert_eq!(actual.to_string(), expected.to_string());
@@ -786,6 +829,8 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                     "idref=\"header\" linear=\"Yes\"",
                 ),
                 ("Contents/section0.xml", "outlineShapeIDRef=\"1\"", "outlineShapeIDRef=\"0\""),
+                // 이것을 실패시키는 것: 최종 원문 구간 검증 호출 삭제.
+                ("Contents/section0.xml", "tabStop=\"8000\"", "tabStop=\"8001\""),
             ] {
                 let altered = replace_raw(&out.value, part, from, to);
                 let original = RawPackage::read(&out.value).unwrap();
@@ -813,7 +858,7 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
                     )
                     .and_then(|bytes| preview.verify_final(&bytes).map_err(verification_error))
                     .is_err(),
-                    "{part}"
+                    "{part}: {from}"
                 );
             }
         }

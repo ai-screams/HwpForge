@@ -547,8 +547,10 @@ pub enum Control {
     /// hyperlink, field, memo, …) is rejected by `validate` rather than the
     /// type system.
     Group {
-        /// Child pictures and drawing objects, in z-order. May nest further
-        /// `Group`s.
+        /// Child pictures and drawing objects in the order the document
+        /// stores them, not sorted by stacking order (a child's stacking
+        /// order is its placement's `z_order`, 0 when it has no placement).
+        /// May nest further `Group`s.
         children: Vec<GroupChild>,
         /// Bounding box width (HWPUNIT).
         width: HwpUnit,

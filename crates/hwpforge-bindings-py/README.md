@@ -110,13 +110,15 @@ An operation that edits an HWPX document also raises `DECODE_FAILED` when the pa
 | `export_section(*, section, styles=True)`                         | `TextResult[ExportSectionReport]`  | `SECTION_OUT_OF_RANGE`                                                                                              |
 | `to_md(*, mode="styled")`                                         | `TextResult[ToMdReport]`           | `ENCODE_FAILED` (`mode="lossless"`: see the note below)                                                             |
 | `to_pdf(*, font_dirs, discovery, degraded, partial_cache_reject)` | `BytesResult[ToPdfReport]`         | `PDF_RENDER_FAILED`                                                                                                 |
-| `fill(values)`                                                    | `DocumentResult[FillReport]`       | `FIELD_NOT_FOUND`, `FIELD_NOT_FILLABLE`, `EMPTY_FIELD_VALUE`                                                        |
+| `fill(values)`                                                    | `DocumentResult[FillReport]`       | `FIELD_NOT_FOUND`, `FIELD_NOT_FILLABLE`, `EMPTY_FIELD_VALUE`, `ENCODE_SEMANTIC_LOSS`                                |
 | `set_cell(*, table, at, right_of, below, text, specs)`            | `DocumentResult[SetCellReport]`    | `TABLE_NOT_FOUND`, `CELL_NOT_FOUND`, `INPUT_ENTRIES_NOT_CARRIED`                                                    |
-| `patch(*, section, patch)`                                        | `DocumentResult[PatchReport]`      | `JSON_PARSE_FAILED`, `PATCH_FAILED`, `PROTECTED_FIELD_RANGE`                                                        |
+| `patch(*, section, patch)`                                        | `DocumentResult[PatchReport]`      | `JSON_PARSE_FAILED`, `PATCH_FAILED`, `PROTECTED_FIELD_RANGE`, `ENCODE_SEMANTIC_LOSS`                                |
 | `insert_para(*, section, anchor, text, before=False)`             | `DocumentResult[StructuralReport]` | `PARAGRAPH_OUT_OF_RANGE`, `INPUT_ENTRIES_NOT_CARRIED`                                                               |
 | `delete_para(*, section, indexes)`                                | `DocumentResult[StructuralReport]` | `PARAGRAPH_OUT_OF_RANGE`, `INPUT_ENTRIES_NOT_CARRIED`                                                               |
 | `stamp(request, *, manifest=True)`                                | `DocumentResult[StampReport]`      | `INPUT_ENTRIES_NOT_CARRIED`, `ENCODE_SEMANTIC_LOSS`                                                                 |
 | `restyle(*, preset)`                                              | `DocumentResult[RestyleReport]`    | `PRESET_NOT_FOUND`, `ENCODE_SEMANTIC_LOSS`                                                                          |
+
+`Document.to_md()` returns Markdown in `.text`. For styled and lossy output, `.report["warnings"]` reports losses of object kind, container membership, and omitted content as `REPRESENTATION_LOST`, with full messages containing the original Core locations. Styled output omits originally empty footnotes and endnotes, including parents containing only recursively empty notes, without references or definitions and does not consume numbers. See [Markdown write loss warnings](https://ai-scream.ai/HwpForge/guide/markdown-bridge.html#markdown-쓰기-손실-경고) for the exact conditions.
 
 `to_md(mode="lossless")` keeps what the preservation scope lists, raises `ENCODE_FAILED` for
 an object the scope lists as refused, and may leave out anything else (paragraph styles,
@@ -138,18 +140,9 @@ this subset or its text cannot be spliced, the whole batch uses re-encoding with
 existing round-trip and package-preservation admission checks. Address errors and
 verification failures return errors.
 
-`insert_para`, `stamp` and `set_cell` batches requiring re-encoding can refuse
-Hancom-saved documents with `INPUT_ENTRIES_NOT_CARRIED` or `INPUT_NOT_ROUNDTRIP_SAFE`
-rather than drop their package entries. `fill` and `patch` work on such a document. `delete_para` also supports verified plain or empty top-level body
-paragraphs in Hancom-saved HWPX, using input indexes. Its source-preserving path accepts
-one paragraph per request and removes only that paragraph, keeping surviving line caches,
-table heights, paragraph IDs and unrelated payloads. It removes Preview and its
-connections with `PREVIEW_REMOVED`; saving it again in Hancom rebuilds Preview.
-Documents whose line widths may depend on position return the original admission error.
-A header that differs only by older Hancom direct paragraph-measure or tab definitions
-does not block this path; the header stays byte-for-byte, and decoding may still report
-`PARAGRAPH_MEASURE_NORMALIZED`.
-An unverifiable deletion returns the original admission error and no bytes.
+Source-preserving patch and fill, and set-cell when it takes the source-preserving path, keep a header that differs only by older Hancom direct paragraph-measure or tab definitions byte-for-byte instead of rewriting the whole document; decoding may still report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that content. When definition renumbering or another header difference forces a whole-document rewrite that would lose unread content, patch and fill refuse with ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is refused in this case too.
+
+`stamp` and `set_cell` batches requiring re-encoding can refuse Hancom-saved documents with `INPUT_ENTRIES_NOT_CARRIED` or `INPUT_NOT_ROUNDTRIP_SAFE` rather than drop their package entries. `fill` and `patch` work on such a document. `insert_para` can splice new paragraphs into the original section XML when only the no-change round-trip comparison or ZIP carry check fails. Existing paragraphs stay unchanged; new paragraphs have no line cache. See the [insertion rules](https://ai-scream.ai/HwpForge/reference/cli.html#insert-para) for anchor limits, Preview removal and the four rule-error exceptions. `delete_para` also supports verified plain or empty top-level body paragraphs in Hancom-saved HWPX, using input indexes. Its source-preserving path accepts one paragraph per request and removes only that paragraph, keeping surviving line caches, table heights, paragraph IDs and unrelated payloads. It removes Preview and its connections with `PREVIEW_REMOVED`; saving it again in Hancom rebuilds Preview. Position-dependent line widths can prevent proving surviving layout caches safe. A header that differs only by older Hancom direct paragraph-measure or tab definitions does not block this path; the header stays byte-for-byte, and decoding may still report `PARAGRAPH_MEASURE_NORMALIZED`. After the no-change round-trip comparison or ZIP carry check fails, a refused source-preserving deletion returns the reached paragraph/request rule code (section or paragraph out of range, duplicate target, reference, protected field, page/column break, empty section, or section-properties paragraph). Other refusals keep the admission code (INPUT_NOT_ROUNDTRIP_SAFE, INPUT_ENTRIES_NOT_CARRIED, or its codec code) and append '; source-preserving deletion: <reason>' to the message. Document or section limits can be found first, so even a page-break paragraph can yield either a rule code or an admission code depending on the document. Other paragraphs are not guaranteed to fail for the same reason. Failure produces no output; CLI exit is 2 for protected fields and 1 for other deletion refusals. Refusals with an appended reason use one deletion-specific hint without the preview suffix.
 
 ### Module functions
 
@@ -161,6 +154,14 @@ An unverifiable deletion returns the original admission error and no bytes.
 | `convert_docx(data)`                                   | `DocumentResult[ImportReport]`      | `DOCX_DECODE_FAILED`    |
 | `templates()`                                          | `TemplatesReport`                   | —                       |
 | `schema(*, kind="document")`                           | `SchemaReport`                      | —                       |
+
+`convert_md` also reports rejected link destinations as `REPRESENTATION_LOST`, with their UTF-8 byte ranges in the complete input, a BOM and front matter included.
+
+Ordinary HTML comments in body text, note definitions and HTML table cells are dropped with a `REPRESENTATION_LOST` warning (`html_comment` / `comment_discarded`) that carries their source byte range. Comments between the cells of an HTML table are errors.
+
+Note definitions accept headings, lists, quotes, code, rules, GFM/supported HTML tables (with `<tbody>`), and Markdown/HTML links and images under the body policies. Finite nested and repeated references expand at each occurrence. References inside definitions emit `PLACEMENT_INCOMPATIBLE` once per original source occurrence, with UTF-8 byte ranges in the complete input including a BOM and front matter; copying definitions does not multiply these warnings. Cycles and reference chains beyond 32 notes including the outermost note (Rust `E6003`), or the document-wide 8 MiB expansion budget counting text, structure and copied strings (`E6016`), fail as `MD_DECODE_FAILED`. Core structure validation applies separately. Styled writing preserves actual note lists and continuations, headings, code, tables, and images inside definitions. Nested notes outside memo bodies use separate references and definitions. Originally empty notes are omitted; nested notes that are not originally empty but render an empty body (for example, only LF, CR, non-breaking spaces, or a bookmark) use the inline `(주: …)` projection and emit `REPRESENTATION_LOST` with reason `container_flattened`. Each preserved nested occurrence emits `PLACEMENT_INCOMPATIBLE` at its original Core run path (`path: Some(…)`, `range: None` in Rust); read warnings instead use source UTF-8 byte ranges. Notes inside memo bodies retain the inline `(주: …)` projection.
+
+Styled writing does not reconstruct equation kinds or quote structure, match shared numbering on screen, or preserve LF-only notes and leading LF characters. New note block and nested reference output may be rejected by older decoders. List loss warnings remain for projected content, including table cells, captions, and text boxes.
 
 Every report but `templates()` and `schema()` carries a `warnings` key, which is always
 present and worth reading before saving the result.

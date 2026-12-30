@@ -5,7 +5,7 @@ use hwpforge::hwpx::{HwpxEncoder, HwpxStyleStore};
 use hwpforge::ops::exchange::{from_json, to_json, FromJsonOptions, ToJsonOptions};
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 mod package;
-#[path = "support/xml.rs"]
+#[path = "../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
 mod xml;
 
 #[test]

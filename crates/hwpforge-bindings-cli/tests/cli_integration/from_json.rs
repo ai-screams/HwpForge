@@ -96,3 +96,36 @@ fn legacy_json_tabs_share_code_reason_and_remedy() {
     assert!(text.contains("원본 HWPX/HWP5에서 새 버전의 to-json을 다시 실행한 뒤 편집하십시오."));
     assert!(!output.exists());
 }
+
+// 이것을 실패시키는 것: 무경고 JSON 입력에 XML 금지 문자를 하나 추가하기.
+#[test]
+fn warning_channel_accepts_an_explicit_empty_array() {
+    let tmp = test_tmp();
+    let input = tmp.join("input.json");
+    let output = tmp.join("output.hwpx");
+    std::fs::write(&input, warning_inputs::plain_document_json()).unwrap();
+    let (stdout, stderr, exit) =
+        run(&["--json", "from-json", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(
+        warnings::collect("from-json", &stdout, &stderr, exit).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
+}
+
+// 이것을 실패시키는 것: 입력의 U+0001 하나를 제거하기.
+#[test]
+fn warning_channel_reports_removed_xml_character() {
+    let tmp = test_tmp();
+    let input = tmp.join("input.json");
+    let output = tmp.join("output.hwpx");
+    std::fs::write(&input, warning_inputs::forbidden_text_json()).unwrap();
+    let (stdout, stderr, exit) =
+        run(&["--json", "from-json", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(
+        warnings::collect("from-json", &stdout, &stderr, exit).unwrap(),
+        [serde_json::json!(
+            "removed 1 XML-forbidden character(s) from hp:t in Contents/section0.xml"
+        )]
+    );
+}

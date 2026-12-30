@@ -490,6 +490,15 @@ class Document:
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
 
+        Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+        keep a header that differs only by older Hancom direct paragraph-measure or tab
+        definitions byte-for-byte instead of rewriting the whole document; decoding may still
+        report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that
+        content. When definition renumbering or another header difference forces a
+        whole-document rewrite that would lose unread content, patch and fill refuse with
+        ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is
+        refused in this case too.
+
         Args:
             values: The text to put in each field, by field name.
             accept_conversion_loss: Explicitly accept semantic conversion loss.
@@ -499,6 +508,7 @@ class Document:
             before.
 
         Raises:
+            HwpForgeError: If re-encoding would lose meaning (ENCODE_SEMANTIC_LOSS).
             HwpForgeError: If a named field does not exist or cannot be filled.
         """
         data, report = _hwpforge.fill(
@@ -540,6 +550,12 @@ class Document:
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
 
+        Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+        keep a header that differs only by older Hancom direct paragraph-measure or tab
+        definitions byte-for-byte instead of rewriting the whole document; decoding may still
+        report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that
+        content.
+
         Args:
             table: The ordinal of the table to edit.
             at: The cell to write, as zero-based ``"row,col"``, for example
@@ -575,6 +591,18 @@ class Document:
     def patch(self, *, section: int, patch: str) -> DocumentResult[PatchReport]:
         """Return a new document with one section replaced; the receiver is unchanged.
 
+        Source-preserving patch and fill, and set-cell when it takes the source-preserving path,
+        keep a header that differs only by older Hancom direct paragraph-measure or tab
+        definitions byte-for-byte instead of rewriting the whole document; decoding may still
+        report PARAGRAPH_MEASURE_NORMALIZED and CONTENT_LOST without the output losing that
+        content. When definition renumbering or another header difference forces a
+        whole-document rewrite that would lose unread content, patch and fill refuse with
+        ENCODE_SEMANTIC_LOSS and produce no output. A patch that leaves the text unchanged is
+        refused in this case too.
+        A patch from older JSON without format_version rewrites the whole document; if the input
+        holds content the reader could not carry (such as CONTENT_LOST), it is refused with
+        ENCODE_SEMANTIC_LOSS and produces no output. Re-export the section and patch again.
+
         Args:
             section: The index of the section to replace.
             patch: The JSON of the replacement section, as
@@ -584,6 +612,7 @@ class Document:
             The patched document, and a report naming the section that changed.
 
         Raises:
+            HwpForgeError: If re-encoding would lose meaning (ENCODE_SEMANTIC_LOSS).
             HwpForgeError: If the JSON is not a valid section, or if it carries
                 a grid address that no longer matches.
         """
@@ -601,8 +630,18 @@ class Document:
         only that paragraph; surviving line caches, table heights, paragraph IDs
         and unrelated payloads are retained. Preview and its connections are
         removed with ``PREVIEW_REMOVED``; saving again in Hancom rebuilds it.
-        Documents whose line widths may depend on position, and any other
-        unverifiable deletion, return the original admission error and no bytes.
+        Position-dependent line widths can prevent proving surviving layout caches safe.
+        After the no-change round-trip comparison or ZIP carry check fails, a refused
+        source-preserving deletion returns the reached paragraph/request rule code (section or
+        paragraph out of range, duplicate target, reference, protected field, page/column break,
+        empty section, or section-properties paragraph). Other refusals keep the admission code
+        (INPUT_NOT_ROUNDTRIP_SAFE, INPUT_ENTRIES_NOT_CARRIED, or its codec code) and append ';
+        source-preserving deletion: <reason>' to the message. Document or section limits can be
+        found first, so even a page-break paragraph can yield either a rule code or an admission
+        code depending on the document. Other paragraphs are not guaranteed to fail for the same
+        reason. Failure produces no output; CLI exit is 2 for protected fields and 1 for other
+        deletion refusals. Refusals with an appended reason use one deletion-specific hint without
+        the preview suffix.
         A header that differs only by older Hancom direct paragraph-measure or
         tab definitions does not block deletion; the header stays byte-for-byte,
         and decoding may still report PARAGRAPH_MEASURE_NORMALIZED.
@@ -619,10 +658,10 @@ class Document:
             The edited document, and a report counting what was deleted.
 
         Raises:
-            HwpForgeError: If an index is out of range, if deleting would
-                leave the section unreadable, or if the input fails admission
-                and deletion cannot be verified within the plain/empty paragraph scope
-                (``INPUT_ENTRIES_NOT_CARRIED`` or ``INPUT_NOT_ROUNDTRIP_SAFE``).
+            HwpForgeError: On a paragraph/request rule refusal, or an admission
+                failure with a source-preserving deletion reason as described above.
+                Inspect ``code``, ``message`` and ``hint``; admission codec codes
+                are also possible. No edited document is returned on failure.
         """
         data, report = _hwpforge.delete_para(
             self._data,
@@ -643,9 +682,11 @@ class Document:
     ) -> DocumentResult[StructuralReport]:
         """Return a new document with paragraphs inserted; the receiver is unchanged.
 
-        Like the other structural edits this re-encodes the whole package, so
-        it refuses a document carrying entries the encoder would not keep —
-        `Preview/*` and `META-INF/container.rdf` on anything Hancom saved.
+        When only the no-change round-trip comparison or ZIP carry check fails,
+        insertion splices new paragraphs into the original section XML. Existing
+        paragraphs, the header and unrelated payloads stay byte-for-byte; new
+        paragraphs have no line layout cache. Anchor limits and Preview removal:
+        https://ai-scream.ai/HwpForge/reference/cli.html#insert-para
 
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
@@ -663,9 +704,12 @@ class Document:
             The edited document, and a report counting what was inserted.
 
         Raises:
-            HwpForgeError: If the anchor is out of range, or if the document
-                carries package entries a re-encode would not keep
-                (``INPUT_ENTRIES_NOT_CARRIED``).
+            HwpForgeError: A source-preserving refusal returns the rule code for
+                an out-of-range section or paragraph, insertion inside a field
+                range, or insertion before the section-properties paragraph,
+                unless a document or section limit is found first.
+                Other source-preserving refusals keep the admission code and
+                append ``; source-preserving insertion: <reason>``.
         """
         data, report = _hwpforge.insert_para(
             self._data,

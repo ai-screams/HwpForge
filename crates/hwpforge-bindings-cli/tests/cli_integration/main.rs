@@ -20,7 +20,13 @@ mod templates;
 mod to_json;
 mod to_md;
 mod to_pdf;
+#[path = "../support/warning_inputs.rs"]
+mod warning_inputs;
+#[path = "../support/warnings.rs"]
+mod warnings;
 mod workflow;
+#[path = "../../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml;
 
 #[path = "../support/document.rs"]
 mod document;

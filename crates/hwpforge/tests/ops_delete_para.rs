@@ -266,3 +266,16 @@ fn direct_header_delete_matches_editor_bytes_and_preserves_header() {
     assert_eq!(out.deleted, 1);
     assert_eq!(package::part(&out.bytes, "Scripts/opaque.bin"), "keep");
 }
+
+// 이것을 실패시키는 것: 디코더에서 빠진 그림 참조 경고 수집을 생략하기.
+#[test]
+fn deleting_a_paragraph_keeps_the_missing_picture_diagnostic() {
+    let base = fixtures::repo_fixture("images/f6-dangling-image.hwpx");
+    let out = delete_para(&base, &DeleteParaOptions::default().with_indexes(vec![2])).unwrap();
+    assert_eq!(out.deleted, 1);
+    assert_eq!(texts(&out.bytes), ["정상 그림: ", "끊긴 그림(image2 없음): "]);
+    assert_eq!(
+        out.meta().warnings.iter().filter(|w| w.code == "IMAGE_REFERENCE_UNRESOLVED").count(),
+        1
+    );
+}

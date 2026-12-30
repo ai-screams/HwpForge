@@ -5,10 +5,10 @@ use std::io::{Cursor, Read, Write};
 const SECTION: &str = "Contents/section0.xml";
 const TARGET: ParagraphLocator = ParagraphLocator { section: 0, index: 1 };
 
-fn paragraph(text: &str) -> Paragraph {
+pub(super) fn paragraph(text: &str) -> Paragraph {
     Paragraph::with_runs(vec![Run::text(text, CharShapeIndex::new(0))], ParaShapeIndex::new(0))
 }
-fn generated() -> Vec<u8> {
+pub(super) fn generated() -> Vec<u8> {
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
         vec![paragraph("처음"), paragraph("가 & <나>끝"), paragraph("남음")],
@@ -21,14 +21,14 @@ fn generated() -> Vec<u8> {
     )
     .unwrap()
 }
-fn replace(base: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
+pub(super) fn replace(base: &[u8], part: &str, from: &str, to: &str) -> Vec<u8> {
     let mut package = RawPackage::read(base).unwrap();
     let xml = package.read_text_entry(part).unwrap();
     assert!(xml.contains(from), "missing {from}");
     package.replace_text_entry(part, xml.replacen(from, to, 1));
     package.write().unwrap()
 }
-fn extra(base: &[u8], part: &str, value: &[u8]) -> Vec<u8> {
+pub(super) fn extra(base: &[u8], part: &str, value: &[u8]) -> Vec<u8> {
     let mut input = zip::ZipArchive::new(Cursor::new(base)).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for i in 0..input.len() {
@@ -46,13 +46,13 @@ fn extra(base: &[u8], part: &str, value: &[u8]) -> Vec<u8> {
     out.write_all(value).unwrap();
     out.finish().unwrap().into_inner()
 }
-fn carry_base() -> Vec<u8> {
+pub(super) fn carry_base() -> Vec<u8> {
     extra(&generated(), "Scripts/opaque.bin", b"unrelated payload")
 }
-fn xml(base: &[u8]) -> String {
+pub(super) fn xml(base: &[u8]) -> String {
     RawPackage::read(base).unwrap().read_text_entry(SECTION).unwrap()
 }
-fn original_error(base: &[u8]) -> StructuralEditError {
+pub(super) fn original_error(base: &[u8]) -> StructuralEditError {
     match admit(base) {
         Err(e) => e,
         Ok(_) => panic!("admission unexpectedly succeeded"),
@@ -94,7 +94,7 @@ fn public_delete_with_bom_preserves_bytes_outside_decoder_paragraph_range() {
 
 // 이것을 실패시키는 것: BOM 좌표 보정 제거로 대상 p의 미지 속성 검증을 건너뜀.
 #[test]
-fn public_delete_with_bom_and_unknown_paragraph_attribute_retains_admission_error() {
+fn public_delete_with_bom_reports_unknown_paragraph_source() {
     let base = replace(&carry_base(), SECTION, "<?xml", "\u{feff}<?xml");
     let base = replace(&base, SECTION, "id=\"1\"", "id=\"1\" mystery='1'");
     let original = xml(&base);
@@ -104,7 +104,10 @@ fn public_delete_with_bom_and_unknown_paragraph_attribute_retains_admission_erro
     assert!(original[span.clone()].starts_with("<hp:p id=\"1\" mystery='1'"));
     let error = original_error(&base);
     assert!(matches!(error, StructuralEditError::UncarriedZipEntries { .. }));
-    assert_eq!(HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(), error);
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
+        refused_error(&base, PreservingDeleteReason::PlainSource { section: 0, index: 1 })
+    );
 }
 
 // 이것을 실패시키는 것: carry 실패의 원문 삭제 생략, 생존 ID 재배정, header 재작성.
@@ -134,21 +137,11 @@ fn carry_failure_deletes_plain_source_and_preserves_ids_and_parts() {
     for path in before.entry_paths().filter(|p| *p != SECTION) {
         assert_eq!(before.read_entry(path).unwrap(), after.read_entry(path).unwrap(), "{path}");
     }
-    assert_eq!(
-        HwpxStructuralEditor::insert_paragraphs(
-            &base,
-            TARGET,
-            InsertPosition::After,
-            &["추가".into()]
-        )
-        .unwrap_err(),
-        original_error(&base)
-    );
 }
 
-// 이것을 실패시키는 것: 원문 보존 삭제의 실패를 공개하거나 미지 태그/속성/namespace/control 삭제 승인.
+// 이것을 실패시키는 것: 실패 지점의 사유 누락 또는 미지 태그/속성/namespace/control 삭제 승인.
 #[test]
-fn unsafe_deleted_source_returns_the_original_admission_error() {
+fn unsafe_deleted_source_reports_the_failed_proof() {
     let plain = carry_base();
     for (from, to) in [
         ("<hp:t>가", "<hp:t><hp:unknown/>가"),
@@ -167,22 +160,42 @@ fn unsafe_deleted_source_returns_the_original_admission_error() {
         } else {
             replace(&plain, SECTION, from, to)
         };
-        let error = original_error(&base);
+        let reason = match to {
+            "<hp:t><hp:unknown/>가" => PreservingDeleteReason::InputLoss,
+            "<hp:t xmlns:hp='urn:foreign'>가" | "urn:foreign-section" => {
+                PreservingDeleteReason::SectionLayout { section: 0 }
+            }
+            _ => PreservingDeleteReason::PlainSource { section: 0, index: 1 },
+        };
+        let error = if to.contains("odd:pageBreak") || to.contains("merged") {
+            original_error(&base)
+        } else {
+            refused_error(&base, reason)
+        };
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
             error,
             "{to}"
         );
     }
-    for targets in [
-        vec![TARGET, TARGET],
-        vec![ParagraphLocator { section: 0, index: 99 }],
-        vec![ParagraphLocator { section: 99, index: 1 }],
-        vec![ParagraphLocator { section: 0, index: 0 }],
+    for (targets, expected) in [
+        (vec![TARGET, TARGET], StructuralEditError::DuplicateTarget { section: 0, index: 1 }),
+        (
+            vec![ParagraphLocator { section: 0, index: 99 }],
+            StructuralEditError::ParagraphOutOfRange { section: 0, index: 99, available: 3 },
+        ),
+        (
+            vec![ParagraphLocator { section: 99, index: 1 }],
+            StructuralEditError::SectionOutOfRange { section: 99, available: 1 },
+        ),
+        (
+            vec![ParagraphLocator { section: 0, index: 0 }],
+            StructuralEditError::SectionPropertiesParagraph { section: 0, index: 0 },
+        ),
     ] {
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&plain, &targets).unwrap_err(),
-            original_error(&plain)
+            expected
         );
     }
 }
@@ -240,7 +253,7 @@ fn surviving_reference_to_deleted_id_is_still_refused() {
         replace(&carry_base(), SECTION, "<hp:t>남음</hp:t>", "<hp:t paraIDRef='1'>남음</hp:t>");
     assert_eq!(
         HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err(),
-        original_error(&input)
+        refused_error(&input, PreservingDeleteReason::ParagraphReferences)
     );
 }
 
@@ -266,11 +279,14 @@ thread_local! {
     static FAIL: std::cell::RefCell<Vec<&'static str>> = const {std::cell::RefCell::new(Vec::new())};
     static VISITS: std::cell::RefCell<Vec<&'static str>> = const {std::cell::RefCell::new(Vec::new())};
 }
-fn marker(stage: &str) -> StructuralEditError {
+pub(super) fn marker(stage: &str) -> StructuralEditError {
     StructuralEditError::NotRoundTripSafe {
         component: format!("injected {stage}"),
         diff_path: "unchanged ordering and fields".into(),
     }
+}
+pub(super) fn record(stage: &'static str) {
+    VISITS.with(|v| v.borrow_mut().push(stage));
 }
 pub(super) fn checkpoint(stage: &'static str) -> Result<(), StructuralEditError> {
     VISITS.with(|v| v.borrow_mut().push(stage));
@@ -286,11 +302,11 @@ pub(super) fn checkpoint(stage: &'static str) -> Result<(), StructuralEditError>
         Ok(())
     }
 }
-fn failures(stages: &[&'static str]) {
+pub(super) fn failures(stages: &[&'static str]) {
     FAIL.with(|f| *f.borrow_mut() = stages.to_vec());
     VISITS.with(|v| v.borrow_mut().clear());
 }
-fn visits() -> Vec<&'static str> {
+pub(super) fn visits() -> Vec<&'static str> {
     VISITS.with(|v| v.borrow().clone())
 }
 
@@ -309,7 +325,7 @@ fn admission_call_boundaries_and_error_precedence_are_exact() {
     }
     failures(&["compare", "carry"]);
     crate::stamp::ZIP_CARRY_CHECKS.with(|c| c.set(0));
-    let (d, p, e) = admit_delete(&generated()).unwrap();
+    let (d, p, e) = attempt_admission(&generated()).unwrap();
     assert_eq!(e, Some(marker("compare")));
     assert!(!visits().contains(&"carry"));
     assert_eq!(crate::stamp::ZIP_CARRY_CHECKS.with(|c| c.get()), 0);
@@ -326,22 +342,51 @@ fn admission_call_boundaries_and_error_precedence_are_exact() {
     failures(&[]);
 }
 
-// 이것을 실패시키는 것: 원래 admission 오류 대신 내부 오류 반환 또는 어느 최종 검증이든 생략.
-// 이것을 실패시키는 것: delete-layout 체크포인트 제거.
+fn refused_error(base: &[u8], reason: PreservingDeleteReason) -> StructuralEditError {
+    StructuralEditError::PreservingDeleteRefused {
+        admission: Box::new(original_error(base)),
+        reason: reason.to_string(),
+    }
+}
+fn gate_reason(gate: &str) -> PreservingDeleteReason {
+    use PreservingDeleteReason::*;
+    match gate {
+        "input-loss" => InputLoss,
+        "header" => Header,
+        "preview-plan" => PreviewPlan,
+        "paragraph-references" => ParagraphReferences,
+        "derived-collect" => DerivedCollect,
+        "section-source" => SectionSource { section: 0 },
+        "delete-layout" => SectionLayout { section: 0 },
+        "core-validation" => CoreValidation { section: 0, index: 1 },
+        "plain-source" => PlainSource { section: 0, index: 1 },
+        "body-ordinal" | "derived-effects" => DerivedEffects { section: 0, index: 1 },
+        "loss-location" => LossLocation { section: 0, index: 1 },
+        "derived-check" => DerivedCheck { section: 0, index: 1 },
+        "derived-heading" => DerivedHeading { section: 0, index: 1 },
+        "splice" | "preview-apply" | "write" | "self-verify" | "package-final" | "source-final"
+        | "preview-final" => Result,
+        _ => panic!("unknown gate {gate}"),
+    }
+}
+// 이것을 실패시키는 것: 호출별 사유 교환, admission 객체 교체, 최종 검사 생략.
 #[test]
-fn every_preserving_failure_restores_the_original_error() {
+fn preserving_delete_assigns_reasons_at_failure_sites() {
     for gate in [
         "input-loss",
         "header",
         "preview-plan",
-        "target-preflight",
         "paragraph-references",
-        "plain-source",
         "derived-collect",
+        "section-source",
+        "delete-layout",
+        "core-validation",
+        "plain-source",
+        "body-ordinal",
         "derived-effects",
+        "loss-location",
         "derived-check",
         "derived-heading",
-        "delete-layout",
         "splice",
         "preview-apply",
         "write",
@@ -351,17 +396,22 @@ fn every_preserving_failure_restores_the_original_error() {
         "preview-final",
     ] {
         failures(&["compare", gate]);
-        let error =
-            HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&generated(), &[TARGET])
-                .unwrap_err();
-        assert_eq!(error, marker("compare"), "{gate}");
+        let error = HwpxStructuralEditor::delete_paragraphs(&generated(), &[TARGET]).unwrap_err();
+        assert_eq!(
+            error,
+            StructuralEditError::PreservingDeleteRefused {
+                admission: Box::new(marker("compare")),
+                reason: gate_reason(gate).to_string(),
+            },
+            "{gate}"
+        );
         assert!(visits().contains(&gate), "not reached {gate}");
     }
     failures(&[]);
 }
 
 // 이것을 실패시키는 것: facts 중복 수집, admission 성공에 새 gate 적용.
-// 이것을 실패시키는 것: delete-layout 체크포인트 제거 또는 배치 검사를 파생 값 수집 뒤로 이동.
+// 이것을 실패시키는 것: delete-layout 체크포인트 제거 또는 배치 검사를 파생 값 수집 앞으로 이동.
 #[test]
 fn collection_and_policy_are_scoped_to_preserving_delete() {
     failures(&[]);
@@ -377,6 +427,40 @@ fn collection_and_policy_are_scoped_to_preserving_delete() {
     assert_eq!(crate::derived_values::COLLECTIONS.with(|c| c.get()), 1);
     assert_eq!(crate::derived_values::DECISIONS.with(|d| d.borrow().clone()), ["collect", "check"]);
     let v = visits();
+    assert_eq!(
+        v,
+        [
+            "input-decode",
+            "package-read",
+            "integrity",
+            "admission-encode",
+            "admission-decode",
+            "compare",
+            "carry",
+            "target-preflight",
+            "input-loss",
+            "header",
+            "preview-plan",
+            "paragraph-references",
+            "derived-collect",
+            "section-source",
+            "delete-layout",
+            "core-validation",
+            "plain-source",
+            "body-ordinal",
+            "derived-effects",
+            "loss-location",
+            "derived-check",
+            "derived-heading",
+            "splice",
+            "preview-apply",
+            "write",
+            "self-verify",
+            "package-final",
+            "source-final",
+            "preview-final"
+        ]
+    );
     assert!(
         v.iter().position(|s| *s == "derived-collect").unwrap()
             < v.iter().position(|s| *s == "derived-check").unwrap()
@@ -385,14 +469,14 @@ fn collection_and_policy_are_scoped_to_preserving_delete() {
         v.iter().position(|s| *s == "derived-check").unwrap()
             < v.iter().position(|s| *s == "derived-heading").unwrap()
     );
-    // 이것을 실패시키는 것: 원문만 읽는 배치 검사를 파생 값 수집 뒤나 splice 뒤로 이동.
-    assert!(
-        v.iter().position(|s| *s == "plain-source").unwrap()
-            < v.iter().position(|s| *s == "delete-layout").unwrap()
-    );
+    // 이것을 실패시키는 것: 원문만 읽는 배치 검사를 파생 값 수집 앞으로 또는 splice 뒤로 이동.
     assert!(
         v.iter().position(|s| *s == "delete-layout").unwrap()
-            < v.iter().position(|s| *s == "derived-collect").unwrap()
+            < v.iter().position(|s| *s == "plain-source").unwrap()
+    );
+    assert!(
+        v.iter().position(|s| *s == "derived-collect").unwrap()
+            < v.iter().position(|s| *s == "delete-layout").unwrap()
     );
     assert!(
         v.iter().position(|s| *s == "derived-heading").unwrap()
@@ -407,7 +491,7 @@ fn collection_and_policy_are_scoped_to_preserving_delete() {
 fn source_guards_use_loss_classification_and_header_flag() {
     let base = carry_base();
     for guard in ["loss", "header"] {
-        let (mut d, p, _) = admit_delete(&base).unwrap();
+        let (mut d, p, _) = attempt_admission(&base).unwrap();
         if guard == "loss" {
             d.warnings.push(crate::DecodeWarning::ContentLost {
                 part: "other.xml".into(),
@@ -420,15 +504,16 @@ fn source_guards_use_loss_classification_and_header_flag() {
             // 이것을 실패시키는 것: basis 부재를 삭제 허용으로 분류.
             assert!(d.header_blocks_preserving_delete());
         }
-        assert!(
-            delete_admitted(&base, &[TARGET], d, p, ParagraphIds::Preserve).is_err(),
+        assert_eq!(
+            delete_preserving(&base, &[TARGET], d, p).unwrap_err().reason,
+            PreservingDeleteReason::InputLoss,
             "{guard}"
         );
     }
-    let (mut d, p, _) = admit_delete(&base).unwrap();
+    let (mut d, p, _) = attempt_admission(&base).unwrap();
     d.source_basis = None;
     // The existing branch still normalizes a header if needed.
-    delete_admitted(&base, &[TARGET], d, p, ParagraphIds::Reindex).unwrap();
+    delete_admitted(&base, &[TARGET], d, p).unwrap();
 }
 
 // 이것을 실패시키는 것: 원본 digest/part/coverage/본문 주소/run·text 기록 대응 생략.
@@ -514,7 +599,7 @@ fn plain_source_requires_decoder_owned_identity() {
     }
 }
 
-fn table_host() -> Paragraph {
+pub(super) fn table_host() -> Paragraph {
     use hwpforge_core::{Table, TableCell, TableRow};
     let cell =
         TableCell::new(vec![paragraph("칸")], hwpforge_foundation::HwpUnit::new(9000).unwrap());
@@ -523,8 +608,8 @@ fn table_host() -> Paragraph {
         ParaShapeIndex::new(0),
     )
 }
-const CACHE: &str = r#"<hp:linesegarray><hp:lineseg textpos="0" vertpos="99" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="9000" flags="393216"/></hp:linesegarray>"#;
-fn table_base() -> Vec<u8> {
+pub(super) const CACHE: &str = r#"<hp:linesegarray><hp:lineseg textpos="0" vertpos="99" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="9000" flags="393216"/></hp:linesegarray>"#;
+pub(super) fn table_base() -> Vec<u8> {
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
         vec![table_host(), paragraph("삭제"), table_host(), paragraph("뒤")],
@@ -622,8 +707,21 @@ fn semantic_compare_failure_can_delete_without_roundtrip_reencoding() {
     let decoded = HwpxDecoder::decode(&base).unwrap();
     let encoded = encode_hwpx(&decoded, crate::stamp::EncodePurpose::Admission).unwrap();
     check_zip_carry(&base, &encoded).unwrap();
+    // 이것을 실패시키는 것: admission 재계산 또는 carry 코드로 고정, 이중 wrapping.
+    for input in [base.clone(), carry_base()] {
+        let decoded = HwpxDecoder::decode(&input).unwrap();
+        let source = xml(&input);
+        let target = &source[decoded.source_maps[0].paragraphs[1].outer.clone()];
+        let input =
+            replace(&input, SECTION, target, &target.replacen("<hp:p ", "<hp:p mystery='1' ", 1));
+        let expected =
+            refused_error(&input, PreservingDeleteReason::PlainSource { section: 0, index: 1 });
+        let actual = HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.to_string().matches("; source-preserving deletion: ").count(), 1);
+    }
     let both = extra(&base, "Scripts/other.bin", b"carry");
-    assert_eq!(admit_delete(&both).unwrap().2, Some(original));
+    assert_eq!(attempt_admission(&both).unwrap().2, Some(original));
 }
 
 // 이것을 실패시키는 것: 원문 삭제 후 Preview 유지, Preview 경고 중복 또는 descriptor 최종 검증 생략.
@@ -670,7 +768,7 @@ fn multiple_sections_and_targets_keep_original_id_spellings() {
         failures(&[]);
         assert_eq!(
             HwpxStructuralEditor::delete_paragraphs(&base, &targets).unwrap_err(),
-            original_error(&base)
+            refused_error(&base, PreservingDeleteReason::RequestCount)
         );
         // 이것을 실패시키는 것: 한 문단 검사를 원문 보존 검사들 뒤로 이동.
         assert!(!visits().contains(&"input-loss"));
@@ -690,7 +788,7 @@ fn multiple_sections_and_targets_keep_original_id_spellings() {
 }
 
 thread_local! {
-    static FINAL_CHANGES:std::cell::RefCell<crate::raw_package::OutputChanges>=const{std::cell::RefCell::new(crate::raw_package::OutputChanges{rewritten:Vec::new(),deleted:Vec::new()})};
+    pub(super) static FINAL_CHANGES:std::cell::RefCell<crate::raw_package::OutputChanges>=const{std::cell::RefCell::new(crate::raw_package::OutputChanges{rewritten:Vec::new(),deleted:Vec::new()})};
     static TAMPER:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
 }
 pub(super) fn record_changes(changes: &crate::raw_package::OutputChanges) {
@@ -754,11 +852,11 @@ fn final_bytes_and_declared_delta_are_independently_checked() {
     }
 }
 
-// 이것을 실패시키는 것: Preview final 실제 호출 또는 원래 admission 오류 복구 생략.
+// 이것을 실패시키는 것: Preview final 실제 호출 또는 결과 사유 누락.
 #[test]
-fn preview_final_failure_restores_the_original_error() {
+fn preview_final_failure_reports_no_output() {
     let base = extra(&carry_base(), "Preview/PrvText.txt", b"old preview");
-    let original = original_error(&base);
+    let original = refused_error(&base, PreservingDeleteReason::Result);
     TAMPER.with(|c| c.set(true));
     let result = HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]);
     TAMPER.with(|c| c.set(false));
@@ -797,7 +895,10 @@ fn total_page_recalculation_stays_scoped_to_observed_body_shape() {
         let base = extra(&base, "Scripts/opaque.bin", b"carry");
         failures(&[]);
         let result = HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]);
-        assert_eq!(result.unwrap_err(), original_error(&base));
+        assert_eq!(
+            result.unwrap_err(),
+            refused_error(&base, PreservingDeleteReason::DerivedCheck { section: 0, index: 1 })
+        );
         assert!(visits().contains(&"derived-check"));
     }
 }
@@ -961,7 +1062,7 @@ fn batch_plain_source_work_scales_with_paragraphs_and_deletions() {
 }
 
 #[path = "preserved_loss_tests.rs"]
-mod losses;
+pub(super) mod losses;
 
 // 이것을 실패시키는 것: 생존 줄 캐시 제거 또는 표 높이 0 치환 복원.
 #[test]
@@ -1060,38 +1161,7 @@ fn equal_cell_margins_delete_preserves_source_bytes() {
 #[path = "delete_layout_tests.rs"]
 mod layout;
 
-fn edit_header(base: &[u8], edit: impl FnOnce(&mut crate::schema::header::HxHead)) -> Vec<u8> {
-    let mut package = RawPackage::read(base).unwrap();
-    let source = package.read_text_entry("Contents/header.xml").unwrap();
-    let mut head = crate::decoder::xml_from_str(&source).unwrap();
-    edit(&mut head);
-    #[allow(clippy::disallowed_methods)] // Attribute whitespace is normalized below.
-    let source = quick_xml::se::to_string(&head).unwrap();
-    // The schema serializer omits namespace declarations; retain a bound root.
-    let source = source
-        .replacen("<head ", &format!("<hh:head{} ", crate::encoder::package::XMLNS_DECLS), 1)
-        .replace("</head>", "</hh:head>");
-    package.replace_text_entry(
-        "Contents/header.xml",
-        crate::wire_xml::normalize_attr_control_whitespace(&source).into_owned(),
-    );
-    package.write().unwrap()
-}
-fn direct_header(head: &mut crate::schema::header::HxHead) {
-    let refs = head.ref_list.as_mut().unwrap();
-    for para in &mut refs.para_properties.as_mut().unwrap().items {
-        let default = para.switches[0].default.take().unwrap();
-        para.margin = default.margin;
-        para.line_spacing = default.line_spacing;
-        para.switches.clear();
-    }
-    for tab in &mut refs.tab_properties.as_mut().unwrap().items {
-        if let Some(sw) = tab.switches.first_mut() {
-            tab.items = sw.default.take().unwrap().items;
-            tab.switches.clear();
-        }
-    }
-}
+use crate::test_support::{direct_header, edit_header};
 
 // 이것을 실패시키는 것: 차단 항상 true, SourceBasis에 true 전달, Preserve에서 header 정규화.
 #[test]
@@ -1107,7 +1177,7 @@ fn legacy_header_preserve_delete_keeps_payload_and_survivors() {
     let original = xml(&base);
     let expected = format!("{}{}", &original[..span.start], &original[span.end..]);
     let package = RawPackage::read(&base).unwrap();
-    let result = delete_admitted(&base, &[TARGET], d, package, ParagraphIds::Preserve).unwrap();
+    let result = delete_preserving(&base, &[TARGET], d, package).unwrap();
     assert_eq!(xml(&result.value), expected);
     FINAL_CHANGES.with(|c| assert_eq!(c.borrow().rewritten, [SECTION]));
     assert_eq!(
@@ -1187,20 +1257,15 @@ fn legacy_header_preserve_delete_blocks_renumbered_and_invalid_output() {
         let decoded = HwpxDecoder::decode(&base).unwrap();
         assert!(decoded.header_blocks_preserving_delete(), "{form}");
         failures(&[]);
-        let error = delete_admitted(
-            &base,
-            &[TARGET],
-            decoded,
-            RawPackage::read(&base).unwrap(),
-            ParagraphIds::Preserve,
-        )
-        .unwrap_err();
+        let error = delete_preserving(&base, &[TARGET], decoded, RawPackage::read(&base).unwrap())
+            .unwrap_err();
+        assert_eq!(error.reason, PreservingDeleteReason::Header);
         assert_eq!(
-            error,
+            error.error,
             StructuralEditError::Invariant { detail: "header normalization required".into() },
             "{form}"
         );
-        assert_eq!(visits(), ["input-loss", "header"]);
+        assert_eq!(visits(), ["target-preflight", "input-loss", "header"]);
     }
 }
 
@@ -1218,20 +1283,8 @@ fn legacy_header_other_consumers_still_normalize() {
         &decoded.image_store
     )
     .unwrap());
-    let section = &decoded.document.sections()[0];
-    let preservation = crate::HwpxPatcher::export_section_preservation(&base, 0, section).unwrap();
-    let patched =
-        crate::HwpxPatcher::patch_section_preserving(&base, 0, section, None, Some(&preservation))
-            .unwrap();
-    let reindexed = delete_admitted(
-        &base,
-        &[TARGET],
-        decoded,
-        RawPackage::read(&base).unwrap(),
-        ParagraphIds::Reindex,
-    )
-    .unwrap()
-    .value;
+    let reindexed =
+        delete_admitted(&base, &[TARGET], decoded, RawPackage::read(&base).unwrap()).unwrap().value;
     let inserted = HwpxStructuralEditor::insert_paragraphs(
         &base,
         TARGET,
@@ -1241,7 +1294,7 @@ fn legacy_header_other_consumers_still_normalize() {
     .unwrap();
     let original_package = RawPackage::read(&base).unwrap();
     let original_header = original_package.read_entry("Contents/header.xml").unwrap();
-    for output in [patched, reindexed, inserted] {
+    for output in [reindexed, inserted] {
         let package = RawPackage::read(&output).unwrap();
         assert_ne!(package.read_entry("Contents/header.xml").unwrap(), original_header);
         let header = package.read_text_entry("Contents/header.xml").unwrap();
@@ -1262,5 +1315,319 @@ fn legacy_header_other_consumers_still_normalize() {
             );
         }
         assert!(!HwpxDecoder::decode(&output).unwrap().requires_header_normalization());
+    }
+}
+
+// 이것을 실패시키는 것: 직접 꼴 재인코드 또는 무변경 patch의 raw 분기 기록.
+// 같은 writer로 만든 입력의 바이트 비교만으로는 ZIP 재작성을 구별하지 못하므로 분기 기록도 검사한다.
+#[test]
+fn legacy_header_unchanged_patch_preserves_bytes() {
+    let base = edit_header(&generated(), direct_header);
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    let section = &decoded.document.sections()[0];
+    let preservation = crate::HwpxPatcher::export_section_preservation(&base, 0, section).unwrap();
+    crate::patch::PRESERVING_BRANCHES.with(|b| b.borrow_mut().clear());
+    let patched = crate::HwpxPatcher::patch_section_preserving_with_codec_diagnostics(
+        &base,
+        0,
+        section,
+        None,
+        Some(&preservation),
+    )
+    .unwrap();
+    assert_eq!(patched.value, base);
+    assert_eq!(patched.decode_warnings, decoded.warnings);
+    let after = HwpxDecoder::decode(&patched.value).unwrap();
+    assert!(after.requires_header_normalization());
+    assert!(!after.header_blocks_preserving_delete());
+    crate::patch::PRESERVING_BRANCHES.with(|b| assert!(b.borrow().is_empty()));
+    assert_eq!(
+        RawPackage::read(&patched.value).unwrap().read_entry("Contents/header.xml").unwrap(),
+        RawPackage::read(&base).unwrap().read_entry("Contents/header.xml").unwrap()
+    );
+}
+
+// 이것을 실패시키는 것: 규칙 오류 wrapping, 허용 목록에 SpanCountMismatch 추가.
+#[test]
+fn preserving_delete_boundary_keeps_only_rule_errors() {
+    let rules = [
+        StructuralEditError::SectionOutOfRange { section: 4, available: 1 },
+        StructuralEditError::ParagraphOutOfRange { section: 0, index: 7, available: 3 },
+        StructuralEditError::DuplicateTarget { section: 0, index: 1 },
+        StructuralEditError::ReferenceStranded { section: 0, index: 1 },
+        StructuralEditError::ProtectedFieldRange {
+            section: 0,
+            index: 1,
+            detail: "protected".into(),
+        },
+        StructuralEditError::HardBreakLoss { section: 0, index: 1 },
+        StructuralEditError::EmptySection { section: 0 },
+        StructuralEditError::SectionPropertiesParagraph { section: 0, index: 0 },
+    ];
+    for error in rules {
+        assert_eq!(
+            preserving_delete_error(
+                marker("compare"),
+                PreservingDeleteFailure::new(error.clone(), PreservingDeleteReason::RuleChecks)
+            ),
+            error
+        );
+    }
+    for error in [
+        StructuralEditError::SpanCountMismatch { section: 0, decoded: 3, wire: 2 },
+        StructuralEditError::DeltaMismatch { detail: "delta".into() },
+        StructuralEditError::Invariant { detail: "source".into() },
+        verification_error(crate::HwpxError::InvalidStructure { detail: "result".into() }),
+    ] {
+        assert_eq!(
+            preserving_delete_error(
+                marker("compare"),
+                PreservingDeleteFailure::new(error, PreservingDeleteReason::Result)
+            ),
+            StructuralEditError::PreservingDeleteRefused {
+                admission: Box::new(marker("compare")),
+                reason: PreservingDeleteReason::Result.to_string()
+            }
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 요청 수 검사 선행, 모든 범위를 중복보다 먼저 검사.
+#[test]
+fn preserving_delete_checks_each_target_before_request_count() {
+    let base = carry_base();
+    let outside = ParagraphLocator { section: 0, index: 99 };
+    for (targets, expected) in [
+        (
+            vec![TARGET, TARGET, outside],
+            StructuralEditError::DuplicateTarget { section: 0, index: 1 },
+        ),
+        (
+            vec![outside, TARGET],
+            StructuralEditError::ParagraphOutOfRange { section: 0, index: 99, available: 3 },
+        ),
+        (
+            vec![TARGET, ParagraphLocator { section: 0, index: 2 }],
+            refused_error(&base, PreservingDeleteReason::RequestCount),
+        ),
+    ] {
+        failures(&["derived-collect"]);
+        assert_eq!(HwpxStructuralEditor::delete_paragraphs(&base, &targets).unwrap_err(), expected);
+        assert!(!visits().contains(&"derived-collect"));
+    }
+    failures(&[]);
+}
+
+// 이것을 실패시키는 것: 문서 검사를 문단 규칙 뒤로 이동, layout을 secPr 뒤로 이동.
+#[test]
+fn preserving_delete_prioritizes_document_and_section_limits() {
+    let broken = replace(
+        &carry_base(),
+        SECTION,
+        "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\"",
+        "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"1\"",
+    );
+    failures(&["derived-collect"]);
+    let expected = refused_error(&broken, PreservingDeleteReason::DerivedCollect);
+    assert_eq!(HwpxStructuralEditor::delete_paragraphs(&broken, &[TARGET]).unwrap_err(), expected);
+    assert!(!visits().contains(&"plain-source"));
+    failures(&[]);
+    let layout = replace(&carry_base(), SECTION, "colCount=\"1\"", "colCount=\"2\"");
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(
+            &layout,
+            &[ParagraphLocator { section: 0, index: 0 }]
+        )
+        .unwrap_err(),
+        refused_error(&layout, PreservingDeleteReason::SectionLayout { section: 0 })
+    );
+    assert!(visits().contains(&"derived-collect"));
+    assert!(!visits().contains(&"core-validation"));
+    failures(&[]);
+    let toc = extra(&carry_base(), "Extra/derived.xml", b"<root><toc/></root>");
+    failures(&[]);
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(&toc, &[TARGET]).unwrap_err(),
+        refused_error(&toc, PreservingDeleteReason::DerivedCheck { section: 0, index: 1 })
+    );
+    assert!(visits().contains(&"derived-check"));
+    failures(&[]);
+}
+
+// 이것을 실패시키는 것: 규칙 검사 wrapping 또는 일반 갈래의 범위 검사 선행.
+#[test]
+fn preserving_delete_exposes_rules_and_admitted_delete_keeps_precedence() {
+    use hwpforge_core::Control;
+    use hwpforge_foundation::FieldType;
+    let field = Control::Field {
+        field_type: FieldType::ClickHere,
+        hint_text: None,
+        help_text: None,
+        name: Some("field".into()),
+        display_text: "value".into(),
+    };
+    for (controls, expected) in [
+        (
+            vec![Control::bookmark("mark"), field.clone()],
+            StructuralEditError::ReferenceStranded { section: 0, index: 1 },
+        ),
+        (
+            vec![field],
+            StructuralEditError::ProtectedFieldRange {
+                section: 0,
+                index: 1,
+                detail: "protected field range: paragraph deletion".into(),
+            },
+        ),
+    ] {
+        let mut d = HwpxDecoder::decode(&generated()).unwrap();
+        let target = &mut d.document.sections_mut()[0].paragraphs[1];
+        target.runs = controls
+            .into_iter()
+            .map(|control| Run::control(control, CharShapeIndex::new(0)))
+            .collect();
+        target.page_break = true;
+        let base = crate::HwpxEncoder::encode(
+            &d.document.validate().unwrap(),
+            &d.style_store,
+            &d.image_store,
+        )
+        .unwrap();
+        assert!(attempt_admission(&base).unwrap().2.is_none());
+        for (base, preserving) in
+            [(base.clone(), false), (extra(&base, "Scripts/opaque.bin", b"carry"), true)]
+        {
+            failures(&[]);
+            assert_eq!(
+                HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
+                expected
+            );
+            assert_eq!(visits().contains(&"derived-collect"), preserving);
+        }
+    }
+    let base = generated();
+    let broken = replace(
+        &base,
+        SECTION,
+        "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\"",
+        "id=\"1\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"1\"",
+    );
+    assert!(attempt_admission(&broken).unwrap().2.is_none());
+    for base in [&broken, &extra(&broken, "Scripts/opaque.bin", b"carry")] {
+        assert_eq!(
+            HwpxStructuralEditor::delete_paragraphs(base, &[TARGET]).unwrap_err(),
+            StructuralEditError::HardBreakLoss { section: 0, index: 1 }
+        );
+    }
+    for targets in [vec![TARGET, ParagraphLocator { section: 99, index: 0 }], vec![TARGET, TARGET]]
+    {
+        assert_eq!(
+            HwpxStructuralEditor::delete_paragraphs(&broken, &targets).unwrap_err(),
+            StructuralEditError::HardBreakLoss { section: 0, index: 1 }
+        );
+    }
+    let mut doc = Document::new();
+    doc.add_section(Section::with_paragraphs(vec![paragraph("only")], PageSettings::a4()));
+    let only = crate::HwpxEncoder::encode(
+        &doc.validate().unwrap(),
+        &crate::style_store_for_preset("default").unwrap(),
+        &ImageStore::new(),
+    )
+    .unwrap();
+    let only = extra(&only, "Scripts/opaque.bin", b"carry");
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(
+            &only,
+            &[ParagraphLocator { section: 0, index: 0 }]
+        )
+        .unwrap_err(),
+        StructuralEditError::EmptySection { section: 0 }
+    );
+}
+
+// 이것을 실패시키는 것: 바탕쪽 배치 실패를 구역 배치 사유로 합침.
+#[test]
+fn preserving_delete_reports_master_page_layout_after_collection() {
+    use hwpforge_core::section::MasterPage;
+    use hwpforge_foundation::ApplyPageType;
+    let mut d = HwpxDecoder::decode(&generated()).unwrap();
+    d.document.sections_mut()[0].master_pages =
+        Some(vec![MasterPage::new(ApplyPageType::Both, vec![paragraph("master")])]);
+    let base =
+        crate::HwpxEncoder::encode(&d.document.validate().unwrap(), &d.style_store, &d.image_store)
+            .unwrap();
+    let base = extra(&base, "Scripts/opaque.bin", b"carry");
+    let base = replace(
+        &base,
+        "Contents/masterpage0.xml",
+        "<hp:t>master</hp:t>",
+        "<hp:ctrl><hp:colPr colCount='2'/></hp:ctrl><hp:t>master</hp:t>",
+    );
+    failures(&[]);
+    assert_eq!(
+        HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap_err(),
+        refused_error(&base, PreservingDeleteReason::MasterPageLayout)
+    );
+    assert!(visits().contains(&"derived-collect"));
+}
+
+// 이것을 실패시키는 것: 사유 문장 또는 위치 번호 변경.
+#[test]
+fn preserving_delete_reason_messages_keep_their_scope() {
+    // 이것을 실패시키는 것: RuleChecks 또는 RequestCount 사유 문장 변경.
+    assert_eq!(
+        PreservingDeleteReason::RuleChecks.to_string(),
+        "could not complete the deletion rule checks for this request"
+    );
+    assert_eq!(
+        PreservingDeleteReason::RequestCount.to_string(),
+        "in this document, paragraphs can only be deleted one per request"
+    );
+    assert_eq!(PreservingDeleteReason::InputLoss.to_string(), "could not verify the input source and preservation evidence for content the reader could not carry; no paragraph of this document can be deleted this way");
+    assert_eq!(PreservingDeleteReason::Header.to_string(), "could not confirm that the document header can stay unchanged; no paragraph of this document can be deleted this way");
+    assert_eq!(PreservingDeleteReason::PreviewPlan.to_string(), "could not plan removal of the preview and its links; no paragraph of this document can be deleted this way");
+    assert_eq!(PreservingDeleteReason::ParagraphReferences.to_string(), "could not prove that references to paragraph positions stay valid; no paragraph of this document can be deleted this way");
+    assert_eq!(PreservingDeleteReason::DerivedCollect.to_string(), "could not verify stored derived values (numbers, page numbers, field results) or original source addresses; no paragraph of this document can be deleted this way");
+    assert_eq!(
+        PreservingDeleteReason::SectionSource { section: 2 }.to_string(),
+        "could not match the source of section 2 with its decoded paragraphs"
+    );
+    assert_eq!(PreservingDeleteReason::SectionLayout { section: 2 }.to_string(), "could not prove that the remaining line layout caches stay valid under the layout of section 2; no paragraph of this section can be deleted this way");
+    assert_eq!(PreservingDeleteReason::MasterPageLayout.to_string(), "could not prove that the remaining line layout caches stay valid under the master page layout; no paragraph of this document can be deleted this way");
+    assert_eq!(
+        PreservingDeleteReason::CoreValidation { section: 2, index: 7 }.to_string(),
+        "could not validate the document structure after deleting paragraph 2:7"
+    );
+    assert_eq!(
+        PreservingDeleteReason::PlainSource { section: 2, index: 7 }.to_string(),
+        "paragraph 2:7 could not be proven to be plain text or empty in the source"
+    );
+    assert_eq!(
+        PreservingDeleteReason::DerivedEffects { section: 2, index: 7 }.to_string(),
+        "could not prove how deleting paragraph 2:7 affects stored numbering and derived values"
+    );
+    assert_eq!(PreservingDeleteReason::DerivedCheck { section: 2, index: 7 }.to_string(), "could not verify stored derived values, result-like content or numbering after deleting paragraph 2:7; this may also prevent deleting other paragraphs of the document");
+    assert_eq!(PreservingDeleteReason::LossLocation { section: 2, index: 7 }.to_string(), "could not locate, or prove unaffected, the content the reader could not carry when deleting paragraph 2:7; this may also prevent deleting other paragraphs of the document");
+    assert_eq!(
+        PreservingDeleteReason::DerivedHeading { section: 2, index: 7 }.to_string(),
+        "could not prove that paragraph 2:7 carries no heading or list meaning"
+    );
+    assert_eq!(
+        PreservingDeleteReason::Result.to_string(),
+        "could not produce or verify the source-preserving result; no output was returned"
+    );
+}
+
+// 이것을 실패시키는 것: admission 앞에서 중복 요청 거부.
+#[test]
+fn early_failures_beat_duplicate_requests() {
+    let signed = extra(&generated(), "META-INF/signatures.xml", b"<signatures/>");
+    for input in [b"broken".to_vec(), signed] {
+        let expected = HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET]).unwrap_err();
+        assert!(matches!(expected, StructuralEditError::Codec(_)));
+        assert_eq!(
+            HwpxStructuralEditor::delete_paragraphs(&input, &[TARGET, TARGET]).unwrap_err(),
+            expected
+        );
     }
 }

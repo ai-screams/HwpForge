@@ -94,6 +94,7 @@ impl TemplateProvider for Vec<Template> {
 /// - [`BlueprintError::CircularInheritance`] if a cycle is detected
 /// - [`BlueprintError::TemplateNotFound`] if a parent template is missing
 /// - [`BlueprintError::InheritanceDepthExceeded`] if depth exceeds limit
+/// - [`BlueprintError::StyleResolution`] for a missing style parent or style cycle
 ///
 /// # Example
 ///
@@ -110,9 +111,10 @@ pub fn resolve_template(
     template: &Template,
     provider: &dyn TemplateProvider,
 ) -> BlueprintResult<Template> {
-    // No inheritance chain: return clone
+    // Resolve local links even without a template inheritance chain.
     if template.meta.extends.is_none() {
         let mut resolved = template.clone();
+        resolve_style_inheritance(&mut resolved.styles)?;
         if !resolved.styles.is_empty() {
             resolved.markdown_mapping =
                 Some(crate::markdown::resolve_markdown_style_names(&resolved)?);
@@ -167,6 +169,8 @@ pub fn resolve_template(
     let inherited = ancestors.fold(root, |acc, child| merge_templates(&acc, &child));
     let mut merged = merge_templates(&inherited, template);
 
+    resolve_style_inheritance(&mut merged.styles)?;
+
     // Clear extends after resolution
     merged.meta.extends = None;
 
@@ -179,6 +183,76 @@ pub fn resolve_template(
         merged.markdown_mapping = Some(crate::markdown::select_names(&merged, &excluded)?);
     }
     Ok(merged)
+}
+
+/// Resolves only shape links, preserving keys and their insertion order.
+pub(crate) fn resolve_style_inheritance(
+    styles: &mut IndexMap<String, PartialStyle>,
+) -> BlueprintResult<()> {
+    if !styles.values().any(|style| style.based_on.is_some()) {
+        return Ok(());
+    }
+
+    let mut resolved = HashSet::new();
+    for start in styles.keys().cloned().collect::<Vec<_>>() {
+        if resolved.contains(&start) {
+            continue;
+        }
+        let mut path = Vec::new();
+        let mut positions = HashMap::new();
+        let mut name = start;
+        loop {
+            if resolved.contains(&name) {
+                break;
+            }
+            if let Some(&position) = positions.get(&name) {
+                let mut cycle = path[position..].to_vec();
+                cycle.push(name.clone());
+                return Err(BlueprintError::StyleResolution {
+                    style_name: name,
+                    field: format!("based_on: cycle {}", cycle.join(" -> ")),
+                });
+            }
+            positions.insert(name.clone(), path.len());
+            path.push(name.clone());
+            let Some(parent) = &styles[&name].based_on else {
+                break;
+            };
+            if !styles.contains_key(parent) {
+                return Err(BlueprintError::StyleResolution {
+                    style_name: name,
+                    field: format!("based_on: unknown parent '{parent}'"),
+                });
+            }
+            name = parent.clone();
+        }
+
+        for name in path.into_iter().rev() {
+            let Some(parent_name) = styles[&name].based_on.clone() else {
+                resolved.insert(name);
+                continue;
+            };
+            let mut child = styles[&name].clone();
+            child.based_on = None;
+            inherit_shapes(&styles[&parent_name], &mut child);
+            styles.insert(name.clone(), child);
+            resolved.insert(name);
+        }
+    }
+    Ok(())
+}
+
+fn inherit_shapes(parent: &PartialStyle, child: &mut PartialStyle) {
+    let mut char_shape = parent.char_shape.clone();
+    if let Some(explicit) = &child.char_shape {
+        char_shape.get_or_insert_with(Default::default).merge(explicit);
+    }
+    child.char_shape = char_shape;
+    let mut para_shape = parent.para_shape.clone();
+    if let Some(explicit) = &child.para_shape {
+        para_shape.get_or_insert_with(Default::default).merge(explicit);
+    }
+    child.para_shape = para_shape;
 }
 
 /// Merges a base template with a child template.
@@ -319,6 +393,12 @@ fn merge_markdown_mappings(
             if c.check_item.is_some() {
                 merged.check_item.clone_from(&c.check_item);
             }
+            if c.footnote.is_some() {
+                merged.footnote.clone_from(&c.footnote);
+            }
+            if c.endnote.is_some() {
+                merged.endnote.clone_from(&c.endnote);
+            }
             // A child's array replaces the parent's whole.
             if c.bullet_levels.is_some() {
                 merged.bullet_levels.clone_from(&c.bullet_levels);
@@ -365,6 +445,7 @@ mod tests {
     /// Helper to create a partial style with just char_shape font.
     fn style_font(font: &str) -> PartialStyle {
         PartialStyle {
+            based_on: None,
             char_shape: Some(PartialCharShape {
                 font: Some(font.to_string()),
                 ..Default::default()
@@ -376,6 +457,7 @@ mod tests {
     /// Helper to create a partial style with just char_shape size.
     fn style_size(size: HwpUnit) -> PartialStyle {
         PartialStyle {
+            based_on: None,
             char_shape: Some(PartialCharShape { size: Some(size), ..Default::default() }),
             para_shape: None,
         }
@@ -384,6 +466,7 @@ mod tests {
     /// Helper to create a partial style with para_shape alignment.
     fn style_align(align: Alignment) -> PartialStyle {
         PartialStyle {
+            based_on: None,
             char_shape: None,
             para_shape: Some(PartialParaShape { alignment: Some(align), ..Default::default() }),
         }
@@ -602,6 +685,7 @@ mod tests {
             vec![(
                 "body",
                 PartialStyle {
+                    based_on: None,
                     char_shape: Some(PartialCharShape {
                         font: Some("Arial".to_string()),
                         size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -619,6 +703,7 @@ mod tests {
             vec![(
                 "body",
                 PartialStyle {
+                    based_on: None,
                     char_shape: Some(PartialCharShape {
                         bold: Some(true), // Override only bold
                         ..Default::default()
@@ -957,5 +1042,45 @@ mod tests {
             }
             _ => panic!("Expected CircularInheritance error"),
         }
+    }
+
+    #[test]
+    fn unlinked_style_maps_are_unchanged_by_the_shape_resolver() {
+        // 이것을 실패시키는 것: 연결 없는 선언에 기본 글자 모양 값을 미리 채움.
+        let default = crate::builtins::builtin_default().unwrap();
+        let gov = crate::builtins::builtin_gov_proposal().unwrap();
+        let provider = HashMap::from([("default".into(), default.clone())]);
+        let resolved_gov = resolve_template(&gov, &provider).unwrap();
+        let synthetic = Template::from_yaml(
+            "meta: {name: sample}\nstyles:\n  alpha: {char_shape: {font: Arial, size: 10pt}}\n",
+        )
+        .unwrap();
+        for template in [default, gov, resolved_gov, synthetic] {
+            let mut styles = template.styles.clone();
+            resolve_style_inheritance(&mut styles).unwrap();
+            assert_eq!(styles, template.styles);
+        }
+    }
+
+    // 이것을 실패시키는 것: 각주·미주 병합 대입 삭제 또는 자식 None으로 부모 덮기.
+    #[test]
+    fn note_mapping_merge_keeps_parent_and_prefers_explicit_child() {
+        let parent = MarkdownMapping {
+            footnote: Some("parent_note".into()),
+            endnote: Some("parent_end".into()),
+            ..Default::default()
+        };
+        let mut child = MarkdownMapping::default();
+        let merged = merge_markdown_mappings(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.footnote.as_deref(), Some("parent_note"));
+        assert_eq!(merged.endnote.as_deref(), Some("parent_end"));
+        child.endnote = Some("child_end".into());
+        let merged = merge_markdown_mappings(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.footnote.as_deref(), Some("parent_note"));
+        assert_eq!(merged.endnote.as_deref(), Some("child_end"));
+        child.footnote = Some("child_note".into());
+        let merged = merge_markdown_mappings(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.footnote.as_deref(), Some("child_note"));
+        assert_eq!(merged.endnote.as_deref(), Some("child_end"));
     }
 }

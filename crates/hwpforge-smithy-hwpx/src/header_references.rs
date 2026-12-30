@@ -2,7 +2,7 @@
 use crate::encoder::wire_rules::OUTLINE_NUMBERING_POSITION;
 use crate::paragraph_measure::invalid;
 use crate::{HwpxResult, HwpxStyleStore};
-use hwpforge_foundation::{CharShapeIndex, ParaShapeIndex, StyleRef};
+use hwpforge_foundation::{CharShapeIndex, NumberingIndex, ParaShapeIndex, StyleRef};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
@@ -176,31 +176,39 @@ impl HeaderReferences {
                     }
 
                     "outlineShapeIDRef" => {
-                        if id == 0 {
-                            continue;
-                        }
-                        let found = one_based(id as usize, self.numberings, "section numbering");
-                        if id == OUTLINE_NUMBERING_POSITION && found.is_ok() {
-                            continue;
-                        }
-                        if id > 1 && found.is_ok() {
+                        let out_of_range = if id > 0 {
+                            one_based(id as usize, self.numberings, "section numbering").err()
+                        } else {
+                            None
+                        };
+                        if let Some(error) = out_of_range {
+                            format!("{error}; the first numbering definition is selected")
+                        } else {
+                            if id == OUTLINE_NUMBERING_POSITION {
+                                continue;
+                            }
+                            let selection = (id != 0).then(|| NumberingIndex::new(id as usize - 1));
                             if let Some(source) = source.as_deref_mut() {
                                 let origin = element
                                     .attributes()
                                     .filter_map(Result::ok)
                                     .find(|a| a.key.as_ref() == "_hwpforge_origin")
-                                    .and_then(|a| a.value.as_ref().parse::<usize>().ok())
-                                    .unwrap_or(0);
-                                source.record_section_property_loss(warnings.len(), part, origin);
+                                    .and_then(|a| a.value.as_ref().parse::<usize>().ok());
+                                if origin.is_some_and(|origin| source.owns_section_property(origin))
+                                {
+                                    source.select_outline_numbering(selection);
+                                    continue;
+                                }
                             }
+                            if selection.is_none() && source.is_none() {
+                                continue;
+                            }
+                            let label = match selection {
+                                None => "selection 0".to_owned(),
+                                Some(_) => format!("validated numbering {id}"),
+                            };
+                            format!("{label}; only the section's own first-paragraph secPr selects outline numbering; not carried")
                         }
-                        format!(
-                            "{}; Core does not carry section outline selection; output selects {OUTLINE_NUMBERING_POSITION}",
-                            found.err().map_or_else(
-                                || format!("validated numbering {id}"),
-                                |e| e.to_string()
-                            )
-                        )
                     }
                     "memoShapeIDRef" => {
                         if id == 0 {
@@ -364,6 +372,11 @@ impl HeaderReferences {
         }
         Ok(())
     }
+}
+
+/// Convert a section's definition position to the HWPX selection attribute.
+pub(crate) fn outline_numbering_id(selection: Option<NumberingIndex>) -> usize {
+    selection.map_or(0, |index| index.get() + 1)
 }
 
 #[cfg(test)]

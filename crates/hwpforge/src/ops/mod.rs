@@ -218,9 +218,10 @@ pub enum OpsError {
     #[error("style rebind error: {0}")]
     StyleRebind(HwpxError),
 
-    /// Click-here field fill failure.
+    /// Click-here field fill failure. A `PatchError::SemanticLoss` never
+    /// arrives here: `From<FillError>` turns it into [`OpsError::EncodeSemanticLoss`].
     #[error(transparent)]
-    Fill(#[from] FillError),
+    Fill(FillError),
 
     /// Table cell edit failure. A `CellEditError::SemanticLoss` never
     /// arrives here: `From<CellEditError>` turns it into
@@ -248,9 +249,10 @@ pub enum OpsError {
     #[error(transparent)]
     GridAddrProjection(GridAddrError),
 
-    /// Section export/patch workflow failure.
+    /// Section export/patch workflow failure. A `PatchError::SemanticLoss` never
+    /// arrives here: `From<SectionWorkflowError>` turns it into [`OpsError::EncodeSemanticLoss`].
     #[error(transparent)]
-    SectionWorkflow(#[from] SectionWorkflowError),
+    SectionWorkflow(SectionWorkflowError),
 
     /// Template stamping failure. A `StamperError::SemanticLoss` never
     /// arrives here (see [`OpsError::CellEdit`]).
@@ -307,13 +309,15 @@ pub enum OpsError {
     #[error("document has no fonts to restyle")]
     NoFonts,
 
-    /// A regenerating edit refused to emit bytes because encoding reported
-    /// semantic-loss warnings (fail-closed — see [`take_bytes_fail_closed`]).
+    /// A regenerating edit refused to emit bytes because the rewrite would lose
+    /// content: either encoding reported semantic-loss warnings, or the input
+    /// it must rewrite holds content the reader could not carry (fail-closed —
+    /// see [`take_bytes_fail_closed`]).
     #[error("encode produced semantic-loss warnings (fail-closed)")]
     EncodeSemanticLoss {
         /// The semantic-loss warnings that caused the refusal.
         warnings: Vec<WarningInfo>,
-        /// The remaining, non-semantic warnings of the same encode.
+        /// The other, non-semantic output warnings the edit had already produced.
         others: Vec<WarningInfo>,
     },
 
@@ -395,6 +399,16 @@ impl OpsError {
             }
             _ => {}
         }
+        #[cfg(feature = "ops-hwpx")]
+        if matches!(self, Self::StructuralEdit(StructuralEditError::PreservingDeleteRefused { .. }))
+        {
+            return Some(PRESERVING_DELETE_REFUSED_HINT);
+        }
+        #[cfg(feature = "ops-hwpx")]
+        if matches!(self, Self::StructuralEdit(StructuralEditError::PreservingInsertRefused { .. }))
+        {
+            return Some(PRESERVING_INSERT_REFUSED_HINT);
+        }
         hint_for(self.code())
     }
 
@@ -460,6 +474,29 @@ impl OpsError {
         Self::EncodeSemanticLoss {
             warnings: warnings.into_iter().map(info).collect(),
             others: others.into_iter().map(info).collect(),
+        }
+    }
+}
+
+impl From<SectionWorkflowError> for OpsError {
+    fn from(error: SectionWorkflowError) -> Self {
+        match error {
+            SectionWorkflowError::PreservingPatch(PatchError::SemanticLoss {
+                warnings,
+                others,
+            }) => Self::semantic_loss(warnings, others),
+            other => Self::SectionWorkflow(other),
+        }
+    }
+}
+
+impl From<FillError> for OpsError {
+    fn from(error: FillError) -> Self {
+        match error {
+            FillError::Patch(PatchError::SemanticLoss { warnings, others }) => {
+                Self::semantic_loss(warnings, others)
+            }
+            other => Self::Fill(other),
         }
     }
 }
@@ -689,6 +726,7 @@ fn patch_code(error: &PatchError) -> OpsCode {
         PatchError::Rejected(_) => OpsCode::PatchFailed,
         PatchError::SectionOutOfRange { .. } => OpsCode::SectionOutOfRange,
         PatchError::ProtectedFieldRange { .. } => OpsCode::ProtectedFieldRange,
+        PatchError::SemanticLoss { .. } => OpsCode::EncodeSemanticLoss,
         PatchError::Invariant { .. } => OpsCode::InternalInvariant,
         _ => OpsCode::UpstreamUnmapped,
     }
@@ -725,8 +763,16 @@ fn read_code(error: &ReadError) -> OpsCode {
     }
 }
 
+const PRESERVING_DELETE_REFUSED_HINT: &str = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+
+const PRESERVING_INSERT_REFUSED_HINT: &str = "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 다른 문단을 기준으로 삼으세요.";
+
 fn structural_code(error: &StructuralEditError) -> OpsCode {
     match error {
+        StructuralEditError::PreservingDeleteRefused { admission, .. }
+        | StructuralEditError::PreservingInsertRefused { admission, .. } => {
+            structural_code(admission)
+        }
         StructuralEditError::Codec(failure) => codec_code(failure),
         StructuralEditError::Invariant { .. } => OpsCode::InternalInvariant,
         StructuralEditError::ProtectedFieldRange { .. } => OpsCode::ProtectedFieldRange,
@@ -894,8 +940,9 @@ impl OpsWarning {
     /// `XML_FORBIDDEN_CHARS_REMOVED`, `IMAGE_EMBED_SKIPPED`, and
     /// `CONTENT_LOST` (decode or encode: input content the model or the
     /// output could not carry), `PACKAGE_ID_CONFLICT` (two `content.hpf`
-    /// items share one id), `IMAGE_REFERENCE_UNRESOLVED` (a
-    /// `binaryItemIDRef` that does not resolve to image or OLE data in the
+    /// items share one id), `IMAGE_REFERENCE_UNRESOLVED` (decode: a picture
+    /// `binaryItemIDRef` that does not resolve to one image in the input package;
+    /// encode: one that does not resolve to image or OLE data in the written
     /// package) and `BEGIN_NUM_REPAIRED` (a header start number of 0, written
     /// back as 1).
     /// `ASSET_DROPPED`
@@ -1018,8 +1065,8 @@ fn decode_warning_code(warning: &DecodeWarning) -> &'static str {
     }
 }
 
-// `DecodeWarning` has no `Display` impl, so the message is built here — the
-// same shape the CLI's `to-pdf` warning DTO prints.
+// The listed variants keep their previous output wording here; the rest
+// use `Display`.
 fn decode_warning_message(warning: &DecodeWarning) -> String {
     match warning {
         DecodeWarning::UnknownEnumValue { attribute, raw, fallback } => {
@@ -1042,6 +1089,8 @@ fn structural_warning_code(warning: &StructuralWarning) -> &'static str {
 #[cfg(feature = "ops-md")]
 fn md_warning_code(warning: &MdWarning) -> &'static str {
     match warning {
+        MdWarning::RepresentationLost { .. } => "REPRESENTATION_LOST",
+        MdWarning::PlacementIncompatible { .. } => "PLACEMENT_INCOMPATIBLE",
         MdWarning::HeadingListConflict { .. } => "HEADING_LIST_CONFLICT",
         MdWarning::ParagraphMeasureLost { .. } => "PARAGRAPH_MEASURE_LOST",
         MdWarning::MergedCellsFlattened { .. } => "TABLE_MERGE_FLATTENED",

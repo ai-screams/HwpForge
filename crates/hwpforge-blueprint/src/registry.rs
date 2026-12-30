@@ -423,12 +423,15 @@ impl StyleRegistry {
     /// 4. Allocate sequential indices
     /// 5. Record body and heading next styles using Markdown role selection
     ///
-    /// Resolve inheritance before calling this method for an extending template.
+    /// Local `based_on` links are resolved without changing the input. To obtain
+    /// declarations from other templates, call `resolve_template` first.
+    /// This method does not look up `meta.extends`.
     ///
     /// # Errors
     ///
     /// - [`BlueprintError::EmptyStyleMap`] if the template has no styles
-    /// - [`BlueprintError::StyleResolution`] if any style is missing required fields
+    /// - [`BlueprintError::StyleResolution`] if a required field or style parent is missing,
+    ///   or style links contain a cycle
     ///
     /// # Examples
     ///
@@ -470,7 +473,16 @@ impl StyleRegistry {
             font_indices: &mut font_indices,
         };
 
-        for (style_name, partial_style) in &template.styles {
+        // Only the style map needs a local copy; templates without links stay borrowed.
+        let mut resolved_styles;
+        let styles = if template.styles.values().any(|style| style.based_on.is_some()) {
+            resolved_styles = template.styles.clone();
+            crate::inheritance::resolve_style_inheritance(&mut resolved_styles)?;
+            &resolved_styles
+        } else {
+            &template.styles
+        };
+        for (style_name, partial_style) in styles {
             let mut style_entry = build_style_entry(&mut build_ctx, style_name, partial_style)?;
             style_entry.style_ref = StyleRef::new(style_entries.len());
             style_entries.insert(style_name.clone(), style_entry);
@@ -707,6 +719,8 @@ fn validate_mapping_references(
         ("list_item", &md.list_item),
         ("numbered_item", &md.numbered_item),
         ("check_item", &md.check_item),
+        ("footnote", &md.footnote),
+        ("endnote", &md.endnote),
     ];
     for &(field_name, ref_opt) in fields {
         if let Some(style_name) = ref_opt {
@@ -866,6 +880,7 @@ mod tests {
     // Helper: create a minimal PartialStyle with font + size
     fn make_partial_style(font: &str, size_pt: f64) -> PartialStyle {
         PartialStyle {
+            based_on: None,
             char_shape: Some(crate::style::PartialCharShape {
                 font: Some(font.to_string()),
                 size: Some(HwpUnit::from_pt(size_pt).unwrap()),
@@ -1088,6 +1103,7 @@ mod tests {
         styles.insert(
             "broken".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: None, // Missing!
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -1115,6 +1131,7 @@ mod tests {
         styles.insert(
             "broken".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: Some("Batang".to_string()),
                     size: None, // Missing!
@@ -1297,6 +1314,7 @@ mod tests {
         styles.insert(
             "body".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: Some("Batang".to_string()),
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -1344,6 +1362,7 @@ mod tests {
         styles.insert(
             "body".to_string(),
             PartialStyle {
+                based_on: None,
                 char_shape: Some(crate::style::PartialCharShape {
                     font: Some("Batang".to_string()),
                     size: Some(HwpUnit::from_pt(10.0).unwrap()),
@@ -1567,6 +1586,37 @@ mod tests {
                 assert_eq!(style_name, "nonexistent");
             }
             other => panic!("Expected InvalidMappingReference, got: {other:?}"),
+        }
+    }
+
+    // 이것을 실패시키는 것: validate_mapping_references의 해당 역할 검증 한 줄 삭제.
+    #[test]
+    fn note_mapping_registry_validation_is_independent() {
+        for role in ["footnote", "endnote"] {
+            for missing in ["missing", ""] {
+                let mut template = make_template(IndexMap::from([(
+                    "body".into(),
+                    make_partial_style("Arial", 10.0),
+                )]));
+                let mut mapping = crate::template::MarkdownMapping::default();
+                match role {
+                    "footnote" => mapping.footnote = Some(missing.into()),
+                    _ => mapping.endnote = Some(missing.into()),
+                }
+                let entries = IndexMap::new();
+                let error = validate_mapping_references(&mapping, &entries).unwrap_err();
+                assert_eq!(error.blueprint_code().to_string(), "E3010");
+                assert!(
+                    matches!(error, BlueprintError::InvalidMappingReference { mapping_field, style_name }
+                    if mapping_field == role && style_name == missing)
+                );
+                template.markdown_mapping = Some(mapping);
+                let error = StyleRegistry::from_template(&template).unwrap_err();
+                assert!(
+                    matches!(error, BlueprintError::InvalidMappingReference { mapping_field, style_name }
+                    if mapping_field == role && style_name == missing)
+                );
+            }
         }
     }
 }

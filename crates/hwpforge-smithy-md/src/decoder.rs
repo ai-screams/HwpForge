@@ -37,6 +37,7 @@ const LIST_LEVELS: usize = ParagraphListRef::MAX_LEVEL as usize + 1;
 const MAX_NUMBERING_GROUPS: usize = 1024;
 
 mod lossless;
+mod notes;
 
 /// Returns `true` if the URL uses a safe scheme for hyperlinks.
 ///
@@ -97,6 +98,26 @@ pub struct MdDocument {
     pub warnings: Vec<MdWarning>,
 }
 
+/// Reuses default style preparation while checking generated note definitions.
+/// Each parse gets a fresh registry so derived styles cannot leak between notes.
+#[derive(Default)]
+pub(crate) struct NoteReadCheck {
+    defaults: std::cell::OnceCell<MdResult<(MdMapping, StyleRegistry)>>,
+}
+
+impl NoteReadCheck {
+    pub(crate) fn rejects(&self, definition: &str) -> bool {
+        let defaults = self.defaults.get_or_init(|| resolve_mapping(&builtin_default()?));
+        let Ok((mapping, registry)) = defaults else { return true };
+        let mut registry = registry.clone();
+        let mut state = DecoderState::new(mapping, &mut registry);
+        // This fixed reference prefix cannot contain frontmatter. Run the same
+        // parser and finish checks as decode, including note expansion limits.
+        let markdown = format!("[^note]\n\n{definition}");
+        state.decode_markdown(&markdown, 0).and_then(|()| state.finish()).is_err()
+    }
+}
+
 /// Markdown decoder.
 pub struct MdDecoder;
 
@@ -121,7 +142,7 @@ impl MdDecoder {
         }
 
         let mut state = DecoderState::new(&mapping, &mut style_registry);
-        state.decode_markdown(extracted.content)?;
+        state.decode_markdown(extracted.content, markdown.len() - extracted.content.len())?;
         let decoded = state.finish()?;
         let mut warnings = mapping.warnings.clone();
         warnings.extend(decoded.warnings);
@@ -131,6 +152,16 @@ impl MdDecoder {
             warnings.push(MdWarning::ListSemanticsLost {
                 section,
                 path: format!("paragraphs[{index}]"),
+                list,
+                reason: crate::encoder::ITEM_BLOCK_DETACHED,
+            });
+        }
+
+        for (root, suffix, list) in decoded.nested_detached {
+            let (section, index) = section_at(root, &decoded.section_breaks, count);
+            warnings.push(MdWarning::ListSemanticsLost {
+                section,
+                path: format!("paragraphs[{index}]{suffix}"),
                 list,
                 reason: crate::encoder::ITEM_BLOCK_DETACHED,
             });
@@ -242,6 +273,44 @@ struct PendingItem {
 struct PendingLink {
     dest_url: String,
     text: String,
+    range: std::ops::Range<usize>,
+}
+
+#[derive(Debug, Default)]
+struct HtmlBlock {
+    text: String,
+    fragments: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+}
+
+impl HtmlBlock {
+    fn push(&mut self, html: &str, original: std::ops::Range<usize>) {
+        let start = self.text.len();
+        self.text.push_str(html);
+        self.fragments.push((start..self.text.len(), original));
+    }
+}
+
+/// Inline tokens carry their complete event range; blocks map each event separately.
+enum HtmlSource<'a> {
+    Inline(std::ops::Range<usize>),
+    Block(&'a [(std::ops::Range<usize>, std::ops::Range<usize>)]),
+}
+
+impl HtmlSource<'_> {
+    fn original(&self, relative: &std::ops::Range<usize>) -> std::ops::Range<usize> {
+        match self {
+            Self::Inline(range) => range.clone(),
+            Self::Block(fragments) => {
+                let start_index =
+                    fragments.partition_point(|(joined, _)| joined.end <= relative.start);
+                let end_index = fragments.partition_point(|(joined, _)| joined.end < relative.end);
+                let (start, source_start) = &fragments[start_index];
+                let (end, source_end) = &fragments[end_index];
+                source_start.start + relative.start - start.start
+                    ..source_end.start + relative.end - end.start
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -549,40 +618,26 @@ struct NoteDefinition {
     label: String,
     /// 본문 문단들 (다문단 지원).
     paragraphs: Vec<Paragraph>,
-    /// resolve 에서 이 정의를 참조한 횟수. 0 이면 고아 (에러).
-    reference_count: u32,
-    /// What one copy of the body costs against the expansion budget: its
-    /// text bytes and [`NOTE_STRUCTURE_COST`] per paragraph and run.
+    /// Labels for the empty note controls in this definition.
+    pending_notes: Vec<UniCase<String>>,
+    detached: Vec<(usize, ParagraphListRef)>,
+    /// Strings and structure copied from this unexpanded definition;
+    /// reference targets are charged separately at each expansion.
     cost: usize,
 }
 
-/// 정의 수집 모드 — 본문 빌더와 **격리**된 캡처.
-///
-/// 전역 리스트/인용/표 상태를 읽지도 쓰지도 않는다. 화이트리스트:
-/// 문단 · 텍스트 · 인라인 서식(스택 재사용) · soft/hard break ·
-/// 인라인 코드(리터럴). 그 외 블록/링크/이미지는 typed 거부.
+/// The label and body frame suspended while a note definition is read.
+/// The active frame reads note content with the common block handlers.
 #[derive(Debug)]
 struct DefinitionCapture {
-    /// 원문 라벨.
     label: String,
-    /// 완성된 본문 문단들.
-    paragraphs: Vec<Paragraph>,
-    /// 조립 중인 문단.
-    current: Option<ParagraphBuilder>,
-    /// 본문 문단 스타일 (builtin "각주"/"미주" — 없으면 body 폴백).
-    style: MdStyleRef,
-    /// A chart or memo comment in the body was left out
-    /// ([`MdWarning::ContentLost`]): an empty body is then what is left,
-    /// not a definition written empty.
-    left_out: bool,
+    note_role: &'static str,
+    suspended_body: ReadFrame,
 }
 
+/// The active paragraph and block builders of one reading context.
 #[derive(Debug)]
-struct DecoderState<'a> {
-    mapping: &'a MdMapping,
-    /// Style registry the decoder may extend with derived inline-format
-    /// character shapes (bold/italic/strikethrough runs).
-    registry: &'a mut StyleRegistry,
+struct ReadFrame {
     /// Inline-format nesting counters (pulldown-cmark guarantees balanced
     /// start/end tags; counters keep same-tag nesting safe). HTML formats
     /// (`<strong>` … `<sub>`) count here too; their order is checked on
@@ -595,20 +650,12 @@ struct DecoderState<'a> {
     fmt_sub: u32,
     /// HTML formats and links opened and not yet closed, innermost last.
     html_open: Vec<String>,
+    pending_link: Option<PendingLink>,
+    base_style: MdStyleRef,
+    /// Whether discarded content left this definition empty.
+    left_out: bool,
     /// The lines of the HTML block being read, read whole at its end.
-    html_block: Option<String>,
-    /// Cache of derived char shapes: (base shape index, format flags) → index.
-    derived_shapes: std::collections::HashMap<(usize, u8), CharShapeIndex>,
-    /// 각주/미주 정의 — 키는 파서(UniCase)와 동일한 case-fold canonical.
-    note_definitions: std::collections::HashMap<UniCase<String>, NoteDefinition>,
-    /// 참조를 만난 순서 (resolve 가 이 순서로 빈 컨트롤을 채운다).
-    pending_notes: Vec<UniCase<String>>,
-    /// 정의 수집 모드 (Some 이면 활성).
-    definition_capture: Option<DefinitionCapture>,
-    /// builtin "각주" 스타일 (없으면 body 폴백).
-    footnote_style: MdStyleRef,
-    /// builtin "미주" 스타일 (없으면 body 폴백).
-    endnote_style: MdStyleRef,
+    html_block: Option<HtmlBlock>,
     paragraphs: Vec<Paragraph>,
     current: Option<ParagraphBuilder>,
     /// The tables being read, innermost last: a GFM table, or HTML tables
@@ -619,11 +666,64 @@ struct DecoderState<'a> {
     in_item: bool,
     pending_items: Vec<PendingItem>,
     list_stack: Vec<ListState>,
+    pending_image: Option<PendingImage>,
+    /// Labels in this container's in-order placeholder sequence.
+    pending_notes: Vec<UniCase<String>>,
+    detached: Vec<(usize, ParagraphListRef)>,
+}
+
+impl ReadFrame {
+    fn new(base_style: MdStyleRef) -> Self {
+        Self {
+            base_style,
+            pending_link: None,
+            html_open: Vec::new(),
+            fmt_bold: 0,
+            fmt_italic: 0,
+            fmt_strike: 0,
+            fmt_underline: 0,
+            fmt_sup: 0,
+            fmt_sub: 0,
+            left_out: false,
+            html_block: None,
+            paragraphs: Vec::new(),
+            current: None,
+            tables: Vec::new(),
+            blockquote_depth: 0,
+            in_code_block: false,
+            in_item: false,
+            pending_items: Vec::new(),
+            list_stack: Vec::new(),
+            pending_image: None,
+            pending_notes: Vec::new(),
+            detached: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct DecoderState<'a> {
+    frame: ReadFrame,
+    mapping: &'a MdMapping,
+    /// Style registry the decoder may extend with derived inline-format
+    /// character shapes (bold/italic/strikethrough runs).
+    registry: &'a mut StyleRegistry,
+    event_range: std::ops::Range<usize>,
+    /// Cache of derived char shapes: (base shape index, format flags) → index.
+    derived_shapes: std::collections::HashMap<(usize, u8), CharShapeIndex>,
+    /// A role and the actual input identity and shapes determine one derivation.
+    note_styles:
+        std::collections::HashMap<(&'static str, &'static str, usize, usize, usize), MdStyleRef>,
+    /// 각주/미주 정의 — 키는 파서(UniCase)와 동일한 case-fold canonical.
+    note_definitions: std::collections::HashMap<UniCase<String>, NoteDefinition>,
+    /// 정의 수집 모드 (Some 이면 활성).
+    definition_capture: Option<DefinitionCapture>,
+    /// builtin "각주" 스타일 (없으면 body 폴백).
+    footnote_style: MdStyleRef,
+    /// builtin "미주" 스타일 (없으면 body 폴백).
+    endnote_style: MdStyleRef,
     /// List kinds (kind, task) already reported as undefined by the template.
     missing_lists: Vec<(ListItemKind, bool)>,
-    /// Blocks a list item held written outside it (a heading, a rule): the
-    /// paragraph's index among `paragraphs` and the item's list.
-    detached: Vec<(usize, ParagraphListRef)>,
     /// Whether a numbered list already took the template's numbering: every
     /// later one takes a copy.
     numbering_taken: bool,
@@ -635,9 +735,8 @@ struct DecoderState<'a> {
     /// A failure met where the event handlers return no result (a numbering
     /// group that could not be made), returned after the event.
     failure: Option<MdError>,
-    pending_link: Option<PendingLink>,
-    pending_image: Option<PendingImage>,
     section_breaks: Vec<usize>,
+    nested_detached: Vec<(usize, String, ParagraphListRef)>,
     warnings: Vec<MdWarning>,
 }
 
@@ -647,63 +746,40 @@ struct DecodeOutput {
     section_breaks: Vec<usize>,
     warnings: Vec<MdWarning>,
     detached: Vec<(usize, ParagraphListRef)>,
+    nested_detached: Vec<(usize, String, ParagraphListRef)>,
 }
 
 impl<'a> DecoderState<'a> {
     fn new(mapping: &'a MdMapping, registry: &'a mut StyleRegistry) -> Self {
-        let style_of = |name: &str| {
-            registry
-                .get_style(name)
-                .map(|e| MdStyleRef {
-                    style_ref: e.style_ref(),
-                    para_shape_id: e.para_shape_id,
-                    char_shape_id: e.char_shape_id,
-                })
-                .unwrap_or(mapping.body)
-        };
-        let footnote_style = style_of(crate::internal_styles::FOOTNOTE_STYLE_NAME);
-        let endnote_style = style_of(crate::internal_styles::ENDNOTE_STYLE_NAME);
+        let footnote_style = mapping.footnote;
+        let endnote_style = mapping.endnote;
         Self {
+            frame: ReadFrame::new(mapping.body),
             mapping,
             registry,
             note_definitions: std::collections::HashMap::new(),
-            pending_notes: Vec::new(),
             definition_capture: None,
             footnote_style,
             endnote_style,
-            fmt_bold: 0,
-            fmt_italic: 0,
-            fmt_strike: 0,
-            fmt_underline: 0,
-            fmt_sup: 0,
-            fmt_sub: 0,
-            html_open: Vec::new(),
-            html_block: None,
+            event_range: 0..0,
             derived_shapes: std::collections::HashMap::new(),
-            paragraphs: Vec::new(),
-            current: None,
-            tables: Vec::new(),
-            blockquote_depth: 0,
-            in_code_block: false,
-            in_item: false,
-            pending_items: Vec::new(),
-            list_stack: Vec::new(),
+            note_styles: std::collections::HashMap::new(),
             missing_lists: Vec::new(),
-            detached: Vec::new(),
+
             numbering_taken: false,
             numbering_copies: 0,
             numbering_reported: std::collections::HashSet::new(),
             failure: None,
-            pending_link: None,
-            pending_image: None,
             section_breaks: Vec::new(),
+            nested_detached: Vec::new(),
             warnings: Vec::new(),
         }
     }
 
-    fn decode_markdown(&mut self, content: &str) -> MdResult<()> {
+    fn decode_markdown(&mut self, content: &str, origin: usize) -> MdResult<()> {
         let parser = Parser::new_ext(content, crate::encoder::md_options());
-        for event in parser {
+        for (event, range) in parser.into_offset_iter() {
+            self.event_range = origin + range.start..origin + range.end;
             self.handle_event(event)?;
             if let Some(failure) = self.failure.take() {
                 return Err(failure);
@@ -713,22 +789,29 @@ impl<'a> DecoderState<'a> {
     }
 
     fn finish(mut self) -> MdResult<DecodeOutput> {
-        if !self.tables.is_empty() {
+        if self.definition_capture.is_some() {
+            return Err(MdError::UnsupportedStructure {
+                detail: "footnote definition was not properly closed".to_string(),
+            });
+        }
+
+        if !self.frame.tables.is_empty() {
             return Err(MdError::UnsupportedStructure {
                 detail: "table was not properly closed".to_string(),
             });
         }
 
         self.finalize_paragraph();
-        if self.paragraphs.is_empty() {
-            self.paragraphs.push(ParagraphBuilder::new(self.mapping.body).build());
+        if self.frame.paragraphs.is_empty() {
+            self.frame.paragraphs.push(ParagraphBuilder::new(self.mapping.body).build());
         }
         self.resolve_notes()?;
         Ok(DecodeOutput {
-            paragraphs: self.paragraphs,
+            paragraphs: self.frame.paragraphs,
             section_breaks: self.section_breaks,
             warnings: self.warnings,
-            detached: self.detached,
+            detached: self.frame.detached,
+            nested_detached: self.nested_detached,
         })
     }
 
@@ -741,95 +824,10 @@ impl<'a> DecoderState<'a> {
     /// 이 보장의 계약 범위는 MD 디코더가 생성 가능한 형상이다: 본문 문단,
     /// GFM 표 셀, HTML 표 셀(병합 칸 포함)과 칸 안에 중첩된 HTML 표의 셀.
     fn resolve_notes(&mut self) -> MdResult<()> {
-        let mut queue = std::mem::take(&mut self.pending_notes).into_iter();
-        let mut expanded_bytes = 0usize;
-
-        fn walk_paragraphs(
-            paragraphs: &mut [Paragraph],
-            queue: &mut std::vec::IntoIter<UniCase<String>>,
-            definitions: &mut std::collections::HashMap<UniCase<String>, NoteDefinition>,
-            expanded_bytes: &mut usize,
-        ) -> MdResult<()> {
-            for paragraph in paragraphs {
-                for run in &mut paragraph.runs {
-                    match &mut run.content {
-                        RunContent::Control(control) => {
-                            let is_empty_note = matches!(
-                                control.as_ref(),
-                                Control::Footnote { paragraphs, .. }
-                                | Control::Endnote { paragraphs, .. }
-                                    if paragraphs.is_empty()
-                            );
-                            if !is_empty_note {
-                                continue;
-                            }
-                            let Some(canonical) = queue.next() else {
-                                return Err(MdError::UnsupportedStructure {
-                                    detail: "note resolve invariant broken: more empty note \
-                                             controls than pending references"
-                                        .to_string(),
-                                });
-                            };
-                            let Some(def) = definitions.get_mut(&canonical) else {
-                                // Markdown 의 정의 없는 참조는 파서가 이벤트를 만들지
-                                // 않는다. 여기 오는 것은 HTML 칸의 `[^label]` 이다.
-                                return Err(MdError::UnsupportedStructure {
-                                    detail: format!(
-                                        "note reference '[^{}]' has no definition",
-                                        canonical.as_ref()
-                                    ),
-                                });
-                            };
-                            def.reference_count += 1;
-                            *expanded_bytes = expanded_bytes.saturating_add(def.cost);
-                            if *expanded_bytes > MAX_EXPANDED_NOTE_BYTES {
-                                return Err(MdError::NoteExpansionBudgetExceeded {
-                                    budget: MAX_EXPANDED_NOTE_BYTES,
-                                });
-                            }
-                            match control.as_mut() {
-                                Control::Footnote { paragraphs, .. }
-                                | Control::Endnote { paragraphs, .. } => {
-                                    *paragraphs = def.paragraphs.clone();
-                                }
-                                _ => unreachable!("guarded by is_empty_note"),
-                            }
-                        }
-                        RunContent::Table(table) => {
-                            for row in &mut table.rows {
-                                for cell in &mut row.cells {
-                                    walk_paragraphs(
-                                        &mut cell.paragraphs,
-                                        queue,
-                                        definitions,
-                                        expanded_bytes,
-                                    )?;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        walk_paragraphs(
-            &mut self.paragraphs,
-            &mut queue,
-            &mut self.note_definitions,
-            &mut expanded_bytes,
-        )?;
-
-        if queue.next().is_some() {
-            return Err(MdError::UnsupportedStructure {
-                detail: "note resolve invariant broken: pending references left unfilled"
-                    .to_string(),
-            });
-        }
-        if let Some(orphan) = self.note_definitions.values().find(|def| def.reference_count == 0) {
-            return Err(MdError::OrphanNoteDefinition { label: orphan.label.clone() });
-        }
+        let mut resolver = notes::Resolver::new(&self.note_definitions);
+        resolver.walk(&mut self.frame.paragraphs, &self.frame.pending_notes)?;
+        resolver.check_orphans()?;
+        self.nested_detached = resolver.detached;
         Ok(())
     }
 
@@ -840,21 +838,25 @@ impl<'a> DecoderState<'a> {
         // 이것을 실패시키는 것: 정의 수집 앞에서 HTML 을 가로채지 않기
         // (`note_definition_reads_a_leading_comment_block`).
         let event = match event {
-            Event::InlineHtml(html) => return self.read_html(&html),
+            Event::InlineHtml(html) => {
+                return self
+                    .read_html(&html, HtmlSource::Inline(self.event_range.clone()))
+                    .map(|_| ())
+            }
             Event::Start(Tag::HtmlBlock) => {
-                self.html_block = Some(String::new());
+                self.frame.html_block = Some(HtmlBlock::default());
                 return Ok(());
             }
             Event::Html(html) => {
-                self.html_block.get_or_insert_with(String::new).push_str(&html);
+                self.frame
+                    .html_block
+                    .get_or_insert_with(HtmlBlock::default)
+                    .push(&html, self.event_range.clone());
                 return Ok(());
             }
             Event::End(TagEnd::HtmlBlock) => return self.end_html_block(),
             other => other,
         };
-        if self.definition_capture.is_some() {
-            return self.handle_definition_event(event);
-        }
         match event {
             Event::Start(tag) => self.start_tag(tag)?,
             Event::End(tag_end) => self.end_tag(tag_end)?,
@@ -863,7 +865,9 @@ impl<'a> DecoderState<'a> {
             Event::InlineMath(math) | Event::DisplayMath(math) => self.push_text(math.as_ref())?,
             // Taken above.
             Event::Html(_) | Event::InlineHtml(_) => {}
-            Event::FootnoteReference(label) => self.handle_footnote_reference(label.as_ref())?,
+            Event::FootnoteReference(label) => {
+                self.handle_footnote_reference(label.as_ref(), self.event_range.clone())?
+            }
             Event::SoftBreak => self.push_soft_break()?,
             Event::HardBreak => self.push_hard_break()?,
             Event::Rule => self.push_rule(),
@@ -888,11 +892,13 @@ impl<'a> DecoderState<'a> {
             Tag::TableHead => self.start_table_row_tag(),
             Tag::TableRow => self.start_table_row_tag(),
             Tag::TableCell => self.start_table_cell_tag(),
-            Tag::Link { dest_url, .. } => self.start_link_tag(&dest_url)?,
+            Tag::Link { dest_url, .. } => {
+                self.start_link_tag(&dest_url, self.event_range.clone())?
+            }
             Tag::Image { dest_url, .. } => self.start_image_tag(&dest_url),
-            Tag::Strong => self.fmt_bold += 1,
-            Tag::Emphasis => self.fmt_italic += 1,
-            Tag::Strikethrough => self.fmt_strike += 1,
+            Tag::Strong => self.frame.fmt_bold += 1,
+            Tag::Emphasis => self.frame.fmt_italic += 1,
+            Tag::Strikethrough => self.frame.fmt_strike += 1,
             // Taken in `handle_event`.
             Tag::HtmlBlock => {}
             Tag::Superscript | Tag::Subscript => {}
@@ -939,16 +945,20 @@ impl<'a> DecoderState<'a> {
             }
             TagEnd::Link => self.end_link_tag(),
             TagEnd::Image => self.end_image_tag()?,
-            TagEnd::Strong => self.fmt_bold = self.fmt_bold.saturating_sub(1),
-            TagEnd::Emphasis => self.fmt_italic = self.fmt_italic.saturating_sub(1),
-            TagEnd::Strikethrough => self.fmt_strike = self.fmt_strike.saturating_sub(1),
+            TagEnd::Strong => self.frame.fmt_bold = self.frame.fmt_bold.saturating_sub(1),
+            TagEnd::Emphasis => self.frame.fmt_italic = self.frame.fmt_italic.saturating_sub(1),
+            TagEnd::Strikethrough => {
+                self.frame.fmt_strike = self.frame.fmt_strike.saturating_sub(1)
+            }
             // Taken in `handle_event`.
             TagEnd::HtmlBlock => {}
             TagEnd::Superscript | TagEnd::Subscript => {}
             TagEnd::FootnoteDefinition => {
-                // capture 활성 중에는 handle_definition_event 가 소화한다.
-                // 여기 도달 = 시작 없이 끝 — 파서 계약 위반 (방어).
-                return Err(unsupported_markdown_feature("unbalanced footnote definition end"));
+                if self.definition_capture.is_none() {
+                    return Err(unsupported_markdown_feature("unbalanced footnote definition end"));
+                }
+                self.html_closed()?;
+                self.finish_footnote_definition()?;
             }
             TagEnd::DefinitionList => return Err(unsupported_markdown_feature("definition list")),
             TagEnd::DefinitionListTitle => {
@@ -967,27 +977,26 @@ impl<'a> DecoderState<'a> {
     /// close what it opens; its text is a paragraph of its own, in the
     /// note definition being read or in the body.
     fn end_html_block(&mut self) -> MdResult<()> {
-        let block = self.html_block.take().unwrap_or_default();
-        self.read_html(&block)?;
+        let block = self.frame.html_block.take().unwrap_or_default();
+        let before = self.frame.paragraphs.len();
+        let omitted = self.read_html(&block.text, HtmlSource::Block(&block.fragments))?;
         self.html_closed()?;
-        match self.definition_capture.as_mut() {
-            Some(capture) => {
-                if let Some(builder) = capture.current.take() {
-                    capture.paragraphs.push(builder.build());
-                }
-            }
-            // An HTML block that held nothing is still an item's first block.
-            // 이것을 실패시키는 것: 여기서 `finalize_paragraph` 만(`contentless_first_paragraph_is_an_empty_head`).
-            None => self.open_item_head(),
+        self.open_item_head();
+        if self.definition_capture.is_some()
+            && omitted
+            && before > 0
+            && self.frame.paragraphs.len() == before
+        {
+            self.frame.paragraphs.push(ParagraphBuilder::new(self.frame.base_style).build());
         }
         Ok(())
     }
 
-    /// Reads HTML as the encoder writes it ([`guard::tokens`]): formats,
-    /// `<br>`, `<a href>`, `<img src alt>`, its comments and tables
+    /// Reads the encoder's HTML schema plus discarded ordinary comments: formats,
+    /// `<br>`, `<a href>`, `<img src alt>`, comments and tables
     /// ([`Self::html_table_tag`]). Anything else is raw HTML and
-    /// fails. In a note definition links, pictures and tables fail as their
-    /// Markdown does. In a table cell `<br>` ends the cell's paragraph (in a
+    /// fails. The same schema is accepted inside note definitions.
+    /// In a table cell `<br>` ends the cell's paragraph (in a
     /// link, it is the link text's line break).
     ///
     /// Text (only a block has any) is read as a paragraph's: a raw line end
@@ -996,23 +1005,24 @@ impl<'a> DecoderState<'a> {
     /// and after the last is left out; whitespace between content is kept,
     /// written before the next text or the next tag that opens or closes,
     /// so it takes the formats open where it stood.
-    /// 이것을 실패시키는 것: 표 태그 받기 · 정의 안 `<a>` 받기 · 셀 안 `<br>` 받기 ·
+    /// 이것을 실패시키는 것: 표 문법 검사 생략 · 셀 안 `<br>` 받기 ·
     /// 앞 공백 넣기 · 내용 사이 공백 버리기 · 줄 끝을 글로 넣기 · `&#10;` 를 줄 끝으로 읽기
     /// (`html_*` 시험들).
-    fn read_html(&mut self, html: &str) -> MdResult<()> {
+    fn read_html(&mut self, html: &str, source: HtmlSource<'_>) -> MdResult<bool> {
         let raw_html = || unsupported_markdown_feature("raw HTML");
-        let tokens = guard::tokens(html.trim_end_matches(layout)).ok_or_else(raw_html)?;
+        let tokens = guard::read_tokens(html.trim_end_matches(layout)).ok_or_else(raw_html)?;
         let in_note = self.definition_capture.is_some();
-        let tables = self.tables.len();
+        let tables = self.frame.tables.len();
         // Where the last content is: whitespace after it is left out.
-        let last = tokens.iter().rposition(|t| match t {
+        let last = tokens.iter().rposition(|(t, _)| match t {
             guard::Token::Text(raw) => !raw.trim_matches(layout).is_empty(),
             guard::Token::Open { name, .. } => matches!(*name, "br" | "img"),
             _ => false,
         });
+        let mut omitted = false;
         let mut started = false;
         let mut space = String::new();
-        for (i, token) in tokens.into_iter().enumerate() {
+        for (i, (token, relative)) in tokens.into_iter().enumerate() {
             let structure = matches!(
                 token,
                 guard::Token::Open { name: "table" | "tbody" | "tr" | "td", .. }
@@ -1036,18 +1046,18 @@ impl<'a> DecoderState<'a> {
             // stand; a cell's text is read as a paragraph's.
             // 이것을 실패시키는 것: 칸 밖 글·주석·인라인 태그 받기
             // (`html_table_grammar_is_the_encoders`).
-            let at = self.tables.last().and_then(|t| t.html).map(|(at, _)| at);
+            let at = self.frame.tables.last().and_then(|t| t.html).map(|(at, _)| at);
             let outside_cells = at.is_some() && at != Some(HtmlTableAt::Cell);
             match &token {
                 guard::Token::Open {
                     name: name @ ("table" | "tbody" | "tr" | "td"),
                     attributes,
                 } => {
-                    self.html_table_tag(name, true, attributes, !in_note)?;
+                    self.html_table_tag(name, true, attributes, true)?;
                     continue;
                 }
                 guard::Token::Close(name @ ("table" | "tbody" | "tr" | "td")) => {
-                    self.html_table_tag(name, false, &[], !in_note)?;
+                    self.html_table_tag(name, false, &[], true)?;
                     continue;
                 }
                 guard::Token::Text(raw) if outside_cells => {
@@ -1082,7 +1092,19 @@ impl<'a> DecoderState<'a> {
                         text.push_str(if n > 0 { line.trim_start_matches(layout) } else { line });
                     }
                     if at == Some(HtmlTableAt::Cell) {
-                        self.push_cell_text(&text)?;
+                        let ranges = cell_note_ranges(raw)
+                            .into_iter()
+                            .map(|r| {
+                                let relative = relative.start + r.start..relative.start + r.end;
+                                match &source {
+                                    HtmlSource::Inline(event) => {
+                                        event.start + relative.start..event.start + relative.end
+                                    }
+                                    HtmlSource::Block(_) => source.original(&relative),
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        self.push_cell_text(&text, &ranges)?;
                         started = true;
                         continue;
                     }
@@ -1101,22 +1123,35 @@ impl<'a> DecoderState<'a> {
                     space.push_str(&text[text.trim_end_matches(layout).len()..]);
                     started = true;
                 }
+                guard::Token::Comment(guard::Comment::Ordinary) => {
+                    omitted = true;
+                    self.warnings.push(MdWarning::RepresentationLost {
+                        kind: "html_comment",
+                        reason: "comment_discarded",
+                        paths: vec![],
+                        range: Some(source.original(&relative)),
+                    });
+                    if self.definition_capture.is_some() {
+                        self.frame.left_out = true;
+                    }
+                }
                 guard::Token::Comment(guard::Comment::Section) => {
-                    if in_note || self.is_in_table_cell() || !self.html_open.is_empty() {
+                    if in_note || self.is_in_table_cell() || !self.frame.html_open.is_empty() {
                         return Err(raw_html());
                     }
                     self.push_section_marker();
                 }
                 guard::Token::Comment(kind @ (guard::Comment::Chart | guard::Comment::Memo)) => {
+                    omitted = true;
                     let kind = if kind == guard::Comment::Chart { "chart" } else { "memo" };
                     self.warnings.push(MdWarning::ContentLost { kind });
-                    if let Some(capture) = self.definition_capture.as_mut() {
-                        capture.left_out = true;
+                    if self.definition_capture.is_some() {
+                        self.frame.left_out = true;
                     }
                 }
                 guard::Token::Open { name: "br", .. } => {
-                    match self.tables.last_mut() {
-                        Some(table) if self.pending_link.is_none() && table.is_in_cell() => {
+                    match self.frame.tables.last_mut() {
+                        Some(table) if self.frame.pending_link.is_none() && table.is_in_cell() => {
                             table.break_paragraph();
                         }
                         _ => self.push_html_text("\n")?,
@@ -1125,14 +1160,13 @@ impl<'a> DecoderState<'a> {
                 }
                 guard::Token::Open { name: "a", attributes } => {
                     let href = attributes.iter().find(|(n, _)| *n == "href");
-                    let Some((_, href)) = href.filter(|_| !in_note) else { return Err(raw_html()) };
-                    self.start_link_tag(href)?;
-                    self.html_open.push("a".into());
+                    let Some((_, href)) = href else { return Err(raw_html()) };
+                    self.start_link_tag(href, source.original(&relative))?;
+                    self.frame.html_open.push("a".into());
                 }
                 guard::Token::Open { name: "img", attributes } => {
                     let value = |key| attributes.iter().find(|(n, _)| *n == key).map(|(_, v)| v);
-                    let Some(src) =
-                        value("src").filter(|_| !in_note && self.pending_image.is_none())
+                    let Some(src) = value("src").filter(|_| self.frame.pending_image.is_none())
                     else {
                         return Err(raw_html());
                     };
@@ -1143,15 +1177,15 @@ impl<'a> DecoderState<'a> {
                 }
                 guard::Token::Open { name, .. } => {
                     *self.html_format(name).ok_or_else(raw_html)? += 1;
-                    if self.fmt_sup > 0 && self.fmt_sub > 0 {
+                    if self.frame.fmt_sup > 0 && self.frame.fmt_sub > 0 {
                         return Err(MdError::UnsupportedStructure {
                             detail: "superscript and subscript at once".to_string(),
                         });
                     }
-                    self.html_open.push(name.to_string());
+                    self.frame.html_open.push(name.to_string());
                 }
                 guard::Token::Close(name) => {
-                    if self.html_open.pop().as_deref() != Some(name) {
+                    if self.frame.html_open.pop().as_deref() != Some(name) {
                         return Err(MdError::UnsupportedStructure {
                             detail: format!("HTML </{name}> does not close the innermost open tag"),
                         });
@@ -1167,18 +1201,18 @@ impl<'a> DecoderState<'a> {
         }
         // A table is read within the HTML it opened in, so its text is
         // never Markdown (an inline `<table>` is one tag: it fails here).
-        if self.tables.len() > tables {
+        if self.frame.tables.len() > tables {
             return Err(MdError::UnsupportedStructure {
                 detail: "HTML table is not closed".to_string(),
             });
         }
-        Ok(())
+        Ok(omitted)
     }
 
     /// One HTML table tag, in the order the encoder writes them:
     /// `<table><tbody>` then `<tr>` rows of `<td>` cells, `</tbody></table>`;
-    /// a `<table>` opens at the top (`allowed`: outside a note definition;
-    /// not in a GFM cell) or in an HTML cell, at most
+    /// a `<table>` opens at the top or in an HTML cell, never in a GFM
+    /// cell, at most
     /// [`crate::lossless_grammar::MAX_NESTING_DEPTH`] tables deep. A cell
     /// closes the HTML formats it opened. Rows and cells are kept as
     /// written, none added: whether the table holds is Core's to judge.
@@ -1193,9 +1227,9 @@ impl<'a> DecoderState<'a> {
     ) -> MdResult<()> {
         use HtmlTableAt::{Body, Cell, Done, Row, Table as Start};
         let raw_html = || unsupported_markdown_feature(&format!("raw HTML <{name}> here"));
-        let at = self.tables.last().and_then(|t| t.html).map(|(at, _)| at);
+        let at = self.frame.tables.last().and_then(|t| t.html).map(|(at, _)| at);
         let set = |me: &mut Self, at: HtmlTableAt| {
-            if let Some(table) = me.tables.last_mut() {
+            if let Some(table) = me.frame.tables.last_mut() {
                 table.html = table.html.map(|(_, open)| (at, open));
             }
         };
@@ -1207,7 +1241,7 @@ impl<'a> DecoderState<'a> {
             ("tbody", true, Some(Start)) => set(self, Body),
             ("tr", true, Some(Body)) => {
                 set(self, Row);
-                self.tables.last_mut().expect("html table").start_row();
+                self.frame.tables.last_mut().expect("html table").start_row();
             }
             ("td", true, Some(Row)) => {
                 let span = |key| match attributes.iter().find(|(n, _)| *n == key) {
@@ -1222,29 +1256,29 @@ impl<'a> DecoderState<'a> {
                 let (Some(cols), Some(rows)) = (span("colspan"), span("rowspan")) else {
                     return Err(raw_html());
                 };
-                let formats = self.html_open.len();
-                let table = self.tables.last_mut().expect("html table");
+                let formats = self.frame.html_open.len();
+                let table = self.frame.tables.last_mut().expect("html table");
                 table.html = Some((Cell, formats));
                 table.start_spanned_cell(cols, rows);
             }
             ("td", false, Some(Cell)) => {
-                let formats = self.tables.last().and_then(|t| t.html).map_or(0, |(_, n)| n);
-                if self.html_open.len() != formats {
+                let formats = self.frame.tables.last().and_then(|t| t.html).map_or(0, |(_, n)| n);
+                if self.frame.html_open.len() != formats {
                     return Err(MdError::UnsupportedStructure {
                         detail: "HTML formats left open at the cell's end".to_string(),
                     });
                 }
                 set(self, Row);
-                self.tables.last_mut().expect("html table").end_cell();
+                self.frame.tables.last_mut().expect("html table").end_cell();
             }
             ("tr", false, Some(Row)) => {
                 set(self, Body);
-                self.tables.last_mut().expect("html table").end_row();
+                self.frame.tables.last_mut().expect("html table").end_row();
             }
             ("tbody", false, Some(Body)) => set(self, Done),
             ("table", false, Some(Done)) => {
-                let builder = self.tables.pop().expect("html table");
-                if self.tables.last().is_some_and(|t| t.html.is_some()) {
+                let builder = self.frame.tables.pop().expect("html table");
+                if self.frame.tables.last().is_some_and(|t| t.html.is_some()) {
                     let width = self.mapping.page_settings.printable_width();
                     let table = builder.into_table(self.mapping.body, width)?;
                     let char_shape_id = self.current_char_shape_id();
@@ -1257,7 +1291,7 @@ impl<'a> DecoderState<'a> {
             _ => return Err(raw_html()),
         }
         if name == "table" {
-            let depth = self.tables.iter().filter(|t| t.html.is_some()).count() + 1;
+            let depth = self.frame.tables.iter().filter(|t| t.html.is_some()).count() + 1;
             if depth > crate::lossless_grammar::MAX_NESTING_DEPTH {
                 return Err(MdError::UnsupportedStructure {
                     detail: format!(
@@ -1268,7 +1302,7 @@ impl<'a> DecoderState<'a> {
             }
             let mut table = TableBuilder::new();
             table.html = Some((Start, 0));
-            self.tables.push(table);
+            self.frame.tables.push(table);
         }
         Ok(())
     }
@@ -1278,24 +1312,18 @@ impl<'a> DecoderState<'a> {
     /// a raw one is its own reference), the rest text decoded once.
     /// 이것을 실패시키는 것: 칸 글의 각주 참조를 글로 넣기 · 엔티티 복원 뒤에 참조 찾기
     /// (`html_cell_notes_read_back`).
-    fn push_cell_text(&mut self, raw: &str) -> MdResult<()> {
-        // Each character is looked at once: a scan that fails resumes where
-        // it stopped, and with no `]` ahead the rest is text.
-        // 이것을 실패시키는 것: 실패마다 남은 글을 다시 훑기(`cell_note_scan_is_linear`).
-        let (mut text, mut from) = (0, 0);
-        while let Some(found) = raw[from..].find("[^") {
-            let label = from + found + 2;
-            let Some(stop) = raw[label..].find(|c: char| c == ']' || c == '[' || c.is_whitespace())
-            else {
-                break;
-            };
-            let stop = label + stop;
-            if raw[stop..].starts_with(']') && stop > label {
-                self.push_text(&guard::unescape(&raw[text..label - 2]))?;
-                self.handle_footnote_reference(&raw[label..stop])?;
-                text = stop + 1;
-            }
-            from = stop + usize::from(raw[stop..].starts_with(']'));
+    fn push_cell_text(&mut self, raw: &str, ranges: &[std::ops::Range<usize>]) -> MdResult<()> {
+        let mut text = 0;
+        let marks = cell_note_ranges(raw);
+        if marks.len() != ranges.len() {
+            return Err(MdError::UnsupportedStructure {
+                detail: "HTML cell note reference ranges do not match text".into(),
+            });
+        }
+        for (mark, original) in marks.into_iter().zip(ranges) {
+            self.push_text(&guard::unescape(&raw[text..mark.start]))?;
+            self.handle_footnote_reference(&raw[mark.start + 2..mark.end - 1], original.clone())?;
+            text = mark.end;
         }
         self.push_text(&guard::unescape(&raw[text..]))
     }
@@ -1303,12 +1331,12 @@ impl<'a> DecoderState<'a> {
     /// The counter of an HTML format tag; `None` for any other tag.
     fn html_format(&mut self, name: &str) -> Option<&mut u32> {
         Some(match name {
-            "strong" => &mut self.fmt_bold,
-            "em" => &mut self.fmt_italic,
-            "del" => &mut self.fmt_strike,
-            "u" => &mut self.fmt_underline,
-            "sup" => &mut self.fmt_sup,
-            "sub" => &mut self.fmt_sub,
+            "strong" => &mut self.frame.fmt_bold,
+            "em" => &mut self.frame.fmt_italic,
+            "del" => &mut self.frame.fmt_strike,
+            "u" => &mut self.frame.fmt_underline,
+            "sup" => &mut self.frame.fmt_sup,
+            "sub" => &mut self.frame.fmt_sub,
             _ => return None,
         })
     }
@@ -1318,8 +1346,6 @@ impl<'a> DecoderState<'a> {
     fn push_html_text(&mut self, text: &str) -> MdResult<()> {
         if text.is_empty() {
             Ok(())
-        } else if self.definition_capture.is_some() {
-            self.push_definition_text(text)
         } else {
             self.push_text(text)
         }
@@ -1329,7 +1355,7 @@ impl<'a> DecoderState<'a> {
     /// item, cell or block ends: it must not run on into the next one.
     /// 이것을 실패시키는 것: 이 검사 삭제(`html_formats_must_close_in_their_paragraph`).
     fn html_closed(&self) -> MdResult<()> {
-        match self.html_open.last() {
+        match self.frame.html_open.last() {
             Some(tag) => {
                 Err(MdError::UnsupportedStructure { detail: format!("HTML <{tag}> is not closed") })
             }
@@ -1339,152 +1365,92 @@ impl<'a> DecoderState<'a> {
 
     /// 각주/미주 참조 — 빈 컨트롤을 참조 지점에 꽂고 라벨을 순서 큐에 기록한다
     /// (A안 — 본문은 문서 빌드 완료 후 resolve 단계에서 채운다).
-    fn handle_footnote_reference(&mut self, label: &str) -> MdResult<()> {
+    fn handle_footnote_reference(
+        &mut self,
+        label: &str,
+        range: std::ops::Range<usize>,
+    ) -> MdResult<()> {
         let canonical = UniCase::new(label.to_string());
         let control = if is_endnote_label(&canonical) {
             Control::endnote(Vec::new())
         } else {
             Control::footnote(Vec::new())
         };
-        self.pending_notes.push(canonical);
+        self.frame.pending_notes.push(canonical);
+        if self.definition_capture.is_some() {
+            self.warnings.push(MdWarning::PlacementIncompatible {
+                construct: "nested_note",
+                path: None,
+                range: Some(range),
+            });
+        }
         let char_shape_id = self.current_char_shape_id();
-        self.push_run_to_active_context(Run {
-            content: RunContent::Control(Box::new(control)),
-            char_shape_id,
-        });
+        self.push_run_to_active_context(Run::control(control, char_shape_id));
         Ok(())
     }
 
     /// 정의 수집 모드 진입 (`[^label]:` 블록 시작).
     fn start_footnote_definition(&mut self, label: &str) -> MdResult<()> {
+        if self.definition_capture.is_some() {
+            return Err(unsupported_markdown_feature("nested footnote definition declaration"));
+        }
         let canonical = UniCase::new(label.to_string());
         if self.note_definitions.contains_key(&canonical) {
             return Err(MdError::DuplicateNoteDefinition { label: label.to_string() });
         }
         let style =
             if is_endnote_label(&canonical) { self.endnote_style } else { self.footnote_style };
+        let suspended_body = std::mem::replace(&mut self.frame, ReadFrame::new(style));
         self.definition_capture = Some(DefinitionCapture {
             label: label.to_string(),
-            paragraphs: Vec::new(),
-            current: None,
-            style,
-            left_out: false,
+            note_role: if is_endnote_label(&canonical) { "endnote" } else { "footnote" },
+            suspended_body,
         });
-        Ok(())
-    }
-
-    /// 정의 수집 모드의 이벤트 처리 — 본문 빌더와 격리.
-    fn handle_definition_event(&mut self, event: Event<'_>) -> MdResult<()> {
-        match event {
-            Event::Start(Tag::Paragraph) => {
-                let capture = self.definition_capture.as_mut().expect("capture active");
-                let style = capture.style;
-                capture.current = Some(ParagraphBuilder::new(style));
-                Ok(())
-            }
-            Event::End(TagEnd::Paragraph) => {
-                self.html_closed()?;
-                let capture = self.definition_capture.as_mut().expect("capture active");
-                if let Some(builder) = capture.current.take() {
-                    capture.paragraphs.push(builder.build());
-                }
-                Ok(())
-            }
-            Event::End(TagEnd::FootnoteDefinition) => {
-                self.html_closed()?;
-                self.finish_footnote_definition()
-            }
-            Event::Text(text) => self.push_definition_text(text.as_ref()),
-            Event::Code(code) => {
-                self.push_definition_text("`")?;
-                self.push_definition_text(code.as_ref())?;
-                self.push_definition_text("`")
-            }
-            Event::SoftBreak => self.push_definition_text(" "),
-            Event::HardBreak => self.push_definition_text("\n"),
-            Event::Start(Tag::Strong) => {
-                self.fmt_bold += 1;
-                Ok(())
-            }
-            Event::End(TagEnd::Strong) => {
-                self.fmt_bold = self.fmt_bold.saturating_sub(1);
-                Ok(())
-            }
-            Event::Start(Tag::Emphasis) => {
-                self.fmt_italic += 1;
-                Ok(())
-            }
-            Event::End(TagEnd::Emphasis) => {
-                self.fmt_italic = self.fmt_italic.saturating_sub(1);
-                Ok(())
-            }
-            Event::Start(Tag::Strikethrough) => {
-                self.fmt_strike += 1;
-                Ok(())
-            }
-            Event::End(TagEnd::Strikethrough) => {
-                self.fmt_strike = self.fmt_strike.saturating_sub(1);
-                Ok(())
-            }
-            Event::FootnoteReference(label) => {
-                Err(MdError::NestedNoteReference { label: label.to_string() })
-            }
-            other => {
-                Err(unsupported_markdown_feature(&format!("{other:?} in footnote definition")))
-            }
-        }
-    }
-
-    /// 정의 본문 텍스트 — 각주 스타일 base 에서 서식 파생을 적용한다.
-    fn push_definition_text(&mut self, text: &str) -> MdResult<()> {
-        let base = self.definition_capture.as_ref().expect("capture active").style.char_shape_id;
-        let char_shape_id = self.derived_char_shape(base);
-        let capture = self.definition_capture.as_mut().expect("capture active");
-        let style = capture.style;
-        let builder = capture.current.get_or_insert_with(|| ParagraphBuilder::new(style));
-        builder.push_text_with_style(text, char_shape_id);
         Ok(())
     }
 
     /// 정의 수집 종료 — 빈 정의 거부 후 등록.
     fn finish_footnote_definition(&mut self) -> MdResult<()> {
-        let mut capture = self.definition_capture.take().expect("capture active");
-        if let Some(builder) = capture.current.take() {
-            capture.paragraphs.push(builder.build());
+        if !self.frame.tables.is_empty() {
+            return Err(unsupported_markdown_feature("unclosed table in footnote definition"));
         }
-        let has_content = capture.paragraphs.iter().any(|p| {
+        self.finalize_paragraph();
+        let capture = self.definition_capture.take().expect("capture active");
+        let mut frame = std::mem::replace(&mut self.frame, capture.suspended_body);
+        let has_content = frame.paragraphs.iter().any(|p| {
             p.runs
                 .iter()
                 .filter_map(|r| r.content.plain_text())
                 .any(|text| text.chars().any(|c| !c.is_whitespace()))
+                || p.runs.iter().any(|run| {
+                    matches!(
+                        run.content,
+                        RunContent::Control(_) | RunContent::Table(_) | RunContent::Image(_)
+                    )
+                })
         });
-        // A body with no text left after leaving out a chart or memo is kept
+        // A body with no text left after discarding comments is kept
         // as it is (the paragraphs it has, empty ones too; one empty
         // paragraph if it has none): the note stays, its loss reported. A
         // body written empty is still an error.
         // 이것을 실패시키는 것: 생략으로 빈 본문도 오류로 · 빈 문단 없이 보존
         // (`comment_only_notes_read_back`).
-        if !has_content && !capture.left_out {
+        if !has_content && !frame.left_out {
             return Err(MdError::EmptyNoteDefinition { label: capture.label });
         }
-        if capture.paragraphs.is_empty() {
-            capture.paragraphs.push(ParagraphBuilder::new(capture.style).build());
+        if frame.paragraphs.is_empty() {
+            frame.paragraphs.push(ParagraphBuilder::new(frame.base_style).build());
         }
         // 이것을 실패시키는 것: 글 바이트만 세기(`empty_note_paragraphs_count_against_the_budget`).
-        let cost = capture.paragraphs.iter().fold(0usize, |cost, p| {
-            p.runs
-                .iter()
-                .filter_map(|r| r.content.plain_text())
-                .fold(cost, |cost, text| cost.saturating_add(text.len()))
-                .saturating_add(NOTE_STRUCTURE_COST.saturating_mul(1 + p.runs.len()))
-        });
+        let cost = notes::cost(&frame.paragraphs);
         let canonical = UniCase::new(capture.label.clone());
         self.note_definitions.insert(
             canonical,
             NoteDefinition {
                 label: capture.label,
-                paragraphs: capture.paragraphs,
-                reference_count: 0,
+                paragraphs: frame.paragraphs,
+                pending_notes: frame.pending_notes,
+                detached: frame.detached,
                 cost,
             },
         );
@@ -1495,7 +1461,9 @@ impl<'a> DecoderState<'a> {
     /// a task marker that follows the tag still decides its style.
     /// 이것을 실패시키는 것: 머리 문단을 여기서 만들기(`numbered_lists_are_groups_of_their_own`).
     fn start_paragraph_tag(&mut self) {
-        if self.in_item && self.pending_items.last().is_some_and(|item| !item.emitted_paragraph) {
+        if self.frame.in_item
+            && self.frame.pending_items.last().is_some_and(|item| !item.emitted_paragraph)
+        {
             return;
         }
         self.ensure_paragraph();
@@ -1505,14 +1473,15 @@ impl<'a> DecoderState<'a> {
         self.open_item_head();
         self.note_detached();
         let lvl = level_to_u32(level);
-        self.start_paragraph(self.mapping.heading(lvl));
-        if let Some(current) = self.current.as_mut() {
+        let style = self.note_style("heading", self.mapping.heading(lvl));
+        self.start_paragraph(style);
+        if let Some(current) = self.frame.current.as_mut() {
             current.heading_level = Some(lvl as u8);
         }
     }
 
     fn start_blockquote_tag(&mut self) {
-        self.blockquote_depth += 1;
+        self.frame.blockquote_depth += 1;
     }
 
     /// A code block in a list item is held by the item: its first paragraph
@@ -1521,11 +1490,13 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 항목 안 코드에 code 스타일(`item_blocks_stay_in_their_item`).
     fn start_code_block_tag(&mut self) {
         self.open_item_head();
-        self.in_code_block = true;
-        let style = match self.pending_items.last() {
-            Some(item) if self.in_item => self.mapping.code_continuation(item.level),
+        self.frame.in_code_block = true;
+        let style = match self.frame.pending_items.last() {
+            Some(item) if self.frame.in_item => self.mapping.code_continuation(item.level),
             _ => self.mapping.code,
         };
+        let role = if self.frame.in_item { "code_continuation" } else { "code" };
+        let style = self.note_style(role, style);
         self.start_paragraph(style);
     }
 
@@ -1535,7 +1506,7 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 깊이 경고 삭제(`list_levels_follow_depth`).
     fn start_list_tag(&mut self, start: Option<u64>) {
         self.open_item_head();
-        let depth = self.list_stack.len();
+        let depth = self.frame.list_stack.len();
         let max = ParagraphListRef::MAX_LEVEL;
         let level = u8::try_from(depth).ok().filter(|&level| level <= max).unwrap_or_else(|| {
             self.warnings.push(MdWarning::ListLevelClamped { requested: depth, supported: max });
@@ -1543,19 +1514,19 @@ impl<'a> DecoderState<'a> {
         });
         let kind = if start.is_some() { ListItemKind::Number } else { ListItemKind::Bullet };
         let start = start.filter(|&n| n != 1);
-        self.list_stack.push(ListState { kind, level, start, group: None });
+        self.frame.list_stack.push(ListState { kind, level, start, group: None });
     }
 
     fn start_item_tag(&mut self) {
         self.finalize_paragraph();
-        self.in_item = true;
-        let list = self.list_stack.last().copied().unwrap_or(ListState {
+        self.frame.in_item = true;
+        let list = self.frame.list_stack.last().copied().unwrap_or(ListState {
             kind: ListItemKind::Bullet,
             level: 0,
             start: None,
             group: None,
         });
-        self.pending_items.push(PendingItem {
+        self.frame.pending_items.push(PendingItem {
             kind: list.kind,
             level: list.level,
             checked: None,
@@ -1565,32 +1536,35 @@ impl<'a> DecoderState<'a> {
 
     fn start_table_tag(&mut self) {
         self.open_item_head();
-        self.tables.push(TableBuilder::new());
+        self.frame.tables.push(TableBuilder::new());
     }
 
     fn start_table_row_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.start_row();
         }
     }
 
     fn start_table_cell_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.start_cell();
         }
     }
 
     /// A link inside a link (HTML `<a>` and Markdown either way) fails.
     /// 이것을 실패시키는 것: 이 검사 삭제(`html_link_and_picture_take_the_markdown_paths`).
-    fn start_link_tag(&mut self, dest_url: &str) -> MdResult<()> {
-        if self.pending_link.is_some() {
+    fn start_link_tag(&mut self, dest_url: &str, range: std::ops::Range<usize>) -> MdResult<()> {
+        if self.frame.pending_link.is_some() {
             return Err(MdError::UnsupportedStructure { detail: "link inside a link".to_string() });
         }
         if !self.is_in_table_cell() {
             self.ensure_paragraph();
         }
-        self.pending_link =
-            Some(PendingLink { dest_url: encode_pending_link_url(dest_url), text: String::new() });
+        self.frame.pending_link = Some(PendingLink {
+            dest_url: encode_pending_link_url(dest_url),
+            text: String::new(),
+            range,
+        });
         Ok(())
     }
 
@@ -1598,12 +1572,12 @@ impl<'a> DecoderState<'a> {
         if !self.is_in_table_cell() {
             self.ensure_paragraph();
         }
-        self.pending_image =
+        self.frame.pending_image =
             Some(PendingImage { dest_url: dest_url.to_string(), alt: String::new() });
     }
 
     fn end_blockquote_tag(&mut self) {
-        self.blockquote_depth = self.blockquote_depth.saturating_sub(1);
+        self.frame.blockquote_depth = self.frame.blockquote_depth.saturating_sub(1);
     }
 
     /// The parser ends a code block's last line with a line ending. A
@@ -1612,15 +1586,15 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 끝 줄바꿈 남기기 · 끝 빈 줄까지 지우기
     /// (`code_block_ends_at_its_last_line`).
     fn end_code_block_tag(&mut self) {
-        self.in_code_block = false;
-        if let Some(current) = self.current.as_mut() {
+        self.frame.in_code_block = false;
+        if let Some(current) = self.frame.current.as_mut() {
             current.drop_last_line_ending();
         }
         self.finalize_paragraph();
     }
 
     fn end_list_tag(&mut self) {
-        self.list_stack.pop();
+        self.frame.list_stack.pop();
     }
 
     /// An item with nothing in it is its first paragraph, empty. A kind of
@@ -1634,9 +1608,11 @@ impl<'a> DecoderState<'a> {
     /// (`numbered_list_start_is_reported`).
     fn end_item_tag(&mut self) {
         self.open_item_head();
-        if let Some(item) = self.pending_items.pop() {
+        if let Some(item) = self.frame.pending_items.pop() {
             if item.kind == ListItemKind::Number && item.checked.is_none() {
-                if let Some(requested) = self.list_stack.last_mut().and_then(|l| l.start.take()) {
+                if let Some(requested) =
+                    self.frame.list_stack.last_mut().and_then(|l| l.start.take())
+                {
                     self.warnings.push(MdWarning::ListStartNormalized { requested, used: 1 });
                 }
             }
@@ -1649,25 +1625,31 @@ impl<'a> DecoderState<'a> {
                 self.warnings.push(MdWarning::ListDefinitionMissing { kind, checkable: task });
             }
         }
-        self.in_item = !self.pending_items.is_empty();
+        self.frame.in_item = !self.frame.pending_items.is_empty();
     }
 
     fn end_table_row_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.end_row();
         }
     }
 
     fn end_table_cell_tag(&mut self) {
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             table.end_cell();
         }
     }
 
     fn end_link_tag(&mut self) {
-        if let Some(link) = self.pending_link.take() {
+        if let Some(link) = self.frame.pending_link.take() {
             let char_shape_id = self.current_char_shape_id();
             if link.dest_url.starts_with('\x00') {
+                self.warnings.push(MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(link.range),
+                });
                 if !link.text.is_empty() {
                     self.push_run_to_active_context(Run::text(link.text, char_shape_id));
                 }
@@ -1681,7 +1663,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn end_image_tag(&mut self) -> MdResult<()> {
-        if let Some(image) = self.pending_image.take() {
+        if let Some(image) = self.frame.pending_image.take() {
             // `![x]()` names no file: report it as an image that could not be
             // read and leave it out. Only here is an empty path known to be
             // Markdown's own; a Hancom assetless frame (`binaryItemIDRef=""`)
@@ -1690,6 +1672,7 @@ impl<'a> DecoderState<'a> {
             // 이것을 실패시키는 것: 이 갈래 삭제(빈 틀이 경고 없이 남는다) 또는
             // 경고만 남기고 그림 넣기(`empty_image_target_is_left_out_and_reported`).
             if image.dest_url.is_empty() {
+                self.frame.left_out = true;
                 self.warnings.push(MdWarning::ImageEmbedSkipped {
                     src: String::new(),
                     reason: crate::embed::ImageEmbedSkipReason::Unreadable,
@@ -1710,21 +1693,21 @@ impl<'a> DecoderState<'a> {
     }
 
     fn push_text(&mut self, text: &str) -> MdResult<()> {
-        if let Some(image) = self.pending_image.as_mut() {
+        if let Some(image) = self.frame.pending_image.as_mut() {
             image.alt.push_str(text);
-            if let Some(link) = self.pending_link.as_mut() {
+            if let Some(link) = self.frame.pending_link.as_mut() {
                 link.text.push_str(text);
             }
             return Ok(());
         }
 
-        if let Some(link) = self.pending_link.as_mut() {
+        if let Some(link) = self.frame.pending_link.as_mut() {
             link.text.push_str(text);
             return Ok(());
         }
 
         let char_shape_id = self.current_char_shape_id();
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             if table.is_in_cell() {
                 table.push_text_with_style(text, char_shape_id);
                 return Ok(());
@@ -1740,7 +1723,7 @@ impl<'a> DecoderState<'a> {
 
     fn push_inline_code(&mut self, code: &str) -> MdResult<()> {
         let char_shape_id = self.current_char_shape_id();
-        if let Some(table) = self.tables.last_mut() {
+        if let Some(table) = self.frame.tables.last_mut() {
             if table.is_in_cell() {
                 table.push_text_with_style("`", char_shape_id);
                 table.push_text_with_style(code, char_shape_id);
@@ -1749,11 +1732,11 @@ impl<'a> DecoderState<'a> {
             }
         }
 
-        if self.in_code_block {
+        if self.frame.in_code_block {
             return self.push_text(code);
         }
 
-        if let Some(link) = self.pending_link.as_mut() {
+        if let Some(link) = self.frame.pending_link.as_mut() {
             link.text.push_str(code);
             return Ok(());
         }
@@ -1767,7 +1750,7 @@ impl<'a> DecoderState<'a> {
     }
 
     fn push_soft_break(&mut self) -> MdResult<()> {
-        if self.in_code_block {
+        if self.frame.in_code_block {
             self.push_text("\n")
         } else {
             self.push_text(" ")
@@ -1781,23 +1764,24 @@ impl<'a> DecoderState<'a> {
     fn push_rule(&mut self) {
         self.open_item_head();
         self.note_detached();
-        let mut builder = ParagraphBuilder::new(self.mapping.body);
+        let mut builder = ParagraphBuilder::new(self.frame.base_style);
         builder.push_text("---");
-        self.paragraphs.push(builder.build());
+        self.frame.paragraphs.push(builder.build());
     }
 
     fn push_section_marker(&mut self) {
         self.finalize_paragraph();
-        let split_at = self.paragraphs.len();
+        let split_at = self.frame.paragraphs.len();
         if split_at > 0 && self.section_breaks.last().copied() != Some(split_at) {
             self.section_breaks.push(split_at);
         }
     }
 
     fn finalize_table(&mut self) -> MdResult<()> {
-        let table_builder = self.tables.pop().ok_or_else(|| MdError::UnsupportedStructure {
-            detail: "table end tag without table start".to_string(),
-        })?;
+        let table_builder =
+            self.frame.tables.pop().ok_or_else(|| MdError::UnsupportedStructure {
+                detail: "table end tag without table start".to_string(),
+            })?;
 
         self.push_table_paragraph(table_builder)
     }
@@ -1812,65 +1796,109 @@ impl<'a> DecoderState<'a> {
     fn push_table_paragraph(&mut self, builder: TableBuilder) -> MdResult<()> {
         let page_width = self.mapping.page_settings.printable_width();
         let body = self.mapping.body;
-        let (style, table) = match self.pending_items.last() {
-            Some(item) if self.in_item => {
-                let width = page_width - self.mapping.list_text_margin(item.level);
+        let item = self.frame.pending_items.last().copied().filter(|_| self.frame.in_item);
+        let block = item.map_or(body, |item| self.mapping.list_continuation(item.level));
+        let role = if self.frame.in_item { "list_continuation" } else { "body" };
+        let style = self.note_style(role, block);
+        let table = match item {
+            Some(item) => {
+                let margin = if self.definition_capture.is_some() {
+                    self.registry
+                        .para_shape(style.para_shape_id)
+                        .ok_or_else(|| MdError::UnsupportedStructure {
+                            detail: "note table paragraph shape is missing".into(),
+                        })?
+                        .indent_left
+                } else {
+                    self.mapping.list_text_margin(item.level)
+                };
+                let width = page_width - margin;
                 let placement = ObjectPlacement::new(
                     ObjectTextWrap::TopAndBottom,
                     ObjectRelativeTo::Para,
                     ObjectRelativeTo::Para,
                 )
                 .with_flow_with_text(true);
-                (
-                    self.mapping.list_continuation(item.level),
-                    builder.into_table(body, width)?.with_placement(placement),
-                )
+                builder.into_table(body, width)?.with_placement(placement)
             }
-            _ => (body, builder.into_table(body, page_width)?),
+            None => builder.into_table(body, page_width)?,
         };
         let paragraph =
             Paragraph::with_runs(vec![Run::table(table, style.char_shape_id)], style.para_shape_id)
                 .with_style(style.style_ref);
-        self.paragraphs.push(paragraph);
+        self.frame.paragraphs.push(paragraph);
         Ok(())
     }
 
-    fn style_for_context(&self) -> MdStyleRef {
-        if self.in_item {
-            if let Some(item) = self.pending_items.last() {
-                if self.in_code_block {
-                    return self.mapping.code_continuation(item.level);
-                }
-                return self.item_style(item, item.emitted_paragraph);
+    fn note_style(&mut self, block_role: &'static str, block: MdStyleRef) -> MdStyleRef {
+        let Some(capture) = &self.definition_capture else { return block };
+        let key = (
+            capture.note_role,
+            block_role,
+            block.style_ref.get(),
+            block.char_shape_id.get(),
+            block.para_shape_id.get(),
+        );
+        if let Some(&cached) = self.note_styles.get(&key) {
+            return cached;
+        }
+        match crate::mapper::derive_note_style(
+            self.registry,
+            &self.mapping.note_mapping,
+            capture.note_role,
+            block_role,
+            block,
+        ) {
+            Ok(style) => {
+                self.note_styles.insert(key, style);
+                style
+            }
+            Err(error) => {
+                self.failure = Some(error);
+                block
             }
         }
-        if self.in_code_block {
-            return self.mapping.code;
+    }
+
+    fn style_for_context(&mut self) -> MdStyleRef {
+        if self.frame.in_item {
+            if let Some(item) = self.frame.pending_items.last().copied() {
+                if self.frame.in_code_block {
+                    let block = self.mapping.code_continuation(item.level);
+                    return self.note_style("code_continuation", block);
+                }
+                return self.item_style(&item, item.emitted_paragraph);
+            }
         }
-        if self.blockquote_depth > 0 {
-            return self.mapping.blockquote;
+        if self.frame.in_code_block {
+            return self.note_style("code", self.mapping.code);
         }
-        self.mapping.body
+        if self.frame.blockquote_depth > 0 {
+            return self.note_style("blockquote", self.mapping.blockquote);
+        }
+        self.frame.base_style
     }
 
     fn current_char_shape_id(&mut self) -> CharShapeIndex {
-        let base = self
-            .current
-            .as_ref()
-            .map(|p| p.style.char_shape_id)
-            .unwrap_or(self.style_for_context().char_shape_id);
+        let base = if self.definition_capture.is_some() && self.is_in_table_cell() {
+            self.mapping.body.char_shape_id
+        } else if let Some(current) = &self.frame.current {
+            current.style.char_shape_id
+        } else {
+            self.style_for_context().char_shape_id
+        };
         self.derived_char_shape(base)
     }
 
     /// Bitset of active inline formats: bit0 bold, bit1 italic, bit2 strike,
     /// bit3 underline, bit4 superscript, bit5 subscript.
     fn format_flags(&self) -> u8 {
-        u8::from(self.fmt_bold > 0)
-            | (u8::from(self.fmt_italic > 0) << 1)
-            | (u8::from(self.fmt_strike > 0) << 2)
-            | (u8::from(self.fmt_underline > 0) << 3)
-            | (u8::from(self.fmt_sup > 0) << 4)
-            | (u8::from(self.fmt_sub > 0) << 5)
+        u8::from(self.frame.fmt_bold > 0)
+            | (u8::from(self.frame.fmt_italic > 0) << 1)
+            | (u8::from(self.frame.fmt_strike > 0) << 2)
+            | (u8::from(self.frame.fmt_underline > 0) << 3)
+            | (u8::from(self.frame.fmt_sup > 0) << 4)
+            | (u8::from(self.frame.fmt_sub > 0) << 5)
     }
 
     /// Returns `base` when no inline format is active; otherwise returns a
@@ -1917,12 +1945,12 @@ impl<'a> DecoderState<'a> {
     }
 
     fn is_in_table_cell(&self) -> bool {
-        self.tables.last().is_some_and(TableBuilder::is_in_cell)
+        self.frame.tables.last().is_some_and(TableBuilder::is_in_cell)
     }
 
     fn push_run_to_active_context(&mut self, run: Run) {
         if self.is_in_table_cell() {
-            if let Some(table) = self.tables.last_mut() {
+            if let Some(table) = self.frame.tables.last_mut() {
                 table.push_run(run);
             }
             return;
@@ -1934,74 +1962,78 @@ impl<'a> DecoderState<'a> {
     }
 
     fn ensure_paragraph(&mut self) {
-        if self.current.is_none() {
-            let style = if self.in_item {
+        if self.frame.current.is_none() {
+            let style = if self.frame.in_item {
                 self.start_next_item_paragraph()
             } else {
                 self.style_for_context()
             };
-            self.current = Some(ParagraphBuilder::new(style));
+            self.frame.current = Some(ParagraphBuilder::new(style));
         }
     }
 
     fn with_materialized_paragraph(&mut self, apply: impl FnOnce(&mut ParagraphBuilder)) {
         self.ensure_paragraph();
-        if let Some(current) = self.current.as_mut() {
+        if let Some(current) = self.frame.current.as_mut() {
             apply(current);
         }
     }
 
     fn start_paragraph(&mut self, style: MdStyleRef) {
         self.finalize_paragraph();
-        if self.in_item {
-            if let Some(item) = self.pending_items.last_mut() {
+        if self.frame.in_item {
+            if let Some(item) = self.frame.pending_items.last_mut() {
                 item.emitted_paragraph = true;
             }
         }
-        self.current = Some(ParagraphBuilder::new(style));
+        self.frame.current = Some(ParagraphBuilder::new(style));
     }
 
     fn finalize_paragraph(&mut self) {
-        if let Some(link) = self.pending_link.take() {
+        if let Some(link) = self.frame.pending_link.take() {
             self.ensure_paragraph();
-            if let Some(current) = self.current.as_mut() {
+            if let Some(current) = self.frame.current.as_mut() {
                 current.push_text(&format!("[{}]({})", link.text, link.dest_url));
             }
         }
 
-        if let Some(image) = self.pending_image.take() {
+        if let Some(image) = self.frame.pending_image.take() {
             self.ensure_paragraph();
-            if let Some(current) = self.current.as_mut() {
+            if let Some(current) = self.frame.current.as_mut() {
                 current.push_text(&format!("![{}]({})", image.alt, image.dest_url));
             }
         }
 
-        if let Some(current) = self.current.take() {
-            self.paragraphs.push(current.build());
+        if let Some(current) = self.frame.current.take() {
+            self.frame.paragraphs.push(current.build());
         }
     }
 
     /// The style of an item's first paragraph (its kind's at its level, or
     /// the template's plain fallback when it defines no such list), or of
     /// a later one (`continuation`).
-    fn item_style(&self, item: &PendingItem, continuation: bool) -> MdStyleRef {
-        if continuation {
-            return self.mapping.list_continuation(item.level);
-        }
-        self.mapping
-            .list_item_style(item.kind, item.checked, item.level)
-            .unwrap_or(self.mapping.lists.plain_fallback)
+    fn item_style(&mut self, item: &PendingItem, continuation: bool) -> MdStyleRef {
+        let (role, block) = if continuation {
+            ("list_continuation", self.mapping.list_continuation(item.level))
+        } else if let Some(block) =
+            self.mapping.list_item_style(item.kind, item.checked, item.level)
+        {
+            ("list_item", block)
+        } else {
+            ("list_plain", self.mapping.lists.plain_fallback)
+        };
+        self.note_style(role, block)
     }
 
     fn start_next_item_paragraph(&mut self) -> MdStyleRef {
-        let Some(item) = self.pending_items.last_mut() else {
+        let Some(item) = self.frame.pending_items.last_mut() else {
             return self.mapping.list_item;
         };
         let continuation = std::mem::replace(&mut item.emitted_paragraph, true);
         let item = *item;
         if !continuation && item.kind == ListItemKind::Number && item.checked.is_none() {
             if let Some(group) = self.numbering_group(item.level) {
-                return group[usize::from(item.level)];
+                return self.note_style("list_item", group[usize::from(item.level)]);
             }
         }
         self.item_style(&item, continuation)
@@ -2019,8 +2051,8 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 그룹을 목록마다 대신 문서에 하나 · 첫 목록도 복사 · 조상 참조
     /// 보고 삭제(`numbered_lists_are_groups_of_their_own`, `ancestor_number_text_is_reported`).
     fn numbering_group(&mut self, level: u8) -> Option<[MdStyleRef; LIST_LEVELS]> {
-        let frame = self.list_stack.len().checked_sub(1)?;
-        if let Some(group) = self.list_stack[frame].group {
+        let frame = self.frame.list_stack.len().checked_sub(1)?;
+        if let Some(group) = self.frame.list_stack[frame].group {
             return Some(group);
         }
         let base = self.mapping.lists.number_entries?;
@@ -2057,7 +2089,7 @@ impl<'a> DecoderState<'a> {
             base
         };
         let group = entries.map(|entry| MdStyleRef::from_entry(&entry));
-        self.list_stack[frame].group = Some(group);
+        self.frame.list_stack[frame].group = Some(group);
         let id = numbering_id(self.registry, &entries[0])?;
         let refers_up = self
             .registry
@@ -2077,11 +2109,13 @@ impl<'a> DecoderState<'a> {
     /// 이것을 실패시키는 것: 빈 머리 쓰지 않기(`empty_items_are_their_first_paragraph`).
     fn open_item_head(&mut self) {
         self.finalize_paragraph();
-        if !self.in_item || self.pending_items.last().is_none_or(|item| item.emitted_paragraph) {
+        if !self.frame.in_item
+            || self.frame.pending_items.last().is_none_or(|item| item.emitted_paragraph)
+        {
             return;
         }
         let style = self.start_next_item_paragraph();
-        self.paragraphs.push(ParagraphBuilder::new(style).build());
+        self.frame.paragraphs.push(ParagraphBuilder::new(style).build());
     }
 
     /// Reports a numbering not shown as it numbers, once per numbering
@@ -2100,11 +2134,13 @@ impl<'a> DecoderState<'a> {
     /// the item's continuations.
     /// 이것을 실패시키는 것: 이 기록 삭제(`item_heading_and_rule_are_reported_detached`).
     fn note_detached(&mut self) {
-        let Some(item) = self.pending_items.last().copied().filter(|_| self.in_item) else {
+        let Some(item) = self.frame.pending_items.last().copied().filter(|_| self.frame.in_item)
+        else {
             return;
         };
         // A numbered item's list is its group's.
         let group = self
+            .frame
             .list_stack
             .last()
             .and_then(|list| list.group)
@@ -2115,7 +2151,7 @@ impl<'a> DecoderState<'a> {
             .and_then(|style| self.registry.para_shape(style.para_shape_id))
             .and_then(|shape| shape.list);
         if let Some(list) = list {
-            self.detached.push((self.paragraphs.len(), list));
+            self.frame.detached.push((self.frame.paragraphs.len(), list));
         }
     }
 
@@ -2123,11 +2159,11 @@ impl<'a> DecoderState<'a> {
     /// written or still to come, takes the task style of its state.
     /// 이것을 실패시키는 것: 다음 항목에 체크 남기기(`list_items_take_kind_level_and_state`).
     fn mark_task_list_item(&mut self, checked: bool) {
-        let Some(item) = self.pending_items.last_mut() else { return };
+        let Some(item) = self.frame.pending_items.last_mut() else { return };
         item.checked = Some(checked);
         let item = *item;
         let style = self.item_style(&item, false);
-        if let Some(current) = self.current.as_mut() {
+        if let Some(current) = self.frame.current.as_mut() {
             current.set_style(style);
         }
     }
@@ -2172,6 +2208,25 @@ fn default_empty_section() -> Section {
 /// `e[0-9]+` 는 HwpForge dialect 의 **미주 예약 이름공간**이다:
 /// `to-md` 가 미주를 `[^eN]` 으로 방출하는 규약의 역방향. 사용자가 각주
 /// 의도로 `[^e1]` 을 쓰면 미주로 정규화된다 (lossy — CHANGELOG 명시).
+/// Raw cell references, found before entity decoding or layout normalization.
+fn cell_note_ranges(raw: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while let Some(found) = raw[from..].find("[^") {
+        let label = from + found + 2;
+        let Some(stop) = raw[label..].find(|c: char| c == ']' || c == '[' || c.is_whitespace())
+        else {
+            break;
+        };
+        let stop = label + stop;
+        if raw[stop..].starts_with(']') && stop > label {
+            ranges.push(label - 2..stop + 1);
+        }
+        from = stop + usize::from(raw[stop..].starts_with(']'));
+    }
+    ranges
+}
+
 fn is_endnote_label(canonical: &UniCase<String>) -> bool {
     // UniCase 비교 기준과 동일하게 fold 된 소문자 형태로 검사한다.
     let folded = canonical.as_ref().to_lowercase();
@@ -2238,10 +2293,139 @@ fn split_sections(paragraphs: Vec<Paragraph>, section_breaks: &[usize]) -> Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 이것을 실패시키는 것: 기본 스타일 준비를 문단마다 지역 셀에 넣거나
+    // 파싱 뒤 주석 정의의 완료 검사나 기본 스타일 준비 오류를 무시하기.
+    #[test]
+    fn note_read_checks_reuse_defaults_and_keep_errors() {
+        let check = NoteReadCheck::default();
+        assert!(check.defaults.get().is_none());
+        for (definition, rejected) in [
+            ("[^note]: **TEXT**", false),
+            ("[^note]: <u>a\n\n    b</u>", true),
+            ("[^note]: ", true),
+            ("[^other]: TEXT", true),
+            ("[^note]: TEXT", false),
+        ] {
+            assert_eq!(check.rejects(definition), rejected);
+            assert_eq!(
+                MdDecoder::decode_with_default(&format!("[^note]\n\n{definition}")).is_err(),
+                rejected
+            );
+            let (_, registry) = check.defaults.get().unwrap().as_ref().unwrap();
+            let (_, expected) = resolve_mapping(&builtin_default().unwrap()).unwrap();
+            assert_eq!(registry, &expected);
+        }
+        let failed = NoteReadCheck::default();
+        failed.defaults.set(Err(MdError::TemplateResolution { detail: "missing".into() })).unwrap();
+        assert!(failed.rejects("[^note]: TEXT"));
+    }
     use crate::MdEncoder;
     use hwpforge_blueprint::builtins::builtin_default;
     use hwpforge_core::PageSettings;
     use hwpforge_foundation::{BulletIndex, NumberingIndex};
+
+    // 이것을 실패시키는 것: 반복 주석 역할 파생의 캐시 조회 한 줄 삭제하기.
+    #[test]
+    fn repeated_note_items_reuse_derived_styles() {
+        let (mapping, mut registry) = resolve_mapping(&default_template()).unwrap();
+        // A registry may already contain many unrelated paragraph shapes.
+        // Keep their creation outside the measurement of note reading.
+        let seed = registry.para_shapes[0].clone();
+        for i in 0..200_000 {
+            let mut shape = seed.clone();
+            shape.indent_first_line = HwpUnit::new(10_000 + i).unwrap();
+            registry.para_shapes.push(shape);
+        }
+        let input = format!("R[^a]\n\n[^a]:\n{}", "    - ITEM\n".repeat(40_000));
+        let mut state = DecoderState::new(&mapping, &mut registry);
+        let started = std::time::Instant::now();
+        state.decode_markdown(&input, 0).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+        let def = &state.note_definitions[&UniCase::new("a".to_string())];
+        assert_eq!(def.paragraphs.len(), 40_000);
+        assert_eq!(def.paragraphs[0].para_shape_id, def.paragraphs[39_999].para_shape_id);
+        assert_eq!(state.note_styles.len(), 1);
+    }
+    // 이것을 실패시키는 것: 표 칸의 재귀 문자열 비용 또는 표·칸 구조 비용 제외하기.
+    #[test]
+    fn note_table_cost_includes_cell_strings_and_structure() {
+        let (mapping, mut registry) = resolve_mapping(&default_template()).unwrap();
+        let mut state = DecoderState::new(&mapping, &mut registry);
+        state
+            .decode_markdown(
+                &format!(
+                    "R[^a]\n\n[^a]:\n    <table><tbody><tr><td>{}</td></tr></tbody></table>\n",
+                    "x".repeat(100_000)
+                ),
+                0,
+            )
+            .unwrap();
+        let def = &state.note_definitions[&UniCase::new("a".to_string())];
+        assert_eq!(def.cost, 100_384);
+        assert_eq!(def.paragraphs.len(), 1);
+        let RunContent::Table(table) = &def.paragraphs[0].runs[0].content else { panic!("table") };
+        assert_eq!(table.rows.len(), 1);
+        assert_eq!(table.rows[0].cells.len(), 1);
+        assert_eq!(table.rows[0].cells[0].paragraphs.len(), 1);
+        assert_eq!(table.rows[0].cells[0].paragraphs[0].runs.len(), 1);
+    }
+    // 이것을 실패시키는 것: 파생 실패를 failure에 기록하지 않고 기본 모양으로 계속하기.
+    #[test]
+    fn note_style_derivation_failures_reach_the_decoder() {
+        let (mapping, mut registry) = resolve_mapping(&default_template()).unwrap();
+        let mut state = DecoderState::new(&mapping, &mut registry);
+        state.start_footnote_definition("a").unwrap();
+        let mut block = mapping.heading1;
+        block.para_shape_id = ParaShapeIndex::new(usize::MAX);
+        state.note_style("heading", block);
+        assert!(state.decode_markdown("X", 0).is_err());
+    }
+
+    // 이것을 실패시키는 것: 정의 수집 중의 정의 시작 이벤트를 무시하기.
+    #[test]
+    fn definition_capture_rejects_another_definition_start() {
+        let (mapping, mut registry) = resolve_mapping(&default_template()).unwrap();
+        let mut state = DecoderState::new(&mapping, &mut registry);
+        state.start_footnote_definition("a").unwrap();
+        let error =
+            state.handle_event(Event::Start(Tag::FootnoteDefinition("b".into()))).unwrap_err();
+        assert_eq!(error.code() as u32, 6003);
+        assert_eq!(state.definition_capture.as_ref().unwrap().label, "a");
+    }
+
+    // 이것을 실패시키는 것: 생략 결과의 문단을 빈 문단 하나로 정규화하기.
+    #[test]
+    fn discarded_comments_keep_empty_paragraph_costs() {
+        for (input, texts, cost) in [
+            ("R[^a]\n\n[^a]: <!-- ordinary -->\n", vec![""], 128),
+            (
+                "R[^a]\n\n[^a]: <!-- ordinary -->\n\n    <br>\n\n    <br>\n\n    <br>\n",
+                vec!["\n", "\n", "\n"],
+                387,
+            ),
+        ] {
+            let template = default_template();
+            let (mapping, mut registry) = resolve_mapping(&template).unwrap();
+            let mut state = DecoderState::new(&mapping, &mut registry);
+            state.decode_markdown(input, 0).unwrap();
+            let definition = &state.note_definitions[&UniCase::new("a".to_string())];
+            assert_eq!(
+                definition.paragraphs.iter().map(|p| p.text_content()).collect::<Vec<_>>(),
+                texts
+            );
+            assert_eq!(definition.cost, cost);
+            assert_eq!(
+                state.warnings,
+                vec![MdWarning::RepresentationLost {
+                    kind: "html_comment",
+                    reason: "comment_discarded",
+                    paths: vec![],
+                    range: Some(13..30)
+                }]
+            );
+        }
+    }
 
     #[test]
     fn a_table_keeps_room_below_it() {
@@ -2343,7 +2527,18 @@ mod tests {
         let template = default_template();
         // javascript: URL must NOT produce a Control::Hyperlink
         let markdown = "[click me](javascript:alert(1))";
-        let doc = MdDecoder::decode(markdown, &template).unwrap().document;
+        // 이것을 실패시키는 것: 거부 URL 경고의 범위를 0..0으로 바꾸기.
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        assert_eq!(
+            decoded.warnings,
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![],
+                range: Some(0..31)
+            }]
+        );
+        let doc = decoded.document;
         let paragraph = &doc.sections()[0].paragraphs[0];
 
         // No hyperlink control should be present
@@ -2363,7 +2558,18 @@ mod tests {
     fn unsafe_data_url_emitted_as_plain_text() {
         let template = default_template();
         let markdown = "[xss](data:text/html,<script>alert(1)</script>)";
-        let doc = MdDecoder::decode(markdown, &template).unwrap().document;
+        // 이것을 실패시키는 것: 거부 URL 경고의 범위를 0..0으로 바꾸기.
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        assert_eq!(
+            decoded.warnings,
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![],
+                range: Some(0..47)
+            }]
+        );
+        let doc = decoded.document;
         let paragraph = &doc.sections()[0].paragraphs[0];
 
         assert!(!paragraph.runs.iter().any(|run| matches!(
@@ -2376,7 +2582,18 @@ mod tests {
     fn unsafe_file_url_emitted_as_plain_text() {
         let template = default_template();
         let markdown = "[secret](file:///etc/passwd)";
-        let doc = MdDecoder::decode(markdown, &template).unwrap().document;
+        // 이것을 실패시키는 것: 거부 URL 경고의 범위를 0..0으로 바꾸기.
+        let decoded = MdDecoder::decode(markdown, &template).unwrap();
+        assert_eq!(
+            decoded.warnings,
+            vec![MdWarning::RepresentationLost {
+                kind: "hyperlink",
+                reason: "url_not_allowed",
+                paths: vec![],
+                range: Some(0..28)
+            }]
+        );
+        let doc = decoded.document;
         let paragraph = &doc.sections()[0].paragraphs[0];
 
         // Should NOT produce a Hyperlink control
@@ -3227,10 +3444,8 @@ text
     /// `<a href>` and `<img src alt>` take the Markdown link and picture
     /// paths: the same URL policy, a link's `<br>` in its text, the same
     /// picture; a link inside a link and a picture inside a picture fail,
-    /// and so does either without its target or in a note definition
-    /// (whose Markdown links and pictures fail too).
-    /// 이것을 실패시키는 것: 링크 안 링크 검사 삭제 · 그림 안 그림 검사 삭제 ·
-    /// 정의 안 거부 삭제.
+    /// and so does either without its target.
+    /// 이것을 실패시키는 것: 링크 안 링크 검사 삭제 · 그림 안 그림 검사 삭제.
     #[test]
     fn html_link_and_picture_take_the_markdown_paths() {
         let first = |md: &str| {
@@ -3248,6 +3463,20 @@ text
             first("[t](javascript:x)"),
             "an unsafe URL is text, as in Markdown"
         );
+        // 이것을 실패시키는 것: HTML과 Markdown 링크의 서로 다른 구문 범위를 지우기.
+        for (input, range) in
+            [("<a href=\"javascript:x\">t</a>", 0..23), ("[t](javascript:x)", 0..17)]
+        {
+            assert_eq!(
+                MdDecoder::decode_with_default(input).unwrap().warnings,
+                vec![MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(range)
+                }]
+            );
+        }
         assert_eq!(first("<img src=\"images/a.png\" alt=\"x\"/>"), first("![x](images/a.png)"));
         for markdown in [
             "<a href=\"https://a.invalid\"><a href=\"https://b.invalid\">t</a></a>",
@@ -3255,8 +3484,6 @@ text
             "![a <img src=\"b.png\" alt=\"b\"/>](a.png)",
             "<a>t</a>",
             "<img alt=\"x\"/>",
-            "x[^1]\n\n[^1]: <a href=\"https://e.invalid\">t</a>",
-            "x[^1]\n\n[^1]: <img src=\"a.png\" alt=\"a\"/>",
         ] {
             assert!(MdDecoder::decode_with_default(markdown).is_err(), "{markdown}");
         }
@@ -3351,7 +3578,7 @@ text
     /// The table grammar is the encoder's; each way out of it fails, and a
     /// span is 1 to 65535 written in digits, once.
     /// 이것을 실패시키는 것: 순서 검사 하나씩 삭제 · span 0·범위 밖 허용 · 칸 서식 닫힘 검사
-    /// 삭제 · 블록 끝에 열린 표 받기 · 인라인·정의 안 표 받기.
+    /// 삭제 · 블록 끝에 열린 표 받기 · 인라인 표 받기.
     #[test]
     fn html_table_grammar_is_the_encoders() {
         let table = |rows: &str| format!("<table>\n<tbody>\n{rows}\n</tbody>\n</table>");
@@ -3367,6 +3594,8 @@ text
             table("<tr>\n  <td><td>a</td></td>\n</tr>"),
             table("x<tr>\n</tr>"),
             table("<tr>\n  <!-- chart -->\n</tr>"),
+            // 이것을 실패시키는 것: 칸 밖 일반 주석을 먼저 생략하기.
+            table("<tr><!-- ordinary --><td>A</td></tr>"),
             table("<br>\n<tr>\n  <td>x</td>\n</tr>"),
             table("<tr>\n  <td><u>a</td>\n  <td>b</u></td>\n</tr>"),
             "<table>\n<tbody>\n<tr>\n  <td>a\n\nb\n\n</td>\n</tr>\n</tbody>\n</table>".to_string(),
@@ -3375,7 +3604,6 @@ text
             table("<tr>\n  <td colspan=\"+1\">a</td>\n</tr>"),
             table("<tr>\n  <td colspan=\"1\" colspan=\"2\">a</td>\n</tr>"),
             "a <table>".to_string(),
-            "x[^1]\n\n[^1]: a\n\n    <table><tbody><tr><td>a</td></tr></tbody></table>".to_string(),
         ] {
             assert!(MdDecoder::decode_with_default(&markdown).is_err(), "{markdown}");
         }
@@ -4055,14 +4283,20 @@ text
                 for run in &p.runs {
                     match &run.content {
                         RunContent::Control(c) => match c.as_ref() {
-                            Control::Footnote { paragraphs, .. } => out.push((
-                                false,
-                                paragraphs.iter().map(|b| b.text_content()).collect(),
-                            )),
-                            Control::Endnote { paragraphs, .. } => out.push((
-                                true,
-                                paragraphs.iter().map(|b| b.text_content()).collect(),
-                            )),
+                            Control::Footnote { paragraphs, .. } => {
+                                out.push((
+                                    false,
+                                    paragraphs.iter().map(|b| b.text_content()).collect(),
+                                ));
+                                walk(paragraphs, out);
+                            }
+                            Control::Endnote { paragraphs, .. } => {
+                                out.push((
+                                    true,
+                                    paragraphs.iter().map(|b| b.text_content()).collect(),
+                                ));
+                                walk(paragraphs, out);
+                            }
                             _ => {}
                         },
                         RunContent::Table(t) => {
@@ -4182,26 +4416,33 @@ text
         );
     }
 
+    // 이것을 실패시키는 것: 정의 안 참조를 다시 거부하기.
     #[test]
-    fn nested_reference_is_typed_error() {
-        let template = default_template();
-        let err = MdDecoder::decode("본문[^1]\n\n[^1]: 안에서[^2] 참조\n\n[^2]: 둘째\n", &template)
-            .unwrap_err();
-        assert!(matches!(&err, MdError::NestedNoteReference { label } if label == "2"));
+    fn nested_reference_preserves_inner_content() {
+        let decoded =
+            MdDecoder::decode_with_default("본문[^1]\n\n[^1]: 안에서[^2] 참조\n\n[^2]: 둘째\n")
+                .unwrap();
+        assert_eq!(
+            collect_notes(&decoded.document),
+            vec![(false, vec!["안에서 참조".into()]), (false, vec!["둘째".into()])]
+        );
     }
 
+    // 이것을 실패시키는 것: 정의의 목록 또는 코드 블록 진입을 다시 거부하기.
     #[test]
-    fn block_content_in_definition_is_rejected() {
-        let template = default_template();
-        for md in [
-            "본문[^1]\n\n[^1]: 머리\n\n    - 항목\n",
-            "본문[^1]\n\n[^1]: 머리\n\n    ```\n    code\n    ```\n",
+    fn block_content_stays_in_definition() {
+        for (source, texts) in [
+            (
+                "본문[^1]\n\n[^1]: 머리\n\n    - 항목\n",
+                vec!["머리".to_string(), "항목".to_string()],
+            ),
+            (
+                "본문[^1]\n\n[^1]: 머리\n\n    ```\n    code\n    ```\n",
+                vec!["머리".to_string(), "code".to_string()],
+            ),
         ] {
-            let err = MdDecoder::decode(md, &template).unwrap_err();
-            assert!(
-                matches!(&err, MdError::UnsupportedStructure { .. }),
-                "block content must be rejected: {md:?} → {err:?}"
-            );
+            let md = MdDecoder::decode_with_default(source).unwrap();
+            assert_eq!(collect_notes(&md.document), vec![(false, texts)]);
         }
     }
 
@@ -4309,13 +4550,11 @@ text
 
     #[test]
     fn note_body_style_uses_footnote_style_slot() {
-        // 본문 스타일 재사용이 아니라 기존 "각주"(14)/"미주"(15) 스타일 참조.
+        // 선택한 각주 기본형의 문단 모양을 사용한다.
         let template = default_template();
         let result = MdDecoder::decode("본문[^1]\n\n[^1]: 각주 본문\n", &template).unwrap();
-        let notes_style = result
-            .style_registry
-            .get_style(crate::internal_styles::FOOTNOTE_STYLE_NAME)
-            .expect("derived footnote style");
+        let notes_style =
+            result.style_registry.get_style("footnote").expect("derived footnote style");
         let doc = &result.document;
         let mut checked = false;
         for p in &doc.sections()[0].paragraphs {
@@ -4340,8 +4579,8 @@ text
         let (mapping, mut registry) = resolve_mapping(&template).unwrap();
         let mut state = DecoderState::new(&mapping, &mut registry);
         state.start_footnote_definition("1").unwrap();
-        let capture = state.definition_capture.as_mut().unwrap();
-        let style = capture.style;
+        let capture = &mut state.frame;
+        let style = capture.base_style;
         capture.paragraphs = vec![
             Paragraph::with_runs(
                 vec![Run::text("가", style.char_shape_id), Run::text("ab", style.char_shape_id)],
@@ -4370,18 +4609,11 @@ text
                 style.para_shape_id,
             ),
         ];
-        let text_bytes = capture.paragraphs.iter().map(|p| p.text_content().len()).sum::<usize>();
-        let structure_bytes = capture
-            .paragraphs
-            .iter()
-            .map(|p| NOTE_STRUCTURE_COST * (1 + p.runs.len()))
-            .sum::<usize>();
-
         state.finish_footnote_definition().unwrap();
 
         assert_eq!(
             state.note_definitions[&UniCase::new("1".to_string())].cost,
-            text_bytes + structure_bytes
+            586 // 3 paragraphs + 5 runs + one Control, and 10 text bytes.
         );
     }
 
@@ -4404,11 +4636,47 @@ text
     /// 이것을 실패시키는 것: 글 바이트만 세기.
     #[test]
     fn empty_note_paragraphs_count_against_the_budget() {
+        let started = std::time::Instant::now();
         let body = "\n\n    **<u></u>**".repeat(200);
         let note =
             |refs: usize| format!("{}\n\n[^1]: <!-- chart -->{body}\n", "x[^1]".repeat(refs));
         assert!(MdDecoder::decode_with_default(&note(1)).is_ok());
         let err = MdDecoder::decode_with_default(&note(1_000)).unwrap_err();
         assert!(matches!(&err, MdError::NoteExpansionBudgetExceeded { .. }), "got: {err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    }
+    // 이것을 실패시키는 것: mapping의 각주 또는 미주 운반을 본문·예약 이름 조회로 대체.
+    #[test]
+    fn decoder_state_takes_each_selected_note_directly_from_mapping() {
+        let template = Template::from_yaml(concat!(
+            "meta: {name: notes}\n",
+            "styles:\n",
+            "  body: {char_shape: {font: Arial, size: 10pt}}\n",
+            "  note_text: {char_shape: {font: Arial, size: 11pt}}\n",
+            "  end_text: {char_shape: {font: Arial, size: 12pt}}\n",
+            "markdown_mapping: {footnote: note_text, endnote: end_text}\n",
+        ))
+        .unwrap();
+        let (mapping, mut registry) = crate::mapper::resolve_mapping(&template).unwrap();
+        let state = DecoderState::new(&mapping, &mut registry);
+        assert_eq!(
+            (
+                state.footnote_style.style_ref.get(),
+                state.footnote_style.char_shape_id.get(),
+                state.footnote_style.para_shape_id.get()
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            (
+                state.endnote_style.style_ref.get(),
+                state.endnote_style.char_shape_id.get(),
+                state.endnote_style.para_shape_id.get()
+            ),
+            (2, 2, 2)
+        );
     }
 }
+
+#[cfg(test)]
+mod context_tests;

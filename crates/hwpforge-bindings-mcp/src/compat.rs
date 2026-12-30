@@ -204,7 +204,7 @@ const TABLE: &[Row] = &[
 pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
     let canonical = err.code();
     if let OpsError::EncodeSemanticLoss { warnings, .. } = &err {
-        if let Some(info) = semantic_loss_error(tool, warnings) {
+        if let Some(info) = semantic_loss_error(tool, warnings, err.hint().unwrap_or_default()) {
             return info;
         }
     }
@@ -331,6 +331,15 @@ pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
         _ => {}
     }
 
+    if matches!(
+        &err,
+        OpsError::StructuralEdit(
+            hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused { .. }
+                | hwpforge_smithy_hwpx::StructuralEditError::PreservingInsertRefused { .. }
+        )
+    ) {
+        return ToolErrorInfo::new(err.code(), err.to_string(), err.hint().unwrap_or_default());
+    }
     let code = err.code();
     let message = err.to_string();
     let hint = TABLE
@@ -354,6 +363,7 @@ pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
 fn semantic_loss_error(
     tool: Tool,
     warnings: &[hwpforge_foundation::diagnostics::WarningInfo],
+    hint: &str,
 ) -> Option<ToolErrorInfo> {
     match tool {
         Tool::SetCell => {
@@ -379,6 +389,15 @@ fn semantic_loss_error(
                 message,
                 "Check that the file is valid HWPX.",
             ))
+        }
+        Tool::Patch | Tool::Fill => {
+            let message = match warnings.first() {
+                Some(w) => {
+                    format!("encode produced a semantic-loss warning (fail-closed): {}", w.message)
+                }
+                None => "encode produced a semantic-loss warning (fail-closed)".to_string(),
+            };
+            Some(ToolErrorInfo::new(OpsCode::EncodeSemanticLoss, message, hint))
         }
         Tool::Restyle => {
             let message =
@@ -424,6 +443,33 @@ mod tests {
     fn assert_code(tool: Tool, err: OpsError, expected: &str) {
         let got = tool_error(tool, err);
         assert_eq!(got.code, expected, "{tool:?}: {got:?}");
+    }
+
+    // 이것을 실패시키는 것: patch 또는 fill 메시지 갈래 삭제, 첫 경고 생략, 공용 hint 교체.
+    #[test]
+    fn patch_and_fill_semantic_loss_messages_include_the_first_warning() {
+        use hwpforge_foundation::diagnostics::WarningInfo;
+        for tool in [Tool::Patch, Tool::Fill] {
+            for warnings in [
+                vec![],
+                vec![
+                    WarningInfo::new("CONTENT_LOST", "ole lost"),
+                    WarningInfo::new("CONTENT_LOST", "second lost"),
+                ],
+            ] {
+                let expected =
+                    warnings.first().map(|w| format!(": {}", w.message)).unwrap_or_default();
+                let error = OpsError::EncodeSemanticLoss { warnings, others: vec![] };
+                let hint = error.hint().unwrap();
+                let got = tool_error(tool, error);
+                assert_eq!(got.code, "ENCODE_SEMANTIC_LOSS");
+                assert_eq!(
+                    got.message,
+                    format!("encode produced a semantic-loss warning (fail-closed){expected}")
+                );
+                assert_eq!(got.hint, hint);
+            }
+        }
     }
 
     #[test]
@@ -1098,6 +1144,83 @@ mod tests {
         assert_eq!(consumed, expected_ids, "unconsumed surface case IDs");
         let baseline_ids = baseline.iter().map(|row| row[2]).filter(|id| *id != "-").collect();
         assert_eq!(linked, baseline_ids, "baseline links must name consumed cases");
+    }
+    // 이것을 실패시키는 것: admission 코드 고정, 코드별 안내 선택, Preview 후첨 잔존.
+    #[test]
+    fn preserving_delete_uses_admission_code_and_its_own_hint() {
+        use hwpforge::ops::OpsError;
+        use hwpforge_smithy_hwpx::{
+            CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E,
+        };
+        for admission in [
+            E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+            E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+            E::Codec(CodecFailure {
+                stage: CodecStage::Decode,
+                code: HwpxErrorCode::XmlParse,
+                detail: "input".into(),
+            }),
+            E::Codec(CodecFailure {
+                stage: CodecStage::Verification,
+                code: HwpxErrorCode::XmlParse,
+                detail: "result".into(),
+            }),
+        ] {
+            let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+            let error = OpsError::StructuralEdit(E::PreservingDeleteRefused {
+                admission: Box::new(admission),
+                reason: "unproven source".into(),
+            });
+            let expected_hint = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+            let info = tool_error(Tool::DeletePara, error);
+            assert_eq!(info.code, expected_code.as_str());
+            assert_eq!(info.hint, expected_hint);
+        }
+        let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "admission".into(),
+        }));
+        assert_eq!(tool_error(Tool::DeletePara, unwrapped).hint, "Structural edits require a round-trip-safe input; this document has a codec fidelity gap. To change text instead, export the section with hwpforge_to_json and apply it with hwpforge_patch; to fill a click-here field, use hwpforge_fill.");
+    }
+    // 이것을 실패시키는 것: MCP 삽입 거부의 우선 분기 제거.
+    #[test]
+    fn preserving_insert_uses_admission_code_and_its_own_hint() {
+        use hwpforge::ops::OpsError;
+        use hwpforge_smithy_hwpx::{
+            CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E,
+        };
+        for admission in [
+            E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+            E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+            E::Codec(CodecFailure {
+                stage: CodecStage::Decode,
+                code: HwpxErrorCode::XmlParse,
+                detail: "input".into(),
+            }),
+            E::Codec(CodecFailure {
+                stage: CodecStage::Verification,
+                code: HwpxErrorCode::XmlParse,
+                detail: "result".into(),
+            }),
+        ] {
+            let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+            let error = OpsError::StructuralEdit(E::PreservingInsertRefused {
+                admission: Box::new(admission),
+                reason: "unproven source".into(),
+            });
+            assert_eq!(error.to_string().matches("; source-preserving insertion: ").count(), 1);
+            let expected_hint = "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 다른 문단을 기준으로 삼으세요.";
+            let info = tool_error(Tool::InsertPara, error);
+            assert_eq!(info.code, expected_code.as_str());
+            assert_eq!(info.hint, expected_hint);
+        }
+        let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "admission".into(),
+        }));
+        assert_eq!(tool_error(Tool::InsertPara, unwrapped).hint, "Structural edits require a round-trip-safe input; this document has a codec fidelity gap. To change text instead, export the section with hwpforge_to_json and apply it with hwpforge_patch; to fill a click-here field, use hwpforge_fill.");
     }
 }
 

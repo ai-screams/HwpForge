@@ -129,6 +129,7 @@ const ERROR_MAPPING: Table = &[
             ("Rejected", "PATCH_FAILED"),
             ("SectionOutOfRange", "SECTION_OUT_OF_RANGE"),
             ("ProtectedFieldRange", "PROTECTED_FIELD_RANGE"),
+            ("SemanticLoss", "ENCODE_SEMANTIC_LOSS"),
             ("Invariant", "INTERNAL_INVARIANT"),
         ],
     ),
@@ -164,6 +165,8 @@ const ERROR_MAPPING: Table = &[
     (
         "StructuralEditError",
         &[
+            ("PreservingDeleteRefused", "INPUT_NOT_ROUNDTRIP_SAFE"),
+            ("PreservingInsertRefused", "INPUT_NOT_ROUNDTRIP_SAFE"),
             ("Codec", "ENCODE_FAILED"),
             ("Invariant", "INTERNAL_INVARIANT"),
             ("ProtectedFieldRange", "PROTECTED_FIELD_RANGE"),
@@ -386,6 +389,8 @@ const WARNING_MAPPING: Table = &[
             ("LayoutCacheDropped", "LAYOUT_CACHE_DROPPED"),
             ("ContentLost", "CONTENT_LOST"),
             ("BeginNumRepaired", "BEGIN_NUM_REPAIRED"),
+            ("ImageReferenceUnresolved", "IMAGE_REFERENCE_UNRESOLVED"),
+            ("PlacementNotCarried", "PLACEMENT_NOT_CARRIED"),
         ],
     ),
     ("StructuralWarning", &[("IndexMarkRemoved", "INDEX_MARK_REMOVED")]),
@@ -396,6 +401,8 @@ const WARNING_MAPPING: Table = &[
     (
         "MdWarning",
         &[
+            ("RepresentationLost", "REPRESENTATION_LOST"),
+            ("PlacementIncompatible", "PLACEMENT_INCOMPATIBLE"),
             ("HeadingListConflict", "HEADING_LIST_CONFLICT"),
             ("ParagraphMeasureLost", "PARAGRAPH_MEASURE_LOST"),
             ("MergedCellsFlattened", "TABLE_MERGE_FLATTENED"),
@@ -509,6 +516,10 @@ fn patch_errors() -> Vec<(&'static str, PatchError)> {
         ("Rejected", PatchError::Rejected(HwpxError::Zip("z".into()))),
         ("SectionOutOfRange", PatchError::SectionOutOfRange { requested: 2, sections: 1 }),
         ("ProtectedFieldRange", PatchError::ProtectedFieldRange { detail: "range".into() }),
+        (
+            "SemanticLoss",
+            PatchError::SemanticLoss { warnings: vec![semantic_loss()], others: vec![] },
+        ),
         ("Invariant", PatchError::Invariant { detail: "source map".into() }),
     ]
 }
@@ -567,6 +578,26 @@ fn read_errors() -> Vec<(&'static str, ReadError)> {
 
 fn structural_errors() -> Vec<(&'static str, StructuralEditError)> {
     vec![
+        (
+            "PreservingDeleteRefused",
+            StructuralEditError::PreservingDeleteRefused {
+                admission: Box::new(StructuralEditError::NotRoundTripSafe {
+                    component: "core".into(),
+                    diff_path: "/a".into(),
+                }),
+                reason: "unproven source".into(),
+            },
+        ),
+        (
+            "PreservingInsertRefused",
+            StructuralEditError::PreservingInsertRefused {
+                admission: Box::new(StructuralEditError::NotRoundTripSafe {
+                    component: "core".into(),
+                    diff_path: "/a".into(),
+                }),
+                reason: "unproven source".into(),
+            },
+        ),
         (
             "Codec",
             StructuralEditError::Codec(hwpforge_smithy_hwpx::CodecFailure {
@@ -1089,11 +1120,46 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
                 "BeginNumRepaired",
                 OpsWarning::Decode(DecodeWarning::BeginNumRepaired { axes: vec!["page"] }),
             ),
+            (
+                "ImageReferenceUnresolved",
+                OpsWarning::Decode(DecodeWarning::ImageReferenceUnresolved {
+                    part: "Contents/section0.xml".into(),
+                    location: "hc:img@binaryItemIDRef".into(),
+                    reference: "image2".into(),
+                }),
+            ),
+            (
+                "PlacementNotCarried",
+                OpsWarning::Decode(DecodeWarning::PlacementNotCarried {
+                    part: "Contents/section0.xml".into(),
+                    path: path(),
+                    element: "chart",
+                    reason: "sample".into(),
+                }),
+            ),
         ],
     );
     all.insert(
         "MdWarning",
         vec![
+            // 이것을 실패시키는 것: 각 경고의 코드 매핑을 OTHER로 바꾸기.
+            (
+                "RepresentationLost",
+                OpsWarning::Md(MdWarning::RepresentationLost {
+                    kind: "hyperlink",
+                    reason: "url_not_allowed",
+                    paths: vec![],
+                    range: Some(0..7),
+                }),
+            ),
+            (
+                "PlacementIncompatible",
+                OpsWarning::Md(MdWarning::PlacementIncompatible {
+                    construct: "nested_note",
+                    path: None,
+                    range: Some(4..8),
+                }),
+            ),
             (
                 "HeadingListConflict",
                 OpsWarning::Md(MdWarning::HeadingListConflict {
@@ -1337,6 +1403,7 @@ fn every_wrapped_variant_has_a_mapping() {
 #[test]
 // 이것을 실패시키는 것: read 구역 범위를 InvalidInput으로 변경; 기존 inventory 시험으로 검출.
 fn constructed_errors_produce_the_mapped_code() {
+    // 이것을 실패시키는 것: PatchError::SemanticLoss 코드 분류를 PatchFailed로 바꾸기.
     // 이것을 실패시키는 것: 보호 필드·stamp delta·셀 중복 매핑을 InvalidInput으로 변경.
     let samples = wrapped_errors();
 
@@ -1454,6 +1521,12 @@ fn decode_warning_samples_keep_old_output_and_never_fall_back() {
             DecodeWarning::LayoutCacheDropped { .. } => {
                 assert_eq!(info.code, "LAYOUT_CACHE_DROPPED");
                 assert_eq!(info.message, "layout cache dropped at section[0].para[0]: sample");
+            }
+            // 이것을 실패시키는 것: 빠진 그림 참조 Display 에서 자리를 빼기.
+            DecodeWarning::ImageReferenceUnresolved { .. } => {
+                assert_eq!(info.code, "IMAGE_REFERENCE_UNRESOLVED");
+                assert_eq!(info.message, "binaryItemIDRef \"image2\" at hc:img@binaryItemIDRef in Contents/section0.xml does not resolve to exactly one image in the input package");
+                assert_eq!(info.message, warning.to_string());
             }
             other => {
                 assert_eq!(info.code, other.code(), "{other:?}");
@@ -1607,7 +1680,29 @@ fn semantic_loss_variants_become_the_uniform_envelope() {
     .into();
     let stamp: OpsError =
         StamperError::SemanticLoss { warnings: vec![semantic_loss()], others: Vec::new() }.into();
-    for (label, error) in [("cell", cell), ("stamp", stamp)] {
+    // 이것을 실패시키는 것: patch 또는 fill From의 의미 손상 봉투 변환 삭제.
+    // 이것을 실패시키는 것: PatchError의 첫 경고 Display 생략 또는 빈 경고에 콜론 추가.
+    assert_eq!(
+        PatchError::SemanticLoss { warnings: vec![], others: vec![] }.to_string(),
+        "re-encoding the document would lose content (fail-closed)"
+    );
+    let expected = "re-encoding the document would lose content (fail-closed): \
+                    note number head skipped at section[0]: titleMark first run";
+    assert_eq!(
+        PatchError::SemanticLoss { warnings: vec![semantic_loss()], others: vec![] }.to_string(),
+        expected
+    );
+    let patch: OpsError = SectionWorkflowError::PreservingPatch(PatchError::SemanticLoss {
+        warnings: vec![semantic_loss()],
+        others: Vec::new(),
+    })
+    .into();
+    let fill: OpsError = FillError::Patch(PatchError::SemanticLoss {
+        warnings: vec![semantic_loss()],
+        others: Vec::new(),
+    })
+    .into();
+    for (label, error) in [("cell", cell), ("stamp", stamp), ("patch", patch), ("fill", fill)] {
         let OpsError::EncodeSemanticLoss { warnings, others } = &error else {
             panic!("{label}: expected EncodeSemanticLoss, got {error:?}");
         };
@@ -1622,9 +1717,10 @@ fn semantic_loss_variants_become_the_uniform_envelope() {
 }
 
 #[test]
-fn codes_keep_their_hints_except_docx_recovery_cases() {
+fn codes_keep_their_hints_except_recovery_specific_cases() {
     // 이것을 실패시키는 것: DOCX 변경 추적/한도 hint를 구조 오류 안내로 대체.
-    // Other codes retain their single recovery hint.
+    // DOCX recovery cases and source-preserving refusals have their own advice.
+    let mut skipped = 0;
     let mut hints_per_code: BTreeMap<&str, BTreeSet<Option<&'static str>>> = BTreeMap::new();
     for (_, errors) in wrapped_errors() {
         for (variant, error) in errors {
@@ -1637,10 +1733,21 @@ fn codes_keep_their_hints_except_docx_recovery_cases() {
                 assert_eq!(error.hint(), Some(expected), "{variant}");
                 continue;
             }
+            if matches!(
+                &error,
+                OpsError::StructuralEdit(
+                    StructuralEditError::PreservingDeleteRefused { .. }
+                        | StructuralEditError::PreservingInsertRefused { .. }
+                )
+            ) {
+                skipped += 1;
+                continue;
+            }
             hints_per_code.entry(error.code().as_str()).or_default().insert(error.hint());
         }
     }
 
+    assert_eq!(skipped, 2, "source-preserving refusal variants have separate hints");
     for (code, hints) in &hints_per_code {
         assert_eq!(hints.len(), 1, "{code} offers {} different hints: {hints:?}", hints.len());
     }
@@ -1712,4 +1819,13 @@ fn list_split_warning_allows_encoded_bytes() {
     let info = warnings[0].info();
     assert_eq!(info.code, "LIST_NUMBERING_SPLIT");
     assert_eq!(info.message, "Contents/header.xml numbering[1]: list definition split: 1 additional definition(s); later edits do not propagate across segments");
+}
+
+// 이것을 실패시키는 것: 실제 순환을 E6015로 생산하기 또는 상위 실패 분류 변경하기.
+#[test]
+fn cyclic_markdown_notes_keep_the_decode_failure_channel() {
+    let error = hwpforge::md::MdDecoder::decode_with_default("R[^a]\n\n[^a]: A[^a]\n").unwrap_err();
+    assert_eq!(error.code() as u32, 6003);
+    assert_eq!(OpsError::md_decode(error).code().as_str(), "MD_DECODE_FAILED");
+    assert_eq!(MdError::NestedNoteReference { label: "a".into() }.code() as u32, 6015);
 }

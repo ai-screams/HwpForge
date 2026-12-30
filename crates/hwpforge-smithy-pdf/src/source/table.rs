@@ -87,12 +87,13 @@ pub(crate) struct TableReplayOutcome {
 pub(crate) fn placement_is_default_flow(table: &Table) -> bool {
     use hwpforge_core::placement::{ObjectPlacement, ObjectRelativeTo, ObjectTextWrap};
     table.placement.as_ref().is_none_or(|p| {
-        *p == ObjectPlacement::new(
-            ObjectTextWrap::TopAndBottom,
-            ObjectRelativeTo::Para,
-            ObjectRelativeTo::Column,
-        )
-        .with_flow_with_text(true)
+        p.clone().with_z_order(0)
+            == ObjectPlacement::new(
+                ObjectTextWrap::TopAndBottom,
+                ObjectRelativeTo::Para,
+                ObjectRelativeTo::Column,
+            )
+            .with_flow_with_text(true)
     })
 }
 

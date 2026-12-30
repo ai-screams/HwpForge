@@ -132,6 +132,8 @@ const AUDITED: &[Audited] = &[
             // Reported under the decoder's own code (`DecodeWarning::code`).
             ("ContentLost", "CONTENT_LOST"),
             ("BeginNumRepaired", "BEGIN_NUM_REPAIRED"),
+            ("ImageReferenceUnresolved", "IMAGE_REFERENCE_UNRESOLVED"),
+            ("PlacementNotCarried", "PLACEMENT_NOT_CARRIED"),
             ("InactiveHeaderReference", "INACTIVE_HEADER_REFERENCE"),
             ("ParagraphMeasureNormalized", "PARAGRAPH_MEASURE_NORMALIZED"),
             ("InvalidFieldBoundary", "INVALID_FIELD_BOUNDARY"),

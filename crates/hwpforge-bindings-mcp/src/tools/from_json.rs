@@ -18,7 +18,7 @@ pub struct FromJsonData {
     pub sections: usize,
     /// Total paragraphs.
     pub paragraphs: usize,
-    /// 인코드 경고 (각주 번호 머리 생략 등 — 무음 폐기 금지). Omitted when empty.
+    /// 인코드 경고 (제목 표식 생략 등 — 무음 폐기 금지). Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ToolWarningInfo>,
 }

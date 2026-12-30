@@ -27,6 +27,7 @@ fn patch_and_fill_rust_cases() -> Vec<(&'static str, OpsError)> {
     let corrupt = include_bytes!("data/corrupt-input.hwpx");
     let fixture = include_bytes!("../../hwpforge-smithy-hwpx/tests/fixtures/SimpleTable.hwpx");
     let decoded = HwpxDecoder::decode(fixture).unwrap();
+    let semantic_loss = || PatchError::SemanticLoss { warnings: vec![], others: vec![] };
     let rejected = || PatchError::Rejected(HwpxError::InvalidStructure { detail: "x".into() });
     vec![
         // Entry checks pass (package, section, metadata); the base XML is broken.
@@ -62,6 +63,9 @@ fn patch_and_fill_rust_cases() -> Vec<(&'static str, OpsError)> {
             "patch.protected_field",
             patch_err(PatchError::ProtectedFieldRange { detail: "range".into() }),
         ),
+        // 이것을 실패시키는 것: PatchError::SemanticLoss 코드 분류를 PatchFailed로 바꾸기.
+        ("patch.semantic_loss", patch_err(semantic_loss())),
+        ("fill.patch.semantic_loss", OpsError::Fill(FillError::Patch(semantic_loss()))),
         ("patch.invariant", patch_err(PatchError::Invariant { detail: "source map".into() })),
         (
             "fill.input_decode",
@@ -315,4 +319,77 @@ fn retired_codes_are_not_lookup_aliases() {
     ] {
         assert!(hwpforge_foundation::diagnostics::OpsCode::lookup(code).is_none(), "{code}");
     }
+}
+
+// 이것을 실패시키는 것: admission 코드 고정, 코드별 안내 선택, Preview 후첨 잔존.
+#[test]
+fn preserving_delete_uses_admission_code_and_its_own_hint() {
+    use hwpforge::ops::OpsError;
+    use hwpforge_smithy_hwpx::{CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E};
+    for admission in [
+        E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+        E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+        E::Codec(CodecFailure {
+            stage: CodecStage::Decode,
+            code: HwpxErrorCode::XmlParse,
+            detail: "input".into(),
+        }),
+        E::Codec(CodecFailure {
+            stage: CodecStage::Verification,
+            code: HwpxErrorCode::XmlParse,
+            detail: "result".into(),
+        }),
+    ] {
+        let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+        let error = OpsError::StructuralEdit(E::PreservingDeleteRefused {
+            admission: Box::new(admission),
+            reason: "unproven source".into(),
+        });
+        let expected_hint = "원문 보존 삭제가 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 대상 문단만 바꿔서는 해결되지 않습니다. 글자만 지우려면 `patch`로 문단 텍스트를 비우세요.";
+        assert_eq!(error.code(), expected_code);
+        assert_eq!(error.hint(), Some(expected_hint));
+    }
+    let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+        stage: CodecStage::Admission,
+        code: HwpxErrorCode::XmlParse,
+        detail: "admission".into(),
+    }));
+    assert_eq!(unwrapped.hint(), Some("이 입력은 무손실 재인코드가 증명되지 않아 편집을 거부합니다 (fail-closed) — 텍스트는 to-json(section) → patch, 누름틀은 fill을 사용하세요"));
+}
+// 이것을 실패시키는 것: 삽입 거부의 admission 코드 위임 제거.
+// 이것을 실패시키는 것: 삽입 거부에 삭제 안내 반환.
+#[test]
+fn preserving_insert_uses_admission_code_and_its_own_hint() {
+    use hwpforge::ops::OpsError;
+    use hwpforge_smithy_hwpx::{CodecFailure, CodecStage, HwpxErrorCode, StructuralEditError as E};
+    for admission in [
+        E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+        E::UncarriedZipEntries { entries: vec!["Preview/PrvText.txt".into()] },
+        E::Codec(CodecFailure {
+            stage: CodecStage::Decode,
+            code: HwpxErrorCode::XmlParse,
+            detail: "input".into(),
+        }),
+        E::Codec(CodecFailure {
+            stage: CodecStage::Verification,
+            code: HwpxErrorCode::XmlParse,
+            detail: "result".into(),
+        }),
+    ] {
+        let expected_code = OpsError::StructuralEdit(admission.clone()).code();
+        let error = OpsError::StructuralEdit(E::PreservingInsertRefused {
+            admission: Box::new(admission),
+            reason: "unproven source".into(),
+        });
+        assert_eq!(error.to_string().matches("; source-preserving insertion: ").count(), 1);
+        let expected_hint = "원문 보존 삽입이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 기준 문단을 바꿔도 해결되지 않습니다. 기준 문단에 관한 사유라면 다른 문단을 기준으로 삼으세요.";
+        assert_eq!(error.code(), expected_code);
+        assert_eq!(error.hint(), Some(expected_hint));
+    }
+    let unwrapped = OpsError::StructuralEdit(E::Codec(CodecFailure {
+        stage: CodecStage::Admission,
+        code: HwpxErrorCode::XmlParse,
+        detail: "admission".into(),
+    }));
+    assert_eq!(unwrapped.hint(), Some("이 입력은 무손실 재인코드가 증명되지 않아 편집을 거부합니다 (fail-closed) — 텍스트는 to-json(section) → patch, 누름틀은 fill을 사용하세요"));
 }

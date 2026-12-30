@@ -136,6 +136,21 @@ pub(super) fn check(
 
 // Read namespace scopes from the actual part. Offsets and text identity remain decoder-owned.
 pub(super) fn check_markup(xml: &str, targets: &[Range<usize>]) -> Result<(), StructuralEditError> {
+    check_grammar(xml, targets, false)
+}
+
+pub(super) fn check_inserted_markup(
+    xml: &str,
+    targets: &[Range<usize>],
+) -> Result<(), StructuralEditError> {
+    check_grammar(xml, targets, true)
+}
+
+fn check_grammar(
+    xml: &str,
+    targets: &[Range<usize>],
+    inserted: bool,
+) -> Result<(), StructuralEditError> {
     let mut sorted = targets.to_vec();
     sorted.sort_unstable_by_key(|range| {
         crate::work::tick();
@@ -177,7 +192,16 @@ pub(super) fn check_markup(xml: &str, targets: &[Range<usize>]) -> Result<(), St
                         matches!(ns,ResolveResult::Bound(ns) if ns.as_ref()==crate::wire_xml::PARAGRAPH_NS),
                     )?;
                     let parent = stack.last().map(String::as_str).unwrap_or_default();
-                    require(child_allowed(parent, name))?;
+                    require(
+                        if inserted
+                            && parent == "t"
+                            && matches!(name, "tab" | "nbSpace" | "fwSpace")
+                        {
+                            empty
+                        } else {
+                            child_allowed(parent, name) && !(inserted && name == "linesegarray")
+                        },
+                    )?;
                     let mut false_flags = 0;
                     for a in e.attributes() {
                         let a = a.map_err(|_| invalid())?;

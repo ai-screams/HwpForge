@@ -468,9 +468,8 @@ pub enum EncodeWarning {
         /// 드롭 사유.
         reason: String,
     },
-    /// 각주/미주 번호 머리(autoNum)를 안전하게 주입할 수 없어 생략함 —
-    /// 예: 첫 문단이 titleMark run 으로 시작 (TOC "첫 run" 불변식 및
-    /// 전체-run 치환 키와 충돌해 안전한 삽입 지점이 없다).
+    /// 과거 각주/미주 번호 머리(autoNum) 생략을 나타내는 호환 경고.
+    /// 현재 인코더는 방출하지 않지만 공개 값과 의미 손상 분류는 유지한다.
     NoteHeadSkipped {
         /// 해당 note 의 중첩 경로.
         path: crate::decoder::ParagraphPath,
@@ -562,6 +561,7 @@ pub enum EncodeWarning {
     /// 이 인코더가 쓰는 패키지만 검사한다 — 원본 패키지에 part 만 바꿔
     /// 쓰는 preserve 편집(`fill`·`patch`·구조 편집)은 새 참조도 manifest
     /// 항목도 만들지 않아 입력에 있던 것을 그대로 물려받는다.
+    /// 읽을 때의 같은 이름 경고는 [`crate::DecodeWarning::ImageReferenceUnresolved`] 이고 판정 대상은 입력 패키지다.
     ImageReferenceUnresolved {
         /// 참조가 있는 part 이름 (예: `Contents/header.xml`).
         part: String,
@@ -604,7 +604,7 @@ impl EncodeWarning {
     ///
     /// | 변형 | 의미 손상 | 사유 |
     /// | -- | -- | -- |
-    /// | [`Self::NoteHeadSkipped`] | 예 | 각주/미주 가시 번호가 산출물에서 사라진다 |
+    /// | [`Self::NoteHeadSkipped`] | 예 | 각주/미주 가시 번호 손실을 나타내는 호환 변형 (현재 미방출) |
     /// | [`Self::TitleMarkSkipped`] | 예 | TOC 제목 표식이 붙지 않아 목차가 어긋난다 |
     /// | [`Self::NoteRestartIgnored`] | 예 | 구역별 재시작 번호가 반영되지 않아 번호가 틀어진다 |
     /// | [`Self::ContentLost`] | 예 | 도형이 정확한 위치에서 벗어나 쓰이거나, 컨트롤·run 내용이 산출물에서 빠진다 |
@@ -1485,7 +1485,7 @@ impl HwpxEncoder {
     ///
     /// # Warnings are discarded
     ///
-    /// 이 편의 API 는 [`EncodeWarning`] (각주 번호 머리 생략·titleMark 보류
+    /// 이 편의 API 는 [`EncodeWarning`] (titleMark 보류
     /// 등 의미 경고)을 **폐기한다**. 사용자-노출 write 표면은 반드시
     /// [`Self::encode_with_diagnostics`] 로 경고를 표면화할 것 — CLI/MCP
     /// `convert`·`from-json`·`restyle` 이 그 경로다.
@@ -1631,6 +1631,19 @@ impl HwpxEncoder {
         let style_store = marker_store.as_ref();
         let references = crate::header_references::HeaderReferences::build(style_store)?;
         references.validate(style_store, true)?;
+        // Check what the header emits: even an empty store emits one default definition.
+        let count = header::emitted_numbering_count(style_store);
+        for section in document.sections() {
+            if let Some(index) = section.outline_numbering {
+                if index.get() >= count {
+                    return Err(HwpxError::IndexOutOfBounds {
+                        kind: "numbering definition",
+                        index: index.get() as u32,
+                        max: count as u32,
+                    });
+                }
+            }
+        }
         let mut context = section::DocumentEncodeContext::for_document(document, image_store);
         context.font_projection = Some(font_projection);
         context.table_projection = Some(table_projection);

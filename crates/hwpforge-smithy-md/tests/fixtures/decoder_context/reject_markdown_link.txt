@@ -1,0 +1,4 @@
+UnsupportedStructure { detail: "unsupported markdown feature: Start(Link { link_type: Inline, dest_url: Borrowed(\"https://example.invalid/\"), title: Borrowed(\"\"), id: Borrowed(\"\") }) in footnote definition" }
+E6003
+unsupported markdown structure: unsupported markdown feature: Start(Link { link_type: Inline, dest_url: Borrowed("https://example.invalid/"), title: Borrowed(""), id: Borrowed("") }) in footnote definition
+위치 필드: 없음
