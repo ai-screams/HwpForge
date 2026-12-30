@@ -47,6 +47,8 @@ pub struct StampCandidate {
 ///
 /// Read-only: the document is not modified. Candidates are ordered by
 /// section, then slot order (document order), then span start.
+/// Text inside groups, memos, field annotations and master pages is left out,
+/// because fields there cannot be filled.
 pub fn plan<S>(document: &Document<S>) -> Vec<StampCandidate> {
     let mut out = Vec::new();
     for (section_idx, section) in document.sections().iter().enumerate() {
@@ -57,7 +59,10 @@ pub fn plan<S>(document: &Document<S>) -> Vec<StampCandidate> {
         // 이것을 실패시키는 것: 범위 본문을 일반 placeholder 로 다시 탐지하기.
         let slots: Vec<_> = collect_stamp_text_slots(section, section_idx)
             .into_iter()
-            .filter(|slot| !inventory.contains_body(section_idx, &slot.path))
+            .filter(|slot| {
+                super::stamp_scope_supported(&slot.path)
+                    && !inventory.contains_body(section_idx, &slot.path)
+            })
             .collect();
 
         // Guard scopes: paragraph text (runs concatenated, slot order) and

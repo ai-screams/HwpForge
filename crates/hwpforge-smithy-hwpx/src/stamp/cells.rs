@@ -294,9 +294,7 @@ fn planning_tables(document: &Document<Draft>) -> Vec<TableEntry<'_>> {
     hwpforge_core::field_inventory::FieldInventory::visit_flows(
         document.sections(),
         |section, paragraphs, prefix| {
-            if !prefix.starts_with("paragraphs")
-                || [".group.", ".memo.", ".annotation."].iter().any(|part| prefix.contains(part))
-            {
+            if !prefix.starts_with("paragraphs") || !super::stamp_scope_supported(prefix) {
                 return;
             }
             for (pi, paragraph) in paragraphs.iter().enumerate() {

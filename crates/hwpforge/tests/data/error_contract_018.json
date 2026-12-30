@@ -5053,7 +5053,15 @@
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
           "function": "HwpxStamper::stamp_v2_with_diagnostics",
           "stage": "Validation",
-          "occurrence": 1
+          "occurrence": 1,
+          "anchor": "직접 Rust 요청의 schema_version 거부"
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
+          "function": "HwpxStamper::stamp_v2_with_diagnostics",
+          "stage": "Validation",
+          "occurrence": 2,
+          "anchor": "누름틀 적용 뒤 Core 문서 검증"
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",

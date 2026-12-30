@@ -47,3 +47,8 @@ pub use stamper::{
     StampOriginV2, StampOutcomeV2, StampPlanV2, StampResult, StampResultV2, StamperError,
     STAMP_MANIFEST_V2_VERSION, STAMP_MANIFEST_VERSION,
 };
+
+// Match Core field editability without exporting a format-specific Core query.
+pub(super) fn stamp_scope_supported(path: &str) -> bool {
+    ![".group.", ".memo.", ".annotation.", "master_pages["].iter().any(|part| path.contains(part))
+}

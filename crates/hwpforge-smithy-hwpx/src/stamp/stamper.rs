@@ -480,6 +480,16 @@ impl HwpxStamper {
         base: &[u8],
         request: &StampRequestV2,
     ) -> Result<crate::diagnostics::WithCodecWarnings<StampResultV2>, StamperError> {
+        super::request::validate_schema_version(request.schema_version).map_err(|_| {
+            StamperError::Codec(CodecFailure::hwpx(
+                CodecStage::Validation,
+                &crate::HwpxError::InvalidAttribute {
+                    element: "stamp_request".into(),
+                    attribute: "schema_version".into(),
+                    value: request.schema_version.to_string(),
+                },
+            ))
+        })?;
         // ── source-hash pinning (drift rejection) ───────────────────
         let actual = sha256_hex(base);
         if !actual.eq_ignore_ascii_case(&request.source_sha256) {
@@ -1489,6 +1499,68 @@ mod tests {
     use hwpforge_core::run::Run;
     use hwpforge_core::{Document, Paragraph, Section};
     use hwpforge_foundation::{CharShapeIndex, ParaShapeIndex};
+
+    // 이것을 실패시키는 것: 산문 적용 뒤에 칸 preflight 수행.
+    #[test]
+    fn label_claim_uses_pristine_text() {
+        use hwpforge_core::table::grid::GridCoord;
+        use hwpforge_core::table::{Table, TableCell, TableRow};
+        use hwpforge_foundation::HwpUnit;
+        let para = |text| {
+            Paragraph::with_runs(
+                vec![Run::text(text, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            )
+        };
+        let table = Table::new(vec![TableRow::new(vec![
+            TableCell::new(vec![para("( )")], HwpUnit::new(8000).unwrap()),
+            TableCell::new(vec![para("")], HwpUnit::new(8000).unwrap()),
+        ])]);
+        let mut doc = doc_with_text("");
+        doc.document.sections_mut()[0].paragraphs = vec![Paragraph::with_runs(
+            vec![Run::table(table, CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        )];
+        let base = encode_hwpx(&doc, EncodePurpose::Admission).unwrap();
+        let candidate = super::super::plan(&doc.document).remove(0);
+        let request = StampRequestV2 {
+            schema_version: 2,
+            source_sha256: sha256_hex(&base),
+            text: vec![StampSpec {
+                section: candidate.section,
+                path: candidate.path,
+                span: candidate.span,
+                marker: candidate.marker,
+                action: StampAction::Field { name: "라벨".into(), hint: None },
+            }],
+            cells: vec![CellStampSpec {
+                table: 0,
+                at: GridCoord::new(0, 1),
+                label: Some(CellLabelClaim { at: GridCoord::new(0, 0), text: "( )".into() }),
+                action: CellStampAction::Field { name: "값".into(), hint: "안내".into() },
+            }],
+        };
+        let result = HwpxStamper::stamp_v2(&base, &request).unwrap();
+        assert_eq!(result.outcome.text.stamped[0].name, "라벨");
+        assert_eq!(result.outcome.cells.stamped[0].name, "값");
+    }
+
+    // 이것을 실패시키는 것: 직접 호출의 schema_version 검사를 생략.
+    #[test]
+    fn direct_stamp_rejects_version_before_hash() {
+        let request = StampRequestV2 {
+            schema_version: 999,
+            source_sha256: "wrong".into(),
+            text: vec![],
+            cells: vec![],
+        };
+        let StamperError::Codec(failure) = HwpxStamper::stamp_v2(&[], &request).unwrap_err() else {
+            panic!("version must precede hash and decode")
+        };
+        assert_eq!(failure.stage, CodecStage::Validation);
+        assert_eq!(failure.code, crate::HwpxErrorCode::InvalidAttribute);
+        assert_eq!(failure.detail, "Invalid attribute 'schema_version' on <stamp_request>: '999'");
+    }
 
     // 이것을 실패시키는 것: 비교 전 구역 선택 정규화, JSON의 생략과 null을 같은 값으로 판단.
     #[test]
