@@ -21,9 +21,18 @@ pub(crate) fn run_convert_docx(
             "Check the output path and permissions.",
         )
     };
-    if output.try_exists().map_err(path_error)? {
-        let input = Path::new(file_path).canonicalize().map_err(path_error)?;
-        if input == output.canonicalize().map_err(path_error)? {
+    let input = Path::new(file_path);
+    if output.try_exists().map_err(path_error)?
+        && std::fs::metadata(output).map_err(path_error)?.is_file()
+        && std::fs::metadata(input).map_err(path_error)?.is_file()
+    {
+        let source = same_file::Handle::from_path(input).map_err(path_error)?;
+        let target = same_file::Handle::from_path(output)
+            .or_else(|_| {
+                same_file::Handle::from_file(std::fs::OpenOptions::new().write(true).open(output)?)
+            })
+            .map_err(path_error)?;
+        if source == target {
             return Err(ToolErrorInfo::new(
                 OpsCode::InvalidOutputPath,
                 "Input and output paths refer to the same file.",
@@ -147,6 +156,20 @@ mod tests {
             run_convert_docx(dir.path().to_str().unwrap(), dst).unwrap_err().code,
             "FILE_READ_FAILED"
         );
+    }
+
+    // 이것을 실패시키는 것: canonical 경로만 비교하면 하드링크 원본을 덮어쓴다.
+    #[test]
+    fn hard_link_output_preserves_source_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.docx");
+        let output = dir.path().join("alias.hwpx");
+        let bytes = docx::package("<w:p/>");
+        std::fs::write(&input, &bytes).unwrap();
+        std::fs::hard_link(&input, &output).unwrap();
+        let result = run_convert_docx(input.to_str().unwrap(), output.to_str().unwrap());
+        assert_eq!(std::fs::read(&input).unwrap(), bytes);
+        assert_eq!(result.unwrap_err().code, "INVALID_OUTPUT_PATH");
     }
 
     // 이것을 실패시키는 것: 공용 writer를 직접 쓰기로 바꾸면 symlink 대상을 덮어쓴다.
