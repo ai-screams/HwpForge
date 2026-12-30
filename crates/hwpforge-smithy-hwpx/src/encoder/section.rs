@@ -787,6 +787,16 @@ fn leftover_marker_detail(xml: &str, salt: &str) -> String {
     )
 }
 
+/// The salt offset and nonce digits of each marker spelled in `text`, in order.
+fn marker_nonces(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.match_indices(marker_salt()).filter_map(|(at, salt)| {
+        crate::work::tick();
+        let nonce = text[at + salt.len()..].strip_prefix('x')?;
+        let digits = nonce.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0).then(|| (at, &nonce[..digits]))
+    })
+}
+
 /// One splice pass over the markers whose `done` flag is still `false`.
 ///
 /// Each marker is a unique nonce token that occurs at most once, so locating
@@ -800,13 +810,30 @@ fn splice_pending_markers(
 ) -> (String, usize) {
     // Locate each pending marker's byte offset. A missing marker is a no-op,
     // matching `replacen`; it may appear in a later pass once its parent is in.
+    // Every issued marker carries the salt and its own nonce, so one walk over
+    // the salts finds them all without searching the XML once per marker.
     let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+    let mut by_nonce: std::collections::HashMap<&str, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
     for (idx, (marker, _)) in replacements.iter().enumerate() {
         if done[idx] {
             continue;
         }
-        if let Some(pos) = xml.find(marker.as_str()) {
-            hits.push((pos, marker.len(), idx));
+        match marker_nonces(marker).next() {
+            Some((at, nonce)) => by_nonce.entry(nonce).or_default().push((idx, at)),
+            None => {
+                crate::work::tick_n(xml.len());
+                hits.extend(xml.find(marker.as_str()).map(|pos| (pos, marker.len(), idx)));
+            }
+        }
+    }
+    for (at, nonce) in marker_nonces(&xml) {
+        for &(idx, offset) in by_nonce.get(nonce).into_iter().flatten() {
+            let marker = replacements[idx].0.as_str();
+            let Some(pos) = at.checked_sub(offset) else { continue };
+            if xml.as_bytes()[pos..].starts_with(marker.as_bytes()) {
+                hits.push((pos, marker.len(), idx));
+            }
         }
     }
     if hits.is_empty() {
@@ -820,9 +847,9 @@ fn splice_pending_markers(
     let mut cursor = 0usize;
     let mut spliced = 0usize;
     for (pos, len, idx) in hits {
-        // Skip any hit overlapping an already-applied region (defensive: a
-        // duplicate marker would otherwise splice twice).
-        if pos < cursor {
+        // Skip any hit overlapping an already-applied region, and any repeat of
+        // a marker already spliced (defensive: markers occur at most once).
+        if pos < cursor || done[idx] {
             continue;
         }
         out.push_str(&xml[cursor..pos]);
@@ -6566,6 +6593,33 @@ mod tests {
         let single = apply_run_xml_replacements(xml.clone(), &repls).unwrap();
         let reference = replacen_reference(xml, &repls);
         assert_eq!(single, reference);
+    }
+
+    // 이것을 실패시키는 것: 표식마다 XML 을 처음부터 찾기(횟수), 표식이 키 안에서
+    // 시작하는 위치를 무시하기, 이미 쓴 표식을 다시 쓰기(치환 결과).
+    #[test]
+    fn splice_walks_the_xml_once_for_all_markers() {
+        for count in [8, 64] {
+            let markers: Vec<_> = (0..count).map(|i| next_marker("HWPHL", i)).collect();
+            let keys: Vec<_> = markers.iter().map(|m| format!("<hp:t>{m}</hp:t>")).collect();
+            let xml = keys.concat();
+            // The replacement list need not follow the order of the XML.
+            let repls: Vec<_> =
+                keys.iter().enumerate().rev().map(|(i, k)| (k.clone(), format!("[{i}]"))).collect();
+            crate::work::WORK.set(0);
+            let mut done = vec![false; count];
+            let (out, spliced) = splice_pending_markers(xml.clone(), &repls, &mut done);
+            assert_eq!(out, (0..count).map(|i| format!("[{i}]")).collect::<String>());
+            assert_eq!(spliced, count);
+            // One salt read per key and one per marker in the XML.
+            assert_eq!(crate::work::WORK.get(), 2 * count);
+            assert_eq!(out, replacen_reference(xml, &repls));
+        }
+        let marker = next_marker("HWPHL", 0);
+        let repls = [(marker.clone(), "X".to_string())];
+        let (out, spliced) =
+            splice_pending_markers(format!("{marker}{marker}"), &repls, &mut [false]);
+        assert_eq!((out, spliced), (format!("X{marker}"), 1));
     }
 
     #[test]
