@@ -152,7 +152,9 @@ def test_docx_stub_uses_positional_bytes_and_import_report() -> None:
     assert len(node.args.posonlyargs) == 1
     argument = node.args.posonlyargs[0]
     assert argument.arg == "data"
+    assert argument.annotation is not None
     assert ast.unparse(argument.annotation) == "bytes"
     assert not node.args.args
     assert not node.args.kwonlyargs
+    assert node.returns is not None
     assert ast.unparse(node.returns) == "tuple[bytes, ImportReport]"

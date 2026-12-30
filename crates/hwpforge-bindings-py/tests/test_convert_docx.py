@@ -80,6 +80,7 @@ def test_public_and_private_signatures_reuse_import_report() -> None:
     assert signature.return_annotation == "DocumentResult[ImportReport]"
     assert str(inspect.signature(_hwpforge.convert_docx)) == "(data, /)"
     with pytest.raises(TypeError):
+        # ty: ignore[positional-only-parameter-as-kwarg] - the keyword is the point of the test
         _hwpforge.convert_docx(data=package("<w:p/>"))
 
 
@@ -106,7 +107,7 @@ def test_bytes_create_a_document_that_can_be_saved(tmp_path: Path) -> None:
 def test_non_bytes_are_rejected(value: object) -> None:
     for convert in (hwpforge.convert_docx, _hwpforge.convert_docx):
         with pytest.raises(TypeError):
-            convert(value)
+            convert(value)  # ty: ignore[invalid-argument-type] - the wrong type is the point
 
 
 # 이것을 실패시키는 것: DOCX 거부 코드를 일반 디코드 코드로 바꾸거나 복구 hint를 지운다.
