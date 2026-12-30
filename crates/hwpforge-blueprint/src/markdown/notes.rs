@@ -118,7 +118,8 @@ fn note_base(
 /// `code_continuation`. The input entry carries both registered identity and
 /// actual shape IDs, including heading and restarted numbering shapes.
 /// Missing note defaults are registered after existing entries. Ordinary blocks
-/// retain the note identity and size; continuation styles are registered lazily.
+/// retain the note identity and size. Quotes and continuations use named styles,
+/// registered lazily; an existing entry with the same name is kept.
 /// This API does not change which blocks Markdown note definitions accept.
 ///
 /// # Examples
@@ -198,7 +199,8 @@ pub fn derive_markdown_note_style(
             &mut paragraph,
         )?;
     }
-    let continuation = match block_role {
+    let named_style = match block_role {
+        "blockquote" => Some(format!("__hwpforge_md_{note_role}_blockquote")),
         "heading" => {
             paragraph.list = block_para.list;
             None
@@ -254,7 +256,7 @@ pub fn derive_markdown_note_style(
             registry.char_shapes.push(character);
             id
         };
-    if let Some(name) = continuation {
+    if let Some(name) = named_style {
         return named(registry, name, entry, paragraph);
     }
     entry.para_shape_id = list_shape(registry, paragraph);
@@ -567,7 +569,8 @@ mod tests {
             );
         }
     } // 이것을 실패시키는 것: 전달한 실제 글자·문단 대신 등록 항목 모양 조회,
-      // 차이 없는 모양 덮기, 크기 덮기, false·0·None 차이 무시, 코드 글꼴 무시.
+      // 차이 없는 모양 덮기, 크기 덮기, false·0·None 차이 무시, 코드 글꼴 무시,
+      // 인용 예약 이름 등록 생략.
     #[test]
     fn actual_block_differences_keep_note_size_and_unchanged_note_properties() {
         let mut input = template(concat!(
@@ -594,7 +597,7 @@ mod tests {
         for role in ["heading", "blockquote", "code"] {
             let before = registry.style_count();
             let result = derive(&mut registry, &names, "footnote", role, block);
-            assert_eq!(result.style_ref().get(), 3);
+            assert_eq!(result.style_ref().get(), if role == "blockquote" { before } else { 3 });
             assert_eq!(result.next_style(), None);
             assert_eq!(result.font_id.get(), 2);
             let chars = registry.char_shape(result.char_shape_id).unwrap();
@@ -608,7 +611,7 @@ mod tests {
             assert_eq!(para.indent_right.as_i32(), 500);
             assert_eq!(para.space_after.as_i32(), 0);
             assert_eq!(para.list, Some(ParagraphListRef::Outline { level: 0 }));
-            assert_eq!(registry.style_count(), before);
+            assert_eq!(registry.style_count(), before + usize::from(role == "blockquote"));
             let counts_before = counts(&registry);
             assert_eq!(derive(&mut registry, &names, "footnote", role, block), result);
             assert_eq!(counts(&registry), counts_before);
@@ -1078,7 +1081,8 @@ styles:
         assert_eq!(registry.para_shape(base.para_shape_id).unwrap().list, None);
         assert_eq!(registry.body_style(), Some(StyleRef::new(0)));
     }
-    // 이것을 실패시키는 것: 같은 값의 연속 문단 모양을 재사용 후보에서 제외하지 않기.
+    // 이것을 실패시키는 것: 같은 값의 연속 문단 모양을 재사용 후보에서 제외하지 않기,
+    // 인용 예약 이름 등록 생략.
     #[test]
     fn quote_after_note_continuation_keeps_a_separate_paragraph_shape() {
         let input = Template::from_yaml(concat!(
@@ -1122,7 +1126,10 @@ styles:
                 .filter(|(_, entry)| entry.para_shape_id == quote.para_shape_id)
                 .map(|(name, _)| name.as_str())
                 .collect();
-            assert_eq!(names, ["note_quote"]);
+            assert_eq!(
+                names,
+                [format!("__hwpforge_md_{note_role}_blockquote"), "note_quote".into()]
+            );
         }
     }
 
@@ -1152,5 +1159,56 @@ styles:
             .map(|(name, _)| name.as_str())
             .collect();
         assert_eq!(names, ["endnote"]);
+    }
+    // 이것을 실패시키는 것: 인용을 무조건 등록, 이름 등록 생략, 역할 혼용 또는 반복 등록.
+    #[test]
+    fn note_quotes_register_only_the_used_role_and_reuse_it() {
+        let (mut registry, names) = registry(&template(
+            "  blockquote: {based_on: body, char_shape: {italic: true, color: '#555555'}, para_shape: {indent: {left: 27pt}}}\n"
+        ));
+        for (role, name) in [
+            ("footnote", "__hwpforge_md_footnote_blockquote"),
+            ("endnote", "__hwpforge_md_endnote_blockquote"),
+        ] {
+            let body = *registry.get_style("body").unwrap();
+            derive(&mut registry, &names, role, "body", body);
+            assert!(registry.get_style(name).is_none());
+            let block = *registry.get_style("blockquote").unwrap();
+            let before = registry.style_count();
+            let result = derive(&mut registry, &names, role, "blockquote", block);
+            assert_eq!(registry.get_style(name), Some(&result));
+            assert_eq!(registry.style_count(), before + 1);
+            assert_eq!(
+                registry.para_shape(result.para_shape_id).unwrap().indent_left.as_i32(),
+                2700
+            );
+            assert_eq!(registry.char_shape(result.char_shape_id).unwrap().size.as_i32(), 900);
+            assert!(registry.char_shape(result.char_shape_id).unwrap().italic);
+            let before = counts(&registry);
+            assert_eq!(derive(&mut registry, &names, role, "blockquote", block), result);
+            assert_eq!(counts(&registry), before);
+        }
+    }
+
+    // 이것을 실패시키는 것: 같은 이름의 기존 항목 덮어쓰기 또는 충돌 이름 새로 만들기.
+    #[test]
+    fn existing_note_quote_entries_keep_their_identity_and_shapes() {
+        for (role, name) in [
+            ("footnote", "__hwpforge_md_footnote_blockquote"),
+            ("endnote", "__hwpforge_md_endnote_blockquote"),
+        ] {
+            let (mut registry, names) = registry(&template(&format!(
+                "  blockquote: {{based_on: body, char_shape: {{italic: true}}}}\n  {name}: {{char_shape: {{font: Times, size: 19pt}}, para_shape: {{indent: {{left: 33pt}}}}}}\n"
+            )));
+            let old = *registry.get_style(name).unwrap();
+            let character = registry.char_shape(old.char_shape_id).unwrap().clone();
+            let paragraph = registry.para_shape(old.para_shape_id).unwrap().clone();
+            let block = *registry.get_style("blockquote").unwrap();
+            let result = derive(&mut registry, &names, role, "blockquote", block);
+            assert_eq!(result, old);
+            assert_eq!(registry.char_shape(result.char_shape_id), Some(&character));
+            assert_eq!(registry.para_shape(result.para_shape_id), Some(&paragraph));
+            assert_eq!(registry.get_style(name), Some(&old));
+        }
     }
 }
