@@ -122,7 +122,10 @@ pub(crate) fn page_length(
     } else {
         value
     };
-    if magnitude.len() < value.len() && magnitude.starts_with(['-', '+']) {
+    // Digits follow the sign directly: a second sign or a space is not a number.
+    if magnitude.len() < value.len()
+        && !magnitude.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+    {
         return Err("invalid numeric syntax");
     }
     super::structural_length(magnitude, dimension)

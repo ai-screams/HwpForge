@@ -1009,7 +1009,7 @@ fn doubled_margin_signs_are_invalid() {
     let margins = |top: &str| {
         format!("<w:sectPr>{FULL_PAGE}<w:pgMar w:top='{top}' w:right='720' w:bottom='720' w:left='720' w:header='360' w:footer='360' w:gutter='0'/></w:sectPr>")
     };
-    for top in ["-+720", "--720", "--0"] {
+    for top in ["-+720", "--720", "--0", "- +720", "- 720", "-"] {
         let error = decode_docx(&package(&margins(top), &[])).unwrap_err().to_string();
         assert!(error.contains(top) && error.contains("invalid numeric syntax"), "{error}");
     }
