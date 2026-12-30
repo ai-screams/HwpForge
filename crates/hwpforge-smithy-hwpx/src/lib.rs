@@ -75,6 +75,7 @@ mod package_path;
 mod package_xml;
 pub mod paragraph_measure;
 mod patch;
+mod preserved_loss;
 pub mod presets;
 mod raw_package;
 mod read;
