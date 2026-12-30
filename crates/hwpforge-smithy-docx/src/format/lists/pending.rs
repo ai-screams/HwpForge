@@ -93,11 +93,16 @@ impl PendingNumber {
         self.request.as_ref().expect("numbering level is read before assignment").level as u8
     }
 }
+pub(super) enum MarkerShape {
+    Registered(CharShapeIndex),
+    // Only a measured family and size are synthesized for unsupported layouts.
+    Unregistered(Box<hwpforge_blueprint::style::CharShape>),
+}
 // Raw fallback inputs and the registered marker survive until the final owner is known.
 pub(super) struct MarkerHeight {
     pub(super) body: line_height::Height,
     pub(super) composite: line_height::Height,
-    pub(super) marker: hwpforge_blueprint::style::CharShape,
+    pub(super) marker: MarkerShape,
     pub(super) diagnostic: bool,
 }
 pub(super) fn measured_face(name: &str) -> bool {
@@ -138,7 +143,7 @@ fn number_ascents_placed(
     p: &Paragraph,
     shapes: &[hwpforge_blueprint::style::CharShape],
     marker: &hwpforge_blueprint::style::CharShape,
-    marker_text: Option<&str>,
+    marker_text: Option<(&str, &str, &str)>,
 ) -> Option<(f64, f64, f64)> {
     let measure = |font: &str, size: HwpUnit| {
         if !measured_face(font) {
@@ -204,10 +209,10 @@ fn number_ascents_placed(
     } else {
         body
     };
-    let marker_height = if let Some(text) = marker_text {
+    let marker_height = if let Some((prefix, digits, suffix)) = marker_text {
         let mut family = None;
         let mut ascent = None;
-        for scalar in text.chars() {
+        for scalar in prefix.chars().chain(digits.chars()).chain(suffix.chars()) {
             let selected = selected_font(marker, scalar)?;
             if family.is_some_and(|previous| previous != selected) {
                 return None;
@@ -401,20 +406,26 @@ impl Resolver {
             let lists::ListRef::Number(definition, level) = resolved? else { return None };
             let head = self.registry.numberings.get(definition)?.levels.get(usize::from(level))?;
             let token = format!("^{}", level + 1);
+            let (prefix, suffix) = head.text.split_once(&token)?;
             if head.num_format != hwpforge_foundation::NumberFormatType::Digit
                 || !head.text.bytes().all(|c| (b' '..=b'~').contains(&c))
                 || head.text.matches(&token).count() != 1
-                || head
-                    .text
-                    .split_once(&token)
-                    .is_some_and(|(_, suffix)| suffix.starts_with(|c: char| c.is_ascii_digit()))
-                || head.text.replace(&token, "").contains('^')
+                || suffix.starts_with(|c: char| c.is_ascii_digit())
+                || prefix.contains('^')
+                || suffix.contains('^')
             {
                 return None;
             }
-            let text = head.text.replace(&token, "0123456789");
-            let (body, end, marker) =
-                number_ascents_placed(p, &self.registry.char_shapes, &height.marker, Some(&text))?;
+            let marker_shape = match &height.marker {
+                MarkerShape::Registered(id) => self.registry.char_shapes.get(id.get())?,
+                MarkerShape::Unregistered(shape) => shape,
+            };
+            let (body, end, marker) = number_ascents_placed(
+                p,
+                &self.registry.char_shapes,
+                marker_shape,
+                Some((prefix, "0123456789", suffix)),
+            )?;
             // The output format owns the rise up to the actual end mark. Cell minima
             // use the whole ascent delta once, before explicit heights and merge maxima.
             Some(((marker - body.max(end)).max(0.0), (marker - body).max(0.0)))
@@ -767,6 +778,11 @@ mod tests {
                 deferred,
                 "{format}/{rule}/{line}/{end_font}/{marker_font}"
             );
+            // 이것을 실패시키는 것: 등록된 표지 모양의 글꼴·범위 문자열을 문단마다 소유 복제한다.
+            if format == "decimal" && deferred {
+                let height = r.pending_numbers[number.unwrap()].height.as_ref().unwrap();
+                assert!(matches!(height.marker, MarkerShape::Registered(_)));
+            }
             if rule == 1 {
                 assert_eq!(delta.para.projected_marker_before, 0);
             }
@@ -998,14 +1014,19 @@ mod selected_height_tests {
         );
         for text in ["1.", "9.", "10.", "99.", "(10)."] {
             assert_eq!(
-                number_ascents_placed(&p, std::slice::from_ref(&body), &marker, Some(text)),
+                number_ascents_placed(
+                    &p,
+                    std::slice::from_ref(&body),
+                    &marker,
+                    Some((text, "", ""))
+                ),
                 Some((950.1953125, 950.1953125, 1520.3125))
             );
         }
         let mut p = p;
         p.end_char_shape = Some(CharShapeIndex::new(0));
         assert_eq!(
-            number_ascents_placed(&p, &[body], &marker, Some("10.")),
+            number_ascents_placed(&p, &[body], &marker, Some(("10.", "", ""))),
             Some((950.1953125, 1287.890625, 1520.3125))
         );
     }
@@ -1040,6 +1061,6 @@ mod selected_height_tests {
         );
         let mut marker = original.clone();
         marker.font_ranges = vec![FontFamilyRange::new(0x31, 0x31, "Cambria".into()).unwrap()];
-        assert_eq!(number_ascents_placed(&p, &[original], &marker, Some("1.")), None);
+        assert_eq!(number_ascents_placed(&p, &[original], &marker, Some(("1.", "", ""))), None);
     }
 }

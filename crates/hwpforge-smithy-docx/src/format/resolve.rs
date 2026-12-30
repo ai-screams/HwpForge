@@ -17,7 +17,7 @@ use std::{
 #[path = "lists/pending.rs"]
 mod pending;
 use super::font_selection::{Family, SelectedRange, WordFontPattern};
-use pending::{MarkerDiagnostic, MarkerGroup, MarkerHeight, PendingNumber};
+use pending::{MarkerDiagnostic, MarkerGroup, MarkerHeight, MarkerShape, PendingNumber};
 
 struct Selection {
     rows: Vec<SelectedRange>,
@@ -847,14 +847,16 @@ impl Resolver {
             // Keep the canonical marker shape privately when its horizontal layout cannot
             // be emitted; registering it would add an unused output character definition.
             let marker_shape = if let Some(ref marker) = marker {
-                self.registry.char_shapes[marker.id.get()].clone()
+                MarkerShape::Registered(marker.id)
             } else {
                 let mut shape = PartialCharShape::default();
                 shape.font = Some(self.definitions.fonts.name(marker_key.0[1]).to_owned());
                 shape.size = Some(unit(marker_key.1)?);
-                shape
-                    .resolve("import")
-                    .map_err(|e| DocxError::invalid("#format", "char", quote(e)))?
+                MarkerShape::Unregistered(Box::new(
+                    shape
+                        .resolve("import")
+                        .map_err(|e| DocxError::invalid("#format", "char", quote(e)))?,
+                ))
             };
             // No share is computed until fragment restoration and definition assignment finish.
             self.pending_numbers[number.unwrap()].height = Some(MarkerHeight {

@@ -3,7 +3,7 @@ use super::*;
 use hwpforge_core::Control;
 
 pub(super) struct State {
-    targets: HashMap<String, Rc<str>>,
+    targets: HashMap<String, (Rc<str>, bool)>,
     target_bytes: usize,
     pub(super) links: Vec<Link>,
 }
@@ -12,17 +12,35 @@ impl State {
         let targets = targets
             .into_iter()
             .filter_map(|(id, target)| match target {
-                Target::External(url) if absolute_target(&url) => Some((id, Rc::from(url))),
+                Target::External(url) if absolute_target(&url) => {
+                    let anchorable = !url.split_once(':').unwrap().0.eq_ignore_ascii_case("mailto")
+                        && !url.contains('#');
+                    Some((id, (Rc::from(url), anchorable)))
+                }
                 _ => None,
             })
             .collect();
         Self { targets, target_bytes: 0, links: Vec::new() }
+    }
+    fn candidate_target(&self, id: &str, anchor: Option<&str>) -> Option<Rc<str>> {
+        self.targets
+            .get(id)
+            .filter(|(_, anchorable)| {
+                anchor.is_none_or(|anchor| {
+                    *anchorable
+                        && !anchor
+                            .chars()
+                            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '#'))
+                })
+            })
+            .map(|(target, _)| Rc::clone(target))
     }
 }
 pub(super) struct Link {
     start: usize,
     pub(super) end: Option<usize>,
     target: Option<Rc<str>>,
+    anchor: Option<String>,
     complex: bool,
     location: Location,
     position: (usize, usize),
@@ -109,24 +127,9 @@ impl Body<'_> {
             MAX_RUNS,
         )?;
         let nested = self.stack.iter().any(|f| matches!(f.node, Node::Hyperlink(_)));
+        let anchor = attr(e, "anchor").filter(|v| !v.is_empty());
         let target = attribute(e, R_NS.0, "id")
-            .and_then(|id| self.link_state().unwrap().targets.get(id))
-            .cloned()
-            .and_then(|target| {
-                let Some(anchor) = attr(e, "anchor").filter(|v| !v.is_empty()) else {
-                    return Some(target);
-                };
-                let (scheme, _) = target.split_once(':')?;
-                // Word can split an external URL's fragment into w:anchor.
-                if scheme.eq_ignore_ascii_case("mailto")
-                    || target.contains('#')
-                    || anchor.contains('#')
-                {
-                    return None;
-                }
-                let combined = format!("{target}#{anchor}");
-                absolute_target(&combined).then(|| Rc::from(combined))
-            });
+            .and_then(|id| self.link_state().unwrap().candidate_target(id, anchor));
         let attributes = ["tooltip", "tgtFrame", "history"]
             .into_iter()
             .filter(|name| !is_neutral_word_markup(e, Some(name)))
@@ -140,6 +143,7 @@ impl Body<'_> {
             start,
             end: None,
             target,
+            anchor: anchor.map(str::to_owned),
             complex,
             location: frame.location.clone(),
             position,
@@ -179,8 +183,11 @@ impl Body<'_> {
                 // Relationship strings are shared until this bounded expansion into Core.
                 // Keep the counter on the document, including across paragraph fragments.
                 let state = self.link_state_mut().unwrap();
-                let observed =
-                    state.target_bytes.saturating_add(link.target.as_ref().unwrap().len());
+                let target_len =
+                    link.target.as_ref().unwrap().len().saturating_add(
+                        link.anchor.as_ref().map_or(0, |a| a.len().saturating_add(1)),
+                    );
+                let observed = state.target_bytes.saturating_add(target_len);
                 if observed > xml::MAX_TEXT_BYTES {
                     return Err(DocxError::Limit {
                         part: quote(self.part),
@@ -191,6 +198,10 @@ impl Body<'_> {
                     });
                 }
                 state.target_bytes = observed;
+                if let Some(anchor) = link.anchor.take() {
+                    link.target =
+                        Some(Rc::from(format!("{}#{anchor}", link.target.as_ref().unwrap())));
+                }
                 for name in link.attributes.clone() {
                     self.defer_field_loss(
                         Kind::AttributeOmitted,
@@ -254,5 +265,23 @@ impl Body<'_> {
             p.runs = output;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 이것을 실패시키는 것: 보존되지 않은 후보의 주소에 anchor를 미리 결합한다.
+    #[test]
+    fn anchored_candidates_share_the_relationship_until_admitted() {
+        let url = "https://example.org/".to_owned() + &"a".repeat(100_000);
+        let state = State::new(HashMap::from([("a".into(), Target::External(url.clone()))]));
+        let original = &state.targets["a"].0;
+        let candidates: Vec<_> =
+            (0..2000).map(|_| state.candidate_target("a", Some("part")).unwrap()).collect();
+        assert!(candidates.iter().all(|candidate| Rc::ptr_eq(original, candidate)));
+        assert!(candidates.iter().all(|candidate| candidate.as_ref() == url));
+        assert_eq!(state.target_bytes, 0);
     }
 }

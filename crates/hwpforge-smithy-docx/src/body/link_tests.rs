@@ -689,3 +689,28 @@ fn repeated_links_between_breaks_keep_each_fragment_range() {
         assert_eq!(hyperlink(links[1]).1, "CD");
     }
 }
+
+// 이것을 실패시키는 것: anchor 길이를 보존 예산에서 빼거나 결합하지 않는다.
+#[test]
+fn retained_anchors_count_the_joined_target_before_materialization() {
+    let url = "https://example.org/".to_owned() + &"a".repeat(super::xml::MAX_VALUE_BYTES - 22);
+    let rel = relationship("a", &url);
+    let link =
+        format!("<w:hyperlink xmlns:r='{R}' r:id='a' w:anchor='xyz'>{}</w:hyperlink>", run("A"));
+    for count in [63, 64] {
+        let body = format!("<w:p>{link}</w:p>").repeat(count);
+        let result = decode_docx(&docx::package_with_defaults(&body, &rel));
+        if count == 63 {
+            let d = result.unwrap();
+            assert_eq!(
+                hyperlink(&d.document.sections()[0].paragraphs[0].runs[0]).0,
+                format!("{url}#xyz")
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(crate::DocxError::Limit { resource: "expanded hyperlink target bytes", .. })
+            ));
+        }
+    }
+}
