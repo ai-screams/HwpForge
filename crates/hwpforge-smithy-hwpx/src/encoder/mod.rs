@@ -1695,6 +1695,10 @@ impl HwpxEncoder {
             sections.first().and_then(|s| s.begin_num.as_ref()),
         );
         for (i, section) in sections.iter().enumerate() {
+            if let Some(ledger) = &mut context.list_ledger {
+                ledger
+                    .select_outline(section.outline_numbering.map_or(1, |id| id.get() as u32 + 1));
+            }
             let mut result = encode_section_with_note_counters(
                 section,
                 i,

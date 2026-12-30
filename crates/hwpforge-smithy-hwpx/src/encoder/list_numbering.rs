@@ -48,6 +48,8 @@ pub(super) struct ListLedger {
     uses: Vec<ListUse>,
     scopes: Vec<ListScope>,
     table_sequence: usize,
+    outline_position: u32,
+    outlines: BTreeSet<u32>,
     budget: SplitBudget,
 }
 #[derive(Clone, Debug)]
@@ -119,6 +121,7 @@ struct DefinitionPlan {
     coordinates: Vec<MarkerCoordinates>,
     shape_keys: Vec<ParagraphShapeKey>,
     text_bytes: usize,
+    clone_first: bool,
     additional_shapes: usize,
 }
 struct Mark {
@@ -152,8 +155,13 @@ impl ListLedger {
             uses: Vec::new(),
             scopes: Vec::new(),
             table_sequence: 0,
+            outline_position: 1,
+            outlines: BTreeSet::new(),
             budget: SplitBudget::default(),
         }))
+    }
+    pub(super) fn select_outline(&mut self, position: u32) {
+        self.outline_position = position;
     }
     pub fn push_scope(&mut self, scope: ListScope) {
         self.scopes.push(scope);
@@ -174,6 +182,9 @@ impl ListLedger {
         prepared: Option<MarkerRequirement>,
     ) -> HwpxResult<Option<usize>> {
         let shape = self.source.para_shape(position)?;
+        if shape.heading_type == HeadingType::Outline {
+            self.outlines.insert(self.outline_position);
+        }
         if !self.targets.contains(&DefinitionKey {
             bullet: shape.heading_type == HeadingType::Bullet,
             position: shape.heading_id_ref,
@@ -426,10 +437,16 @@ impl ListLedger {
             shape_keys.push(k);
             coordinates.push(c);
         }
-        let Some(text_bytes) = bytes.checked_mul(segments.len() - 1) else {
+        let clone_first = !key.bullet
+            && self.outlines.contains(&key.position)
+            && segments[0].heads.iter().any(|(&level, metrics)| {
+                get_head(&self.source, false, key.position, level) != *metrics
+            });
+        let additional = segments.len() - 1 + usize::from(clone_first);
+        let Some(text_bytes) = bytes.checked_mul(additional) else {
             return Ok(Err(ApproximationReason::Budget));
         };
-        if self.budget.remaining(segments.len() - 1, text_bytes, copies.len()).is_none() {
+        if self.budget.remaining(additional, text_bytes, copies.len()).is_none() {
             return Ok(Err(ApproximationReason::Budget));
         }
         Ok(Ok(DefinitionPlan {
@@ -438,6 +455,7 @@ impl ListLedger {
             coordinates,
             shape_keys,
             text_bytes,
+            clone_first,
             additional_shapes: copies.len(),
         }))
     }
@@ -491,7 +509,11 @@ impl ListLedger {
                 {
                     self.budget = self
                         .budget
-                        .remaining(plan.segments.len() - 1, plan.text_bytes, plan.additional_shapes)
+                        .remaining(
+                            plan.segments.len() - 1 + usize::from(plan.clone_first),
+                            plan.text_bytes,
+                            plan.additional_shapes,
+                        )
                         .ok_or_else(|| invalid("unapproved split budget"))?;
                     Some(plan)
                 }
@@ -514,13 +536,16 @@ impl ListLedger {
                 used_shapes.insert(self.uses[id].original);
             }
             if let Some(plan) = plan {
-                let mut definitions = vec![key.position];
+                let mut definitions =
+                    if plan.clone_first { Vec::new() } else { vec![key.position] };
                 let base_fidelity = if key.bullet {
                     out.header_fidelity.bullet.get(&key.position).cloned()
                 } else {
                     out.header_fidelity.numbering.get(&key.position).cloned()
                 };
-                for segment in plan.segments.iter().skip(1) {
+                for (index, segment) in
+                    plan.segments.iter().enumerate().skip(usize::from(!plan.clone_first))
+                {
                     let position = if key.bullet {
                         let d: BulletDef = out
                             .bullet_at(key.position as usize - 1)
@@ -533,12 +558,14 @@ impl ListLedger {
                             .numbering_at(key.position as usize - 1)
                             .ok_or_else(|| invalid("missing numbering definition"))?
                             .clone();
-                        for h in &mut d.levels {
-                            if let Some(level) = level_index(h.level) {
-                                h.start = segment.starts[level];
+                        if index > 0 {
+                            for h in &mut d.levels {
+                                if let Some(level) = level_index(h.level) {
+                                    h.start = segment.starts[level];
+                                }
                             }
+                            d.start = segment.starts[0];
                         }
-                        d.start = segment.starts[0];
                         out.push_numbering(d);
                         out.numbering_count() as u32
                     };
@@ -618,21 +645,36 @@ impl ListLedger {
                         }
                     }
                 }
-                if definitions.len() > 1 {
+                let additional = definitions.len() - 1 + usize::from(plan.clone_first);
+                if additional > 0 {
                     warnings.push(EncodeWarning::ListNumberingSplit {
                         kind: if key.bullet { HeadingType::Bullet } else { HeadingType::Number },
                         definition_id: key.position,
-                        additional_definitions: definitions.len() - 1,
+                        additional_definitions: additional,
                     });
                 }
             } else {
                 let reason = reasons.iter().map(|r| r.message()).collect::<Vec<_>>().join("; ");
-                let (definition_warnings, has_conflicts) =
+                let (definition_warnings, has_conflicts) = if !key.bullet
+                    && self.outlines.contains(&key.position)
+                {
+                    // An unapproved split must not fall back to changing the outline's head.
+                    (
+                        vec![EncodeWarning::ContentLost {
+                            part: "Contents/header.xml".into(),
+                            path: crate::ParagraphPath(Vec::new()),
+                            kind: "list_marker_conflict".into(),
+                            reason: format!("numbering definition position {}: {reason}; shared outline definition retained", key.position),
+                        }],
+                        true,
+                    )
+                } else {
                     crate::list_marker_layout::project_first_uses(
                         &mut out,
                         ids.iter().map(|&id| (self.uses[id].original, &self.uses[id].requirement)),
                         Some(&reason),
-                    )?;
+                    )?
+                };
                 // Validate the local bundle before appending; never rescan earlier definitions.
                 validate_approximations(has_conflicts, &definition_warnings)?;
                 warnings.extend(definition_warnings);

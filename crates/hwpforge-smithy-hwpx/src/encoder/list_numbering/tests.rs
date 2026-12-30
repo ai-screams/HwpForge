@@ -954,3 +954,91 @@ fn prepared_compressed_markers_complete_with_one_budget_conflict() {
     let (_, warnings) = ledger.finish(&mut parts(xml)).unwrap();
     assert_eq!(warnings.iter().filter(|warning| matches!(warning,EncodeWarning::ContentLost{kind,..} if kind=="list_marker_conflict")).count(),1);
 }
+
+// 이것을 실패시키는 것: 개요가 고른 첫 번호 정의를 일반 목록의 글자 모양으로 덮는다.
+#[test]
+fn outline_definition_is_unchanged_by_shared_list_marker() {
+    let mut s = store();
+    s.list_marker_layouts.retain(|id, _| *id == 1);
+    s.para_shape_mut(ParaShapeIndex::new(0)).unwrap().heading_type = HeadingType::Outline;
+    let original = get_head(&s, false, 1, 1);
+    let mut l = ListLedger::new(&s).unwrap().unwrap();
+    assert!(l.record(&paragraph(0), ParaShapeIndex::new(0), &[], None).unwrap().is_none());
+    let mut p = record(&mut l, &[1]);
+    let (out, _) = l.finish(&mut p).unwrap();
+    assert_eq!(get_head(&out, false, 1, 1), original);
+    let shape = out.para_shape(ParaShapeIndex::new(1)).unwrap();
+    assert_ne!(shape.heading_id_ref, 1);
+    assert_eq!(get_head(&out, false, shape.heading_id_ref, 1).char_pr_id_ref, 1);
+}
+
+// 이것을 실패시키는 것: 구역에서 고른 개요 번호를 장부에 전달하지 않는다.
+#[test]
+fn selected_section_outline_survives_shared_list_encoding() {
+    use hwpforge_core::{Document, ImageStore, Section};
+    use hwpforge_foundation::NumberingIndex;
+    for position in [1, 2] {
+        let mut s = store();
+        s.list_marker_layouts.retain(|id, _| *id == 1);
+        s.para_shape_mut(ParaShapeIndex::new(0)).unwrap().heading_type = HeadingType::Outline;
+        s.para_shape_mut(ParaShapeIndex::new(1)).unwrap().heading_id_ref = position;
+        let original = get_head(&s, false, position, 1);
+        let mut section =
+            Section::with_paragraphs(vec![paragraph(0), paragraph(1)], Default::default());
+        section.outline_numbering = Some(NumberingIndex::new(position as usize - 1));
+        let mut document = Document::new();
+        document.add_section(section);
+        let encoded =
+            crate::HwpxEncoder::encode(&document.validate().unwrap(), &s, &ImageStore::new())
+                .unwrap();
+        let decoded = crate::HwpxDecoder::decode(&encoded).unwrap();
+        assert_eq!(
+            decoded.document.sections()[0].outline_numbering,
+            Some(NumberingIndex::new(position as usize - 1))
+        );
+        assert_eq!(get_head(&decoded.style_store, false, position, 1), original);
+        let p = &decoded.document.sections()[0].paragraphs[1];
+        assert_ne!(
+            decoded.style_store.para_shape(p.para_shape_id).unwrap().heading_id_ref,
+            position
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 복제 예산이 없을 때 공유 개요를 첫 사용 투영으로 덮는다.
+#[test]
+fn shared_outline_survives_exhausted_split_budget() {
+    let mut s = store();
+    s.list_marker_layouts.retain(|id, _| *id == 1);
+    s.para_shape_mut(ParaShapeIndex::new(0)).unwrap().heading_type = HeadingType::Outline;
+    let original = get_head(&s, false, 1, 1);
+    let mut l = ListLedger::new(&s).unwrap().unwrap();
+    l.budget.definitions = 0;
+    l.record(&paragraph(0), ParaShapeIndex::new(0), &[], None).unwrap();
+    let mut p = record(&mut l, &[1]);
+    let (out, warnings) = l.finish(&mut p).unwrap();
+    assert_eq!(get_head(&out, false, 1, 1), original);
+    assert_eq!(out.numbering_count(), s.numbering_count());
+    assert!(warnings.iter().any(
+        |w| matches!(w, EncodeWarning::ContentLost { kind, .. } if kind == "list_marker_conflict")
+    ));
+}
+
+// 이것을 실패시키는 것: 첫 복제본의 전체 시작값을 첫 단계의 시작값으로 덮는다.
+#[test]
+fn first_outline_isolation_copy_keeps_the_definition_start() {
+    let mut s = store();
+    let mut definition = s.numbering_at(0).unwrap().clone();
+    definition.start = 9;
+    s.push_numbering(definition);
+    s.list_marker_layouts.retain(|id, _| *id == 1);
+    s.para_shape_mut(ParaShapeIndex::new(0)).unwrap().heading_type = HeadingType::Outline;
+    s.para_shape_mut(ParaShapeIndex::new(1)).unwrap().heading_id_ref = 3;
+    let mut l = ListLedger::new(&s).unwrap().unwrap();
+    l.select_outline(3);
+    l.record(&paragraph(0), ParaShapeIndex::new(0), &[], None).unwrap();
+    let mut p = record(&mut l, &[1]);
+    let (out, _) = l.finish(&mut p).unwrap();
+    assert_eq!(out.numbering_at(2).unwrap().start, 9);
+    assert_eq!(out.numbering_at(3).unwrap().start, 9);
+}
