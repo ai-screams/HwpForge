@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- User-defined Word bookmarks, which are not imported, are now reported as `DOCX_CONTENT_OMITTED` with `bookmark`/`omit`. Names starting with `_`, which Word creates itself, are not reported, and the marked text is retained as before.
+
 - Word's setting to keep a row together (`cantSplit`) is not preserved in HWPX, so rows can split across pages. `DOCX_UNSUPPORTED_ATTRIBUTE` with `row_cant_split`/`omit` reports this loss; the occurrence count is the number of output rows whose effective setting is enabled after table style inheritance and direct overrides. Conditional table styles are not applied and retain their separate existing warnings.
 
 - 첫 쪽·짝홀 머리말·꼬리말 구분 경고는 활성 참조나 유효한 default가 있는 구역에서만 낸다. 참조 없이 플래그만 켜진 구역은 표시 손실로 진단하지 않는다.

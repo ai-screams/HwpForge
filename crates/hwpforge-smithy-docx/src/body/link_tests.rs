@@ -126,7 +126,7 @@ fn neutral_markers_preserve_simple_hyperlinks() {
         (
             "bookmarks",
             format!(
-                "<w:bookmarkStart w:id='1' w:name='mark'/>{}<w:bookmarkEnd w:id='1'/>",
+                "<w:bookmarkStart w:id='1' w:name='_GoBack'/>{}<w:bookmarkEnd w:id='1'/>",
                 run("saved")
             ),
         ),
@@ -152,6 +152,25 @@ fn neutral_markers_preserve_simple_hyperlinks() {
         assert_eq!(target_losses(&d), 0, "{name}");
         assert_eq!(warnings(&d), warnings(&plain), "{name}");
     }
+}
+// 이것을 실패시키는 것: 링크 안 사용자 책갈피의 손실 경고 생략 또는 링크 대상까지 제거.
+#[test]
+fn user_bookmarks_inside_links_warn_and_keep_the_target() {
+    let content = format!(
+        "<w:bookmarkStart w:id='1' w:name='mark'/>{}<w:bookmarkEnd w:id='1'/>",
+        run("saved")
+    );
+    let d = decode(
+        &format!("<w:p>{}</w:p>", link("a", &content)),
+        &relationship("a", "https://example.org"),
+    );
+    let p = &d.document.sections()[0].paragraphs[0];
+    assert_eq!(p.runs.len(), 1);
+    assert_eq!(hyperlink(&p.runs[0]), ("https://example.org", "saved"));
+    assert_eq!(target_losses(&d), 0);
+    let bookmarks: Vec<_> = d.warnings.iter().filter(|w| w.loss() == "bookmark").collect();
+    assert_eq!(bookmarks.len(), 1);
+    assert_eq!(bookmarks[0].count(), 1);
 }
 // 이것을 실패시키는 것: 링크 미보존, 주소 정규화, 표시 텍스트 변경, 정상 관계의 미해석 경고.
 #[test]

@@ -305,6 +305,28 @@ fn excluded_objects_do_not_leak_text_or_orphan_marks() {
     assert!(d.warnings.is_empty());
 }
 
+// 이것을 실패시키는 것: 사용자 책갈피 경고 생략, 끝 표식까지 셈, `_`로 시작하는 Word 책갈피나
+// 이름 없는 표식을 손실로 셈, 책갈피가 감싼 글자 제거.
+#[test]
+fn user_bookmarks_report_one_loss_per_definition() {
+    let mark = |id: u32, name: &str, text: &str| {
+        format!("<w:bookmarkStart w:id='{id}'{name}/><w:r><w:t>{text}</w:t></w:r><w:bookmarkEnd w:id='{id}'/>")
+    };
+    let d = decoded(&format!(
+        "<w:p>{}{}{}</w:p><w:bookmarkStart w:id='9' w:name='둘째'/><w:p>{}{}</w:p><w:bookmarkEnd w:id='9' w:name='둘째'/>",
+        mark(1, " w:name='_Toc1'", "A"),
+        mark(2, " w:name='part'", "B"),
+        mark(3, "", "C"),
+        mark(4, " w:name=''", "D"),
+        mark(5, " w:name='_GoBack'", "E"),
+    ));
+    assert_eq!(texts(&d), ["ABC", "DE"]);
+    let actual: Vec<_> =
+        d.warnings.iter().map(|w| (w.code(), w.loss(), w.action(), w.count())).collect();
+    assert_eq!(actual, [("DOCX_CONTENT_OMITTED", "bookmark", "omit", 2)]);
+    assert!(d.warnings[0].location().unwrap().contains("bookmarkStart"));
+}
+
 // 이것을 실패시키는 것: 링크/SDT 텍스트 누락, sdtPr/Choice 텍스트 유출,
 // Fallback 없음 손실 생략, 두 번째 Fallback 선택.
 #[test]

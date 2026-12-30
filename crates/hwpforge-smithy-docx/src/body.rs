@@ -56,6 +56,14 @@ fn is_neutral_word_markup(element: &Element, attribute: Option<&str>) -> bool {
         )
 }
 
+// Word names the bookmarks it creates itself (`_GoBack`, `_Toc…`, `_Ref…`) with a
+// leading underscore and hides them, so only other names are a user's own marks.
+fn is_user_bookmark(element: &Element) -> bool {
+    element.name == "bookmarkStart"
+        && attribute(element, W_NS.0, "name")
+            .is_some_and(|name| !name.is_empty() && !name.starts_with('_'))
+}
+
 fn empty_text_runs(runs: &[Run]) -> bool {
     runs.iter().all(|run| matches!(&run.content, RunContent::Text(text) if text.is_empty()))
 }
@@ -1220,6 +1228,15 @@ impl Body<'_> {
                     frame.passes_content = true;
                 }
                 _ if is_neutral_word_markup(element, None) => {
+                    if is_user_bookmark(element) {
+                        self.warn(
+                            Kind::ContentOmitted,
+                            location,
+                            || "Bookmark is not preserved",
+                            "bookmark",
+                            "omit",
+                        )?;
+                    }
                     frame.blocked = true;
                 }
                 "tblPrEx" => {
