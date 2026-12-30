@@ -122,5 +122,8 @@ pub(crate) fn page_length(
     } else {
         value
     };
+    if magnitude.len() < value.len() && magnitude.starts_with(['-', '+']) {
+        return Err("invalid numeric syntax");
+    }
     super::structural_length(magnitude, dimension)
 }

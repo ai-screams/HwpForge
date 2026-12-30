@@ -1264,3 +1264,22 @@ fn widow_control_resolves_defaults_styles_and_direct_overrides() {
         }
     }
 }
+
+// 이것을 실패시키는 것: 문서 기본값에서 따로 적힌 줄 간격 값과 유형을 범위 확인 없이 겹쳐 문서 전체를 거부.
+#[test]
+fn document_default_line_value_and_rule_in_separate_elements_recover() {
+    let d = read("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:line='30000000'/><w:spacing w:lineRule='exact'/></w:pPr></w:pPrDefault></w:docDefaults>", "<w:p/>");
+    let p = &d.document.sections()[0].paragraphs[0];
+    let s = &d.registry.para_shapes[p.para_shape_id.get()];
+    assert_eq!(
+        (s.line_spacing_type, s.line_spacing_value),
+        (LineSpacingType::Percentage, 12500000.0)
+    );
+    let warnings: Vec<_> = d
+        .warnings
+        .iter()
+        .filter(|w| w.code() == "DOCX_UNSUPPORTED_VALUE")
+        .map(|w| (w.loss(), w.action(), w.count(), w.location()))
+        .collect();
+    assert_eq!(warnings, [("format_value", "inherit_or_default", 1, Some("spacing"))]);
+}

@@ -353,12 +353,17 @@ impl Layout {
             (
                 if no_body {
                     Some("Margins leave no body extent; paper size retained with zero margins")
-                } else if !self.margins_present.iter().all(|p| *p) {
-                    Some(MISSING)
                 } else {
-                    self.negative_margins.then_some(
-                        "Negative top or bottom margin uses its magnitude; a taller header or footer can move the body",
-                    )
+                    match (self.margins_present.iter().all(|p| *p), self.negative_margins) {
+                        (true, false) => None,
+                        (false, false) => Some(MISSING),
+                        (true, true) => Some(
+                            "Negative top or bottom margin uses its magnitude; a taller header or footer can move the body",
+                        ),
+                        (false, true) => Some(
+                            "Missing section page setting uses Core defaults; negative top or bottom margin uses its magnitude",
+                        ),
+                    }
                 },
                 "page_margins",
             ),
@@ -393,6 +398,10 @@ impl Layout {
             if region_distance > body_distance {
                 *outer = body_distance;
                 *area = HwpUnit::ZERO;
+                // Without a body every margin becomes zero below; this distance is not kept.
+                if no_body {
+                    continue;
+                }
                 warn(
                     warnings,
                     part,

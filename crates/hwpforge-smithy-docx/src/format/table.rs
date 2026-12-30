@@ -31,8 +31,8 @@ pub(crate) struct TableProperties {
     pub(crate) border_widths: [Option<i32>; 6],
     pub(crate) width: Option<Option<i32>>,
     pub(crate) width_kind: WidthKind,
+    // The one declaration this width came from; the declaration list has another owner.
     pub(crate) width_diagnostic: Option<Rc<WidthDiagnostic>>,
-    pub(crate) width_diagnostics: Vec<Rc<WidthDiagnostic>>,
     pub(crate) indent: Option<i32>,
     pub(crate) alignment: Option<TableAlignment>,
     pub(crate) bidi: Option<bool>,
@@ -48,32 +48,31 @@ pub(crate) enum WidthKind {
     Pct,
     Unknown,
 }
+/// One automatic or nil table width declaration. Whether it warns is known only
+/// after every table using it has settled its widths, so the warning waits here
+/// instead of occupying a slot among the document warnings.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WidthDiagnostic {
-    warning_index: usize,
+    /// Document warning count at the declaration, then the serial that orders
+    /// delayed warnings sharing that count.
+    position: (usize, usize),
+    warning: DocxWarning,
     pub(crate) grid: std::cell::Cell<bool>,
     pub(crate) container: std::cell::Cell<bool>,
 }
-pub(crate) fn prepare_width_diagnostics<'a>(
-    diagnostics: impl IntoIterator<Item = &'a Rc<WidthDiagnostic>>,
-    warnings: &mut [DocxWarning],
-) {
-    // Numbering has saved positions in this vector. Keep every source slot
-    // until its existing finalizer has inserted and merged delayed warnings.
-    let decisions: std::collections::BTreeMap<_, _> = diagnostics
-        .into_iter()
-        .map(|d| (d.warning_index, !d.grid.get() || d.container.get()))
-        .collect();
-    for (index, warning) in warnings.iter_mut().enumerate() {
-        if let Some(retain) = decisions.get(&index) {
-            if let DocxWarning::TableWidthApproximated { action, .. } = warning {
-                *action = if *retain { "use_container" } else { "discard_table_width" };
-            }
-        }
-    }
-}
-pub(crate) fn finish_width_diagnostics(warnings: &mut Vec<DocxWarning>) {
-    warnings.retain(|warning| warning.action() != "discard_table_width");
+/// The list that owns new declarations and the serial shared with every other
+/// delayed warning of the document.
+pub(crate) type WidthDeclarations<'a> = (&'a mut Vec<Rc<WidthDiagnostic>>, &'a mut usize);
+/// The warning for all declarations whose width was approximated: the first one
+/// supplies the position and the example, the count covers every one.
+pub(crate) fn width_warning(
+    declarations: &[Rc<WidthDiagnostic>],
+) -> Option<((usize, usize), DocxWarning)> {
+    let kept = declarations.iter().filter(|d| !d.grid.get() || d.container.get());
+    let first = kept.clone().min_by_key(|d| d.position)?;
+    let mut warning = first.warning.clone();
+    *warning.count_mut() = kept.count() as u64;
+    Some((first.position, warning))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TableAlignment {
@@ -154,27 +153,13 @@ impl TableProperties {
             self.space_uncertainty.omit_format();
         }
     }
-    // Direct tables are transient; transfer every declaration to the document owner
-    // as part of reading it. Style definitions retain their own declaration list.
-    pub(crate) fn read_and_collect(
-        &mut self,
-        state: TableProperty,
-        e: &Element,
-        source: (&str, &str),
-        w: &mut Vec<DocxWarning>,
-        diagnostics: &mut Vec<Rc<WidthDiagnostic>>,
-    ) -> Result<TableProperty> {
-        let state = self.read(state, e, source.0, source.1, w)?;
-        diagnostics.append(&mut self.width_diagnostics);
-        Ok(state)
-    }
     pub(crate) fn read(
         &mut self,
         state: TableProperty,
         e: &Element,
-        part: &str,
-        at: &str,
+        (part, at): (&str, &str),
         w: &mut Vec<DocxWarning>,
+        (declarations, serial): WidthDeclarations<'_>,
     ) -> Result<TableProperty> {
         if child_admission(state.vocabulary_parent(), e) == Admission::Defer {
             self.space_uncertainty.omit_format();
@@ -195,8 +180,7 @@ impl TableProperties {
             (TableProperty::Root | TableProperty::CellRoot, "tblCellMar" | "tcMar") => {
                 Ok(TableProperty::Margins)
             }
-            // Only table roots own deferred width decisions. Cell roots use width()
-            // below, so they cannot create a declaration without a collector.
+            // Only table roots own deferred width decisions. Cell roots use width() below.
             (TableProperty::Root, "tblW") => {
                 if attr(e, "w").is_none() && matches!(attr(e, "type"), None | Some("dxa")) {
                     return Ok(TableProperty::Leaf);
@@ -210,17 +194,18 @@ impl TableProperties {
                 };
                 self.width_diagnostic = None;
                 self.width = Some(if matches!(self.width_kind, WidthKind::Auto | WidthKind::Nil) {
+                    let mut pending = Vec::new();
+                    warn(&mut pending, part, at, Kind::TableWidthApproximated,
+                        "table_width", "use_container",
+                        "Relative or automatic width uses the container and known column proportions")?;
                     let diagnostic = Rc::new(WidthDiagnostic {
-                        warning_index: w.len(),
+                        position: (w.len(), *serial),
+                        warning: pending.remove(0),
                         grid: false.into(),
                         container: false.into(),
                     });
-                    let mut pending = Vec::new();
-                    warn(&mut pending, part, at, Kind::TableWidthApproximated,
-                        "table_width", "pending_table_width",
-                        "Relative or automatic width uses the container and known column proportions")?;
-                    w.extend(pending);
-                    self.width_diagnostics.push(diagnostic.clone());
+                    *serial += 1;
+                    declarations.push(diagnostic.clone());
                     self.width_diagnostic = Some(diagnostic);
                     None
                 } else {

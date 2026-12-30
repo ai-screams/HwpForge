@@ -25,6 +25,8 @@ pub(crate) struct Definitions {
     style_names: Vec<Rc<str>>,
     style_hasher: RandomState,
     pub(crate) defaults: Delta,
+    // Automatic table widths declared by styles, in source order.
+    pub(super) width_declarations: Vec<Rc<table::WidthDiagnostic>>,
     pub(super) theme: Theme,
     pub(super) fonts: Fonts,
     pub(super) abstracts: HashMap<u32, BTreeMap<u32, super::lists::Level>>,
@@ -473,12 +475,13 @@ impl Definitions {
                                     Frame::TableLeaf(key)
                                 }
                                 (Frame::CellProperties(key), "shd") => {
+                                    let mut serial = 0;
                                     self.styles[key.0].as_mut().unwrap().table.read(
                                         table::TableProperty::CellRoot,
                                         &e,
-                                        part,
-                                        "shd",
+                                        (part, "shd"),
                                         warnings,
+                                        (&mut self.width_declarations, &mut serial),
                                     )?;
                                     diagnosed = true;
                                     Frame::TableProperties(key, table::TableProperty::Leaf)
@@ -490,7 +493,16 @@ impl Definitions {
                                     let mut props = std::mem::take(
                                         &mut self.styles[key.0].as_mut().unwrap().table,
                                     );
-                                    let state = props.read(state, &e, part, &e.name, warnings)?;
+                                    // Style declarations share serial 0, below every body
+                                    // position; among themselves the list order decides.
+                                    let mut serial = 0;
+                                    let state = props.read(
+                                        state,
+                                        &e,
+                                        (part, &e.name),
+                                        warnings,
+                                        (&mut self.width_declarations, &mut serial),
+                                    )?;
                                     self.styles[key.0].as_mut().unwrap().table = props;
                                     Frame::TableProperties(key, state)
                                 }
@@ -908,7 +920,13 @@ impl Definitions {
                                 marker_delta.overlay(&delta, false);
                                 marker.marker_char = marker_delta.char;
                             } else if let Some(target) = self.target(owner) {
-                                target.overlay(&delta, false);
+                                if matches!(owner, Owner::Defaults) {
+                                    // No later layer re-checks the defaults, so a line value and
+                                    // rule from separate elements are checked as they combine.
+                                    super::apply(target, &delta, false, part, &e.name, warnings)?;
+                                } else {
+                                    target.overlay(&delta, false);
+                                }
                             }
                             if w && e.name == "numPr"
                                 && matches!(parent, Frame::Properties(_, false))

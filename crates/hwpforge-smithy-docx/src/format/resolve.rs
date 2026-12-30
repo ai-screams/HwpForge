@@ -157,6 +157,8 @@ pub(crate) struct Resolver {
     pending_table_heights: HashMap<usize, crate::body::PendingHeight>,
     warning_serial: usize,
     field_warnings: Vec<((usize, usize), DocxWarning)>,
+    // Automatic table widths of the styles, then of each table in reading order.
+    width_declarations: Vec<Rc<table::WidthDiagnostic>>,
     pub(crate) default_tab_stop: i32,
     // Each marker loss below has a fixed kind, action and reason.
     marker_warnings: HashSet<(lists::ListRef, &'static str)>,
@@ -188,6 +190,7 @@ impl Resolver {
         let fallback_font = definitions.fonts.fallback()?;
         definitions.warn_numbering_links(warnings)?;
         let lists = lists::Lists::new(&definitions)?;
+        let width_declarations = std::mem::take(&mut definitions.width_declarations);
         let mut r = Self {
             definitions,
             registry: StyleRegistry::with_fonts(vec![]),
@@ -220,8 +223,10 @@ impl Resolver {
             pending_numbers: vec![],
             pending_shapes: vec![],
             pending_table_heights: HashMap::new(),
-            warning_serial: 0,
+            // Serial 0 belongs to the style declarations read before the body.
+            warning_serial: 1,
             field_warnings: Vec::new(),
+            width_declarations,
             default_tab_stop: 3600,
             marker_warnings: HashSet::new(),
             first_marker_layouts: HashMap::new(),
@@ -383,6 +388,8 @@ impl Resolver {
         Delta {
             para: ParaDelta {
                 num_id: Some(0),
+                // Turning numbering off also clears an inherited unreadable reference.
+                lost_num_id: Some(false),
                 outline: Some(9),
                 before: Some(0),
                 after: Some(0),

@@ -126,7 +126,14 @@ pub(crate) fn record<'a, L: std::fmt::Display, R: std::fmt::Display>(
     example: impl FnOnce() -> (Option<&'a str>, Option<L>, R),
 ) -> Result<()> {
     let key = (kind.code(), loss, action);
-    if let Some(first) = warnings.iter_mut().find(|w| (w.code(), w.loss(), w.action()) == key) {
+    #[cfg(test)]
+    LOOKUPS.with(|l| l.set((l.get().0 + 1, l.get().1)));
+    let compare = |w: &&mut DocxWarning| {
+        #[cfg(test)]
+        LOOKUPS.with(|l| l.set((l.get().0, l.get().1 + 1)));
+        (w.code(), w.loss(), w.action()) == key
+    };
+    if let Some(first) = warnings.iter_mut().find(compare) {
         *first.count_mut() = first.count().checked_add(1).ok_or_else(|| {
             DocxError::invalid(
                 first.part().unwrap_or("#unknown"),
@@ -143,6 +150,16 @@ pub(crate) fn record<'a, L: std::fmt::Display, R: std::fmt::Display>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+thread_local! {
+    // Calls of `record` and the warnings they compared, for cost assertions.
+    static LOOKUPS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+#[cfg(test)]
+pub(crate) fn take_lookups() -> (usize, usize) {
+    LOOKUPS.with(|l| l.replace((0, 0)))
+}
 
 #[cfg(test)]
 pub(crate) fn take_diagnostic_bytes() -> usize {

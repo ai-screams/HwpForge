@@ -266,6 +266,12 @@ impl Resolver {
         }
         Ok(())
     }
+    pub(crate) fn width_declarations(&mut self) -> table::WidthDeclarations<'_> {
+        (&mut self.width_declarations, &mut self.warning_serial)
+    }
+    // Table width declarations keep their positions: a table starts only after the
+    // paragraph before it has placed its split warning, and a declaration read before
+    // a break holds an earlier serial than that break.
     pub(crate) fn insert_warning_at(&mut self, index: usize, serial: usize) {
         for (position, _) in &mut self.field_warnings {
             if *position >= (index, serial) {
@@ -473,6 +479,11 @@ impl Resolver {
             .into_iter()
             .map(|(position, warning)| PositionedWarning { position, warning })
             .collect();
+        // Every scan has settled its table widths by now.
+        delayed.extend(
+            table::width_warning(&std::mem::take(&mut self.width_declarations))
+                .map(|(position, warning)| PositionedWarning { position, warning }),
+        );
         let mut assigned = HashSet::new();
         for &shape in &order {
             let &(_, number) = self.pending_shapes.get(shape).ok_or_else(invalid)?;

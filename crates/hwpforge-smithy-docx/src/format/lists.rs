@@ -303,13 +303,17 @@ impl Lists {
         part: &str,
         warnings: &mut Vec<DocxWarning>,
     ) -> Result<Option<ObservedList>> {
-        if para.lost_num_id == Some(true) {
+        // A number reference outside the identifier range loses the number, not the heading.
+        let lost = para.lost_num_id == Some(true);
+        if lost {
             reference_lost(part, warnings)?;
-            return Ok(None);
         }
         if let Some(level) = para.outline.filter(|&l| l < 9) {
             return outline(level as u8, para.num_id.is_some_and(|id| id != 0), part, warnings)
                 .map(|list| list.map(ObservedList::Ready));
+        }
+        if lost {
+            return Ok(None);
         }
         let Some(num) = para.num_id else {
             if para.num_present == Some(true) {

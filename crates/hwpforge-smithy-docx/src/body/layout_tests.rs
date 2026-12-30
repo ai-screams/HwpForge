@@ -992,3 +992,46 @@ fn transparent_wrappers_preserve_body_sections() {
         assert_eq!(losses(&d, "nested_section"), 1);
     }
 }
+
+const FULL_PAGE: &str = "<w:pgSz w:w='11906' w:h='16838'/>";
+fn margin_warnings(margins: &str) -> Vec<(&'static str, String)> {
+    let d = read(&format!("<w:sectPr>{FULL_PAGE}<w:pgMar {margins}/></w:sectPr>"));
+    d.warnings
+        .iter()
+        .filter(|w| matches!(w.loss(), "page_margins" | "header_distance" | "footer_distance"))
+        .map(|w| (w.loss(), w.message().to_owned()))
+        .collect()
+}
+
+// 이것을 실패시키는 것: 음수 부호를 뗀 뒤 남은 부호를 길이 파서가 한 번 더 떼게 둠.
+#[test]
+fn doubled_margin_signs_are_invalid() {
+    let margins = |top: &str| {
+        format!("<w:sectPr>{FULL_PAGE}<w:pgMar w:top='{top}' w:right='720' w:bottom='720' w:left='720' w:header='360' w:footer='360' w:gutter='0'/></w:sectPr>")
+    };
+    for top in ["-+720", "--720", "--0"] {
+        let error = decode_docx(&package(&margins(top), &[])).unwrap_err().to_string();
+        assert!(error.contains(top) && error.contains("invalid numeric syntax"), "{error}");
+    }
+    for (top, expected) in [("-720", 3600), ("+720", 3600), ("-0", 0)] {
+        let d = read(&margins(top));
+        let page = &d.document.sections()[0].page_settings;
+        assert_eq!((page.margin_top + page.header_margin).as_i32(), expected, "{top}");
+    }
+}
+
+// 이것을 실패시키는 것: 누락 문장이 음수 여백 사실을 가림, 본문이 없어 0으로 바꾼 거리의 경고를 남김.
+#[test]
+fn margin_warning_names_every_cause_and_only_kept_distances() {
+    const REST: &str = "w:right='720' w:bottom='720' w:header='360' w:footer='360' w:gutter='0'";
+    for (margins, expected) in [
+        (format!("w:top='-720' w:left='720' {REST}"), vec![("page_margins", "Negative top or bottom margin uses its magnitude; a taller header or footer can move the body")]),
+        (format!("w:top='720' {REST}"), vec![("page_margins", "Missing section page setting uses Core defaults")]),
+        (format!("w:top='-720' {REST}"), vec![("page_margins", "Missing section page setting uses Core defaults; negative top or bottom margin uses its magnitude")]),
+        ("w:top='9000' w:right='720' w:bottom='9000' w:left='720' w:header='9500' w:footer='9500' w:gutter='0'".to_owned(), vec![("page_margins", "Margins leave no body extent; paper size retained with zero margins")]),
+        ("w:top='720' w:right='720' w:bottom='720' w:left='720' w:header='1000' w:footer='1000' w:gutter='0'".to_owned(), vec![("header_distance", "Header/footer distance exceeds body margin; body extent preserved"), ("footer_distance", "Header/footer distance exceeds body margin; body extent preserved")]),
+    ] {
+        let expected: Vec<_> = expected.into_iter().map(|(l, m)| (l, m.to_owned())).collect();
+        assert_eq!(margin_warnings(&margins), expected, "{margins}");
+    }
+}

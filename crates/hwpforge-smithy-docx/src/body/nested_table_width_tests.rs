@@ -226,7 +226,6 @@ const CELL_WIDTH_BODIES: [(&str, &str, u64); 4] = [
 fn cell_table_width_warnings_preserve_first_location_and_count() {
     for (name, body, expected_count) in CELL_WIDTH_BODIES {
         let d = decode_docx(&package(body, &[])).unwrap();
-        assert!(!d.warnings.iter().any(|w| w.action() == "pending_table_width"), "{name}");
         let warnings: Vec<_> = d.warnings.iter().filter(|w| w.loss() == "table_width").collect();
         assert_eq!(warnings.len(), 1, "{name}");
         let w = warnings[0];
@@ -251,14 +250,12 @@ fn table_width_declarations_are_finalized_in_each_context() {
     for kind in ["auto", "nil"] {
         for nested in [false, true] {
             let d = decode(&inner(kind, "0", &grid(1134, 1134), ""), nested);
-            assert!(!d.warnings.iter().any(|w| w.action() == "pending_table_width"));
             assert_eq!(count(&d, "table_width", "use_container"), if nested { 0 } else { 1 });
         }
         for context in ["tblPr", "tcPr"] {
             let styles = format!("<w:styles xmlns:w='{}'><w:style w:type='table' w:styleId='T'><w:{context}><w:tblW w:type='{kind}'/></w:{context}></w:style></w:styles>", super::tests::W);
             let body = "<w:tbl><w:tblPr><w:tblStyle w:val='T'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
             let d = decode_docx(&package(body, &[("styles", "styles.xml", &styles)])).unwrap();
-            assert!(!d.warnings.iter().any(|w| w.action() == "pending_table_width"));
             assert_eq!(
                 count(&d, "table_width", "use_container"),
                 if context == "tblPr" { 1 } else { 0 }
@@ -398,4 +395,113 @@ fn zero_width_columns_do_not_refuse_the_document() {
     // A negative width stays a malformed grid.
     let body = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='-1'/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>";
     assert!(decode_docx(&package(body, &[])).is_err());
+}
+
+const FIELD: &str = "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText>DATE</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r><w:r><w:t>D</w:t></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>";
+// Its warning waits for the end of the document, like the table width warning.
+const LINK: &str =
+    "<w:p><w:hyperlink w:anchor='x' w:tooltip='t'><w:r><w:t>A</w:t></w:r></w:hyperlink></w:p>";
+fn one_cell(properties: &str, grid: bool, content: &str) -> String {
+    let grid = if grid { "<w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid>" } else { "" };
+    format!("<w:tbl><w:tblPr>{properties}</w:tblPr>{grid}<w:tr><w:tc><w:tcPr><w:tcW w:w='2000' w:type='dxa'/></w:tcPr>{content}</w:tc></w:tr></w:tbl>")
+}
+fn delayed(d: &DocxDecoded) -> Vec<(&str, u64, Option<&str>)> {
+    d.warnings
+        .iter()
+        .filter(|w| {
+            matches!(w.loss(), "field_function" | "hyperlink_target" | "list_numbering_split")
+                || w.action() == "use_container"
+        })
+        .map(|w| (w.loss(), w.count(), w.location().filter(|_| w.loss() == "table_width")))
+        .collect()
+}
+
+// 이것을 실패시키는 것: 선언이 순번을 소비하지 않음, 첫 유지 선언 대신 다른 선언의 자리·예시 사용,
+// 버려진 선언을 횟수나 자리에 포함, 폭 경고를 다른 지연 경고 뒤로 모음.
+#[test]
+fn auto_width_warning_keeps_its_place_among_other_warnings() {
+    const AUTO: &str = "<w:tblW w:type='auto'/>";
+    const NIL: &str = "<w:tblW w:type='nil'/>";
+    let kept = |properties| one_cell(properties, true, "<w:p/>");
+    // A nested table with a complete grid keeps the grid; its declaration does not warn.
+    let discarded = one_cell("<w:tblW w:w='2000'/>", true, &(kept(AUTO) + "<w:p/>"));
+    for (body, expected) in [
+        (
+            format!("{FIELD}{}", kept(AUTO)),
+            vec![("field_function", 1, None), ("table_width", 1, Some("tblW#16"))],
+        ),
+        (
+            format!("{}{FIELD}{}", kept(AUTO), kept(NIL)),
+            vec![("table_width", 2, Some("tblW#5")), ("field_function", 1, None)],
+        ),
+        (
+            format!("{discarded}{FIELD}{}", kept(NIL)),
+            vec![("field_function", 1, None), ("table_width", 1, Some("tblW#36"))],
+        ),
+        (
+            one_cell(AUTO, true, LINK),
+            vec![("table_width", 1, Some("tblW#5")), ("hyperlink_target", 1, None)],
+        ),
+        (
+            format!("{LINK}{}", one_cell(AUTO, true, LINK)),
+            vec![("hyperlink_target", 2, None), ("table_width", 1, Some("tblW#9"))],
+        ),
+    ] {
+        let d = decode_docx(&package(&format!("{body}<w:p/>"), &[])).unwrap();
+        assert_eq!(delayed(&d), expected, "{body}");
+    }
+    // A style declaration no table uses still warns, ahead of every body warning.
+    let styles = format!("<w:styles xmlns:w='{}'><w:style w:type='table' w:styleId='a'><w:tblPr>{AUTO}</w:tblPr></w:style><w:style w:type='table' w:styleId='b'><w:tblPr>{NIL}</w:tblPr></w:style></w:styles>", super::tests::W);
+    let d = decode_docx(&package(LINK, &[("styles", "styles.xml", &styles)])).unwrap();
+    assert_eq!(delayed(&d), [("table_width", 2, Some("tblW")), ("hyperlink_target", 1, None)]);
+    let first = d.warnings.iter().find(|w| w.loss() == "table_width").unwrap();
+    assert_eq!(first.part(), Some("text/styles.xml"));
+}
+
+// 이것을 실패시키는 것: 번호가 저장한 경고 자리와 폭 선언의 자리를 서로 다른 기준으로 셈,
+// 선언의 자리를 표 끝이나 문서 끝으로 미룸.
+#[test]
+fn auto_width_warning_keeps_its_place_among_numbering_warnings() {
+    const AUTO: &str = "<w:tblW w:type='auto'/>";
+    let item = |text: &str| {
+        format!("<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>")
+    };
+    let numbering = format!("<w:numbering xmlns:w='{}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num></w:numbering>", super::tests::W);
+    let body = |outer: &str, inner: &str, tail: &str| {
+        let nested = one_cell(inner, false, &item("c"));
+        let table = one_cell(outer, true, &format!("{}{nested}{}", item("b"), item("d")));
+        format!("{}{table}{}{tail}<w:p/>", item("a"), item("e"))
+    };
+    for (body, expected) in [
+        (
+            body(AUTO, AUTO, ""),
+            vec![("table_width", 2, Some("tblW#12")), ("list_numbering_split", 4, None)],
+        ),
+        (
+            body("", AUTO, ""),
+            vec![("list_numbering_split", 4, None), ("table_width", 1, Some("tblW#27"))],
+        ),
+        (
+            body("", "", &one_cell(AUTO, false, "<w:p/>")),
+            vec![("list_numbering_split", 4, None), ("table_width", 1, Some("tblW#54"))],
+        ),
+    ] {
+        let d =
+            decode_docx(&package(&body, &[("numbering", "numbering.xml", &numbering)])).unwrap();
+        assert_eq!(delayed(&d), expected, "{body}");
+    }
+}
+
+// 이것을 실패시키는 것: 자동 폭 선언마다 문서 경고 목록에 임시 자리를 두어
+// 경고 기록 한 번이 선언 수만큼 비교하게 하는 것.
+#[test]
+fn auto_width_declarations_do_not_lengthen_warning_lookups() {
+    let table = one_cell("<w:tblW w:type='auto'/>", true, "<w:p/>");
+    let hidden = "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>A</w:t></w:r></w:p>";
+    let body = table.repeat(256) + &hidden.repeat(1024);
+    crate::warning::take_lookups();
+    let d = decode_docx(&package(&body, &[])).unwrap();
+    let (calls, compared) = crate::warning::take_lookups();
+    assert!(compared <= calls * d.warnings.len(), "{compared} > {calls} * {}", d.warnings.len());
+    assert_eq!(count(&d, "table_width", "use_container"), 256);
 }

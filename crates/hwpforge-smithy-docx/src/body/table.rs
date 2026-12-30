@@ -97,7 +97,6 @@ pub(super) struct Tables {
     pub(super) pending: Vec<(usize, WidthPlan)>,
     positions: usize,
     fillers: usize,
-    pub(super) width_diagnostics: Vec<Rc<properties::WidthDiagnostic>>,
 }
 impl Tables {
     pub(super) fn unsupported_space_format(&mut self) {
@@ -414,12 +413,12 @@ impl Body<'_> {
                 source.style = style;
             }
             (Node::TableProperties(state), _) => {
-                next = Node::TableProperties(source.properties.read_and_collect(
+                next = Node::TableProperties(source.properties.read(
                     *state,
                     e,
                     (self.part, &at),
                     self.warnings,
-                    &mut self.tables.width_diagnostics,
+                    self.resolver.as_mut().unwrap().width_declarations(),
                 )?);
             }
             (Node::CellProperties(TableProperty::CellRoot), "vAlign") => {
@@ -488,9 +487,9 @@ impl Body<'_> {
                 next = Node::CellProperties(source.cell.as_mut().unwrap().properties.read(
                     *state,
                     e,
-                    self.part,
-                    &at,
+                    (self.part, &at),
                     self.warnings,
+                    self.resolver.as_mut().unwrap().width_declarations(),
                 )?)
             }
             _ => {

@@ -3222,3 +3222,24 @@ fn korean_templates_and_unsupported_formats_keep_contracts() {
         assert_eq!(loss_count(&d, "numbering_sequence"), 1);
     }
 }
+
+// 이것을 실패시키는 것: 범위 밖 번호 참조를 개요 수준보다 먼저 처리해 제목의 수준을 버림.
+#[test]
+fn number_reference_outside_the_identifier_range_keeps_the_outline_level() {
+    let body = "<w:p><w:pPr><w:numPr><w:numId w:val='4294967296'/></w:numPr><w:outlineLvl w:val='1'/></w:pPr><w:r><w:t>H</w:t></w:r></w:p>";
+    let d = read("", body);
+    assert_eq!(lists(&d), [Some(ParagraphListRef::Outline { level: 1 })]);
+    assert_eq!(count(&d, "DOCX_LIST_REFERENCE_LOST"), 1);
+    assert_eq!(count(&d, "DOCX_HEADING_NUMBER_LOST"), 0);
+}
+
+// 이것을 실패시키는 것: 표가 만드는 빈 문단이 스타일에서 물려받은 읽지 못한 번호 참조를 끄지 않음.
+#[test]
+fn synthesized_paragraphs_do_not_report_an_inherited_lost_reference() {
+    let styles = format!("<w:styles xmlns:w='{W}'><w:style w:type='paragraph' w:default='1' w:styleId='n'><w:pPr><w:numPr><w:numId w:val='4294967296'/></w:numPr></w:pPr></w:style></w:styles>");
+    let table = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc/></w:tr></w:tbl>";
+    for (body, expected) in [("<w:p/>".to_owned(), 1), (format!("{table}<w:p/>"), 2)] {
+        let d = decode_docx(&package(&body, &[("styles", "styles.xml", &styles)])).unwrap();
+        assert_eq!(count(&d, "DOCX_LIST_REFERENCE_LOST"), expected, "{body}");
+    }
+}
