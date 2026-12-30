@@ -46,7 +46,13 @@ print([w["code"] for w in result.report["warnings"]])              # ['IMAGE_EMB
 
 `doc.to_md()`의 `.text`는 Markdown, `.report["warnings"]`는 경고 목록입니다. styled·lossy는 종류·소속·생략 손실을 `REPRESENTATION_LOST`와 원래 Core 위치를 담은 전체 메시지로 보고합니다. styled는 원래 빈 일반 각주·미주를 참조·정의 없이 생략하고 번호를 소비하지 않으며, lossy는 빈 주석도 인라인으로 씁니다. 자세한 조건은 [Markdown 쓰기 손실 경고](../markdown-bridge.md#markdown-쓰기-손실-경고), 코드 해석은 [경고 안내](results-and-errors.md)를 참고하세요.
 
-styled 쓰기는 각주·미주의 실제 목록·이어지는 문단·제목·코드·표·그림을 정의 안에 보존합니다. 메모 밖 중첩 주석은 별도 참조·정의로 쓰고, 보존한 중첩 발생처마다 `PLACEMENT_INCOMPATIBLE`을 냅니다. 다만 원래 빈 주석은 생략하며, 원래 빈 주석은 아니지만 그린 본문이 빈 중첩 주석(LF·CR·비분리 공백·책갈피만 있는 경우 등)은 `(주: …)` 인라인 표현으로 쓰고 `REPRESENTATION_LOST`의 `container_flattened`를 냅니다. 쓰기 경고는 원래 Core run 경로를 가리키며 Rust에서는 `path: Some(…)`, `range: None`입니다. 메모 본문 안 주석은 기존 `(주: …)` 표현을 유지합니다. `.report["warnings"]`의 기존 형식은 유지됩니다.
+styled 쓰기는 각주·미주의 실제 목록·이어지는 문단·제목·코드·식별 가능한 인용·표·그림을 정의 안에 보존합니다. 메모 밖 중첩 주석은 별도 참조·정의로 쓰고, 보존한 중첩 발생처마다 `PLACEMENT_INCOMPATIBLE`을 냅니다. 다만 원래 빈 주석은 생략하며, 원래 빈 주석은 아니지만 그린 본문이 빈 중첩 주석(LF·CR·비분리 공백·책갈피만 있는 경우 등)은 `(주: …)` 인라인 표현으로 쓰고 `REPRESENTATION_LOST`의 `container_flattened`를 냅니다. 쓰기 경고는 원래 Core run 경로를 가리키며 Rust에서는 `path: Some(…)`, `range: None`입니다. 메모 본문 안 주석은 기존 `(주: …)` 표현을 유지합니다. `.report["warnings"]`의 기존 형식은 유지됩니다.
+
+파일 스타일 조회를 사용하는 styled·lossy는 본문 문단의 스타일 참조 이름이 정확히 `blockquote`이고, 실제 `>` 출력이 인용 블록 하나 안의 문단 하나로 되읽힐 때 복구합니다. 강조·링크·줄바꿈·캡션 없는 인라인 그림은 허용합니다. 표·캡션 있는 그림·내용이나 캡션이 블록을 내는 도형은 제외하며, 글 자체가 인용 안에서 코드·HTML 등 별도 블록을 만들어도 기존 비인용 경로로 씁니다. 이 출력 판정은 styled 주석 인용에도 적용합니다. 빈 출력에는 인용 손실 경고를 내지 않습니다. 실제 제목·목록·유효한 이어짐을 우선하며, 모양 번호·여백·기울임만으로 인용을 추정하지 않습니다. styled 주석 인용은 각주 역할의 `__hwpforge_md_footnote_blockquote`, 미주 역할의 `__hwpforge_md_endnote_blockquote`만 복구합니다. 다른 역할로 옮긴 이름과 표식 없는 이전 주석 파일은 자동 복구하지 않습니다. lossy 주석은 기존 한 줄 투영을 유지합니다.
+
+`REPRESENTATION_LOST`의 `blockquote` / `nesting_flattened`는 중첩 깊이를 한 수준으로 읽은 손실, `blockquote` / `container_flattened`는 목록 소속을 유지하며 인용을 평탄화한 읽기 손실 또는 식별한 인용을 표 칸의 인라인 내용으로 쓰거나, 바깥 문단을 위 출력 조건에 따라 비인용 경로로 쓴 손실입니다. 읽기는 원문 전체의 UTF-8 바이트 범위, 쓰기는 실제 손실 문단(표 칸 또는 바깥 문단)의 Core 경로를 보고합니다. 정의를 여러 번 전개해도 읽기 경고는 원문 발생 수만큼만 나옵니다. lossy 주석의 기존 컨테이너 손실에 인용 손실을 중복 보고하지 않습니다.
+
+실제로 복구된 본문 인용은 왼쪽 여백이 기본 템플릿의 20pt와 정확히 같고 같은 모양의 모든 사용처가 그 여백을 돌려받을 때만 `PARAGRAPH_MEASURE_LOST`의 `margin_left`를 면제합니다. 다른 여백·미복구 공유 사용처·안전 검사 후 평문 대체에는 경고가 남습니다. 첫 줄 `indent`와 각주·미주의 여백·들여쓰기 경고도 유지합니다.
 
 ```python
 doc = hwpforge.Document.open("hancom.hwpx")
