@@ -65,6 +65,11 @@ pub(crate) fn requires_inline_text_markup(text: &str) -> bool {
 /// - `U+001F` → `<hp:fwSpace/>` (mirrors the HWP5 wire control byte for the
 ///   "fixed-width space" so the round-trip through Core is lossless)
 pub(crate) fn encode_inline_text_xml(text: &str) -> String {
+    encode_inline_text_xml_with_prefix(text, "hp")
+}
+
+fn encode_inline_text_xml_with_prefix(text: &str, prefix: &str) -> String {
+    let ns = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
     if text.is_empty() {
         return String::new();
     }
@@ -84,19 +89,19 @@ pub(crate) fn encode_inline_text_xml(text: &str) -> String {
         match ch {
             '\n' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:lineBreak/>");
+                encoded.push_str(&format!("<{ns}lineBreak/>"));
             }
             '\t' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:tab/>");
+                encoded.push_str(&format!("<{ns}tab/>"));
             }
             '\u{00A0}' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:nbSpace/>");
+                encoded.push_str(&format!("<{ns}nbSpace/>"));
             }
             '\u{001F}' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:fwSpace/>");
+                encoded.push_str(&format!("<{ns}fwSpace/>"));
             }
             _ => plain.push(ch),
         }
@@ -109,10 +114,16 @@ pub(crate) fn encode_inline_text_xml(text: &str) -> String {
 /// Wraps plain-text content in an `<hp:t>` element, emitting mixed content
 /// when necessary.
 pub(crate) fn build_text_element_xml(text: &str) -> String {
+    build_text_element_xml_with_prefix(text, "hp")
+}
+
+/// Wraps text with a validated paragraph namespace prefix, or the default namespace.
+pub(crate) fn build_text_element_xml_with_prefix(text: &str, prefix: &str) -> String {
+    let ns = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
     if text.is_empty() {
-        "<hp:t/>".to_string()
+        format!("<{ns}t/>")
     } else {
-        format!("<hp:t>{}</hp:t>", encode_inline_text_xml(text))
+        format!("<{ns}t>{}</{ns}t>", encode_inline_text_xml_with_prefix(text, prefix))
     }
 }
 
@@ -252,6 +263,32 @@ mod recreation_tests {
                 Err(reason.to_owned()),
                 "{inner}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use crate::test_support::xml::Element;
+
+    // 이것을 실패시키는 것: 접두어 분기 고정, 빈 t 확장, 인라인 토큰 접두어 고정.
+    #[test]
+    fn text_prefix_covers_empty_and_inline_tokens() {
+        for (prefix, tag, children) in [
+            ("p", "p:t", ["p:lineBreak", "p:tab", "p:nbSpace", "p:fwSpace"]),
+            ("", "t", ["lineBreak", "tab", "nbSpace", "fwSpace"]),
+        ] {
+            let empty = build_text_element_xml_with_prefix("", prefix);
+            assert_eq!(Element::parse(&empty).name, tag);
+            assert_eq!(empty, format!("<{tag}/>"));
+            let tree = Element::parse(&build_text_element_xml_with_prefix(
+                "hp:값\n\t\u{00a0}\u{001f}",
+                prefix,
+            ));
+            assert_eq!(tree.name, tag);
+            assert_eq!(tree.text, "hp:값");
+            assert_eq!(tree.child_names(), children);
         }
     }
 }
