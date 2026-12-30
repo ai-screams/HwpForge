@@ -22,6 +22,7 @@ const MAIN_TYPE: &str =
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RelationshipKind {
     OfficeDocument,
+    CoreProperties,
     Styles,
     Numbering,
     Settings,
@@ -36,6 +37,9 @@ pub(crate) enum RelationshipKind {
 }
 impl RelationshipKind {
     fn parse(uri: &str) -> Self {
+        if uri == "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" {
+            return Self::CoreProperties;
+        }
         match uri.strip_prefix(OFFICE_REL) {
             Some("officeDocument") => Self::OfficeDocument,
             Some("styles") => Self::Styles,
@@ -70,6 +74,9 @@ impl RelationshipKind {
     fn expected_type(&self) -> Option<&'static str> {
         match self {
             Self::OfficeDocument => Some(MAIN_TYPE),
+            Self::CoreProperties => {
+                Some("application/vnd.openxmlformats-package.core-properties+xml")
+            }
             Self::Styles => {
                 Some("application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml")
             }
@@ -230,6 +237,9 @@ pub(crate) struct DocxPackage<'a> {
     pub(crate) main: Part,
     /// Main-part relationships in XML order, including unknown kinds and externals.
     pub(crate) relationships: Vec<Relationship>,
+    /// Root properties are optional even when resolution fails.
+    pub(crate) core_properties: Option<Result<Relationship>>,
+    pub(crate) custom_properties: bool,
     /// Continue this budget when walking content parts.
     pub(crate) text_budget: TextBudget,
 }
@@ -252,6 +262,8 @@ impl<'a> DocxPackage<'a> {
             names,
             main: Part::new(usize::MAX, Rc::from(""), None),
             relationships: Vec::new(),
+            core_properties: None,
+            custom_properties: false,
             text_budget: TextBudget::default(),
         };
         let types = {
@@ -265,7 +277,7 @@ impl<'a> DocxPackage<'a> {
             parse_relationships(&bytes, ROOT_RELS, &mut result.text_budget)?
         };
         let candidates: Vec<_> =
-            root.into_iter().filter(|r| r.kind == RelationshipKind::OfficeDocument).collect();
+            root.iter().filter(|r| r.kind == RelationshipKind::OfficeDocument).collect();
         if candidates.len() != 1 {
             return Err(DocxError::invalid(
                 ROOT_RELS,
@@ -278,7 +290,7 @@ impl<'a> DocxPackage<'a> {
         }
         let mut paths = ResolvedPaths::default();
         let relationship =
-            Self::resolve("", ROOT_RELS, &candidates[0], &types, &mut paths, &mut HashMap::new())?;
+            Self::resolve("", ROOT_RELS, candidates[0], &types, &mut paths, &mut HashMap::new())?;
         result.main = match relationship.target {
             Target::Internal(part) => part,
             Target::External(target) => {
@@ -326,6 +338,24 @@ impl<'a> DocxPackage<'a> {
                     &mut targets,
                 )?);
             }
+        }
+        // Resolve new optional targets last so their work cannot consume the
+        // mandatory relationships' path budget or reject previously accepted input.
+        result.custom_properties = root.iter().any(|r| {
+            matches!(&r.kind, RelationshipKind::Other(uri)
+                if uri.strip_prefix(OFFICE_REL) == Some("custom-properties"))
+        });
+        let mut properties = root.iter().filter(|r| r.kind == RelationshipKind::CoreProperties);
+        if let Some(property) = properties.next() {
+            result.core_properties = Some(if properties.next().is_some() {
+                Err(DocxError::invalid(
+                    ROOT_RELS,
+                    "Relationship",
+                    "multiple core-properties relationships",
+                ))
+            } else {
+                Self::resolve("", ROOT_RELS, property, &types, &mut paths, &mut HashMap::new())
+            });
         }
         Ok(result)
     }

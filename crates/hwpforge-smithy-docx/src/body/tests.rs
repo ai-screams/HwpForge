@@ -1302,3 +1302,21 @@ fn alternate_field_boundaries_follow_selected_branch() {
     ))
     .is_err());
 }
+
+// 이것을 실패시키는 것: 속성에 별도 text budget 사용, 한도 오류 전파, 실패 전 metadata 일부 채택.
+#[test]
+fn document_properties_share_remaining_text_budget() {
+    let source = format!("<p:coreProperties xmlns:p='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:d='http://purl.org/dc/elements/1.1/'><d:title>Title</d:title><d:creator>{}</d:creator></p:coreProperties>", "x".repeat(4096));
+    let bytes = super::image_tests::docx::package_with_properties(&source);
+    let mut package = crate::package::DocxPackage::open(&bytes).unwrap();
+    package.text_budget.add("body.xml", "t", crate::xml::MAX_TEXT_BYTES - 1024).unwrap();
+    let mut warnings = Vec::new();
+    let metadata = super::properties::read(&mut package, &mut warnings).unwrap();
+    assert_eq!(metadata, hwpforge_core::Metadata::default());
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        (warnings[0].code(), warnings[0].loss(), warnings[0].count()),
+        ("DOCX_OPTIONAL_PART_OMITTED", "document_properties", 1)
+    );
+    assert!(warnings[0].message().contains("resource limit"));
+}

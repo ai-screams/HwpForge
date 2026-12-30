@@ -19,6 +19,7 @@ mod header_footer;
 mod images;
 mod layout;
 mod links;
+mod properties;
 mod table;
 use layout::{Break, DecodedSection, Layout, Origin, Relations};
 use std::{
@@ -101,7 +102,7 @@ fn root_for(kind: &RelationshipKind) -> Option<&'static str> {
         Endnotes => Some("endnotes"),
         Comments => Some("comments"),
         Theme => Some("theme"),
-        Image | Other(_) => None,
+        CoreProperties | Image | Other(_) => None,
     }
 }
 
@@ -309,7 +310,9 @@ fn decode_package(mut package: DocxPackage<'_>) -> Result<DocxDecoded> {
     });
     compatibility.diagnose(has_table, &main, &mut warnings)?;
     let registry = resolver.registry;
+    let metadata = properties::read(&mut package, &mut warnings)?;
     let mut document = Document::new();
+    document.set_metadata(metadata);
     document.set_layout_profile(hwpforge_core::LayoutProfile::WordCompatible);
     for section in sections {
         debug_assert_eq!(section.origins.len(), section.core.paragraphs.len());

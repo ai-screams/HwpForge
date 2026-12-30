@@ -1495,3 +1495,117 @@ fn metadata_identifier_boundaries_are_checked_before_keys() {
         }
     }
 }
+
+fn properties_document(relations: &str, mime: &str, property: Option<&str>) -> Vec<u8> {
+    let root =
+        rels(&format!("{}{relations}", rel("main", "officeDocument", "custom/main.xml", "")));
+    let ct = types(&format!("<c:Default Extension='xml' ContentType='{MAIN_TYPE}'/><c:Override PartName='/docProps/core.xml' ContentType='{mime}'/>"));
+    let mut entries = vec![
+        ("[Content_Types].xml", ct.as_str()),
+        ("_rels/.rels", root.as_str()),
+        ("custom/main.xml", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"),
+    ];
+    if let Some(property) = property {
+        entries.push(("docProps/core.xml", property));
+    }
+    zip(&entries)
+}
+const PROPERTIES_REL: &str = "<r:Relationship Id='props' Type='http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties' Target='docProps/core.xml'/>";
+const PROPERTIES_TYPE: &str = "application/vnd.openxmlformats-package.core-properties+xml";
+fn properties(children: &str) -> String {
+    format!("<p:coreProperties xmlns:p='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:d='http://purl.org/dc/elements/1.1/' xmlns:t='http://purl.org/dc/terms/'>{children}</p:coreProperties>")
+}
+fn properties_warnings(d: &crate::DocxDecoded) -> Vec<(&str, u64)> {
+    d.warnings
+        .iter()
+        .filter(|w| w.loss() == "document_properties")
+        .map(|w| {
+            assert_eq!(w.action(), "omit");
+            assert!(!w.message().contains("PRIVATE"));
+            (w.code(), w.count())
+        })
+        .collect()
+}
+// 이것을 실패시키는 것: 루트 관계 누락, 접두사 비교, 참조·CDATA 절단, 빈 값 보존, 중첩 요소 채택.
+#[test]
+fn document_properties_values() {
+    for (children, title, author) in [
+        ("<d:title>  A&amp;B<![CDATA[ <C>]]>&#xAC00; </d:title><d:creator> Name&#32;X </d:creator>", Some("A&B <C>가"), Some("Name X")),
+        ("<d:title> &#32;<![CDATA[  ]]></d:title><d:creator>  </d:creator>", None, None),
+        ("<p:wrapper><d:title>PRIVATE</d:title><d:creator>PRIVATE</d:creator></p:wrapper><p:title>PRIVATE</p:title>", None, None),
+    ] {
+        let d = crate::decode_docx(&properties_document(PROPERTIES_REL, PROPERTIES_TYPE, Some(&properties(children)))).unwrap();
+        assert_eq!(d.document.metadata().title.as_deref(), title);
+        assert_eq!(d.document.metadata().author.as_deref(), author);
+        assert_eq!(d.document.sections()[0].paragraphs[0].text_content(), "Body");
+    }
+}
+// 이것을 실패시키는 것: 제외 속성마다 중복 경고, 관리 값 경고, 사용자 지정 관계 누락, 값 유출.
+#[test]
+fn document_properties_omissions() {
+    let custom = rel("custom", "custom-properties", "missing-custom.xml", "");
+    for (children, relations, expected) in [
+        ("<d:subject>PRIVATE</d:subject><d:description>PRIVATE</d:description><p:keywords>PRIVATE</p:keywords><p:category>PRIVATE</p:category><p:contentStatus>PRIVATE</p:contentStatus><d:identifier>PRIVATE</d:identifier><d:language>PRIVATE</d:language>", PROPERTIES_REL.to_owned(), 1),
+        ("<t:created>PRIVATE</t:created><t:modified>PRIVATE</t:modified><p:lastModifiedBy>PRIVATE</p:lastModifiedBy><p:lastPrinted>PRIVATE</p:lastPrinted><p:revision>PRIVATE</p:revision><p:version>PRIVATE</p:version><d:subject>  </d:subject>", PROPERTIES_REL.to_owned(), 0),
+        ("", custom.clone(), 1),
+        ("<d:subject>PRIVATE</d:subject>", format!("{PROPERTIES_REL}{custom}"), 1),
+    ] {
+        let d = crate::decode_docx(&properties_document(&relations, PROPERTIES_TYPE, Some(&properties(children)))).unwrap();
+        let warnings = properties_warnings(&d);
+        assert_eq!(warnings, if expected == 0 { vec![] } else { vec![("DOCX_CONTENT_OMITTED", 1)] });
+        // 이것을 실패시키는 것: 속성 part에서 나온 손실을 관계 part로 알림.
+        let parts: Vec<_> =
+            d.warnings.iter().filter(|w| w.loss() == "document_properties").map(|w| w.part()).collect();
+        let from_part = children.contains("<d:subject>");
+        assert!(parts.iter().all(|p| p.unwrap().ends_with("core.xml") == from_part), "{parts:?}");
+        if children.contains("<d:description>") {
+            let message = d.warnings.iter().find(|w| w.loss() == "document_properties").unwrap().message();
+            for name in ["subject", "description", "keywords", "category", "contentStatus", "identifier", "language"] { assert!(message.contains(name), "{name}: {message}"); }
+        }
+    }
+}
+// 이것을 실패시키는 것: 선택·읽기·XML 실패 전파, 부분 metadata 채택, DTD/한도 오류로 본문 거부.
+#[test]
+fn document_properties_optional_failures() {
+    let fragmented = properties(&format!(
+        "<d:title>{}<p:split/>{}</d:title>",
+        "x".repeat(xml::MAX_VALUE_BYTES / 2),
+        "x".repeat(xml::MAX_VALUE_BYTES / 2 + 1)
+    ));
+    let valid = properties("<d:title>PRIVATE</d:title>");
+    let oversized =
+        properties(&format!("<d:title>{}</d:title>", "x".repeat(xml::MAX_VALUE_BYTES + 1)));
+    let duplicate =
+        format!("{PROPERTIES_REL}{}", PROPERTIES_REL.replace("Id='props'", "Id='props2'"));
+    let external = PROPERTIES_REL.replace(
+        "Target='docProps/core.xml'",
+        "Target='https://example.invalid/PRIVATE' TargetMode='External'",
+    );
+    let invalid_path = PROPERTIES_REL.replace("docProps/core.xml", "../../PRIVATE");
+    for (relations, mime, property) in [
+        (duplicate.as_str(), PROPERTIES_TYPE, Some(valid.as_str())),
+        (external.as_str(), PROPERTIES_TYPE, Some(valid.as_str())),
+        (invalid_path.as_str(), PROPERTIES_TYPE, Some(valid.as_str())),
+        (PROPERTIES_REL, PROPERTIES_TYPE, None),
+        (PROPERTIES_REL, "application/xml", Some(valid.as_str())),
+        (PROPERTIES_REL, PROPERTIES_TYPE, Some("<broken>")),
+        (PROPERTIES_REL, PROPERTIES_TYPE, Some("<coreProperties/>")),
+        (PROPERTIES_REL, PROPERTIES_TYPE, Some("<!DOCTYPE coreProperties><coreProperties/>")),
+        (PROPERTIES_REL, PROPERTIES_TYPE, Some(oversized.as_str())),
+        (PROPERTIES_REL, PROPERTIES_TYPE, Some(fragmented.as_str())),
+        (PROPERTIES_REL, PROPERTIES_TYPE, Some("<p:coreProperties xmlns:p='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:d='http://purl.org/dc/elements/1.1/'><d:title>PRIVATE</d:title><bad>")),
+    ] {
+        let d = crate::decode_docx(&properties_document(relations, mime, property)).unwrap();
+        assert_eq!(d.document.sections()[0].paragraphs[0].text_content(), "Body");
+        assert_eq!(d.document.metadata().title, None);
+        assert_eq!(d.document.metadata().author, None);
+        assert_eq!(properties_warnings(&d), [("DOCX_OPTIONAL_PART_OMITTED", 1)]);
+    }
+    // Stored bytes with an invalid CRC exercise an unreadable selected entry.
+    let mut bytes = properties_document(PROPERTIES_REL, PROPERTIES_TYPE, Some(&valid));
+    let start = bytes.windows(valid.len()).position(|s| s == valid.as_bytes()).unwrap();
+    bytes[start] ^= 1;
+    let d = crate::decode_docx(&bytes).unwrap();
+    assert_eq!(d.document.sections()[0].paragraphs[0].text_content(), "Body");
+    assert_eq!(properties_warnings(&d), [("DOCX_OPTIONAL_PART_OMITTED", 1)]);
+}

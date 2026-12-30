@@ -39,6 +39,7 @@ for warning in &decoded.warnings {
 
 ## Input and losses
 
+- Imports document titles and authors; author names remain in the output file. Other nonempty properties and custom properties report `document_properties` once per document. Administrative timestamps, the last editor, revision/version, extended properties and thumbnails are omitted without warnings. Invalid optional core properties, including DTD and resource-limit failures, report `DOCX_OPTIONAL_PART_OMITTED` while retaining the body.
 - Imports supported paragraphs, effective character/paragraph styles, lists, tables, page settings, internal inline PNG/JPEG images and default header/footer text.
 - Imports character width scaling (50–200%), character spacing rounded to an integer percentage of the final font size (ties away from zero), and kerning enabled at or above Word's half-point size threshold; zero disables kerning, overriding inherited settings. Invalid values and spacing outside −50–50% retain loss warnings. Resizing the HWPX text does not reapply Word's fixed spacing in points or kerning threshold, and pair widths can differ by application and font.
   Hancom adds this spacing percentage of each character's own advance after that character. Characters whose advance equals the font size, such as full-width Hangul, match Word's spacing within rounding error. Narrow Latin letters and digits expand or contract less than in Word, in the same direction. Lines with many Latin letters or digits can therefore differ from Word in length and wrapping.
@@ -48,6 +49,7 @@ for warning in &decoded.warnings {
 - Bookmarks are omitted while the text they mark is retained. User-defined bookmarks are reported as `DOCX_CONTENT_OMITTED` with `bookmark`/`omit`; names starting with `_`, which Word creates itself, are not.
 - Outline headings retain their level and omit overlapping list numbers with `DOCX_HEADING_NUMBER_LOST`.
 - First-page and even/odd header/footer distinctions use the default content with layout warnings. Ancillary tables, pictures and list markers are omitted. Eligible simple PAGE fields become current-page numbers; other fields retain saved results and warnings.
+- Picture descriptions and titles are omitted with `image_description` once per preserved picture when nonempty; values are excluded from diagnostics.
 - Floating/external/unsupported pictures are omitted. Unsupported picture effects use the original image box with warnings. Unsupported table borders are approximated and table/cell backgrounds are omitted.
 - Content controls retain displayed content without lock, binding or checkbox behavior. Alternate content selects the first Fallback branch with a warning.
 - Rejects tracked changes, Strict DOCX, encrypted or malformed packages, unsafe XML, ambiguous field boundaries and exceeded resource limits. Accept tracked changes in Word before retrying.

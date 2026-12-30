@@ -767,3 +767,36 @@ fn inline_picture_numbered_cell_keeps_list_and_source_spacing_once() {
     // 8640 image + 100 before + 200 after + 1300 original marker growth.
     assert_eq!(tables(&d)[0].rows[0].height.unwrap().as_i32(), 10240);
 }
+
+// 이것을 실패시키는 것: descr/title 또는 cNvPr 누락, 그림 하나의 중복 경고, 빈 설명 경고, 제외 그림 설명 경고.
+#[test]
+fn image_description_is_reported_only_for_preserved_pictures() {
+    let normal = docx::inline_picture("picture", "914400", "457200");
+    for (doc_attrs, pic_attrs, expected) in [
+        ("descr='PRIVATE'", "", 1),
+        ("title='PRIVATE'", "", 1),
+        ("", "descr='PRIVATE'", 1),
+        ("", "title='PRIVATE'", 1),
+        ("descr='PRIVATE' title='PRIVATE'", "descr='PRIVATE' title='PRIVATE'", 1),
+        ("descr=' &#32; ' title='  '", "descr=' ' title=' '", 0),
+    ] {
+        let drawing = normal
+            .replace("<wp:docPr ", &format!("<wp:docPr {doc_attrs} "))
+            .replace("<pic:cNvPr ", &format!("<pic:cNvPr {pic_attrs} "));
+        let d = decode(&drawing, Some("image/png"), "photo.png", PNG);
+        assert_eq!(picture(&d).format, ImageFormat::Png);
+        let warnings: Vec<_> =
+            d.warnings.iter().filter(|w| w.loss() == "image_description").collect();
+        assert_eq!(warnings.len(), expected);
+        if let Some(w) = warnings.first() {
+            assert_eq!((w.code(), w.action(), w.count()), ("DOCX_CONTENT_OMITTED", "omit", 1));
+            assert!(!w.message().contains("PRIVATE"));
+        }
+        let omitted = decode(&drawing, Some("image/png"), "photo.png", b"unsupported");
+        assert!(!omitted.warnings.iter().any(|w| w.loss() == "image_description"));
+        assert!(omitted.warnings.iter().any(|w| w.loss() == "image_format"));
+    }
+    let repeated = normal.replace("<wp:docPr ", "<wp:docPr descr='PRIVATE' ").repeat(2);
+    let d = decode(&repeated, Some("image/png"), "photo.png", PNG);
+    assert_eq!(loss(&d, "image_description").count(), 2);
+}

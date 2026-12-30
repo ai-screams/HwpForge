@@ -44,6 +44,7 @@ pub(super) struct Drawing {
     embed: Option<String>,
     effects: bool,
     hyperlink: bool,
+    description: bool,
 }
 impl Drawing {
     pub(super) fn new(location: Location) -> Self {
@@ -57,6 +58,7 @@ impl Drawing {
             embed: None,
             effects: false,
             hyperlink: false,
+            description: false,
         }
     }
     pub(super) fn start(&mut self, e: &Element, part: &str) -> Result<()> {
@@ -104,6 +106,13 @@ impl Drawing {
                 Other
             }
         };
+        if (e.namespace_id == WP_NS.0 && e.name == "docPr")
+            || (e.namespace_id == PIC_NS.0 && e.name == "cNvPr")
+        {
+            self.description |= ["descr", "title"]
+                .iter()
+                .any(|name| e.attribute(name).is_some_and(|value| !value.trim().is_empty()));
+        }
         self.effects |= !self.neutral(e, &mut role, parent);
         self.hyperlink |= role != Metadata
             && e.namespace_id == A_NS.0
@@ -307,6 +316,9 @@ impl Images {
         }
         if drawing.hyperlink {
             warn(warnings, Kind::LinkTargetOmitted, "hyperlink_target", "keep_text")?;
+        }
+        if drawing.description {
+            warn(warnings, Kind::ContentOmitted, "image_description", "omit")?;
         }
         Ok(Some(Image::new(path, width, height, format)))
     }

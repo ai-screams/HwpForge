@@ -170,3 +170,27 @@ pub fn package_with_ancillary(body: &str, parts: &[(&str, &str, &str, &str)]) ->
         .collect();
     package_with_images(body, &relations, &entries)
 }
+
+/// Adds package-root core properties to the same defaulted document fixture.
+#[allow(dead_code)]
+pub fn package_with_properties(properties: &str) -> Vec<u8> {
+    use std::io::Read;
+    let base = package_with_defaults("<w:p><w:r><w:t>Body</w:t></w:r></w:p>", "");
+    let mut input = zip::ZipArchive::new(Cursor::new(base)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).unwrap();
+        let mut value = String::new();
+        file.read_to_string(&mut value).unwrap();
+        match file.name().unwrap().as_ref() {
+            "[Content_Types].xml" => value = value.replace("</Types>", "<Override PartName='/docProps/core.xml' ContentType='application/vnd.openxmlformats-package.core-properties+xml'/></Types>"),
+            "_rels/.rels" => value = value.replace("</Relationships>", "<Relationship Id='properties' Type='http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties' Target='docProps/core.xml'/></Relationships>"),
+            _ => {}
+        }
+        output.start_file(file.name().unwrap(), zip::write::SimpleFileOptions::default()).unwrap();
+        output.write_all(value.as_bytes()).unwrap();
+    }
+    output.start_file("docProps/core.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    output.write_all(properties.as_bytes()).unwrap();
+    output.finish().unwrap().into_inner()
+}

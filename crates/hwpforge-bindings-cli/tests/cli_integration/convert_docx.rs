@@ -951,3 +951,33 @@ fn row_split_protection_loss_preserves_hwpx_bytes_and_page_breaking() {
         .iter()
         .any(|w| w["context"]["loss"] == "row_cant_split"));
 }
+
+// 이것을 실패시키는 것: CLI에서 문서 속성 누락, 새 loss 문맥 소실, 제외 속성 값의 진단 유출.
+#[test]
+fn document_properties_keep_metadata_and_typed_loss_context() {
+    let tmp = test_tmp();
+    let input = tmp.join("input.docx");
+    let output = tmp.join("out.hwpx");
+    std::fs::write(&input, docx::package_with_properties("<p:coreProperties xmlns:p='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:d='http://purl.org/dc/elements/1.1/'><d:title>Title&amp;Text</d:title><d:creator>Example</d:creator><d:description>PRIVATE</d:description></p:coreProperties>")).unwrap();
+    let (value, stderr, code) =
+        run_json(&["convert-docx", input.to_str().unwrap(), "-o", output.to_str().unwrap()]);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty());
+    let warnings: Vec<_> = value["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["context"]["loss"] == "document_properties")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["code"], "DOCX_CONTENT_OMITTED");
+    assert_eq!(warnings[0]["context"]["action"], "omit");
+    assert_eq!(warnings[0]["context"]["format"], "docx");
+    assert_eq!(warnings[0]["context"]["stage"], "decode");
+    assert!(warnings[0]["context"].get("count").is_none());
+    assert!(!value.to_string().contains("PRIVATE"));
+    let decoded =
+        hwpforge_smithy_hwpx::HwpxDecoder::decode(&std::fs::read(output).unwrap()).unwrap();
+    assert_eq!(decoded.document.metadata().title.as_deref(), Some("Title&Text"));
+    assert_eq!(decoded.document.metadata().author.as_deref(), Some("Example"));
+}

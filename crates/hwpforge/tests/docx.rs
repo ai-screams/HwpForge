@@ -578,3 +578,34 @@ fn character_width_formatting_reaches_hwpx_and_reduces_only_supported_losses() {
         }
     }
 }
+
+// 이것을 실패시키는 것: DOCX metadata 연결 누락, HWPX 투영 시 제목·작성자 누락, XML 이스케이프 손상.
+#[cfg(feature = "ops-docx")]
+#[test]
+fn document_properties_reach_content_hpf() {
+    use std::io::Read;
+    for (title, author, expected_title, expected_author) in [
+        (" A&amp;B<![CDATA[ <C>]]>&#xAC00; ", " Name&#32;X ", Some("A&B <C>가"), Some("Name X")),
+        (" &#32;<![CDATA[ ]]>", "  ", None, None),
+    ] {
+        let source = format!("<c:coreProperties xmlns:c='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:other='http://purl.org/dc/elements/1.1/'><other:title>{title}</other:title><other:creator>{author}</other:creator></c:coreProperties>");
+        let bytes = docx::package_with_properties(&source);
+        let decoded = hwpforge::docx::decode_docx(&bytes).unwrap();
+        assert_eq!(decoded.document.metadata().title.as_deref(), expected_title);
+        assert_eq!(decoded.document.metadata().author.as_deref(), expected_author);
+        let output = hwpforge::ops::convert_docx(&bytes).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(&output.bytes)).unwrap();
+        let mut wire = String::new();
+        archive.by_name("Contents/content.hpf").unwrap().read_to_string(&mut wire).unwrap();
+        let tree = xml::Element::parse(&wire);
+        assert_eq!(tree.descendants("opf:title")[0].text, expected_title.unwrap_or(""));
+        let creator = tree
+            .descendants("opf:meta")
+            .into_iter()
+            .find(|e| e.attr("name") == Some("creator"))
+            .unwrap();
+        assert_eq!(creator.text, expected_author.unwrap_or(""));
+        let restored = hwpforge::hwpx::HwpxDecoder::decode(&output.bytes).unwrap();
+        assert_eq!(restored.document.metadata(), decoded.document.metadata());
+    }
+}
