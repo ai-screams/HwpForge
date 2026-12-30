@@ -89,13 +89,16 @@ impl WidthPlan {
             self.columns.iter().map(|v| v.map(|n| Fraction::new(i128::from(n), 1))).collect();
         // A declared grid wins every conflicting cell preference. Where the grid
         // leaves a column unspecified, the first explicit cell supplies its share.
-        for cell in &self.cells {
-            if let Some(preferred) = cell.preferred {
-                let share = Fraction::new(i128::from(preferred), cell.span as i128);
-                for weight in &mut weights[cell.col..cell.col + cell.span] {
-                    if weight.is_none() {
-                        *weight = Some(share);
-                    }
+        let preferences = self.recovered_widths.iter().copied().chain(
+            self.cells
+                .iter()
+                .filter_map(|cell| cell.preferred.map(|width| (cell.col, cell.span, width))),
+        );
+        for (col, span, preferred) in preferences {
+            let share = Fraction::new(i128::from(preferred), span as i128);
+            for weight in &mut weights[col..col + span] {
+                if weight.is_none() {
+                    *weight = Some(share);
                 }
             }
         }

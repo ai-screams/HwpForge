@@ -79,6 +79,7 @@ pub(super) struct Level {
     pub(super) delta: Delta,
     pub(super) defined: bool,
     pub(super) start: Option<u32>,
+    pub(super) invalid_start: bool,
     pub(super) start_override: Option<u32>,
     pub(super) format: Format,
     pub(super) text: Option<Rc<str>>,
@@ -302,6 +303,10 @@ impl Lists {
         part: &str,
         warnings: &mut Vec<DocxWarning>,
     ) -> Result<Option<ObservedList>> {
+        if para.lost_num_id == Some(true) {
+            reference_lost(part, warnings)?;
+            return Ok(None);
+        }
         if let Some(level) = para.outline.filter(|&l| l < 9) {
             return outline(level as u8, para.num_id.is_some_and(|id| id != 0), part, warnings)
                 .map(|list| list.map(ObservedList::Ready));
@@ -665,6 +670,7 @@ fn compile(
     let mut text = Rc::from("");
     let mut references = 0;
     let marker = match source.format {
+        _ if source.invalid_start => Marker::Lost,
         Format::Bullet => {
             let (glyph, approximated, slots) = bullet_glyph(source, fonts);
             Marker::Bullet { glyph, approximated, slots }
@@ -697,8 +703,11 @@ fn build_instance(defs: &Definitions, abstract_id: u32, number: &definitions::Nu
         let Some(source) = select_level(base.and_then(|ls| ls.get(&(i as u32))), over) else {
             continue;
         };
-        let compiled =
-            source.compiled.get().expect("original levels compiled before groups").clone();
+        let compiled = if over.is_some_and(|l| l.invalid_start) {
+            Rc::new(Compiled { text: Rc::from(""), marker: Marker::Lost, references: 0 })
+        } else {
+            source.compiled.get().expect("original levels compiled before groups").clone()
+        };
         bullet |= matches!(source.format, Format::Bullet);
         numbered |= !matches!(source.format, Format::Bullet);
         *target = Some(ResolvedLevel {

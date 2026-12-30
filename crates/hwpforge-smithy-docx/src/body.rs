@@ -392,7 +392,9 @@ impl Compatibility {
         if attr(element, "uri") != Some("http://schemas.microsoft.com/office/word") {
             return;
         }
-        if let Some(value) = attr(element, "val").and_then(|v| v.parse().ok()) {
+        if let Some(value) =
+            attr(element, "val").and_then(|v| crate::format::units::integer(v).ok())
+        {
             self.mode = Some(value);
         }
     }
@@ -685,9 +687,6 @@ fn scan_with_links<'a>(
     }
     if let Some(field) = body.fields.first() {
         return Err(DocxError::invalid(part, &field.location, "unclosed field begin"));
-    }
-    if main && !body.body_seen {
-        return Err(DocxError::invalid(part, "document", "missing body"));
     }
     if body.resolver.is_some() && (!body.paragraphs.is_empty() || !body.final_section_seen) {
         body.close_section(Layout::default(), Location { name: Rc::from("body"), ordinal: 0 })?;
@@ -2115,3 +2114,6 @@ mod page_number_tests;
 
 #[cfg(test)]
 mod link_tests;
+
+#[cfg(test)]
+mod local_value_tests;

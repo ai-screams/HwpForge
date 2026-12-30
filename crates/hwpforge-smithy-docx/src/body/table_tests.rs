@@ -95,9 +95,11 @@ fn vertical_merge_intervals() {
     assert_eq!(tables(&d)[0].rows[0].cells[0].paragraphs[0].text_content(), "A");
     assert!(d.warnings.iter().any(|w| w.loss() == "vertical_merge"));
 }
-// 이것을 실패시키는 것: 행 초과/구간 불일치/0 span을 성공으로 바꿈.
+// 이것을 실패시키는 것: 0 span을 허용하거나 복구 가능한 격자를 거부.
 #[test]
 fn invalid_grid_intervals() {
+    let body = format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cell("<w:gridSpan w:val='0'/>", "A"));
+    assert!(decode_docx(&package(&body, &[])).is_err());
     for body in [
         format!("<w:tbl>{}<w:tr>{}</w:tr></w:tbl>", grid(), cell("<w:gridSpan w:val='4'/>", "A")),
         format!(
@@ -105,10 +107,9 @@ fn invalid_grid_intervals() {
             cell("<w:gridSpan w:val='2'/><w:vMerge w:val='restart'/>", "A"),
             cell("<w:vMerge/>", "B")
         ),
-        format!("<w:tbl><w:tr>{}</w:tr></w:tbl>", cell("<w:gridSpan w:val='0'/>", "A")),
         "<w:tbl/>".into(),
     ] {
-        assert!(decode_docx(&package(&body, &[])).is_err());
+        assert!(decode_docx(&package(&body, &[])).is_ok());
     }
 }
 // 이것을 실패시키는 것: 기본 표 스타일 미지정을 Solid로 처리하거나 출처별 중복 등록.
@@ -351,7 +352,6 @@ fn structural_width_and_margin_errors() {
     for prop in [
         "<w:tblW w:type='dxa' w:w='20000001'/>",
         "<w:tblW w:type='dxa' w:w='-1'/>",
-        "<w:tblW w:type='dxa'/>",
         "<w:tblCellMar><w:left w:type='dxa' w:w='20000001'/></w:tblCellMar>",
     ] {
         assert!(decode_docx(&package(&small_table(prop, &cell("", "A")), &[])).is_err(), "{prop}");
@@ -372,7 +372,11 @@ fn merge_mismatches_and_restarts() {
         cell("<w:vMerge w:val='restart'/>", "B"),
         cell("<w:gridSpan w:val='2'/><w:vMerge/>", "C")
     );
-    assert!(decode_docx(&package(&body, &[])).is_err());
+    let d = read("", &body);
+    let t = tables(&d).remove(0);
+    assert_eq!(t.rows[1].cells[0].paragraphs[0].text_content(), "C");
+    assert_eq!(t.rows[0].cells[1].row_span, 1);
+    assert_eq!(d.warnings.iter().find(|w| w.loss() == "vertical_merge").unwrap().count(), 1);
     let body = format!(
         "<w:tbl><w:tr>{}</w:tr><w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl>",
         cell("<w:vMerge w:val='restart'/>", "A"),
@@ -433,12 +437,7 @@ fn table_property_warning_matrix() {
         let d = read("", &small_table(prop, &cell("", "A")));
         assert!(d.warnings.iter().any(|w| w.code() == "DOCX_UNSUPPORTED_ATTRIBUTE"));
     }
-    for body in [
-        "<w:tbl><w:tblGrid/><w:tblGrid/></w:tbl>",
-        "<w:tbl><w:tr/><w:tblGrid/></w:tbl>",
-        "<w:p><w:tbl/></w:p>",
-        "<w:tcPr/>",
-    ] {
+    for body in ["<w:p><w:tbl/></w:p>", "<w:tcPr/>"] {
         assert!(decode_docx(&package(body, &[])).is_err());
     }
 }
@@ -781,7 +780,7 @@ fn non_absolute_width_ignores_numeric_syntax() {
             }
         }
     }
-    for value in ["100%", "oops", "-1", "0", "20000001"] {
+    for value in ["100%", "oops", "-1", "20000001"] {
         for name in ["tblW", "tcW"] {
             let prop = format!("<w:{name} w:type='dxa' w:w='{value}'/>");
             let body = if name == "tblW" {
@@ -1369,7 +1368,7 @@ fn absent_width_type_is_absolute_and_unknown_type_is_omitted() {
                 1
             );
         }
-        for value in ["oops", "0", "-1", "20000001"] {
+        for value in ["oops", "-1", "20000001"] {
             let prop = format!("<w:{name} w:w='{value}'/>");
             let body = if name == "tblW" {
                 small_table(&prop, &cell("", "A"))

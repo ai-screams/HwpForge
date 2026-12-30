@@ -198,6 +198,9 @@ impl TableProperties {
             // Only table roots own deferred width decisions. Cell roots use width()
             // below, so they cannot create a declaration without a collector.
             (TableProperty::Root, "tblW") => {
+                if attr(e, "w").is_none() && matches!(attr(e, "type"), None | Some("dxa")) {
+                    return Ok(TableProperty::Leaf);
+                }
                 self.width_kind = match attr(e, "type") {
                     None | Some("dxa") => WidthKind::Dxa,
                     Some("auto") => WidthKind::Auto,
@@ -227,6 +230,9 @@ impl TableProperties {
             }
             (TableProperty::CellRoot, "tblW")
             | (TableProperty::Root | TableProperty::CellRoot, "tcW") => {
+                if attr(e, "w").is_none() && matches!(attr(e, "type"), None | Some("dxa")) {
+                    return Ok(TableProperty::Leaf);
+                }
                 self.width = Some(width(e, part, at, w)?);
                 Ok(TableProperty::Leaf)
             }
@@ -234,8 +240,7 @@ impl TableProperties {
                 if !matches!(attr(e, "type"), None | Some("dxa")) {
                     return omitted(part, at, w);
                 }
-                let value = attr(e, "w")
-                    .ok_or_else(|| DocxError::invalid(part, at, "missing table indent"))?;
+                let Some(value) = attr(e, "w") else { return Ok(TableProperty::Leaf) };
                 self.indent = Some(
                     super::units::length(value, 5, -HwpUnit::MAX_VALUE)
                         .map_err(|reason| DocxError::invalid(part, at, reason))?,
@@ -282,9 +287,7 @@ impl TableProperties {
                     let solid = !matches!(line, Some("none" | "nil"));
                     self.borders[index] = Some(solid);
                     self.border_widths[index] = Some(if solid {
-                        let eighths = attr(e, "sz")
-                            .unwrap_or("4")
-                            .parse::<u32>()
+                        let eighths = units::integer::<u32>(attr(e, "sz").unwrap_or("4"))
                             .map_err(|_| DocxError::invalid(part, at, "invalid border width"))?;
                         // 1pt = 100 HwpUnit; round half a unit upward.
                         i32::try_from((u64::from(eighths) * 100 + 4) / 8)
@@ -328,8 +331,10 @@ impl TableProperties {
                         self.space_uncertainty.omit_format();
                         return omitted(part, at, w);
                     }
-                    self.margins[index] =
-                        Some(length(e, "w", StructuralDimension::Margin, part, at)?);
+                    if attr(e, "w").is_some() {
+                        self.margins[index] =
+                            Some(length(e, "w", StructuralDimension::Margin, part, at)?);
+                    }
                     Ok(TableProperty::Leaf)
                 } else {
                     omitted(part, at, w)
@@ -356,7 +361,7 @@ pub(crate) fn unsupported_border(e: &Element, width: Option<i32>) -> bool {
         && (attr(e, "val") != Some("single")
             || width.is_none_or(|w| w <= 0)
             || attr(e, "sz")
-                .and_then(|v| v.parse::<u32>().ok())
+                .and_then(|v| units::integer::<u32>(v).ok())
                 .is_none_or(|v| !(2..=96).contains(&v)))
         || attr(e, "space").is_some_and(|v| !known_zero(v))
         || e.attributes
@@ -366,7 +371,7 @@ pub(crate) fn unsupported_border(e: &Element, width: Option<i32>) -> bool {
 
 // Space is an integer value; equivalent zero spellings have the same cost.
 fn known_zero(value: &str) -> bool {
-    value.parse::<u32>() == Ok(0)
+    units::integer::<u32>(value) == Ok(0)
 }
 
 pub(crate) fn length(
@@ -387,7 +392,12 @@ pub(crate) fn width(
     w: &mut Vec<DocxWarning>,
 ) -> Result<Option<i32>> {
     match attr(e, "type") {
-        None | Some("dxa") => Ok(Some(length(e, "w", StructuralDimension::Width, part, at)?)),
+        None | Some("dxa") => attr(e, "w")
+            .map(|value| {
+                grid_column_length(value).map_err(|reason| DocxError::invalid(part, at, reason))
+            })
+            .transpose()
+            .map(Option::flatten),
         Some("auto" | "nil" | "pct") => {
             warn(
                 w,

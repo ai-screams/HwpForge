@@ -92,7 +92,7 @@ fn cell_numbers_share_a_definition_separate_from_the_host() {
     );
 }
 
-// 이것을 실패시키는 것: 폭 계산에 여백 0 사용, 출력 기본 여백 사용, 비양수 내용 폭 허용.
+// 이것을 실패시키는 것: 폭 계산에 여백 0 사용, 출력 기본 여백 사용, 좁은 칸의 중첩 표 거부.
 #[test]
 fn nested_width_and_wire_margins_use_the_same_word_defaults() {
     for (pr, expected, left, right) in [
@@ -112,7 +112,13 @@ fn nested_width_and_wire_margins_use_the_same_word_defaults() {
     }
     for width in ["200", "216"] {
         let body=format!("<w:tbl><w:tblPr><w:tblW w:type='dxa' w:w='{width}'/></w:tblPr><w:tr><w:tc><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>");
-        assert!(convert_docx(&docx::package(&body)).is_err());
+        let (_, section) = trees(convert_docx(&docx::package(&body)).unwrap().bytes);
+        let tables = section.descendants("hp:tbl");
+        assert_eq!(tables.len(), 2);
+        let expected = (width.parse::<i32>().unwrap() * 5).to_string();
+        for table in tables {
+            assert_eq!(table.child("hp:sz").attr("width"), Some(expected.as_str()));
+        }
     }
 }
 // 이것을 실패시키는 것: auto의 val을 최소 높이로 출력, 행 최소 높이/세로 정렬 값 누락·교환.

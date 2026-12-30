@@ -61,7 +61,14 @@ fn list_references_and_integer_boundaries() {
                 "<w:p><w:pPr>{}</w:pPr></w:p>",
                 if field == "outlineLvl" { prop } else { format!("<w:numPr>{prop}</w:numPr>") }
             );
-            assert!(decode_docx(&package(&body, &[])).is_err(), "{field} {value}");
+            let result = decode_docx(&package(&body, &[]));
+            if field == "numId" && value == "4294967296" {
+                let d = result.unwrap();
+                assert_eq!(count(&d, "DOCX_LIST_REFERENCE_LOST"), 1);
+                assert_eq!(lists(&d), [None]);
+            } else {
+                assert!(result.is_err(), "{field} {value}");
+            }
         }
     }
 }
@@ -375,11 +382,17 @@ fn numbering_definition_edges_and_initial_lower_level() {
                 &num(7, 1, ""),
             );
             let xml = format!("<w:numbering xmlns:w='{W}'>{defs}</w:numbering>");
-            assert!(decode_docx(&package(
+            let result = decode_docx(&package(
                 &item(7, 0, "", "A"),
-                &[("numbering", "numbering.xml", &xml)]
-            ))
-            .is_err());
+                &[("numbering", "numbering.xml", &xml)],
+            ));
+            if tag == "start" && value == "-1" {
+                let d = result.unwrap();
+                assert_eq!(count(&d, "DOCX_LIST_NUMBERING_LOST"), 1);
+                assert_eq!(lists(&d), [None]);
+            } else {
+                assert!(result.is_err());
+            }
         }
     }
     let defs = definitions(

@@ -54,7 +54,7 @@ impl Read<'_> {
     fn unsigned(&mut self) -> Result<Option<u32>> {
         let v = attr(self.e, "val").unwrap_or("");
         crate::identifier::check(v, self.part, self.at)?;
-        v.parse().map(Some).map_err(|_| {
+        units::integer(v).map(Some).map_err(|_| {
             DocxError::invalid(
                 self.part,
                 self.at,
@@ -147,8 +147,11 @@ pub(super) fn read_property(
             }),
             "w" | "spacing" | "kern" => r.leaf(&["val"], |r| {
                 let value = attr(e, "val").and_then(|v| {
+                    let v = units::numeric(v);
                     let number = if name == "w" { v.strip_suffix('%').unwrap_or(v) } else { v };
-                    number.parse::<i32>().ok()
+                    (units::numeric(number) == number)
+                        .then(|| units::integer::<i32>(number).ok())
+                        .flatten()
                 });
                 let value = value.filter(|v| match name {
                     "w" => (50..=200).contains(v),
@@ -378,7 +381,7 @@ pub(super) fn read_property(
                 }
                 // A malformed line must not change its inherited rule either.
                 let line = if attr(e, "line").is_some_and(|v| {
-                    v.bytes().any(|b| !b.is_ascii_digit() && b != b'+' && b != b'-')
+                    units::numeric(v).bytes().any(|b| !b.is_ascii_digit() && b != b'+' && b != b'-')
                 }) {
                     r.bad(attr(e, "line").unwrap())?;
                     None
@@ -433,8 +436,12 @@ pub(super) fn read_property(
                 d.para.page_break = r.boolean()?;
                 Ok(())
             }),
-            "numId" => r.leaf(&["val"], |r| {
-                d.para.num_id = r.unsigned()?;
+            "numId" => r.leaf(&["val"], |_| {
+                let value = attr(e, "val").unwrap_or("");
+                crate::identifier::check(value, part, at)?;
+                d.para.num_id = units::reference_id(value)
+                    .map_err(|reason| DocxError::invalid(part, at, reason))?;
+                d.para.lost_num_id = Some(d.para.num_id.is_none());
                 Ok(())
             }),
             "ilvl" => r.leaf(&["val"], |r| {

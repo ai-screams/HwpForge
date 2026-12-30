@@ -328,9 +328,8 @@ fn shared_identifiers_do_not_scale_with_references() {
         );
         assert_eq!(key_bytes(&font_key), 8);
         assert_eq!(key_bytes(&r.default_paragraph.unwrap()), 8);
-        // Width fields add three 8-byte Option<i32> None discriminants: a fixed
-        // 24 bytes independent of reference count for marker/layout keys.
-        assert_eq!(key_bytes(&delta), 468);
+        // Width and lost-reference fields add a fixed key cost independent of reference count.
+        assert_eq!(key_bytes(&delta), 476);
         for i in 0..16 {
             let input = r.run_input(delta.clone(), None).unwrap();
             let mut p = Paragraph::new(ParaShapeIndex::new(0));
@@ -1559,11 +1558,11 @@ fn character_width_percent_suffix_preserves_integer_validation_and_inheritance()
         ("90%", 90, 0),
         ("90%%", 150, 1),
         ("90.0%", 150, 1),
-        (" 90%", 150, 1),
+        (" 90%", 90, 0),
         ("90 %", 150, 1),
-        ("90% ", 150, 1),
+        ("90% ", 90, 0),
         ("90.0", 150, 1),
-        ("90%\t", 150, 1),
+        ("90%\t", 90, 0),
     ] {
         let mut d = Definitions::default();
         let mut warnings = vec![];

@@ -60,9 +60,14 @@ pub struct DocxDecoded {
 ///
 /// Returns [`DocxError`] for required-part failures, unsafe or malformed XML,
 /// resource limits, ambiguous field boundaries, or any detected tracked change.
-/// Missing optional parts produce warnings. Opaque entries, missing or mismatched
+/// Missing optional parts produce warnings. Opaque entries, absent or unsupported
 /// content types or external targets on selected WordprocessingML parts, and ZIP
-/// read errors are fatal.
+/// read errors are fatal. MIME parameters are ignored; known auxiliary XML parts
+/// may use application/xml or text/xml with their relationship kinds.
+/// Recoverable table grids, page margins, style definitions and list references
+/// use local defaults or omissions with existing loss warnings, retaining body text.
+/// Missing body and empty containers normalize to an empty paragraph; invalid image
+/// sizes omit only that picture (source resource limits remain fatal).
 ///
 /// ```no_run
 /// use hwpforge_smithy_docx::decode_docx;

@@ -97,6 +97,7 @@ pub(super) struct Layout {
     size_present: [bool; 2],
     margins_present: [bool; 7],
     columns_approximated: bool,
+    negative_margins: bool,
     orient: Option<bool>,
     pub(super) continuous: bool,
     pub(super) references: References,
@@ -164,6 +165,9 @@ impl Layout {
                 .zip(&mut self.margins_present)
                 {
                     if let Some(value) = attr(e, key) {
+                        self.negative_margins |= matches!(key, "top" | "bottom")
+                            && crate::format::units::numeric(value).starts_with('-')
+                            && value.bytes().any(|b| (b'1'..=b'9').contains(&b));
                         *target = dimension(
                             value,
                             crate::format::StructuralDimension::Margin,
@@ -192,7 +196,10 @@ impl Layout {
             }
             "cols" => {
                 if let Some(value) = attr(e, "num") {
-                    let num = value.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| {
+                    let num = crate::format::units::integer::<u32>(value)
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
                         DocxError::invalid(
                             part,
                             at,
@@ -310,24 +317,56 @@ impl Layout {
         at: &Location,
         warnings: &mut Vec<DocxWarning>,
     ) -> Result<(PageSettings, References, HwpUnit, HwpUnit)> {
-        for (present, loss) in [
-            (self.size_present.as_slice(), "page_size"),
-            (self.margins_present.as_slice(), "page_margins"),
-        ] {
-            if !present.iter().all(|present| *present) {
-                warn(
-                    warnings,
-                    part,
-                    at,
-                    loss,
-                    "use_defaults",
-                    "Missing section page setting uses Core defaults",
-                )?;
-            }
-        }
         // Missing attributes use the Word equivalents of Core defaults, so a
         // fully absent pgMar keeps Core geometry rather than reinterpreting it.
         let defaults = PageSettings::default();
+        let extent = |size: HwpUnit, margins: [HwpUnit; 3]| {
+            margins.iter().fold(i64::from(size.as_i32()), |left, m| left - i64::from(m.as_i32()))
+        };
+        let distance = |present: bool, own: HwpUnit, default: HwpUnit| {
+            if present {
+                own
+            } else {
+                default
+            }
+        };
+        let vertical = [
+            distance(
+                self.margins_present[0],
+                self.page.margin_top,
+                defaults.margin_top + defaults.header_margin,
+            ),
+            distance(
+                self.margins_present[2],
+                self.page.margin_bottom,
+                defaults.margin_bottom + defaults.footer_margin,
+            ),
+            HwpUnit::ZERO,
+        ];
+        let horizontal = [self.page.margin_left, self.page.margin_right, self.page.gutter];
+        let mut content_width = extent(self.page.width, horizontal);
+        let mut content_height = extent(self.page.height, vertical);
+        let no_body = content_width <= 0 || content_height <= 0;
+        const MISSING: &str = "Missing section page setting uses Core defaults";
+        for (reason, loss) in [
+            ((!self.size_present.iter().all(|p| *p)).then_some(MISSING), "page_size"),
+            (
+                if no_body {
+                    Some("Margins leave no body extent; paper size retained with zero margins")
+                } else if !self.margins_present.iter().all(|p| *p) {
+                    Some(MISSING)
+                } else {
+                    self.negative_margins.then_some(
+                        "Negative top or bottom margin uses its magnitude; a taller header or footer can move the body",
+                    )
+                },
+                "page_margins",
+            ),
+        ] {
+            if let Some(reason) = reason {
+                warn(warnings, part, at, loss, "use_defaults", reason)?;
+            }
+        }
         for (outer, area, outer_present, area_present, default_outer, default_area, loss) in [
             (
                 &mut self.page.margin_top,
@@ -388,24 +427,20 @@ impl Layout {
         self.page.landscape = actual;
         self.page.width = width.min(height);
         self.page.height = width.max(height);
-        let content_width = i64::from(width.as_i32())
-            - i64::from(self.page.margin_left.as_i32())
-            - i64::from(self.page.margin_right.as_i32())
-            - i64::from(self.page.gutter.as_i32());
-        let content_height = i64::from(height.as_i32())
-            - i64::from(self.page.margin_top.as_i32())
-            - i64::from(self.page.margin_bottom.as_i32())
-            - i64::from(self.page.header_margin.as_i32())
-            - i64::from(self.page.footer_margin.as_i32());
-        for (name, value) in [("content width", content_width), ("content height", content_height)]
-        {
-            if value <= 0 {
-                return Err(DocxError::invalid(
-                    part,
-                    at,
-                    format!("{name} observed {value}, allowed 1..100000000 HwpUnit"),
-                ));
+        if no_body {
+            for margin in [
+                &mut self.page.margin_top,
+                &mut self.page.margin_bottom,
+                &mut self.page.margin_left,
+                &mut self.page.margin_right,
+                &mut self.page.header_margin,
+                &mut self.page.footer_margin,
+                &mut self.page.gutter,
+            ] {
+                *margin = HwpUnit::ZERO;
             }
+            content_width = i64::from(width.as_i32());
+            content_height = i64::from(height.as_i32());
         }
         Ok((
             self.page,
@@ -440,7 +475,7 @@ fn dimension(
     key: &str,
 ) -> Result<HwpUnit> {
     let minimum = kind.minimum();
-    let n = crate::format::structural_length(value, kind).map_err(|reason| {
+    let n = crate::format::units::page_length(value, kind, key).map_err(|reason| {
         DocxError::invalid(
             part,
             at,

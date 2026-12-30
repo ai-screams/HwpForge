@@ -373,6 +373,8 @@ fn hyperlink_relationship_and_anchor_boundaries() {
         relationship("other", "https://example.org"),
         relationship("a", "https://example.org").replace("/hyperlink'", "/unknown'"),
         format!("<Relationship Id='a' Type='{R}/hyperlink' Target='inside.xml'/>"),
+        // The target is never read, so leaving the package is only a lost link.
+        format!("<Relationship Id='a' Type='{R}/hyperlink' Target='../../outside.xml'/>"),
     ] {
         let d = decode(&content, &rels);
         assert_eq!(target_losses(&d), 1);
@@ -397,7 +399,6 @@ fn hyperlink_relationship_and_anchor_boundaries() {
     for rels in [
         relationship("a", ""),
         relationship("a", "https://example.org") + &relationship("a", "https://other.org"),
-        format!("<Relationship Id='a' Type='{R}/hyperlink' Target='../../outside.xml'/>"),
     ] {
         assert!(decode_docx(&docx::package_with_defaults(&content, &rels)).is_err());
     }

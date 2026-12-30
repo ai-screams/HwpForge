@@ -979,11 +979,11 @@ fn target_errors_locate_relationship_part() {
     }
 }
 
-// 이것을 실패시키는 것: MIME 매개변수까지 case-fold 또는 macro 검사에 매개변수 포함.
+// 이것을 실패시키는 것: MIME 매개변수를 형식 선택에 포함하거나 macro 검사에 포함.
 #[test]
-fn mime_parameters_remain_exact() {
+fn mime_parameters_do_not_select_decoder() {
     assert!(mime_matches("Application/X;name=Ab", MimeRule::Exact("application/x;name=Ab")));
-    assert!(!mime_matches("application/x;name=ab", MimeRule::Exact("application/x;name=Ab")));
+    assert!(mime_matches("application/x;name=ab", MimeRule::Exact("application/x;name=Ab")));
     assert!(!mime_matches("application/x;name=macroEnabled", MimeRule::Macro));
     assert!(!mime_matches("img", MimeRule::Image));
     assert_eq!(MimeRule::Macro.label(), "macroEnabled");
@@ -1118,11 +1118,10 @@ fn diagnostic_fields_use_bounded_quotes() {
 
 // 이것을 실패시키는 것: main MIME 매개변수 무시 또는 앞뒤 공백 trim으로 지원하지 않는 형식 수용.
 #[test]
-fn main_content_type_parameters_and_whitespace_are_unsupported() {
+fn main_content_type_parameters_are_accepted_but_leading_whitespace_is_not() {
     for mime in [
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml; charset=UTF-8",
         " application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml ",
+        "text/xml",
     ] {
         let ct = types(&format!("<c:Default Extension='xml' ContentType='{mime}'/>"));
         let bytes = document(&root(), &ct, None, &[]);
@@ -1384,7 +1383,7 @@ fn canonical_selection_caches_success_and_every_failure() {
             );
             let work = take_selection_work();
             assert_eq!(work.lookups, 0);
-            assert_eq!(work.mime_calls, 1);
+            assert_eq!(work.mime_calls, 3);
             assert_eq!(
                 package.relationship_index(&other),
                 Err(SelectionFailure::Mismatch(

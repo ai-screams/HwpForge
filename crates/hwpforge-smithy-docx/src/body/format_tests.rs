@@ -262,11 +262,11 @@ fn repeated_direct_formatting_interns_one_shape() {
     assert_eq!(d.document.sections()[0].paragraphs[0].runs.len(), 100_000);
 }
 
-// 이것을 실패시키는 것: 정의 중복 덮어쓰기·종류별 정의 예산·입력 참조 수 검증 제거.
+// 이것을 실패시키는 것: 첫 스타일 정의 유지·종류별 정의 예산·잘못된 번호 정의 검증 제거.
 #[test]
-fn definition_duplicates_and_limits_are_errors() {
+fn style_recovery_keeps_numbering_errors_and_definition_limits() {
     for xml in ["<w:style w:type='paragraph' w:styleId='x'/><w:style w:type='character' w:styleId='x'/>","<w:style w:type='paragraph'/>","<w:style w:styleId='x'/>","<w:style w:type='paragraph' w:styleId='x' w:default='1'/><w:style w:type='paragraph' w:styleId='y' w:default='true'/>"] {
-        let styles=format!("<w:styles xmlns:w='{W}'>{xml}</w:styles>");assert!(decode_docx(&package("<w:p/>",&[("styles","styles.xml",&styles)])).is_err());
+        let styles=format!("<w:styles xmlns:w='{W}'>{xml}</w:styles>");assert!(decode_docx(&package("<w:p/>",&[("styles","styles.xml",&styles)])).is_ok());
     }
     for xml in [
         "<w:abstractNum w:abstractNumId='1'/><w:abstractNum w:abstractNumId='1'/>",

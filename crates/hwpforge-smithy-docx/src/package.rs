@@ -454,7 +454,8 @@ impl<'a> DocxPackage<'a> {
         paths: &mut ResolvedPaths,
         targets: &mut HashMap<String, Part>,
     ) -> Result<Relationship> {
-        let target = if raw.external {
+        // A hyperlink never selects a part, whatever its target mode says.
+        let target = if raw.external || raw.kind.is_hyperlink() {
             Target::External(raw.target.clone())
         } else {
             Target::Internal(paths.resolve(source, location, &raw.target, targets, types)?)
@@ -479,8 +480,7 @@ impl MimeRule {
     }
 }
 
-/// MIME type/subtype are ASCII-insensitive; parameter spelling stays exact.
-/// Main content types with parameters are unsupported: no parameter semantics are implemented.
+/// MIME type/subtype are ASCII-insensitive; parameters do not select a decoder.
 pub(crate) fn image_mime_matches(actual: &str, expected: &'static str) -> bool {
     mime_matches(actual, MimeRule::Exact(expected))
 }
@@ -488,21 +488,13 @@ pub(crate) fn image_mime_matches(actual: &str, expected: &'static str) -> bool {
 fn mime_matches(actual: &str, rule: MimeRule) -> bool {
     #[cfg(test)]
     selection_work(|c| c.mime_calls += 1);
-    let (media, parameters) = actual.split_once(';').unwrap_or((actual, ""));
+    let (media, _) = actual.split_once(';').unwrap_or((actual, ""));
     #[cfg(test)]
     selection_work(|c| c.mime_bytes += media.len() + usize::from(media.len() < actual.len()));
     match rule {
         MimeRule::Exact(expected) => {
-            let (expected_media, expected_parameters) =
-                expected.split_once(';').unwrap_or((expected, ""));
-            mime_eq(media.as_bytes(), expected_media.as_bytes()) && {
-                #[cfg(test)]
-                selection_work(|c| {
-                    c.mime_bytes +=
-                        compared_bytes(parameters.as_bytes(), expected_parameters.as_bytes(), false)
-                });
-                parameters == expected_parameters
-            }
+            let expected_media = expected.split_once(';').map_or(expected, |(media, _)| media);
+            mime_eq(media.trim_end().as_bytes(), expected_media.as_bytes())
         }
         MimeRule::Image => {
             media.get(..6).is_some_and(|prefix| mime_eq(prefix.as_bytes(), b"image/"))
@@ -560,8 +552,21 @@ fn content_type_failure(part: &Part, kind: &RelationshipKind) -> Option<Selectio
         if *kind == RelationshipKind::OfficeDocument && mime_matches(actual, MimeRule::Macro) {
             return Some(SelectionFailure::Macro);
         }
-        rule.filter(|rule| !mime_matches(actual, *rule))
-            .map(|rule| SelectionFailure::Mismatch(rule.label()))
+        let rule = rule.filter(|rule| !mime_matches(actual, *rule))?;
+        let auxiliary_xml = matches!(
+            kind,
+            RelationshipKind::Styles
+                | RelationshipKind::Numbering
+                | RelationshipKind::Settings
+                | RelationshipKind::Theme
+                | RelationshipKind::Header
+                | RelationshipKind::Footer
+                | RelationshipKind::Footnotes
+                | RelationshipKind::Endnotes
+                | RelationshipKind::Comments
+        ) && (mime_matches(actual, MimeRule::Exact("application/xml"))
+            || mime_matches(actual, MimeRule::Exact("text/xml")));
+        (!auxiliary_xml).then_some(SelectionFailure::Mismatch(rule.label()))
     })
 }
 

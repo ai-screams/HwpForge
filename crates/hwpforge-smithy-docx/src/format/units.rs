@@ -1,11 +1,30 @@
 //! Checked rational lengths; no intermediate floating-point rounding.
 use crate::{error::Result, DocxError};
 
+pub(crate) fn numeric(value: &str) -> &str {
+    value.trim_matches([' ', '\t', '\r', '\n'])
+}
+
+pub(crate) fn integer<T: std::str::FromStr>(value: &str) -> std::result::Result<T, T::Err> {
+    numeric(value).parse()
+}
+
+/// An integer identifier outside Core's range is an unresolved reference, never an alias.
+pub(crate) fn reference_id(value: &str) -> std::result::Result<Option<u32>, &'static str> {
+    let value = numeric(value);
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid nonnegative integer");
+    }
+    Ok(integer(value).ok())
+}
+
 pub(super) fn length(
     value: &str,
     factor: i128,
     minimum: i32,
 ) -> std::result::Result<i32, &'static str> {
+    let value = numeric(value);
     let (number, numerator, denominator) = [
         ("EMU", 1, 127),
         ("pt", 100, 1),
@@ -82,9 +101,26 @@ pub(crate) fn structural(e: &crate::xml::Element, part: &str) -> Result<()> {
             } else {
                 super::StructuralDimension::Margin
             };
-            super::structural_length(value, dimension)
+            page_length(value, dimension, key)
                 .map_err(|reason| DocxError::invalid(part, &e.name, reason))?;
         }
     }
     Ok(())
+}
+
+/// Top/bottom fix the body distance independently of a growing header/footer.
+pub(crate) fn page_length(
+    value: &str,
+    dimension: super::StructuralDimension,
+    key: &str,
+) -> std::result::Result<i32, &'static str> {
+    let value = numeric(value);
+    let magnitude = if matches!(dimension, super::StructuralDimension::Margin)
+        && matches!(key, "top" | "bottom")
+    {
+        value.strip_prefix('-').unwrap_or(value)
+    } else {
+        value
+    };
+    super::structural_length(magnitude, dimension)
 }

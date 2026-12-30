@@ -568,7 +568,7 @@ fn only_missing_optional_parts_are_recoverable() {
 #[test]
 fn body_structure_and_unknown_semantics_are_explicit() {
     let bytes = package("<w:p/>", &[]);
-    for xml in ["<root xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p/></w:body></root>", "<document/>", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'/>", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body/><w:body/></w:document>"] {
+    for xml in ["<root xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body><w:p/></w:body></root>", "<document/>", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body/><w:body/></w:document>"] {
         assert!(matches!(decode_structure(&rewrite(&bytes, "text/body.xml", |_| xml.into())), Err(DocxError::Invalid { .. })));
     }
     for body in [
@@ -866,7 +866,7 @@ fn decode_selection_work_is_independent_of_repeated_relationships() {
             eprintln!("mismatch length={length} relations={relations}: {work:?}");
             assert_eq!(
                 (work.lookups, work.path_bytes, work.mime_calls, work.mime_bytes),
-                (5, 164, 5, expected_bytes)
+                (5, 164, 7, expected_bytes + 2 * length)
             );
         }
     }

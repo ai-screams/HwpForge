@@ -129,7 +129,7 @@ fn page_geometry_normalizes_orientation_and_margins() {
     }
 }
 
-// 이것을 실패시키는 것: 구조 수치 오류를 국소 서식 대체, 본문 크기 검사 생략.
+// 이것을 실패시키는 것: 용지 수치 오류/음수 가로 여백을 복구하거나 본문 크기 대체 누락.
 #[test]
 fn invalid_structural_dimensions_fail_with_observed_value_and_limit() {
     for value in
@@ -146,7 +146,7 @@ fn invalid_structural_dimensions_fail_with_observed_value_and_limit() {
             "{error}"
         );
     }
-    for margins in ["w:left='12240' w:right='0'", "w:top='15840' w:bottom='0'", "w:header='-1'"] {
+    for margins in ["w:header='-1'", "w:footer='-1'"] {
         assert!(decode_docx(&package(
             &format!("<w:sectPr><w:pgSz w:w='12240' w:h='15840'/><w:pgMar {margins}/></w:sectPr>"),
             &[]
@@ -791,21 +791,18 @@ fn missing_vertical_attributes_use_core_default_meanings_individually() {
     }
 }
 
-// 이것을 실패시키는 것: 대응 뒤 바깥 여백만으로 본문 높이 검사, 0 허용, 음수 top/bottom 수용.
+// 이것을 실패시키는 것: 본문이 사라지는 여백을 유지하거나 1 HwpUnit 본문까지 비움.
 #[test]
-fn mapped_body_height_rejects_zero_and_negative_but_accepts_one() {
-    for (top, bottom, height, valid) in [
-        (500, 500, "1000", false),
-        (501, 500, "1000", false),
-        (500, 500, "50.01pt", true),
-        (-1, 500, "1000", false),
-        (500, -1, "1000", false),
+fn mapped_body_height_resets_invalid_margins_but_accepts_one() {
+    for (top, bottom, height, expected) in [
+        (500, 500, "1000", 5000),
+        (501, 500, "1000", 5000),
+        (500, 500, "50.01pt", 1),
+        (-1, 500, "1000", 2495),
+        (500, -1, "1000", 2495),
     ] {
         let body = format!("<w:sectPr><w:pgSz w:w='11906' w:h='{height}'/><w:pgMar w:top='{top}' w:bottom='{bottom}' w:header='100' w:footer='100'/></w:sectPr>");
-        assert_eq!(decode_docx(&package(&body, &[])).is_ok(), valid, "{body}");
-        if valid {
-            assert_eq!(indexed(&body).0[0].content_height.as_i32(), 1);
-        }
+        assert_eq!(indexed(&body).0[0].content_height.as_i32(), expected, "{body}");
     }
 }
 

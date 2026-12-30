@@ -31,6 +31,8 @@ pub(crate) struct Definitions {
     pub(super) numbers: HashMap<u32, Number>,
     abstract_metadata: HashMap<u32, AbstractMetadata>,
     counts: [usize; 4],
+    defaults_by_kind: [Option<StyleKey>; 4],
+    duplicate_style_warned: bool,
     level_count: usize,
     tab_count: usize,
     pub(super) numbering_part: Option<Rc<str>>,
@@ -88,6 +90,75 @@ enum Frame {
     Section,
 }
 impl Definitions {
+    fn read_style(
+        &mut self,
+        e: &Element,
+        part: &Rc<str>,
+        warnings: &mut Vec<DocxWarning>,
+    ) -> Result<Frame> {
+        let kind = match attr(e, "type") {
+            None | Some("paragraph") => StyleKind::Paragraph,
+            Some("character") => StyleKind::Character,
+            Some("table") => StyleKind::Table,
+            Some("numbering") => StyleKind::Numbering,
+            _ => {
+                definition_warning(e, part, "styles", "style type omitted", warnings)?;
+                return Ok(Frame::Ignored);
+            }
+        };
+        let id = attr(e, "styleId");
+        let at = id.map_or_else(|| "style".to_owned(), |id| format!("style:{}", quote(id)));
+        let key = if let Some(id) = id {
+            let key = self.intern_style(id, part, "style")?;
+            if self.style(key).is_some() {
+                if !self.duplicate_style_warned {
+                    definition_warning(e, part, "styles", "duplicate style omitted", warnings)?;
+                    self.duplicate_style_warned = true;
+                }
+                return Ok(Frame::Ignored);
+            }
+            Some(key)
+        } else {
+            None
+        };
+        let default = if key.is_none() {
+            attr(e, "default").and_then(properties::on_off).unwrap_or(false)
+        } else {
+            properties::boolean(e, "default", None, part, &at, warnings)?.unwrap_or(false)
+        };
+        if key.is_none() && (!default || !matches!(kind, StyleKind::Paragraph | StyleKind::Table)) {
+            definition_warning(e, part, "styles", "unreferenced style omitted", warnings)?;
+            return Ok(Frame::Ignored);
+        }
+        limit(part, "style", "style definitions", self.counts[kind.index()] + 1, MAX_DEFINITIONS)?;
+        self.counts[kind.index()] += 1;
+        let key = if let Some(key) = key {
+            key
+        } else {
+            // A default needs an owner but has no addressable source identifier.
+            limit(part, "style", "style identifiers", self.styles.len() + 1, MAX_DEFINITIONS * 8)?;
+            let key = StyleKey(self.styles.len());
+            self.styles.push(None);
+            self.style_names.push(Rc::from(""));
+            key
+        };
+        if default {
+            if let Some(previous) = self.defaults_by_kind[kind.index()].replace(key) {
+                self.styles[previous.0].as_mut().unwrap().default = false;
+            }
+        }
+        self.styles[key.0] = Some(Style {
+            kind,
+            parent: None,
+            name: None,
+            delta: Delta::default(),
+            table: table::TableProperties::default(),
+            part: part.clone(),
+            at,
+            default,
+        });
+        Ok(Frame::Style(key))
+    }
     fn omit_table_format(&mut self, frame: Frame) {
         if let Frame::Style(key)
         | Frame::Table(key)
@@ -325,57 +396,9 @@ impl Definitions {
                                 (Frame::Defaults, "rPrDefault") => Frame::DefaultRun,
                                 (Frame::Defaults, "pPrDefault") => Frame::DefaultPara,
                                 (Frame::Root, "style") => {
-                                    let id = attr(&e, "styleId").ok_or_else(|| {
-                                        DocxError::invalid(part, "style", "missing styleId")
-                                    })?;
-                                    let key = self.intern_style(id, part, "style")?;
-                                    if self.style(key).is_some() {
-                                        return Err(DocxError::invalid(
-                                            part,
-                                            "style",
-                                            "duplicate styleId",
-                                        ));
-                                    }
-                                    let kind = match attr(&e, "type") {
-                                        Some("paragraph") => StyleKind::Paragraph,
-                                        Some("character") => StyleKind::Character,
-                                        Some("table") => StyleKind::Table,
-                                        Some("numbering") => StyleKind::Numbering,
-                                        _ => {
-                                            return Err(DocxError::invalid(
-                                                part,
-                                                "style",
-                                                "unknown or missing style type",
-                                            ))
-                                        }
-                                    };
-                                    limit(
-                                        part,
-                                        "style",
-                                        "style definitions",
-                                        self.counts[kind.index()] + 1,
-                                        MAX_DEFINITIONS,
-                                    )?;
-                                    self.counts[kind.index()] += 1;
-                                    self.styles[key.0] = Some(Style {
-                                        kind,
-                                        parent: None,
-                                        name: None,
-                                        delta: Delta::default(),
-                                        table: table::TableProperties::default(),
-                                        part: shared_part.clone(),
-                                        at: format!("style:{}", quote(id)),
-                                        default: properties::boolean(
-                                            &e,
-                                            "default",
-                                            None,
-                                            part,
-                                            &format!("style:{}", quote(id)),
-                                            warnings,
-                                        )?
-                                        .unwrap_or(false),
-                                    });
-                                    Frame::Style(key)
+                                    let style = self.read_style(&e, &shared_part, warnings)?;
+                                    diagnosed = matches!(style, Frame::Ignored);
+                                    style
                                 }
                                 (Frame::Style(key), "basedOn") => {
                                     if self
@@ -510,11 +533,15 @@ impl Definitions {
                             frame = match (parent, e.name.as_str()) {
                                 (Frame::Root, "abstractNum" | "num") => {
                                     let abstract_definition = e.name == "abstractNum";
-                                    let id = integer(
+                                    let Some(id) = reference_id(
                                         &e,
                                         if abstract_definition { "abstractNumId" } else { "numId" },
                                         part,
-                                    )?;
+                                    )?
+                                    else {
+                                        stack.push(Frame::Ignored);
+                                        return Ok(());
+                                    };
                                     if abstract_definition {
                                         limit(
                                             part,
@@ -550,9 +577,9 @@ impl Definitions {
                                     }
                                 }
                                 (Frame::Number(id), "abstractNumId") => {
-                                    let value = integer(&e, "val", part)?;
+                                    let value = reference_id(&e, "val", part)?;
                                     if let Some(n) = self.numbers.get_mut(&id) {
-                                        n.abstract_id = Some(value);
+                                        n.abstract_id = value;
                                     }
                                     Frame::Leaf
                                 }
@@ -661,7 +688,10 @@ impl Definitions {
                                         _ => unreachable!(),
                                     };
                                     match e.name.as_str() {
-                                        "start" => target.start = Some(integer(&e, "val", part)?),
+                                        "start" => {
+                                            target.start = start(&e, part)?;
+                                            target.invalid_start = target.start.is_none();
+                                        }
                                         "isLgl" => {
                                             target.legal = properties::boolean(
                                                 &e,
@@ -689,13 +719,15 @@ impl Definitions {
                                     Frame::Leaf
                                 }
                                 (Frame::Override { num, level, .. }, "startOverride") => {
-                                    self.numbers
+                                    let target = self
+                                        .numbers
                                         .get_mut(&num)
                                         .unwrap()
                                         .levels
                                         .get_mut(&level)
-                                        .unwrap()
-                                        .start_override = Some(integer(&e, "val", part)?);
+                                        .unwrap();
+                                    target.start_override = start(&e, part)?;
+                                    target.invalid_start = target.start_override.is_none();
                                     Frame::Leaf
                                 }
                                 (Frame::Abstract(id), "multiLevelType") => {
@@ -1087,12 +1119,29 @@ fn definition_warning(
     })
 }
 
+fn reference_id(e: &Element, key: &str, part: &str) -> Result<Option<u32>> {
+    let value = attr(e, key)
+        .ok_or_else(|| DocxError::invalid(part, &e.name, "missing integer identifier"))?;
+    crate::identifier::check(value, part, &e.name)?;
+    units::reference_id(value).map_err(|reason| DocxError::invalid(part, &e.name, reason))
+}
+fn start(e: &Element, part: &str) -> Result<Option<u32>> {
+    let value = attr(e, "val")
+        .ok_or_else(|| DocxError::invalid(part, &e.name, "missing numbering start"))?;
+    crate::identifier::check(value, part, &e.name)?;
+    let value = units::numeric(value);
+    if let Some(digits) = value.strip_prefix('-') {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+    }
+    integer(e, "val", part).map(Some)
+}
 fn integer(e: &Element, key: &str, part: &str) -> Result<u32> {
     let value = attr(e, key)
         .ok_or_else(|| DocxError::invalid(part, &e.name, format!("invalid or missing {key}")))?;
     crate::identifier::check(value, part, &e.name)?;
-    value
-        .parse()
+    units::integer(value)
         .map_err(|_| DocxError::invalid(part, &e.name, format!("invalid or missing {key}")))
 }
 

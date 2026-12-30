@@ -13,7 +13,7 @@ pub(crate) struct StyleKey(usize);
 mod properties;
 mod resolve;
 pub(crate) mod table;
-mod units;
+pub(crate) mod units;
 
 use crate::{
     error::{quote, Result},
@@ -30,10 +30,9 @@ use std::rc::Rc;
 
 const DEFAULT_FONT_SIZE: i32 = 1000;
 /// Structural lengths in HwpUnit after unit conversion, checked before rounding.
-/// Widths/page sizes require 1..=100_000_000; row heights and margins allow zero.
+/// Page sizes require 1..=100_000_000; row heights and margins allow zero.
 #[derive(Clone, Copy)]
 pub(crate) enum StructuralDimension {
-    Width,
     PageSize,
     RowHeight,
     Margin,
@@ -41,7 +40,7 @@ pub(crate) enum StructuralDimension {
 impl StructuralDimension {
     pub(crate) fn minimum(self) -> i32 {
         match self {
-            Self::Width | Self::PageSize => 1,
+            Self::PageSize => 1,
             Self::RowHeight | Self::Margin => 0,
         }
     }
@@ -148,6 +147,7 @@ pub(crate) struct ParaDelta {
     widow: Option<bool>,
     page_break: Option<bool>,
     num_id: Option<u32>,
+    lost_num_id: Option<bool>,
     num_present: Option<bool>,
     level: Option<u32>,
     outline: Option<u32>,
@@ -202,6 +202,9 @@ impl Delta {
             self.char, other.char, size, size_cs, ratio, spacing, kern, underline, color,
             highlight, vertical
         );
+        if other.para.lost_num_id == Some(true) {
+            self.para.num_id = None;
+        }
         overwrite!(
             self.para,
             other.para,
@@ -221,6 +224,7 @@ impl Delta {
             widow,
             page_break,
             num_id,
+            lost_num_id,
             num_present,
             level,
             outline
@@ -320,7 +324,6 @@ mod structural_dimension_tests {
     #[test]
     fn structural_dimensions_have_explicit_inclusive_ranges() {
         for (dimension, minimum) in [
-            (StructuralDimension::Width, 1),
             (StructuralDimension::PageSize, 1),
             (StructuralDimension::RowHeight, 0),
             (StructuralDimension::Margin, 0),

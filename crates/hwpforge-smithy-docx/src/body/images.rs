@@ -225,7 +225,7 @@ impl Drawing {
     }
 }
 fn integer(value: Option<&str>) -> Option<i128> {
-    value?.parse().ok()
+    crate::format::units::integer(value?).ok()
 }
 fn dimension(
     value: Option<&str>,
@@ -233,9 +233,17 @@ fn dimension(
     at: &Location,
 ) -> Result<(Option<i128>, Option<HwpUnit>)> {
     let Some(value) = value else { return Ok((None, None)) };
-    let number = integer(Some(value)).filter(|n| *n > 0).ok_or_else(|| {
-        DocxError::invalid(part, at, "image dimension must be a positive integer EMU value")
-    })?;
+    let value = crate::format::units::numeric(value);
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && integer(Some(value)).is_none()
+    {
+        return Err(DocxError::invalid(part, at, "image dimension exceeds numeric range"));
+    }
+    let Some(number) = integer(Some(value)).filter(|n| *n > 0) else {
+        return Ok((None, None));
+    };
     let converted = structural_length(&format!("{number}EMU"), StructuralDimension::Margin)
         .map_err(|reason| DocxError::invalid(part, at, reason))?;
     Ok((

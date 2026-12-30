@@ -126,15 +126,8 @@ fn inline_picture_signature_media_and_extension_matrix() {
 // 이것을 실패시키는 것: 크기 누락·양수 미소 크기를 문서 오류로 변경, 너비 제외 시 높이 검증 생략, 0으로 clamp, 최대 원본값 검사 제거.
 #[test]
 fn inline_picture_dimensions_validate_both_axes_before_local_omission() {
-    for value in [
-        "0",
-        "-1",
-        "1.5",
-        "1e3",
-        "12800000000",
-        "12700000001",
-        "9999999999999999999999999999999999999999999999999",
-    ] {
+    for value in ["12800000000", "12700000001", "9999999999999999999999999999999999999999999999999"]
+    {
         for (width, height) in [(value, "63"), ("63", value)] {
             let bytes = package(
                 &docx::inline_picture("picture", width, height),
@@ -145,7 +138,7 @@ fn inline_picture_dimensions_validate_both_axes_before_local_omission() {
             assert!(crate::decode_docx(&bytes).is_err(), "{width} {height}");
         }
     }
-    for value in ["1", "63"] {
+    for value in ["0", "-1", "1.5", "1e3", "1", "63"] {
         for (width, height) in [(value, "914400"), ("914400", value)] {
             let d = decode(
                 &docx::inline_picture("picture", width, height),

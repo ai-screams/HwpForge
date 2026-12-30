@@ -238,20 +238,13 @@ impl Resolver {
         }
         for id in ids {
             let Some(s) = r.definitions.style(id) else { continue };
-            if s.kind == StyleKind::Table && s.default && r.default_table.replace(id).is_some() {
-                return Err(DocxError::invalid(&s.part, &s.at, "multiple default table styles"));
+            if s.kind == StyleKind::Table && s.default {
+                r.default_table = Some(id);
             }
             if s.kind != StyleKind::Paragraph {
                 continue;
             }
             if s.default {
-                if r.default_paragraph.is_some() {
-                    return Err(DocxError::invalid(
-                        &s.part,
-                        &s.at,
-                        "multiple default paragraph styles",
-                    ));
-                }
                 r.default_paragraph = Some(id);
             }
             let (part, at, name) = (s.part.clone(), s.at.clone(), s.name.clone());

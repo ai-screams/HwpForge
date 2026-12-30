@@ -11,6 +11,10 @@ mod widths;
 pub(super) use widths::apply_pending;
 mod borders;
 const MAX_POSITIONS: usize = 4_194_304;
+/// Empty cells the import adds for positions no source cell covers, per document.
+/// A few source bytes can leave many positions open, so the paragraph limit alone
+/// lets a small file cost gigabytes; Word itself keeps a table within 63 columns.
+const MAX_FILLERS: usize = 100_000;
 const MAX_TABLE_DEPTH: usize = hwpforge_core::MAX_NESTING_DEPTH;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -71,6 +75,7 @@ struct Saved {
 pub(super) struct WidthPlan {
     at: Location,
     columns: Vec<Option<i32>>,
+    recovered_widths: Vec<(usize, usize, i32)>,
     width: Option<i32>,
     width_kind: properties::WidthKind,
     width_diagnostic: Option<Rc<properties::WidthDiagnostic>>,
@@ -91,6 +96,7 @@ pub(super) struct Tables {
     stack: Vec<Source>,
     pub(super) pending: Vec<(usize, WidthPlan)>,
     positions: usize,
+    fillers: usize,
     pub(super) width_diagnostics: Vec<Rc<properties::WidthDiagnostic>>,
 }
 impl Tables {
@@ -289,7 +295,16 @@ impl Body<'_> {
             (Node::Table, "tblPr") => next = Node::TableProperties(TableProperty::Root),
             (Node::Table, "tblGrid") => {
                 if source.grid_present || !source.rows.is_empty() {
-                    return Err(DocxError::invalid(self.part, &at, "duplicate or late table grid"));
+                    frame.blocked = true;
+                    return self
+                        .warn(
+                            Kind::UnsupportedAttribute,
+                            &frame.location,
+                            || "Late or duplicate table grid omitted",
+                            "table_property",
+                            "omit",
+                        )
+                        .map(|()| true);
                 }
                 source.grid_present = true;
                 next = Node::TableGrid;
@@ -536,11 +551,9 @@ impl Body<'_> {
                     .filter(|p| p.active)
                 {
                     if prior.col != cell.col || prior.span != cell.span {
-                        return Err(DocxError::invalid(
-                            self.part,
-                            &source.at,
-                            "vertical merge interval differs from the preceding anchor",
-                        ));
+                        cell.continuation = false;
+                        cell.active = false;
+                        break;
                     }
                     cell.continuation = true;
                     cell.active = true;
@@ -557,13 +570,6 @@ impl Body<'_> {
         let width = end
             .checked_add(row.map_or(0, |r| r.after))
             .ok_or_else(|| DocxError::invalid(self.part, &source.at, "grid width overflow"))?;
-        if source.grid_present && width > source.grid.len() {
-            return Err(DocxError::invalid(
-                self.part,
-                &source.at,
-                "row exceeds declared table grid",
-            ));
-        }
         let width = width.max(source.grid.len()).max(source.columns);
         source.columns = width;
         let area = source
@@ -634,6 +640,20 @@ impl Body<'_> {
     }
     pub(super) fn finish_table(&mut self, at: &Location) -> Result<()> {
         let source = self.tables.stack.pop().unwrap();
+        // Recover widths before removing merge continuations. Previously admitted
+        // grids keep their established width plan and warning decisions.
+        let recovered_widths = if source.grid_present && source.grid.len() < source.columns {
+            source
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .filter_map(|c| {
+                    c.properties.width.flatten().map(|width| (c.col, usize::from(c.span), width))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let Saved { paragraphs, origins, pending_shapes, pending_tables, layout_known } =
             source.saved;
         self.paragraphs = paragraphs;
@@ -641,6 +661,15 @@ impl Body<'_> {
         self.pending_shapes = pending_shapes;
         self.tables.pending = pending_tables;
         self.section_layout_known = layout_known;
+        if source.rows.is_empty() || source.columns == 0 {
+            return self.warn(
+                Kind::UnsupportedAttribute,
+                &source.at,
+                || "Empty table omitted",
+                "table_property",
+                "omit",
+            );
+        }
         let (_, mut effective) = self.resolver.as_ref().unwrap().table_properties(
             source.style,
             self.part,
@@ -655,6 +684,8 @@ impl Body<'_> {
             self.part,
             at,
         )?;
+        self.tables.fillers = self.tables.fillers.saturating_add(budget.fillers);
+        count(self.part, at, "document filler cells", self.tables.fillers, MAX_FILLERS)?;
         let placement = horizontal_placement(
             &mut effective,
             &source.rows,
@@ -687,6 +718,7 @@ impl Body<'_> {
         }
         table.placement = placement;
         plan.nested = self.tables.inside();
+        plan.recovered_widths = recovered_widths;
         // A real empty paragraph supplies canonical styles to synthesized cells and table holders.
         self.empty_container_paragraph(at, false)?;
         let holder = self.paragraphs.last_mut().unwrap();
@@ -739,7 +771,7 @@ fn count(
 }
 fn integer(e: &Element, min: usize, part: &str, at: &str) -> Result<usize> {
     let n = attr(e, "val")
-        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|v| crate::format::units::integer::<usize>(v).ok())
         .filter(|n| *n >= min)
         .ok_or_else(|| DocxError::invalid(part, at, "invalid grid count"))?;
     count(part, &at, "grid count", n, MAX_GRID_POSITIONS as usize)?;
@@ -882,7 +914,7 @@ fn assemble(
     if width == 0 || rows.is_empty() {
         return Err(DocxError::invalid(part, &at, "table has no determinable grid"));
     }
-    if !grid_present {
+    if !grid_present || columns.len() < width {
         record(w, Kind::TablePositionApproximated, "table_grid", "infer_grid", || {
             (Some(part), Some(&at), "Column grid inferred from source spans")
         })?;
@@ -1113,6 +1145,7 @@ fn assemble(
         WidthPlan {
             at,
             columns,
+            recovered_widths: Vec::new(),
             width: properties.width.flatten(),
             width_kind: properties.width_kind,
             width_diagnostic: properties.width_diagnostic,
