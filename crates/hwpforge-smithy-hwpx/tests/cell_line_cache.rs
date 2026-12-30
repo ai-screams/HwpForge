@@ -289,10 +289,10 @@ fn cached_cell_shape_rejections_preserve_old_invalidation() {
     }
 }
 
-/// 이것을 실패시키는 것: stamp가 자기 output 대신 pristine을 probe로 넘기기,
-/// ZIP 항목 이름·내용을 빼거나 이름순 대신 역순으로 해시하기.
+/// 이것을 실패시키는 것: 보존 출력 header를 다시 쓰거나 재인코드 출력 해시를 변경.
 #[test]
-fn stamp_output_bytes_remain_identical() {
+fn stamp_keeps_header_character_shapes_and_version_bytes() {
+    // 이것을 실패시키는 것: 검증 후 원본 header에 주석을 덧붙여 재작성.
     use hwpforge_smithy_hwpx::stamp::{plan, HwpxStamper, StampAction, StampSpec};
     use sha2::{Digest, Sha256};
     let base = package::splice(&fixture(40000), ">가</hp:t>", ">( )</hp:t>");
@@ -320,7 +320,20 @@ fn stamp_output_bytes_remain_identical() {
     assert_eq!(HwpxStamper::stamp_v2(&base, &request).unwrap().bytes, bytes);
 
     assert_eq!(
-        package_digest(&bytes),
+        package::part(&bytes, "Contents/header.xml"),
+        package::part(&base, "Contents/header.xml")
+    );
+    let tree = xml::Element::parse(&package::section_xml(&bytes));
+    assert_eq!(tree.find("hp:fieldBegin").attr("editable"), Some("1"));
+    assert_eq!(
+        tree.find("hp:tc").child("hp:subList").child("hp:p").child("hp:run").attr("charPrIDRef"),
+        Some("0")
+    );
+    // 이것을 실패시키는 것: 재인코드 출력 바이트를 바꾸거나 보존 자격을 CDATA에 부여.
+    let fallback = package::splice(&base, "<hp:t>( )</hp:t>", "<hp:t><![CDATA[( )]]></hp:t>");
+    let fallback = HwpxStamper::stamp(&fallback, &request.text).unwrap();
+    assert_eq!(
+        package_digest(&fallback.bytes),
         "a6bb1ae0e24886d66dc2ef59eae12acc6dc632ced8957911349a394d0aa14514"
     );
 }

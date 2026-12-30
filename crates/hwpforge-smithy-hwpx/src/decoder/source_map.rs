@@ -107,6 +107,16 @@ impl SourceMap {
         self.nodes.get_mut(path).unwrap().ranges = ranges;
     }
     #[cfg(test)]
+    pub(crate) fn set_node_kind_part(&mut self, path: &CorePath, kind: NodeKind, part: &str) {
+        let node = self.nodes.get_mut(path).unwrap();
+        node.kind = kind;
+        node.part = part.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn remove_node(&mut self, path: &CorePath) {
+        self.nodes.remove(path);
+    }
+    #[cfg(test)]
     pub(crate) fn text_slots_mut(&mut self) -> &mut [PreservedTextSlot] {
         &mut self.slots
     }

@@ -195,6 +195,7 @@ fn manifest_is_consistent() {
 
 #[test]
 fn manifest_sites_match_the_production_generation_sites() {
+    // 이것을 실패시키는 것: 누름틀 원문 보존 invariant 오류 생성 지점 등록 삭제.
     // 이것을 실패시키는 것: layout carry의 최종 ZIP 작성 stage를 Verification으로 변경.
     // 이것을 실패시키는 것: 공통 출력 보존 검사의 Verification 생성 지점 등록 삭제.
     // 이것을 실패시키는 것: patch/fill Preview 최종 대조의 Verification 생성 지점 등록 삭제.
@@ -216,9 +217,10 @@ fn manifest_sites_match_the_production_generation_sites() {
     assert_eq!(
         registered.len(),
         scan.sites.len(),
-        "registered {} · collected {}",
+        "registered {} · collected {}: {:?}",
         registered.len(),
-        scan.sites.len()
+        scan.sites.len(),
+        compare_sites(&registered, &scan.sites)
     );
     assert_eq!(compare_sites(&registered, &scan.sites), Vec::<String>::new());
 }

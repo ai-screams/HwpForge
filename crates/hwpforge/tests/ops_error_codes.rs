@@ -228,15 +228,24 @@ fn editor_rust_cases() -> Vec<(&'static str, OpsError)> {
                 )
                 .unwrap_err(),
             ),
-            (
-                ids[3],
+            (ids[3], {
+                let input = if ids[3] == "stamp.admission" {
+                    stamping::admission_input(&document::editable(), cell_package::splice)
+                } else {
+                    bytes.to_vec()
+                };
+                let specs = if ids[3] == "stamp.admission" {
+                    stamping::approved_text(&input)
+                } else {
+                    vec![]
+                };
                 ops::stamp::stamp(
-                    bytes,
-                    &hwpforge::hwpx::stamp::StampMap::Legacy(vec![]),
+                    &input,
+                    &hwpforge::hwpx::stamp::StampMap::Legacy(specs),
                     &Default::default(),
                 )
-                .unwrap_err(),
-            ),
+                .unwrap_err()
+            }),
         ]);
     }
     cases.push((
@@ -252,6 +261,7 @@ fn editor_rust_cases() -> Vec<(&'static str, OpsError)> {
 // FillError::Patch 위임을 FILL_FAILED 로 고정, patch 원본 decode 를 Rejected 로 감싸기,
 // metadata 검사를 원본 decode 뒤로 옮기기, 구역 범위 검사를 Rejected 로, fill 입력 decode 를 Workflow 로.
 fn read_and_io_causes_are_canonical() {
+    // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
     // 이것을 실패시키는 것: 제외 필터 접두사를 `editor.` 가 아닌 값으로 바꾸기.
     // 이것을 실패시키는 것: Codec·Invariant 매핑을 InvalidInput으로 변경, Draft 전용 Rust case 제외 제거.
     // 이것을 실패시키는 것: read 매핑을 InvalidInput으로 치환하거나 NotFound/기타 I/O 매핑을 뒤바꿈.
@@ -393,3 +403,6 @@ fn preserving_insert_uses_admission_code_and_its_own_hint() {
     }));
     assert_eq!(unwrapped.hint(), Some("이 입력은 무손실 재인코드가 증명되지 않아 편집을 거부합니다 (fail-closed) — 텍스트는 to-json(section) → patch, 누름틀은 fill을 사용하세요"));
 }
+
+#[path = "support/stamping.rs"]
+mod stamping;

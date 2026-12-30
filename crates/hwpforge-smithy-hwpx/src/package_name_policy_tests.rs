@@ -348,22 +348,26 @@ fn package_name_policy_layout_carry_resave_preserves_opaque_names_bytes_and_flag
     }
 }
 
-// 이것을 실패시키는 것: stamp의 carry 이름 목록에서 dot 이름을 제외하기.
+// 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
 #[test]
-fn package_name_policy_stamp_rejects_uncarried_opaque_probe_shapes() {
+fn package_name_policy_empty_stamp_preserves_opaque_probe_shapes() {
+    // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
     for names in [vec!["Unused/./a.bin"], vec!["Unused", "Unused/"], vec!["Unused/"]] {
         let specs: Vec<_> = names.iter().map(|n| (*n, None, b"x".as_slice())).collect();
         let bytes = rewrite(&base(), &specs);
-        let error = crate::stamp::HwpxStamper::stamp(&bytes, &[]).unwrap_err();
-        assert!(matches!(error, crate::stamp::StamperError::UncarriedZipEntries { .. }), "{error}");
+        let result = crate::stamp::HwpxStamper::stamp(&bytes, &[]).unwrap();
+        assert_eq!(result.bytes, bytes);
+        assert!(result.outcome.stamped.is_empty());
     }
 }
 
 // 이것을 실패시키는 것: carry 목록에서 is_opaque 우선 검사를 제거하거나 정상 빈 폴더까지 필수화하기.
 #[test]
 fn package_name_policy_empty_directory_carry_gate_covers_stamp_v1_v2_and_cell_edit() {
+    // 이것을 실패시키는 것: v2 무편집 원문 반환 삭제.
+    // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
     use crate::cell_edit::{CellEditError, HwpxCellEditor};
-    use crate::stamp::{HwpxStamper, StampRequestV2, StamperError, STAMP_MAP_VERSION};
+    use crate::stamp::{HwpxStamper, StampRequestV2, STAMP_MAP_VERSION};
     let original = base();
     for (name, opaque) in [("Unused/./", true), ("Unused/", false)] {
         let bytes = rewrite(&original, &[(name, None, b"")]);
@@ -383,13 +387,7 @@ fn package_name_policy_empty_directory_carry_gate_covers_stamp_v1_v2_and_cell_ed
         let v1 = HwpxStamper::stamp(&bytes, &[]).map(|r| r.bytes);
         let v2 = HwpxStamper::stamp_v2(&bytes, &request).map(|r| r.bytes);
         for result in [v1, v2] {
-            if opaque {
-                assert!(
-                    matches!(result.unwrap_err(), StamperError::UncarriedZipEntries { entries } if entries == [name])
-                );
-            } else {
-                result.unwrap();
-            }
+            assert_eq!(result.unwrap(), bytes);
         }
         // Even an empty spec executes admission, regeneration and layout carry.
         let cells = HwpxCellEditor::set_cells(&bytes, &[]);

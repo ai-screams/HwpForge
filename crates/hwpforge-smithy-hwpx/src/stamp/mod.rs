@@ -20,6 +20,7 @@ mod apply_cells;
 mod cells;
 mod detect;
 mod plan;
+pub(crate) mod preserving;
 mod request;
 mod stamper;
 

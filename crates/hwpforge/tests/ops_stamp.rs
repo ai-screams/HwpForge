@@ -183,19 +183,28 @@ fn turning_the_manifest_off_omits_it_from_the_output_and_the_wire() {
     );
 }
 
-/// The regenerating-edit policy row: an encode that loses meaning produces
-/// no bytes, even when the map asks for nothing at all.
+/// A real regenerating edit refuses meaning lost during final encoding.
 #[test]
 fn a_semantic_loss_on_re_encode_produces_no_bytes() {
     // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
     let mut doc = Document::new();
-    doc.add_section(Section::with_paragraphs(vec![text_para("본문")], PageSettings::a4()));
-    let err = stamp(
+    doc.add_section(Section::with_paragraphs(vec![text_para("( )")], PageSettings::a4()));
+    let input = note_package::splice(
         &unresolved_image_document(doc),
-        &StampMap::Legacy(Vec::new()),
-        &StampOptions::default(),
-    )
-    .expect_err("a silent success here would ship a damaged document");
+        "<hp:t>( )</hp:t>",
+        "<hp:t><![CDATA[( )]]></hp:t>",
+    );
+    let ignored = stamping::approved_text(&input)
+        .into_iter()
+        .map(|s| StampSpec { action: StampAction::Ignore, ..s })
+        .collect();
+    assert_eq!(
+        stamp(&input, &StampMap::Legacy(ignored), &Default::default()).unwrap().bytes,
+        input
+    );
+    let err =
+        stamp(&input, &StampMap::Legacy(stamping::approved_text(&input)), &StampOptions::default())
+            .expect_err("a silent success here would ship a damaged document");
 
     assert_eq!(err.code(), OpsCode::EncodeSemanticLoss, "{err}");
     assert_eq!(err.code().as_str(), "ENCODE_SEMANTIC_LOSS");
@@ -367,11 +376,16 @@ fn a_cell_stamp_lands_in_stamped_cells_not_the_text_list() {
 // 이것을 실패시키는 것: 제목 note 주입 가드 복원.
 #[test]
 fn normal_heading_note_edit_preserves_number_title_and_text() {
-    let out =
-        stamp(&heading_note(), &StampMap::Legacy(Vec::new()), &StampOptions::default()).unwrap();
-    let root = note_xml::Element::parse(&note_package::section_xml(&out.bytes));
+    let decoded = hwpforge::hwpx::HwpxDecoder::decode(&heading_note()).unwrap();
+    let bytes = hwpforge::hwpx::HwpxEncoder::encode(
+        &decoded.document.validate().unwrap(),
+        &decoded.style_store,
+        &decoded.image_store,
+    )
+    .unwrap();
+    let root = note_xml::Element::parse(&note_package::section_xml(&bytes));
     assert_eq!(root.find("hp:footNote").find("hp:p").descendants("hp:autoNum").len(), 1);
-    let read = hwpforge::hwpx::HwpxDecoder::decode(&out.bytes).unwrap();
+    let read = hwpforge::hwpx::HwpxDecoder::decode(&bytes).unwrap();
     let note = read.document.sections()[0].paragraphs[0]
         .runs
         .iter()
@@ -386,3 +400,6 @@ mod note_xml;
 
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 mod note_package;
+
+#[path = "support/stamping.rs"]
+mod stamping;

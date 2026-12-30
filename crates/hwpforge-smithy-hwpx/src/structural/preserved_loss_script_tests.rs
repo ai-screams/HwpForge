@@ -725,6 +725,7 @@ fn assert_script_editor_result<T, M, E>(
 // 손실 입력에서 다른 편집기의 거부와 정상 대조 입력의 API별 성공 건수를 함께 고정한다.
 #[test]
 fn script_other_editors_and_reencode_unchanged() {
+    // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
     let seed = generated();
     let field = editor_control(&seed, "script editor control");
 
@@ -805,13 +806,16 @@ fn script_other_editors_and_reencode_unchanged() {
         let encoded_control = reencode(&c);
         assert_eq!(encoded.bytes, encoded_control.bytes);
         assert_eq!(encoded.warnings, encoded_control.warnings);
+        crate::stamp::preserving::PRESERVING_APPLIES.set(0);
+        crate::stamp::preserving::REENCODE_APPLIES.set(0);
         assert_script_editor_result(
-            ("stamp", expected[0], &mut successes[0]),
+            ("stamp", true, &mut successes[0]),
             &input,
             &control,
             crate::stamp::HwpxStamper::stamp_with_diagnostics(&input, &[]),
             crate::stamp::HwpxStamper::stamp_with_diagnostics(&control, &[]),
             |result, source| {
+                assert_eq!(result.bytes, source);
                 // Whole-ZIP hashes differ with the intended input differences; verify each directly.
                 assert_eq!(result.manifest.source_sha256, crate::patch::sha256_hex(source));
                 assert_eq!(result.manifest.output_sha256, crate::patch::sha256_hex(&result.bytes));
@@ -825,6 +829,8 @@ fn script_other_editors_and_reencode_unchanged() {
                 )
             },
         );
+        assert_eq!(crate::stamp::preserving::PRESERVING_APPLIES.get(), 0);
+        assert_eq!(crate::stamp::preserving::REENCODE_APPLIES.get(), 0);
         let patch = |bytes: &[u8], decoded: &crate::HwpxDocument| {
             let mut replacement = decoded.document.sections()[0].clone();
             replacement.paragraphs[1] = paragraph("수정\u{1}");
@@ -878,7 +884,7 @@ fn script_other_editors_and_reencode_unchanged() {
             |bytes, _| (bytes, ()),
         );
     }
-    assert_eq!(successes, [1, 8, 2, 8], "stamp/patch/fill/insert success counts");
+    assert_eq!(successes, [8, 8, 2, 8], "stamp/patch/fill/insert success counts");
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 
@@ -1066,4 +1072,13 @@ fn script_work_is_bounded() {
         assert!(large > small);
         assert!(large <= small * 2 + 64);
     }
+}
+
+// 이것을 실패시키는 것: Field 요청에서 순서 손실을 거부하거나 해당 패키지 원문을 재작성.
+#[test]
+fn field_stamp_preserves_script_order_source() {
+    assert_field_stamp_keeps_loss_source(
+        &script_input(),
+        crate::decoder::preserved_loss::LossCause::ScriptAuxiliaryOrder,
+    );
 }

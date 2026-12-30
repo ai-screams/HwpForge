@@ -18,11 +18,47 @@ pub(crate) fn validate_recreatable_inline_markup(
     t_qualified_name: &str,
     inner: &str,
 ) -> Result<(), String> {
+    scan_inline(t_qualified_name, inner, false).map(|_| ())
+}
+
+pub(crate) struct InlineTextBoundaries {
+    pub(crate) text: String,
+    pub(crate) boundaries: Vec<(usize, usize)>,
+}
+
+#[cfg(test)]
+thread_local! { pub(crate) static CHANGE_PROJECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub(crate) fn inline_text_boundaries(
+    qname: &str,
+    inner: &str,
+) -> Result<InlineTextBoundaries, String> {
+    let result = scan_inline(qname, inner, true)?;
+    #[cfg(test)]
+    let result = {
+        let mut result = result;
+        if CHANGE_PROJECTION.replace(false) {
+            result.text.push('x');
+        }
+        result
+    };
+    Ok(result)
+}
+
+fn scan_inline(qname: &str, inner: &str, collect: bool) -> Result<InlineTextBoundaries, String> {
     use quick_xml::{events::Event, Reader};
-    let prefix = t_qualified_name.split_once(':').map(|(prefix, _)| prefix);
-    let mut reader = Reader::from_str(inner);
+    let prefix = qname.split_once(':').map(|(prefix, _)| prefix);
+    let (feff, rest) = crate::wire_xml::split_leading_feff(inner);
+    let mut reader = Reader::from_str(rest);
+    let mut result = InlineTextBoundaries {
+        text: feff.to_owned(),
+        boundaries: (0..=feff.chars().count()).map(|n| (n * 3, n * 3)).collect(),
+    };
     loop {
-        match reader.read_event() {
+        let start = feff.len() + reader.buffer_position() as usize;
+        let event = reader.read_event();
+        let end = feff.len() + reader.buffer_position() as usize;
+        let projected = match event {
             Ok(Event::Empty(element)) => {
                 let name = element.name();
                 let (local, child_prefix) = name.decompose();
@@ -34,17 +70,42 @@ pub(crate) fn validate_recreatable_inline_markup(
                 if element.attributes().next().is_some() {
                     return Err(format!("attribute on <{}>", name.as_ref()));
                 }
+                match local.as_ref() {
+                    "lineBreak" => "\n",
+                    "nbSpace" => "\u{00a0}",
+                    "fwSpace" => "\u{001f}",
+                    _ => "\t",
+                }
+                .to_owned()
             }
-            Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) => {}
-            Ok(Event::Eof) => return Ok(()),
+            Ok(Event::Text(_)) if collect => {
+                // Body decoding preserves both halves of a raw CRLF as line breaks.
+                for (offset, ch) in inner[start..end].char_indices() {
+                    result.text.push(if ch == '\r' { '\n' } else { ch });
+                    result.boundaries.push((result.text.len(), start + offset + ch.len_utf8()));
+                }
+                continue;
+            }
+            Ok(Event::GeneralRef(reference)) if collect => {
+                let text =
+                    crate::wire_xml::resolve_general_ref(&reference).map_err(|e| e.to_string())?;
+                crate::wire_xml::body_text_line_breaks(&text, false).into_owned()
+            }
+            Ok(Event::CData(_)) if collect => return Err("cdata".into()),
+            Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) => continue,
+            Ok(Event::Eof) => return Ok(result),
             Ok(Event::Start(element)) => {
-                return Err(format!("start tag <{}>", element.name().as_ref()));
+                return Err(format!("start tag <{}>", element.name().as_ref()))
             }
             Ok(Event::Comment(_)) => return Err("comment".into()),
             Ok(Event::PI(_)) => return Err("pi".into()),
             Ok(Event::Decl(_)) => return Err("decl".into()),
             Ok(Event::DocType(_)) => return Err("doctype".into()),
             _ => return Err("invalid XML".into()),
+        };
+        if collect {
+            result.text.push_str(&projected);
+            result.boundaries.push((result.text.len(), end));
         }
     }
 }

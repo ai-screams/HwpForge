@@ -98,6 +98,13 @@ pub(crate) fn textart_text_from_wire(text: &str) -> String {
     textart_text_to_wire(text).replace(TEXTART_LINE_BREAK, "\r\n")
 }
 
+/// Splits the leading U+FEFF characters off an XML fragment. A reader takes one at
+/// the start of its input for a byte order mark and drops it, but inside a
+/// document it is text, so a fragment reader must count them itself.
+pub(crate) fn split_leading_feff(fragment: &str) -> (&str, &str) {
+    fragment.split_at(fragment.len() - fragment.trim_start_matches('\u{FEFF}').len())
+}
+
 /// Applies the body line-end contract in the [module documentation](self).
 /// With `fold_crlf = false`, each CR becomes one LF, without folding pairs.
 /// With `fold_crlf = true`, CRLF within this one fragment becomes one LF;

@@ -354,6 +354,7 @@ fn stamp_v2_uncovered_cell_and_unknown_field_rejected() {
 // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
 #[test]
 fn stamp_semantic_loss_keeps_the_codec_error_contract() {
+    // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
     use hwpforge_core::image::ImageStore;
     use hwpforge_core::page::PageSettings;
     use hwpforge_core::run::Run;
@@ -379,10 +380,16 @@ fn stamp_semantic_loss_keeps_the_codec_error_contract() {
     );
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
-        vec![Paragraph::with_runs(
-            vec![Run::image(picture, CharShapeIndex::new(0))],
-            ParaShapeIndex::new(0),
-        )],
+        vec![
+            Paragraph::with_runs(
+                vec![Run::text("( )", CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+            Paragraph::with_runs(
+                vec![Run::image(picture, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+        ],
         PageSettings::a4(),
     ));
     let validated = doc.validate().expect("validate");
@@ -394,14 +401,21 @@ fn stamp_semantic_loss_keeps_the_codec_error_contract() {
     )
     .unwrap();
     assert!(outcome.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ImageReferenceUnresolved { reference, .. } if reference == "missing")));
-    let base = outcome.bytes;
+    let base = super::errors::cell_package::splice(
+        &outcome.bytes,
+        "<hp:t>( )</hp:t>",
+        "<hp:t><![CDATA[( )]]></hp:t>",
+    );
 
     let tmp = test_tmp();
     let src = tmp.join("missing-image.hwpx");
     std::fs::write(&src, &base).unwrap();
-    // 빈 legacy 맵 = `HwpxStamper::stamp(&base, &[])` 와 같은 경로.
-    let map = tmp.join("empty-map.json");
-    std::fs::write(&map, "[]").unwrap();
+    let map = tmp.join("field-map.json");
+    std::fs::write(
+        &map,
+        serde_json::to_vec(&super::errors::stamping::approved_text(&base)).unwrap(),
+    )
+    .unwrap();
     let out = tmp.join("stamped.hwpx");
 
     let (err, _, code) = run_json(&[

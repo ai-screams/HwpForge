@@ -464,6 +464,7 @@ mod tests {
 
     #[test]
     fn editors_share_decode_and_admission_fixtures() {
+        // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
         // 이것을 실패시키는 것: structural admission 호출 목적을 Output으로 변경.
         use crate::tools::{set_cell, stamp, structural};
         let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hwpforge/tests/data");
@@ -540,15 +541,40 @@ mod tests {
                     .unwrap(),
             );
             check(ids[2], structural::run_delete_para(file, 0, &[0], output).err().unwrap());
-            check(ids[3], stamp::run_stamp(file, &[], &[], None, output, None).err().unwrap());
+            let stamp_input = if ids[3] == "stamp.admission" {
+                let bytes = super::stamping::admission_input(
+                    &super::cell_document::editable(),
+                    super::cell_package::splice,
+                );
+                let path = out.with_file_name("stamp-input.hwpx");
+                std::fs::write(&path, &bytes).unwrap();
+                path
+            } else {
+                input.clone()
+            };
+            let specs = if ids[3] == "stamp.admission" {
+                super::stamping::approved_text(&std::fs::read(&stamp_input).unwrap())
+            } else {
+                vec![]
+            };
+            check(
+                ids[3],
+                stamp::run_stamp(stamp_input.to_str().unwrap(), &specs, &[], None, output, None)
+                    .err()
+                    .unwrap(),
+            );
         }
-        // 이것을 실패시키는 것: v2 admission 호출 목적을 Output으로 변경.
+        // 이것을 실패시키는 것: stamp admission의 입력 손실 거부 삭제.
         // 이것을 실패시키는 것: MCP stamp admission 힌트를 코덱 갭 대기로 복원.
-        let request: hwpforge_smithy_hwpx::stamp::StampRequestV2 =
-            serde_json::from_str(include_str!("../../hwpforge/tests/data/stamp-v2-admission.json"))
-                .unwrap();
+        let bytes = super::stamping::admission_input(
+            &super::cell_document::editable(),
+            super::cell_package::splice,
+        );
+        let request = super::stamping::admission_request(&bytes);
+        let stamp_input = out.with_file_name("stamp-v2-input.hwpx");
+        std::fs::write(&stamp_input, &bytes).unwrap();
         let error = stamp::run_stamp(
-            data.join("edit-empty-section.hwpx").to_str().unwrap(),
+            stamp_input.to_str().unwrap(),
             &request.text,
             &request.cells,
             Some(&request.source_sha256),
@@ -1187,3 +1213,7 @@ mod cell_document;
 #[cfg(test)]
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 pub(crate) mod cell_package;
+
+#[cfg(test)]
+#[path = "../../hwpforge/tests/support/stamping.rs"]
+mod stamping;

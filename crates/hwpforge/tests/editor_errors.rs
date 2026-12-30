@@ -219,16 +219,11 @@ const DEPTH_CASES: &[(&[u8], hwpforge::hwpx::HwpxErrorCode, &str)] = &[
 #[cfg(feature = "ops-hwpx")]
 #[test]
 fn stamp_v2_admission_is_canonical() {
-    // 이것을 실패시키는 것: v2 admission 호출 목적을 Output으로 변경.
-    let request =
-        hwpforge::hwpx::stamp::parse_stamp_map(include_str!("data/stamp-v2-admission.json"))
-            .unwrap();
-    let error = hwpforge::ops::stamp::stamp(
-        include_bytes!("data/edit-empty-section.hwpx"),
-        &request,
-        &Default::default(),
-    )
-    .unwrap_err();
+    // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
+    // 이것을 실패시키는 것: stamp admission의 입력 손실 거부 삭제.
+    let input = stamping::admission_input(&document::editable(), cell_package::splice);
+    let request = hwpforge::hwpx::stamp::StampMap::V2(stamping::admission_request(&input));
+    let error = hwpforge::ops::stamp::stamp(&input, &request, &Default::default()).unwrap_err();
     let manifest: serde_json::Value =
         serde_json::from_str(include_str!("data/error_contract_018.json")).unwrap();
     let case = manifest["cases"].as_array().unwrap().iter().find(|c| c["id"] == V2_CASE).unwrap();
@@ -258,3 +253,9 @@ fn editor_manifest_cases_are_all_consumed() {
         .collect();
     assert_eq!(consumed, declared);
 }
+
+#[path = "support/stamping.rs"]
+mod stamping;
+
+#[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]
+mod cell_package;

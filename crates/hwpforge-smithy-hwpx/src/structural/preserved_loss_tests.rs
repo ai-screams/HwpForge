@@ -1175,3 +1175,72 @@ fn loss_evidence_ole_has_no_proof() {
         "Invalid HWPX structure: unproven input decode loss"
     );
 }
+
+fn assert_field_stamp_keeps_loss_source(
+    base: &[u8],
+    cause: crate::decoder::preserved_loss::LossCause,
+) {
+    use crate::decoder::preserved_loss::LossLocation;
+    use crate::stamp::{HwpxStamper, StampAction, StampSpec};
+    let marker = "<hp:p id='991' paraPrIDRef='0' styleIDRef='0' pageBreak='0' columnBreak='0' merged='0'><hp:run charPrIDRef='0'><hp:t>□</hp:t></hp:run></hp:p></hs:sec>";
+    let base = replace(base, SECTION, "</hs:sec>", marker);
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    assert!(decoded.source_basis.as_ref().unwrap().losses.iter().any(|loss| loss.cause == cause));
+    let requested: Vec<_> = HwpxStamper::plan_bytes(&base)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| StampSpec {
+            section: c.section,
+            path: c.path,
+            span: c.span,
+            marker: c.marker,
+            action: StampAction::Field { name: format!("new{i}"), hint: None },
+        })
+        .collect();
+    assert_eq!(requested.len(), 1);
+    crate::stamp::preserving::PRESERVING_APPLIES.set(0);
+    crate::stamp::preserving::REENCODE_APPLIES.set(0);
+    let result = HwpxStamper::stamp_with_diagnostics(&base, &requested).unwrap();
+    assert_eq!(result.value.outcome.stamped.len(), 1);
+    assert_eq!(result.decode_warnings, decoded.warnings);
+    assert_eq!(
+        (
+            crate::stamp::preserving::PRESERVING_APPLIES.get(),
+            crate::stamp::preserving::REENCODE_APPLIES.get()
+        ),
+        (1, 0)
+    );
+    let before = RawPackage::read(&base).unwrap();
+    let after = RawPackage::read(&result.value.bytes).unwrap();
+    for path in before.entry_paths().filter(|p| *p != SECTION) {
+        assert_eq!(before.read_entry(path).unwrap(), after.read_entry(path).unwrap(), "{path}");
+    }
+    for loss in &decoded.source_basis.as_ref().unwrap().losses {
+        if let LossLocation::Body { part, span, .. } = &loss.location {
+            let raw = &before.read_entry(part).unwrap()[span.clone()];
+            assert!(after.read_entry(part).unwrap().windows(raw.len()).any(|w| w == raw));
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 실제 Field 요청에서 비대상 도형 손실을 거부하거나 원문을 재작성.
+#[test]
+fn field_stamp_preserves_object_loss_source() {
+    use crate::decoder::preserved_loss::LossCause;
+    let extent = body_object(&carry_base(), "남음", &shape());
+    assert_field_stamp_keeps_loss_source(&extent, LossCause::DrawnExtentOnly);
+    let pic = picture("1", r#"<hp:lineShape style="SOLID" width="42"/>"#);
+    let appearance =
+        body_object(&carry_base(), "남음", &object("container", 1000, 1000, "1", &pic));
+    assert_field_stamp_keeps_loss_source(&appearance, LossCause::GroupPictureAppearance);
+}
+
+// 이것을 실패시키는 것: Field 요청에서 비선형 header 순서의 손실 원문을 재작성.
+#[test]
+fn field_stamp_preserves_header_order_source() {
+    assert_field_stamp_keeps_loss_source(
+        &header_order(&carry_base()),
+        crate::decoder::preserved_loss::LossCause::HeaderOnlyNonlinearOrder,
+    );
+}

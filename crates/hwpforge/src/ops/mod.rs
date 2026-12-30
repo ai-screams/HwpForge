@@ -777,6 +777,7 @@ fn section_workflow_code(error: &SectionWorkflowError) -> OpsCode {
 
 fn stamper_code(error: &StamperError) -> OpsCode {
     match error {
+        StamperError::PreservingStampRefused { admission, .. } => stamper_code(admission),
         StamperError::Codec(failure) => codec_code(failure),
         StamperError::Invariant { .. } => OpsCode::InternalInvariant,
         StamperError::NotRoundTripSafe { .. } => OpsCode::InputNotRoundtripSafe,

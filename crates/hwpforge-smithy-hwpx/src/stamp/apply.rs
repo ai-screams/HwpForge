@@ -195,12 +195,14 @@ pub fn apply(
     commit_text(document, planned)
 }
 
+#[derive(Clone)]
 pub(super) struct TextApplyPlan {
     pub(super) edits: Vec<PlannedTextEdit>,
     pub(super) ignored: usize,
     pub(super) skipped_guarded: Vec<StampCandidate>,
 }
 
+#[derive(Clone)]
 pub(super) struct PlannedTextEdit {
     pub(super) spec: StampSpec,
     pub(super) pattern: BuiltinPattern,
@@ -307,6 +309,9 @@ pub(super) fn preflight_text(
     Ok(TextApplyPlan { edits, ignored, skipped_guarded })
 }
 
+#[cfg(test)]
+thread_local! { pub(super) static SKIP_APPROVED_TARGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 pub(super) fn commit_text(
     document: &mut Document<Draft>,
     plan: TextApplyPlan,
@@ -343,6 +348,11 @@ pub(super) fn commit_text(
                     runs.push(run);
                     continue;
                 };
+                #[cfg(test)]
+                if SKIP_APPROVED_TARGET.replace(false) {
+                    runs.push(run);
+                    continue;
+                }
                 let fragments = split_text_run(&run, &fields).map_err(|error| match error {
                     StampError::UnknownSpec { span, .. } => {
                         StampError::UnknownSpec { section, path: path.clone(), span }
@@ -446,11 +456,11 @@ fn slot_key(section: usize, path: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub(super) struct ApprovedField {
-    span: Range<usize>,
-    marker: String,
-    name: String,
-    hint: Option<String>,
-    order: usize,
+    pub(super) span: Range<usize>,
+    pub(super) marker: String,
+    pub(super) name: String,
+    pub(super) hint: Option<String>,
+    pub(super) order: usize,
 }
 
 #[derive(Debug, Default)]
@@ -459,7 +469,7 @@ struct SpecIndex {
     by_slot: HashMap<String, Vec<ApprovedField>>,
 }
 
-// ── mutation walker — MUST mirror collect_semantic_text_slots paths ──
+// ── mutation walker — MUST mirror collect_stamp_text_slots paths ──
 
 pub(super) fn visit_stamp_paragraphs_mut(
     document: &mut Document<Draft>,

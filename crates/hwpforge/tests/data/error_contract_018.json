@@ -5002,18 +5002,6 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_with_diagnostics",
-          "stage": "Admission",
-          "occurrence": 1
-        },
-        {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_v2_with_diagnostics",
-          "stage": "Admission",
-          "occurrence": 1
-        },
-        {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
           "function": "encode_hwpx",
           "stage": "Admission",
           "occurrence": 1
@@ -5023,6 +5011,12 @@
           "function": "encode_hwpx",
           "stage": "Admission",
           "occurrence": 2
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
+          "function": "run_admission",
+          "stage": "Admission",
+          "occurrence": 1
         }
       ]
     },
@@ -5198,22 +5192,16 @@
       ],
       "sites": [
         {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_with_diagnostics",
+          "file": "crates/hwpforge-smithy-hwpx/src/stamp/preserving.rs",
+          "function": "invariant",
           "variant": "StamperError::Invariant",
           "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_v2_with_diagnostics",
+          "function": "check_cell_outcome",
           "variant": "StamperError::Invariant",
           "occurrence": 1
-        },
-        {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_v2_with_diagnostics",
-          "variant": "StamperError::Invariant",
-          "occurrence": 2
         }
       ]
     },
@@ -5480,7 +5468,13 @@
           "mode": "fixture",
           "operation": "stamp.admission"
         }
-      }
+      },
+      "inventory": [
+        {
+          "enum": "StamperError",
+          "variant": "PreservingStampRefused"
+        }
+      ]
     },
     {
       "id": "stamp_plan.input_decode",

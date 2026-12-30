@@ -188,6 +188,7 @@ const ERROR_MAPPING: Table = &[
     (
         "StamperError",
         &[
+            ("PreservingStampRefused", "INPUT_ENTRIES_NOT_CARRIED"),
             ("Codec", "ENCODE_FAILED"),
             ("Invariant", "INTERNAL_INVARIANT"),
             ("NotRoundTripSafe", "INPUT_NOT_ROUNDTRIP_SAFE"),
@@ -628,6 +629,15 @@ fn section_workflow_errors() -> Vec<(&'static str, SectionWorkflowError)> {
 
 fn stamper_errors() -> Vec<(&'static str, StamperError)> {
     vec![
+        (
+            "PreservingStampRefused",
+            StamperError::PreservingStampRefused {
+                admission: Box::new(StamperError::UncarriedZipEntries {
+                    entries: vec!["extra".into()],
+                }),
+                reason: "document: unsupported source".into(),
+            },
+        ),
         (
             "Codec",
             StamperError::Codec(hwpforge_smithy_hwpx::CodecFailure {
@@ -1164,6 +1174,7 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
 
 #[test]
 fn inventory_matches_the_tracked_file() {
+    // 이것을 실패시키는 것: 오류 목록에서 PreservingStampRefused 삭제.
     // 이것을 실패시키는 것: 추적 snapshot에서 PreviewRemoved variant 삭제.
     let regenerated = error_inventory::collect();
     let rendered = serde_json::to_string_pretty(&regenerated).expect("serialise") + "\n";
@@ -1292,6 +1303,7 @@ fn every_wrapped_variant_has_a_mapping() {
 #[test]
 // 이것을 실패시키는 것: read 구역 범위를 InvalidInput으로 변경; 기존 inventory 시험으로 검출.
 fn constructed_errors_produce_the_mapped_code() {
+    // 이것을 실패시키는 것: 복합 거부의 admission 코드 위임 삭제.
     // 이것을 실패시키는 것: PatchError::SemanticLoss 코드 분류를 PatchFailed로 바꾸기.
     // 이것을 실패시키는 것: 보호 필드·stamp delta·셀 중복 매핑을 InvalidInput으로 변경.
     let samples = wrapped_errors();

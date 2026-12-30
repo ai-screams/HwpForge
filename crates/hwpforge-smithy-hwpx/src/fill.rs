@@ -149,6 +149,26 @@ impl std::error::Error for FillError {}
 #[derive(Debug, Clone, Copy)]
 pub struct HwpxFiller;
 
+pub(crate) fn fields_from_inventory(inventory: &FieldInventory<'_>) -> Vec<FieldInfo> {
+    inventory
+        .fields()
+        .iter()
+        .filter(|f| f.kind() == "CLICK_HERE")
+        .map(|f| {
+            crate::work::tick();
+            FieldInfo {
+                name: f.name().clone(),
+                hint: f.hint().clone(),
+                current: f.current(),
+                section: f.section(),
+                fillable: f.name().is_some()
+                    && f.editability() == FieldEditability::Editable
+                    && !f.current().is_empty(),
+            }
+        })
+        .collect()
+}
+
 impl HwpxFiller {
     /// 문서의 모든 누름틀을 문서 순서로 나열한다 (발견가능성 표면).
     ///
@@ -174,20 +194,7 @@ impl HwpxFiller {
         let decoded = HwpxDecoder::decode(base)?;
         let warnings = decoded.warnings.clone();
         let inventory = FieldInventory::from_sections(decoded.document.sections());
-        let fields = inventory
-            .fields()
-            .iter()
-            .filter(|f| f.kind() == "CLICK_HERE")
-            .map(|f| FieldInfo {
-                name: f.name().clone(),
-                hint: f.hint().clone(),
-                current: f.current(),
-                section: f.section(),
-                fillable: f.name().is_some()
-                    && f.editability() == FieldEditability::Editable
-                    && !f.current().is_empty(),
-            })
-            .collect();
+        let fields = fields_from_inventory(&inventory);
         Ok(crate::diagnostics::WithDecodeWarnings::new(fields, warnings))
     }
 
