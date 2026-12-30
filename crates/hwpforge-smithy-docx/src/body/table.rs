@@ -303,16 +303,12 @@ impl Body<'_> {
                     MAX_GRID_POSITIONS as usize,
                 )?;
                 let width = attr(e, "w")
-                    .map(|_| {
-                        properties::length(
-                            e,
-                            "w",
-                            crate::format::StructuralDimension::Width,
-                            self.part,
-                            &at,
-                        )
+                    .map(|value| {
+                        crate::format::grid_column_length(value)
+                            .map_err(|reason| DocxError::invalid(self.part, &at, reason))
                     })
-                    .transpose()?;
+                    .transpose()?
+                    .flatten();
                 source.grid.push(width);
             }
             (Node::Table, "tr") => {

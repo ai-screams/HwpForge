@@ -169,13 +169,26 @@ fn nested_table_width_layout_and_minimum_height_are_independent() {
         }
     }
 }
-// 이것을 실패시키는 것: grid 합계 범위 검사나 셀 내용 폭 검사를 우회하여 유효한 표로 수락.
+// 이것을 실패시키는 것: grid 합계 범위 검사를 우회하여 유효한 표로 수락, 여백보다 좁은 열을 거부.
 #[test]
-fn nested_table_width_overflow_and_nonpositive_content_fail_closed() {
-    for g in [grid(10000001, 10000001), grid(216, 216), grid(100, 100)] {
+fn nested_table_width_overflow_fails_closed_and_narrow_columns_pass() {
+    for (g, column) in [
+        (grid(10000001, 10000001), None),
+        (grid(216, 216), Some(1080)),
+        (grid(100, 100), Some(500)),
+    ] {
         let input = inner("auto", "0", &g, "");
         let body = format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{input}</w:tc></w:tr></w:tbl>");
-        assert!(decode_docx(&package(&body, &[])).is_err());
+        let decoded = decode_docx(&package(&body, &[]));
+        assert_eq!(decoded.is_err(), column.is_none());
+        if let Some(column) = column {
+            let cells: Vec<_> = tables(&decoded.unwrap())[1].rows[0]
+                .cells
+                .iter()
+                .map(|c| c.width.as_i32())
+                .collect();
+            assert_eq!(cells, [column, column]);
+        }
     }
 }
 
@@ -252,4 +265,137 @@ fn table_width_declarations_are_finalized_in_each_context() {
             );
         }
     }
+}
+
+fn narrow_table(properties: &str, columns: &[(i32, &str)]) -> String {
+    let grid: String = columns.iter().map(|(w, _)| format!("<w:gridCol w:w='{w}'/>")).collect();
+    let cells: String = columns
+        .iter()
+        .map(|(w, content)| {
+            let width = if *w > 0 { format!("<w:tcW w:w='{w}' w:type='dxa'/>") } else { "".into() };
+            format!("<w:tc><w:tcPr>{width}</w:tcPr>{content}</w:tc>")
+        })
+        .collect();
+    format!("<w:tbl><w:tblPr>{properties}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>")
+}
+fn narrow_text(text: &str) -> String {
+    format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+// Every table's cell widths and cell texts, outer tables first.
+fn narrow_cells(d: &DocxDecoded) -> Vec<(Vec<i32>, Vec<String>)> {
+    tables(d)
+        .iter()
+        .map(|t| {
+            let cells = || t.rows.iter().flat_map(|r| &r.cells);
+            (
+                cells().map(|c| c.width.as_i32()).collect(),
+                cells()
+                    .map(|c| c.paragraphs.iter().map(|p| p.text_content()).collect::<String>())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+fn narrow_decode(body: &str) -> DocxDecoded {
+    decode_docx(&package(&format!("{body}<w:p/>"), &[])).unwrap()
+}
+// 이것을 실패시키는 것: 여백을 뺀 내용 폭이 0 이하인 칸에서 문서를 거부하거나 열 폭을 바꿈.
+#[test]
+fn spacer_column_narrower_than_its_margins_keeps_its_width() {
+    let margins = "<w:tblCellMar><w:left w:w='500' w:type='dxa'/><w:right w:w='500' w:type='dxa'/></w:tblCellMar>";
+    for (properties, gap) in [
+        ("<w:tblW w:w='6200' w:type='dxa'/>", 200),
+        ("<w:tblW w:w='6216' w:type='dxa'/>", 216),
+        ("<w:tblW w:w='6050' w:type='dxa'/>", 50),
+        (&format!("<w:tblW w:w='6900' w:type='dxa'/>{margins}"), 900),
+    ] {
+        let d = narrow_decode(&narrow_table(
+            properties,
+            &[(3000, &narrow_text("left")), (gap, "<w:p/>"), (3000, &narrow_text("right"))],
+        ));
+        assert_eq!(
+            narrow_cells(&d),
+            [(vec![15000, gap * 5, 15000], vec!["left".into(), "".into(), "right".into()])],
+            "{gap}"
+        );
+        assert!(!d.warnings.iter().any(|w| w.loss() == "table_width"), "{gap}");
+    }
+}
+// 이것을 실패시키는 것: 내용 폭이 없는 칸의 중첩 표에 음수·0 컨테이너를 넘기거나 안쪽 열을 거부.
+#[test]
+fn tables_nested_in_narrow_cells_are_kept() {
+    let inner = narrow_table("", &[(100, &narrow_text("x"))]) + "<w:p/>";
+    let outer = "<w:tblW w:w='4000' w:type='dxa'/>";
+    let d = narrow_decode(&narrow_table(outer, &[(4000, &inner)]));
+    assert_eq!(narrow_cells(&d), [(vec![20000], vec!["".into()]), (vec![500], vec!["x".into()])]);
+    let middle = narrow_table("", &[(2000, &inner)]) + "<w:p/>";
+    let d = narrow_decode(&narrow_table(outer, &[(4000, &middle)]));
+    assert_eq!(
+        narrow_cells(&d),
+        [
+            (vec![20000], vec!["".into()]),
+            (vec![10000], vec!["".into()]),
+            (vec![500], vec!["x".into()])
+        ]
+    );
+    // A percentage table fills the whole narrow cell: its margins leave no content width.
+    let full = narrow_table(
+        "<w:tblW w:w='5000' w:type='pct'/>",
+        &[(100, &narrow_text("a")), (100, &narrow_text("b"))],
+    ) + "<w:p/>";
+    let d = narrow_decode(&narrow_table("<w:tblW w:w='150' w:type='dxa'/>", &[(150, &full)]));
+    assert_eq!(
+        narrow_cells(&d),
+        [(vec![750], vec!["".into()]), (vec![375, 375], vec!["a".into(), "b".into()])]
+    );
+    assert_eq!(count(&d, "table_width", "use_container"), 1);
+    assert_eq!(count(&d, "table_width", "fit_columns"), 1);
+}
+// 이것을 실패시키는 것: gridCol 0을 오류로 읽거나, 반올림으로 폭이 0이 된 열에서 문서를 거부.
+#[test]
+fn zero_width_columns_do_not_refuse_the_document() {
+    for (properties, columns, expected, approximated) in [
+        // The cell preference supplies the column the grid leaves at zero.
+        (
+            "<w:tblW w:w='3000' w:type='dxa'/>",
+            [(0, "<w:tcW w:w='1000' w:type='dxa'/>"), (2000, "")],
+            [5000, 10000],
+            0,
+        ),
+        // Nothing states the column: it keeps the smallest share.
+        ("<w:tblW w:w='2000' w:type='dxa'/>", [(0, ""), (2000, "")], [1, 9999], 1),
+        // 5 of 15005 parts of a 1500 wide table round to nothing.
+        ("<w:tblW w:w='300' w:type='dxa'/>", [(1, ""), (3000, "")], [0, 1500], 1),
+    ] {
+        let grid: String = columns.iter().map(|(w, _)| format!("<w:gridCol w:w='{w}'/>")).collect();
+        let cells: String = columns
+            .iter()
+            .zip(["a", "b"])
+            .map(|((_, cell), text)| {
+                format!("<w:tc><w:tcPr>{cell}</w:tcPr>{}</w:tc>", narrow_text(text))
+            })
+            .collect();
+        let d = narrow_decode(&format!(
+            "<w:tbl><w:tblPr>{properties}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"
+        ));
+        assert_eq!(narrow_cells(&d), [(expected.to_vec(), vec!["a".into(), "b".into()])]);
+        assert_eq!(count(&d, "table_width", "fit_columns"), approximated, "{properties}");
+    }
+    // A table inside the column that rounding left without width has nothing to fill.
+    let inner = narrow_table("<w:tblW w:w='5000' w:type='pct'/>", &[(100, &narrow_text("x"))]);
+    let d = narrow_decode(&format!(
+        "<w:tbl><w:tblPr><w:tblW w:w='300' w:type='dxa'/></w:tblPr><w:tblGrid><w:gridCol w:w='1'/><w:gridCol w:w='3000'/></w:tblGrid><w:tr><w:tc>{inner}<w:p/></w:tc><w:tc>{}</w:tc></w:tr></w:tbl>",
+        narrow_text("b")
+    ));
+    assert_eq!(
+        narrow_cells(&d),
+        [(vec![0, 1500], vec!["".into(), "b".into()]), (vec![0], vec!["x".into()])]
+    );
+    // Three columns that each round up leave the last one less than nothing.
+    let cells = "<w:tc><w:p/></w:tc>".repeat(4);
+    let body = format!("<w:tbl><w:tblPr><w:tblW w:w='0.4' w:type='dxa'/></w:tblPr><w:tblGrid><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/><w:gridCol w:w='1'/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl><w:p/>");
+    assert!(decode_docx(&package(&body, &[])).is_err());
+    // A negative width stays a malformed grid.
+    let body = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='-1'/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>";
+    assert!(decode_docx(&package(body, &[])).is_err());
 }

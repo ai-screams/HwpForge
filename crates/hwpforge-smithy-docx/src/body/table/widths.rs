@@ -45,7 +45,8 @@ impl WidthPlan {
                 "inconsistent or overflowing table width distribution",
             )
         };
-        if container <= 0 {
+        // A table inside a cell that rounding left without width has nothing to fill.
+        if container < 0 {
             return Err(error());
         }
         let preserve_grid = self.nested
@@ -138,7 +139,8 @@ impl WidthPlan {
             } else {
                 weight.unwrap().ratio(total, width).ok_or_else(error)?
             };
-            if value <= 0 {
+            // Rounding may leave a narrow column no width; the table keeps the column.
+            if value < 0 {
                 return Err(error());
             }
             sum = sum.checked_add(value).ok_or_else(error)?;
@@ -156,14 +158,15 @@ impl WidthPlan {
                 .checked_sub(margin.left.as_i32())
                 .and_then(|v| v.checked_sub(margin.right.as_i32()))
                 .ok_or_else(error)?;
-            if content <= 0 {
-                return Err(error());
-            }
+            // A spacer column can be narrower than its cell margins. The column
+            // keeps its source width; only a table nested in it needs a container,
+            // and it takes the whole cell when the margins leave nothing.
+            let container = if content > 0 { content } else { width };
             apply_pending(
                 cell.nested,
                 &mut target.paragraphs,
                 &cell.anchor_boundaries,
-                content,
+                container,
                 part,
                 w,
             )?;

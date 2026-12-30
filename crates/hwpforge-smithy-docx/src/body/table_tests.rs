@@ -160,11 +160,16 @@ fn width_rounding_and_conflicts() {
         [33, 33, 34]
     );
     assert!(d.warnings.iter().any(|w| w.code() == "DOCX_TABLE_WIDTH_APPROXIMATED"));
-    assert!(decode_docx(&package(
+    // One unit shared by three columns: rounding leaves the first two without
+    // width, and the document still converts with every column.
+    let d = read(
+        ZERO_MARGIN_STYLE,
         &small_table("<w:tblW w:type='dxa' w:w='0.2'/>", &cell("", "A").repeat(3)),
-        &[]
-    ))
-    .is_err());
+    );
+    assert_eq!(
+        tables(&d)[0].rows[0].cells.iter().map(|c| c.width.as_i32()).collect::<Vec<_>>(),
+        [0, 0, 1]
+    );
 }
 // 이것을 실패시키는 것: printable_width 사용 또는 pct를 원본 숫자로 계산.
 #[test]
@@ -347,12 +352,16 @@ fn structural_width_and_margin_errors() {
         "<w:tblW w:type='dxa' w:w='20000001'/>",
         "<w:tblW w:type='dxa' w:w='-1'/>",
         "<w:tblW w:type='dxa'/>",
-        "<w:tblCellMar><w:left w:type='dxa' w:w='20000000'/></w:tblCellMar>",
+        "<w:tblCellMar><w:left w:type='dxa' w:w='20000001'/></w:tblCellMar>",
     ] {
         assert!(decode_docx(&package(&small_table(prop, &cell("", "A")), &[])).is_err(), "{prop}");
     }
     let d = read("", &small_table("<w:tblW w:type='dxa' w:w='20000000'/>", &cell("", "A")));
     assert_eq!(tables(&d)[0].width.unwrap().as_i32(), 48190);
+    // A margin wider than its cell leaves the cell width as the source states it.
+    let margin = "<w:tblCellMar><w:left w:type='dxa' w:w='20000000'/></w:tblCellMar>";
+    let d = read("", &small_table(margin, &cell("", "A")));
+    assert_eq!(tables(&d)[0].rows[0].cells[0].width.as_i32(), 48190);
 }
 // 이것을 실패시키는 것: 앞 행의 다른 구간/끝난 anchor를 continue로 연결.
 #[test]

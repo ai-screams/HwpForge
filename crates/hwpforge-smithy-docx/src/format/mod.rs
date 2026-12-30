@@ -53,6 +53,12 @@ pub(crate) fn structural_length(
     units::length(value, 5, dimension.minimum())
 }
 
+/// A grid column width. Word lays out a zero column from its cells, so zero
+/// reads as a width the grid does not state.
+pub(crate) fn grid_column_length(value: &str) -> std::result::Result<Option<i32>, &'static str> {
+    units::length(value, 5, 0).map(|width| (width != 0).then_some(width))
+}
+
 pub(crate) fn default_tab_length(value: &str) -> std::result::Result<i32, &'static str> {
     units::length(value, 5, 1)
 }
