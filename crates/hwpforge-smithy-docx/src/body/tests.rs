@@ -1041,11 +1041,13 @@ fn nested_saved_results_respect_every_outer_command_boundary() {
         assert_eq!((first.part(), first.location()), (Some("text/body.xml"), Some("fldChar#5")));
     }
 }
-// 이것을 실패시키는 것: 숨긴 Choice/SDT 속성/객체에서 필드 경계 검사를 생략하거나 잘못된 separate/end를 허용.
+// 이것을 실패시키는 것: SDT 속성/객체/선택한 Fallback의 필드 검사를 생략하거나 선택하지 않은 Choice로 거부.
 #[test]
 fn excluded_content_still_validates_all_field_boundaries() {
     for bad in ["<w:fldChar w:fldCharType='end'/>","<w:fldChar w:fldCharType='separate'/>","<w:fldChar w:fldCharType='begin'/>","<w:fldChar w:fldCharType='begin'/><w:fldChar w:fldCharType='separate'/><w:fldChar w:fldCharType='separate'/><w:fldChar w:fldCharType='end'/>"] {
-        for body in [format!("<mc:AlternateContent><mc:Choice><w:p><w:r>{bad}</w:r></w:p></mc:Choice><mc:Fallback><w:p/></mc:Fallback></mc:AlternateContent>"),format!("<w:sdt><w:sdtPr><w:r>{bad}</w:r></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"),format!("<w:p><w:r><w:object>{bad}</w:object></w:r></w:p>")] {
+        let choice = format!("<mc:AlternateContent><mc:Choice><w:p><w:r>{bad}</w:r></w:p></mc:Choice><mc:Fallback><w:p/></mc:Fallback></mc:AlternateContent>");
+        assert!(decode_structure(&package(&choice, &[])).is_ok());
+        for body in [format!("<mc:AlternateContent><mc:Choice><w:p/></mc:Choice><mc:Fallback><w:p><w:r>{bad}</w:r></w:p></mc:Fallback></mc:AlternateContent>"),format!("<w:sdt><w:sdtPr><w:r>{bad}</w:r></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"),format!("<w:p><w:r><w:object>{bad}</w:object></w:r></w:p>")] {
             assert!(matches!(decode_structure(&package(&body,&[])),Err(DocxError::Invalid {detail,..}) if detail.contains("field")),"{body}");
         }
     }
@@ -1269,4 +1271,34 @@ fn mapped_bullet_font_bindings_follow_the_paragraph_context() {
             assert!(!d.registry.char_shapes[marker.get()].font_ranges.is_empty());
         }
     }
+}
+
+// 이것을 실패시키는 것: Choice의 필드 begin을 Fallback의 begin과 같은 스택에 쌓는다.
+#[test]
+fn alternate_field_boundaries_follow_selected_branch() {
+    let begin = "<w:r><w:fldChar w:fldCharType='begin'/></w:r>";
+    let separate = "<w:r><w:fldChar w:fldCharType='separate'/><w:t>saved</w:t><w:fldChar w:fldCharType='end'/></w:r>";
+    for choice in [begin, "<w:r><w:fldChar w:fldCharType='end'/></w:r>"] {
+        let d = decoded(&format!("<w:p><mc:AlternateContent><mc:Choice Requires='x'>{choice}</mc:Choice><mc:Fallback>{begin}</mc:Fallback></mc:AlternateContent>{separate}</w:p>"));
+        assert_eq!(texts(&d), ["saved"]);
+    }
+    // 이것을 실패시키는 것: 둘째 Fallback, 중첩 분기, Fallback 없는 Choice의 필드를 경계로 셈.
+    let end = "<w:r><w:fldChar w:fldCharType='end'/></w:r>";
+    let nested = format!("<mc:AlternateContent><mc:Choice Requires='x'>{end}</mc:Choice><mc:Fallback>{begin}</mc:Fallback></mc:AlternateContent>");
+    for (branches, rest) in [
+        (format!("<mc:Fallback>{begin}</mc:Fallback><mc:Fallback>{end}</mc:Fallback>"), separate),
+        (format!("<mc:Fallback>{nested}</mc:Fallback>"), separate),
+        (format!("<mc:Choice Requires='x'>{begin}</mc:Choice>"), "<w:r><w:t>saved</w:t></w:r>"),
+    ] {
+        let d = decoded(&format!(
+            "<w:p><mc:AlternateContent>{branches}</mc:AlternateContent>{rest}</w:p>"
+        ));
+        assert_eq!(texts(&d), ["saved"], "{branches}");
+    }
+    assert!(decode_structure(&package(&format!("<w:p>{begin}</w:p>"), &[])).is_err());
+    assert!(decode_structure(&package(
+        "<w:p><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>",
+        &[]
+    ))
+    .is_err());
 }

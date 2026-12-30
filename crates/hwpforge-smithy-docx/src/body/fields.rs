@@ -33,7 +33,7 @@ fn page_command(command: &str) -> bool {
 }
 
 impl Body<'_> {
-    // This stack validates all XML, including fields inside objects and inactive slots.
+    // Validate selected compatibility content, including fields inside omitted objects and slots.
     pub(super) fn check_field_start(&mut self, e: &Element, at: &Location) -> Result<()> {
         if e.namespace_id != W_NS.0 {
             return Ok(());

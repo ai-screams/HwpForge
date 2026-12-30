@@ -29,6 +29,8 @@ struct Cell {
     continuation: bool,
     content_minimum: i32,
     content_started: bool,
+    properties_seen: bool,
+    body_started: bool,
     content_after: i32,
     vertical_align: Option<TableVerticalAlign>,
     properties: TableProperties,
@@ -205,7 +207,7 @@ impl Body<'_> {
         self.spacing_neighbor = None;
         Ok(())
     }
-    fn structural_parent(stack: &[Frame]) -> Option<&Node> {
+    pub(super) fn structural_parent(stack: &[Frame]) -> Option<&Node> {
         stack.iter().rev().find(|frame| !frame.passes_content).map(|frame| &frame.node)
     }
     // Unknown children at structural boundaries may contain table formatting.
@@ -503,6 +505,18 @@ impl Body<'_> {
                 "cell properties require a cell",
             ));
         }
+        let cell = self.tables.stack.last_mut().and_then(|s| s.cell.as_mut()).unwrap();
+        if cell.properties_seen || cell.body_started {
+            frame.blocked = true;
+            return self.warn(
+                Kind::UnsupportedAttribute,
+                &frame.location,
+                || "Late or duplicate cell properties omitted; cell content retained",
+                "table_property",
+                "omit",
+            );
+        }
+        cell.properties_seen = true;
         frame.node = Node::CellProperties(TableProperty::CellRoot);
         Ok(())
     }
@@ -513,6 +527,7 @@ impl Body<'_> {
         let Some(cell) = source.cell.as_mut() else {
             return Err(DocxError::invalid(self.part, &source.at, "table content requires a cell"));
         };
+        cell.body_started = true;
         cell.active = cell.merge == Merge::Restart;
         if cell.merge == Merge::Continue {
             let previous = source.rows.len().checked_sub(2).map(|r| &source.rows[r]);

@@ -2347,3 +2347,42 @@ fn cant_split_excluded_nested_and_ancillary_tables_are_not_counted() {
     assert_eq!(d.warnings.iter().find(|w| w.loss() == "header_footer_table").unwrap().count(), 2);
     assert!(d.warnings.iter().any(|w| w.loss() == "merge_continuation" && w.action() == "omit"));
 }
+
+// 이것을 실패시키는 것: 늦거나 중복된 tcPr의 병합·폭을 적용한다.
+#[test]
+fn late_and_duplicate_cell_properties_preserve_text_and_numbering() {
+    let numbering = format!("<w:numbering xmlns:w='{W}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num></w:numbering>");
+    let paragraph = "<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr><w:r><w:t>kept</w:t></w:r></w:p>";
+    for content in [
+        format!("{paragraph}<w:tcPr><w:vMerge/></w:tcPr>"),
+        format!("<w:tcPr/><w:tcPr><w:gridSpan w:val='2'/><w:vMerge/></w:tcPr>{paragraph}"),
+        format!("{paragraph}<w:tcPr><w:gridSpan w:val='2'/></w:tcPr>"),
+    ] {
+        let body = format!("<w:tbl><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr>{}</w:tr><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>", cell("<w:vMerge w:val='restart'/>", "top"));
+        let d =
+            decode_docx(&package(&body, &[("numbering", "numbering.xml", &numbering)])).unwrap();
+        let ts = tables(&d);
+        let c = &ts[0].rows[1].cells[0];
+        assert_eq!(c.col_span, 1);
+        assert_eq!(c.paragraphs[0].text_content(), "kept");
+        assert!(d.registry.para_shapes[c.paragraphs[0].para_shape_id.get()].list.is_some());
+        assert!(d.warnings.iter().any(|w| w.loss() == "table_property" && w.action() == "omit"));
+    }
+}
+
+// 이것을 실패시키는 것: 책갈피·교정 표식·빈 내용 컨트롤을 칸 내용의 시작으로 보아 정상 칸 속성을 버림.
+#[test]
+fn markers_before_cell_properties_do_not_make_them_late() {
+    for marker in [
+        "<w:bookmarkStart w:id='1' w:name='_x'/><w:bookmarkEnd w:id='1'/>",
+        "<w:proofErr w:type='spellStart'/>",
+        "<w:sdt><w:sdtContent/></w:sdt>",
+    ] {
+        let body = format!("<w:tbl><w:tblGrid><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/></w:tblGrid><w:tr><w:tc>{marker}<w:tcPr><w:gridSpan w:val='2'/></w:tcPr><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+        let d = decode_docx(&package(&body, &[])).unwrap();
+        let ts = tables(&d);
+        let c = &ts[0].rows[0].cells[0];
+        assert_eq!(c.col_span, 2, "{marker}");
+        assert_eq!(c.paragraphs[0].text_content(), "kept", "{marker}");
+    }
+}

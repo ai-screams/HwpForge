@@ -470,6 +470,8 @@ impl fmt::Display for Location {
 }
 struct Frame {
     safety_simple: bool,
+    field_inactive: bool,
+    field_alternate: Option<bool>,
     node: Node,
     blocked: bool,
     // Selected content wrappers are transparent only to structural parent lookup.
@@ -752,7 +754,6 @@ impl Body<'_> {
         let w = element.namespace_id == W_NS.0;
         self.ancillary_content |= object_loss(&element).is_some()
             || (w && matches!(element.name.as_str(), "tbl" | "fldSimple" | "fldChar"));
-        self.check_field_start(&element, &location)?;
         self.observe_link_content(&element);
         // This check precedes every output-selection decision, even in ancillary parts.
         if w && tracked(&element.name) {
@@ -772,14 +773,33 @@ impl Body<'_> {
                 ));
             }
         }
+        // Compatibility selection precedes field validation in every part.
+        // Discarded branches cannot consume or extend the selected branch's stack.
+        let mut field_inactive = self.stack.last().is_some_and(|f| f.field_inactive);
+        if let Some(parent) = self.stack.last_mut() {
+            if let Some(fallback) = &mut parent.field_alternate {
+                if element.namespace_id == MC_NS.0 && element.name == "Fallback" && !*fallback {
+                    *fallback = true;
+                } else {
+                    field_inactive = true;
+                }
+            }
+        }
+        if !field_inactive {
+            self.check_field_start(&element, &location)?;
+        }
         let mut frame = Frame {
+            field_inactive,
+            field_alternate: (element.namespace_id == MC_NS.0
+                && element.name == "AlternateContent")
+                .then_some(false),
             node: Node::Other,
             passes_content: false,
             blocked: self.stack.last().is_some_and(|f| f.blocked),
             in_body: self.stack.last().is_some_and(|f| f.in_body),
             properties: self.stack.last().is_some_and(|f| f.properties),
             location: location.clone(),
-            safety_simple: w && element.name == "fldSimple",
+            safety_simple: !field_inactive && w && element.name == "fldSimple",
         };
         if let Some(drawing) = self.relations.as_mut().and_then(|r| r.drawing.as_mut()) {
             drawing.start(&element, self.part)?;
@@ -1085,7 +1105,7 @@ impl Body<'_> {
                     self.source_paragraphs += 1;
                     self.number_location = Some(location.clone());
                     self.paragraph_top_level =
-                        self.stack.last().is_some_and(|f| matches!(f.node, Node::Body));
+                        matches!(Self::structural_parent(&self.stack), Some(Node::Body));
                     self.breaks.clear();
                     self.split_at = None;
                     self.run_evidence.clear();
@@ -1628,10 +1648,10 @@ impl Body<'_> {
         frame.properties = true;
         frame.node = Node::SectionProperty(PropertyState::Excluded);
         let valid_parent = self.main
-            && self
-                .stack
-                .last()
-                .is_some_and(|f| matches!(f.node, Node::ParaProperties | Node::Body));
+            && matches!(
+                Self::structural_parent(&self.stack),
+                Some(Node::ParaProperties | Node::Body)
+            );
         if !valid_parent || (self.paragraph.is_some() && !self.paragraph_top_level) {
             layout::warn(
                 self.warnings,

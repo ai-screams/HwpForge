@@ -321,11 +321,20 @@ fn paragraph_end_shape_nine_is_only_on_the_last_fragment() {
     );
 }
 
-// 이것을 실패시키는 것: body의 직접 자식이 아닌 문단의 sectPr를 구역 경계로 사용.
+// 이것을 실패시키는 것: 표 칸의 래퍼 안에 있는 sectPr를 구역 경계로 사용.
 #[test]
 fn retained_wrappers_do_not_promote_nested_sections() {
-    let d = read("<w:sdt><w:sdtContent><w:p><w:pPr><w:sectPr><w:pgSz w:w='oops'/></w:sectPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>B</w:t></w:r></w:p>");
-    assert_eq!(texts(&d), [vec!["A", "B"]]);
+    let d = read("<w:tbl><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:sdt><w:sdtContent><w:p><w:pPr><w:sectPr><w:pgSz w:w='oops'/></w:sectPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc></w:tr></w:tbl><w:p><w:r><w:t>B</w:t></w:r></w:p>");
+    assert_eq!(texts(&d), [vec!["B"]]);
+    let mut cells = Vec::new();
+    d.document.for_each_table(|table| {
+        for row in &table.rows {
+            for cell in &row.cells {
+                cells.extend(cell.paragraphs.iter().map(|p| p.text_content()));
+            }
+        }
+    });
+    assert_eq!(cells, ["A"]);
     assert_eq!(losses(&d, "nested_section"), 1);
 }
 
@@ -417,6 +426,8 @@ fn fragment_and_empty_section_growth_use_document_limits() {
     assert!(body.trailing_break.is_some());
     body.stack.push(Frame {
         safety_simple: false,
+        field_inactive: false,
+        field_alternate: None,
         passes_content: false,
         node: Node::Body,
         blocked: false,
@@ -958,4 +969,29 @@ fn table_anchor_removal_keeps_source_origins_aligned() {
         assert_eq!(section.origins.len(), section.core.paragraphs.len());
     }
     assert_eq!(sections[1].origins[0].paragraph, 8);
+}
+
+// 이것을 실패시키는 것: 내용 통과 래퍼를 실제 부모로 취급한다.
+#[test]
+fn transparent_wrappers_preserve_body_sections() {
+    for (open, close) in [
+        ("<w:sdt><w:sdtContent>", "</w:sdtContent></w:sdt>"),
+        (
+            "<mc:AlternateContent><mc:Choice Requires='x'><w:p/></mc:Choice><mc:Fallback>",
+            "</mc:Fallback></mc:AlternateContent>",
+        ),
+        // 이것을 실패시키는 것: 래퍼를 한 겹만 건너뜀.
+        (
+            "<w:sdt><w:sdtContent><w:customXml><w:sdt><w:sdtContent>",
+            "</w:sdtContent></w:sdt></w:customXml></w:sdtContent></w:sdt>",
+        ),
+    ] {
+        let p = "<w:p><w:pPr><w:sectPr><w:pgSz w:w='15840' w:h='12240'/></w:sectPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p>";
+        let d = read(&format!("{open}{p}{close}<w:p><w:r><w:t>B</w:t></w:r></w:p><w:sectPr/>"));
+        assert_eq!(texts(&d), [vec!["A"], vec!["B"]]);
+        assert_eq!(losses(&d, "nested_section"), 0);
+        let d = read(&format!("<w:tbl><w:tr><w:tc>{open}{p}{close}</w:tc></w:tr></w:tbl>"));
+        assert_eq!(d.document.sections().len(), 1);
+        assert_eq!(losses(&d, "nested_section"), 1);
+    }
 }
