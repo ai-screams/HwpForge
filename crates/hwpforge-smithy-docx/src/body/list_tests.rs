@@ -1061,16 +1061,23 @@ fn word_list_direct_indent_overrides_level() {
 }
 // 이것을 실패시키는 것: 원래 수준의 번호 탭을 재정의 수준에 합침 또는 외부 namespace의 tab 수용.
 #[test]
-fn word_number_tab_override_and_clear() {
+fn replacement_level_ignores_base_and_foreign_tabs() {
     let base=level(0,"decimal","%1.","<w:pPr><w:ind w:left='720' w:hanging='360'/><w:tabs><w:tab w:val='num' w:pos='600'/></w:tabs></w:pPr>");
     for tab in [
-        "<w:tab w:val='clear' w:pos='600'/>",
-        "<w:tab w:val='clear' w:pos='600'/><x:tab xmlns:x='urn:foreign' w:val='num' w:pos='500'/>",
-        "<w:tab w:val='clear' w:pos='600'/></w:tabs><x:tabs xmlns:x='urn:foreign'><w:tab w:val='num' w:pos='500'/></x:tabs><w:tabs>",
+        "",
+        "<x:tab xmlns:x='urn:foreign' w:val='num' w:pos='500'/>",
+        "</w:tabs><x:tabs xmlns:x='urn:foreign'><w:tab w:val='num' w:pos='500'/></x:tabs><w:tabs>",
     ] {
         let over = format!(
             "<w:lvlOverride w:ilvl='0'>{}</w:lvlOverride>",
-            level(0, "decimal", "%1.", &format!("<w:pPr><w:ind w:left='720' w:hanging='360'/><w:tabs>{tab}</w:tabs></w:pPr>"))
+            level(
+                0,
+                "decimal",
+                "%1.",
+                &format!(
+                    "<w:pPr><w:ind w:left='720' w:hanging='360'/><w:tabs>{tab}</w:tabs></w:pPr>"
+                )
+            )
         );
         let d = read(&definitions(&base, &num(7, 1, &over)), &item(7, 0, "", "body"));
         assert_eq!(

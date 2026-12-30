@@ -763,7 +763,8 @@ fn docx_auto_spacing_uses_existing_cascade_order() {
                     0,
                     super::super::lists::Level {
                         delta: delta(3),
-                        defined: true,
+                        // A replacement level hides the base level, so add it one stage later.
+                        defined: stop >= 3,
                         ..Default::default()
                     },
                 )]),
@@ -782,11 +783,9 @@ fn docx_auto_spacing_uses_existing_cascade_order() {
             )
             .unwrap();
         let id = r.para_shape(&v).unwrap();
-        // A replacement level hides the base level, so the base alone changes nothing.
-        let source = if stop == 2 { 1 } else { stop };
         assert_eq!(
             r.registry.para_shapes[id.get()].east_asian_auto_spacing,
-            Some(EastAsianAutoSpacing::new(source % 2 == 1, source % 2 == 0)),
+            Some(EastAsianAutoSpacing::new(stop % 2 == 1, stop % 2 == 0)),
             "stage {stop}"
         );
     }
