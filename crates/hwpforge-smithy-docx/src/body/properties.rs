@@ -124,7 +124,6 @@ fn parse(bytes: &[u8], part: &str, budget: &mut TextBudget) -> Result<(Metadata,
                     if value.is_empty() {
                         value = text;
                     } else {
-                        value.reserve_exact(text.len());
                         value.push_str(&text);
                     }
                 }

@@ -977,6 +977,47 @@ fn word_number_tab_selects_earlier_text_start() {
         )
     );
 }
+// 이것을 실패시키는 것: 같은 위치의 마지막 선언 대신 num을 우선하거나, clear한 위치를 번호 탭으로 남김.
+#[test]
+fn word_number_tab_at_one_position_uses_the_last_declaration() {
+    use hwpforge_blueprint::ListTextStart;
+    let tab = |val: &str, pos: i32| format!("<w:tab w:val='{val}' w:pos='{pos}'/>");
+    for (tabs, gap, repeated) in [
+        (tab("num", 600) + &tab("clear", 600), 1800, true),
+        (tab("clear", 600) + &tab("num", 600), 1200, true),
+        (tab("num", 600) + &tab("clear", 600) + &tab("num", 600), 1200, true),
+        (tab("clear", 500) + &tab("num", 600), 1200, false),
+        (tab("num", 500) + &tab("clear", 500) + &tab("num", 600), 1200, true),
+    ] {
+        let d = layout_input(&format!("<w:pPr><w:tabs>{tabs}</w:tabs></w:pPr>"), "");
+        assert_eq!(
+            marker_shape(&d, 0).list_marker.unwrap().text_start,
+            ListTextStart::FromAnchor(hwpforge_foundation::HwpUnit::new(gap).unwrap()),
+            "{tabs}"
+        );
+        assert_eq!(
+            d.warnings.iter().any(|w| w.loss() == "list_marker_tab" && w.action() == "use_last"),
+            repeated,
+            "{tabs}"
+        );
+    }
+}
+// 이것을 실패시키는 것: 번호 글자 길이 상한을 없애거나 글자 수 대신 바이트 수로 판정.
+#[test]
+fn number_text_over_the_length_limit_loses_only_its_number() {
+    for (fill, kept) in [(1021, true), (1022, false)] {
+        let text = format!("{}%1.", "가".repeat(fill));
+        let d = read(
+            &definitions(&level(0, "decimal", &text, ""), &num(7, 1, "")),
+            &item(7, 0, "", "body").repeat(2),
+        );
+        assert_eq!(lists(&d), if kept { [number(0, 0); 2] } else { [None; 2] });
+        assert_eq!(loss_count(&d, "numbering_format"), u64::from(!kept));
+        let text: Vec<_> =
+            d.document.sections()[0].paragraphs.iter().map(|p| p.text_content()).collect();
+        assert_eq!(text, ["body", "body"]);
+    }
+}
 // 이것을 실패시키는 것: 번호 문자 속성을 본문 Delta에 합치기.
 #[test]
 fn word_marker_rpr_does_not_change_body() {

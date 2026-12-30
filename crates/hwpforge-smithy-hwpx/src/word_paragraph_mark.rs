@@ -984,6 +984,7 @@ pub(crate) fn prepare_placed_with_tables<'a>(
     }
     let visitor = visit(document, store)?;
     let definitions = visitor.definitions;
+    let scope = crate::word_line_spacing::bounded::Scope::new(document);
     for (p, path) in visitor.pending {
         let para = store.para_shape(p.para_shape_id)?;
         let admission =
@@ -1031,17 +1032,15 @@ pub(crate) fn prepare_placed_with_tables<'a>(
         // Keep the uniform, size-only, numbered, and alignment decisions intact.
         // The bounded fallback contributes only spacing after their decision is complete.
         if decision.spacing.is_none() {
-            decision.spacing =
-                crate::word_line_spacing::bounded::available(document, p, &path, store, tables)
-                    .and_then(|width| {
-                        crate::word_line_spacing::bounded::candidate(
-                            p,
-                            store,
-                            decision.output_end,
-                            width,
-                            fonts.map(|fonts| (fonts, path.as_slice())),
-                        )
-                    });
+            decision.spacing = scope.available(p, &path, store, tables).and_then(|width| {
+                crate::word_line_spacing::bounded::candidate(
+                    p,
+                    store,
+                    decision.output_end,
+                    width,
+                    fonts.map(|fonts| (fonts, path.as_slice())),
+                )
+            });
         }
         if let Some(prepared) = decision.requirement.clone() {
             requirement = Some(prepared);

@@ -5,7 +5,7 @@ use super::*;
 fn marker_interpretation_caches_failures_and_successes() {
     for suffix in ["%1.", "%1.%2."] {
         let mut defs = Definitions::default();
-        let text = format!("{}{suffix}", "x".repeat(524288));
+        let text = format!("{}{suffix}", "x".repeat(1018));
         let size = text.len();
         let level = || Level {
             defined: true,
@@ -60,13 +60,20 @@ fn marker_interpretation_caches_failures_and_successes() {
     }
 }
 
+// `size` is the byte length of each level text. Four-byte scalars fill it so
+// that a text within the character limit still reaches the byte budget.
 fn materialization_fixture(extra: usize, count: u32, size: usize) -> Definitions {
     let mut defs = Definitions::default();
     let level = |index, extra| Level {
         defined: true,
         start: Some(1),
         format: Format::Number(NumberFormatType::Digit),
-        text: Some(Rc::from(format!("{}%{}", "x".repeat(size - 2 + extra), index + 1))),
+        text: Some(Rc::from(format!(
+            "{}{}%{}",
+            "\u{10000}".repeat((size - 2) / 4),
+            "x".repeat((size - 2) % 4 + extra),
+            index + 1
+        ))),
         ..Default::default()
     };
     defs.abstracts
@@ -96,10 +103,10 @@ fn materialization_fixture(extra: usize, count: u32, size: usize) -> Definitions
 // 이것을 실패시키는 것: 64 MiB 경계를 >=로 거부, 같은 num 재출력에 중복 과금, 한 수준만 물질화.
 #[test]
 fn materialized_marker_bytes_exact_limit() {
-    let defs = materialization_fixture(0, 128, 262144);
+    let defs = materialization_fixture(0, 16384, 2048);
     let mut lists = Lists::new(&defs).unwrap();
     let mut registry = StyleRegistry::with_fonts(vec![]);
-    for id in 1..=128 {
+    for id in 1..=16384 {
         let para = ParaDelta { num_id: Some(id), ..Default::default() };
         for _ in 0..2 {
             let result = lists.resolve(&defs, &mut registry, &para, "body", &mut vec![]);
@@ -108,30 +115,30 @@ fn materialized_marker_bytes_exact_limit() {
         }
     }
     assert_eq!(lists.owned_marker_bytes, 67108864);
-    assert_eq!(lists.interpreted_bytes, 524288);
-    assert_eq!(registry.numberings.len(), 128);
+    assert_eq!(lists.interpreted_bytes, 4096);
+    assert_eq!(registry.numberings.len(), 16384);
     assert_eq!(
         registry.numberings.iter().flat_map(|n| &n.levels).map(|l| l.text.len()).sum::<usize>(),
         67108864
     );
-    assert_eq!(registry.numberings[127].levels[1].text.len(), 262144);
-    assert!(registry.numberings[127].levels[1].text.ends_with("^2"));
+    assert_eq!(registry.numberings[16383].levels[1].text.len(), 2048);
+    assert!(registry.numberings[16383].levels[1].text.ends_with("^2"));
 }
 
 // 이것을 실패시키는 것: 그룹별 예산 초기화, 누적/하위 수준 바이트 누락, 복사 뒤 검사, 한도 1바이트 완화.
 #[test]
 fn materialized_marker_bytes_one_over_limit() {
-    let defs = materialization_fixture(1, 128, 262144);
+    let defs = materialization_fixture(1, 16384, 2048);
     let mut lists = Lists::new(&defs).unwrap();
     let mut registry = StyleRegistry::with_fonts(vec![]);
-    for id in 1..=127 {
+    for id in 1..=16383 {
         let para = ParaDelta { num_id: Some(id), ..Default::default() };
         assert_eq!(
             lists.resolve(&defs, &mut registry, &para, "body", &mut vec![]).unwrap(),
             Some(ListRef::Number(id as usize - 1, 0))
         );
     }
-    let para = ParaDelta { num_id: Some(128), ..Default::default() };
+    let para = ParaDelta { num_id: Some(16384), ..Default::default() };
     assert!(matches!(
         lists.resolve(&defs, &mut registry, &para, "body", &mut vec![]),
         Err(DocxError::Limit {
@@ -141,11 +148,11 @@ fn materialized_marker_bytes_one_over_limit() {
             ..
         })
     ));
-    assert_eq!(lists.owned_marker_bytes, 66584576);
-    assert_eq!(registry.numberings.len(), 127);
+    assert_eq!(lists.owned_marker_bytes, 67104768);
+    assert_eq!(registry.numberings.len(), 16383);
     assert_eq!(
         registry.numberings.iter().flat_map(|n| &n.levels).map(|l| l.text.len()).sum::<usize>(),
-        66584576
+        67104768
     );
 }
 

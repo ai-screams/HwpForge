@@ -68,7 +68,7 @@ result.document.save("report.hwpx")
 
 가나다(`ganada`)와 ㄱㄴㄷ(`chosung`) 번호 목록을 가져옵니다. Word의 가나다 번호는 14번째 `하` 다음에 다시 `가`부터 시작하고, 한컴의 가나다 번호는 `하` 다음에 `거`로 이어집니다. 그래서 다시 시작하는 자리마다 시작값이 고정된 별도 번호 정의로 나눕니다. `DOCX_VALUE_APPROXIMATED`의 `list_numbering_split` 경고로 이 편집 제약을 알립니다. 한컴에서 한 구간의 항목을 추가하거나 지워도 다른 구간의 번호는 자동으로 이어지지 않습니다. ㄱㄴㄷ 번호는 한컴의 진행을 그대로 쓰고 나누지 않습니다.
 
-`koreanDigital`·`koreanCounting`·`koreanLegal`·`koreanDigital2` 등 지원하지 않는 번호 형식은 본문을 남기고 번호를 제외하며 `DOCX_LIST_NUMBERING_LOST`로 알립니다. 값 0의 가나다·ㄱㄴㄷ는 기존 비십진 번호와 같이 양수 출력으로 근사하고 `list_number_zero` 경고를 냅니다.
+`koreanDigital`·`koreanCounting`·`koreanLegal`·`koreanDigital2` 등 지원하지 않는 번호 형식은 본문을 남기고 번호를 제외하며 `DOCX_LIST_NUMBERING_LOST`로 알립니다. 번호 글자(`lvlText`)가 1,024자를 넘는 수준도 같은 경고와 함께 번호를 제외합니다. 값 0의 가나다·ㄱㄴㄷ는 기존 비십진 번호와 같이 양수 출력으로 근사하고 `list_number_zero` 경고를 냅니다.
 
 표의 테두리 없음은 유지합니다. 지원 범위를 벗어난 테두리는 기본 선으로 근사하고 `DOCX_TABLE_BORDER_APPROXIMATED`를 알립니다. 표·셀 배경은 제외하고 `DOCX_CONTENT_LOST`를 알립니다. 표와 목록을 편집한 뒤에는 번호 진행과 배치를 확인합니다.
 

@@ -85,7 +85,12 @@ pub(super) struct Level {
     pub(super) marker_char: CharDelta,
     pub(super) align: Option<hwpforge_blueprint::ListMarkerAlign>,
     pub(super) suffix: Option<Suffix>,
-    pub(super) tabs: std::collections::BTreeMap<i32, bool>,
+    /// Number tab stops in effect, so a paragraph borrows the level and
+    /// searches a position range instead of filtering every declaration.
+    pub(super) tabs: std::collections::BTreeSet<i32>,
+    /// Positions whose last declaration cleared the stop. They only report a
+    /// repeated position; a cleared stop never becomes a marker target.
+    pub(super) cleared_tabs: std::collections::BTreeSet<i32>,
     pub(super) restart: Option<u32>,
     pub(super) legal: bool,
     pub(super) picture: bool,
@@ -637,6 +642,10 @@ impl Lists {
         }
     }
 }
+/// Longest number text a level keeps. Marker layout reads the whole text for
+/// every paragraph that uses the level, so this bounds the work per paragraph;
+/// a longer text loses its number like any other unsupported number text.
+const MAX_NUMBER_TEXT_CHARS: usize = 1024;
 fn compile(
     source: &Level,
     index: usize,
@@ -661,9 +670,11 @@ fn compile(
             Marker::Bullet { glyph, approximated, slots }
         }
         Format::Number(_) => {
-            if let Some((converted, refs)) =
-                source.text.as_deref().and_then(|text| template(text, index))
-            {
+            let admitted = source
+                .text
+                .as_deref()
+                .filter(|text| text.chars().nth(MAX_NUMBER_TEXT_CHARS).is_none());
+            if let Some((converted, refs)) = admitted.and_then(|text| template(text, index)) {
                 text = Rc::from(converted);
                 references = refs;
                 Marker::Number

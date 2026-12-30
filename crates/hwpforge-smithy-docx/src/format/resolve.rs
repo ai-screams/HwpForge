@@ -12,6 +12,7 @@ use hwpforge_foundation::{
 use std::{
     collections::{hash_map::RandomState, HashMap, HashSet},
     hash::BuildHasher,
+    ops::Bound,
 };
 
 #[path = "lists/pending.rs"]
@@ -735,7 +736,7 @@ impl Resolver {
                 _ => return Ok(None),
             }
         };
-        let (source, tabs) = self
+        let source = self
             .definitions
             .marker_level(&base.para)
             .expect("resolved marker has its source level");
@@ -755,14 +756,15 @@ impl Resolver {
         // Positive first-line indents retain their independent source lengths;
         // their unused sum need not fit a marker coordinate.
         let anchor = if first > 0 { left } else { marker_anchor(left, first)? };
-        let target = tabs
-            .iter()
-            .filter(|(pos, num)| **num && **pos > anchor && **pos < left)
-            .map(|(&pos, _)| pos)
-            .min()
+        // An empty interval has no stop; `range` rejects one whose bounds meet or cross.
+        let target = (anchor < left)
+            .then(|| source.tabs.range((Bound::Excluded(anchor), Bound::Excluded(left))).next())
+            .flatten()
+            .copied()
             .unwrap_or(left);
-        let default_tab =
-            first == 0 && suffix == lists::Suffix::Tab && !tabs.values().any(|&number| number);
+        let number_tabs = !source.tabs.is_empty();
+        let tab_before_target = source.tabs.range(..=anchor).next().is_some();
+        let default_tab = first == 0 && suffix == lists::Suffix::Tab && !number_tabs;
         let ratio = if default_tab {
             match group {
                 MarkerGroup::Ready(lists::ListRef::Bullet(..))
@@ -886,7 +888,7 @@ impl Resolver {
             return Ok(None);
         }
         let marker = marker.expect("supported marker layout has an output character shape");
-        if tabs.iter().any(|(&pos, &num)| num && pos <= anchor) {
+        if tab_before_target {
             self.emit_marker(group, MarkerDiagnostic::Tab, part, w)?;
         }
         let selected = if let Some(ratio) = ratio {
@@ -954,7 +956,7 @@ impl Resolver {
         // 이것을 실패시키는 것: 측정 판정을 정렬·접미·명시 번호 탭 조건 밖에 적용.
         // FromAnchor is the Tab suffix here; hanging without numbering tabs has a positive slot.
         if let ListTextStart::FromAnchor(g) = text_start {
-            if first < 0 && align == ListMarkerAlign::Left && !tabs.values().any(|&number| number) {
+            if first < 0 && align == ListMarkerAlign::Left && !number_tabs {
                 if let Some(widths) = &widths {
                     if let Some((profile, ratio)) = decimal.zip(widths.ratio) {
                         let decision = hanging_tab_decision(

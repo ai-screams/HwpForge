@@ -107,17 +107,13 @@ impl Definitions {
             _ => None,
         }
     }
-    pub(super) fn marker_level(
-        &self,
-        para: &ParaDelta,
-    ) -> Option<(&super::lists::Level, BTreeMap<i32, bool>)> {
+    pub(super) fn marker_level(&self, para: &ParaDelta) -> Option<&super::lists::Level> {
         let num = para.num_id?;
         let level = self.effective_level(num, para.level.unwrap_or(0));
         let number = self.numbers.get(&num)?;
         let base = self.numbering_base(number.abstract_id?).and_then(|(_, ls)| ls.get(&level));
         let over = number.levels.get(&level);
-        let source = super::lists::select_level(base, over)?;
-        Some((source, source.tabs.clone()))
+        super::lists::select_level(base, over)
     }
     pub(super) fn numbering_base(
         &self,
@@ -769,12 +765,16 @@ impl Definitions {
                                             })?;
                                             let pos = units::length(pos, 5, -100_000_000)
                                                 .map_err(|r| DocxError::invalid(part, "tab", r))?;
-                                            let previous = self
-                                                .marker_level_mut(owner)
-                                                .unwrap()
-                                                .tabs
-                                                .insert(pos, attr(&e, "val") == Some("num"));
-                                            self.tab_count += usize::from(previous.is_none());
+                                            let number = attr(&e, "val") == Some("num");
+                                            let level = self.marker_level_mut(owner).unwrap();
+                                            // The last declaration at a position wins.
+                                            let (kept, other) = if number {
+                                                (&mut level.tabs, &mut level.cleared_tabs)
+                                            } else {
+                                                (&mut level.cleared_tabs, &mut level.tabs)
+                                            };
+                                            let previous = other.remove(&pos) | !kept.insert(pos);
+                                            self.tab_count += usize::from(!previous);
                                             limit(
                                                 part,
                                                 "tab",
@@ -782,7 +782,7 @@ impl Definitions {
                                                 self.tab_count,
                                                 MAX_DEFINITIONS,
                                             )?;
-                                            if previous.is_some() {
+                                            if previous {
                                                 warn(
                                                     warnings,
                                                     part,

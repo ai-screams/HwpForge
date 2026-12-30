@@ -1684,6 +1684,29 @@ mod tests {
         let fonts = shape.child("hh:fontRef");
         assert_eq!(fonts.attr("symbol"), fonts.attr("latin"));
     }
+    // 이것을 실패시키는 것: 글자마다 그 글자의 배치 행을 앞에서부터 찾음.
+    #[test]
+    fn bounded_width_finds_each_placement_row_without_scanning_the_run() {
+        let text = "a À ".repeat(256);
+        let (document, store) = measured_document(&text, &[(0xc0, 0xff, "Calibri")], false, false);
+        let projection = prepare(&document, &store).unwrap();
+        let path = [PathSeg::Section(0), PathSeg::BodyParagraph(0)];
+        let mut key = path.to_vec();
+        key.push(PathSeg::Run(0));
+        assert_eq!(projection.placements(&key).unwrap().len(), 513);
+        crate::work::WORK.set(0);
+        let spacing = crate::word_line_spacing::bounded::candidate(
+            &document.sections()[0].paragraphs[0],
+            &store,
+            None,
+            1 << 40,
+            Some((&projection, &path)),
+        );
+        // Cambria alone gives 87; the Calibri rows lower it.
+        assert_eq!(spacing, Some(85));
+        // A binary search of 513 rows compares eleven times for each of the 1,024 characters.
+        assert_eq!(crate::work::WORK.get(), 1024 * 11);
+    }
     // 이것을 실패시키는 것: cmap에 있는 새 기호를 유보하거나 없는 기호를 높이에 승인.
     #[test]
     fn placed_glyph_height_follows_regular_cmap_coverage() {

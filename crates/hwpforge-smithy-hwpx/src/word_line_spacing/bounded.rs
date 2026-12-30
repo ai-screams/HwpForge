@@ -1,7 +1,7 @@
 //! Conservative output-width proof for measured mixed text. No source-loss state is needed.
 use super::{font_metrics, mixed_percentage, source_percentage, FontMetrics};
 use crate::{HwpxCharShape, HwpxStyleStore, PathSeg};
-use hwpforge_core::{Document, Paragraph, RunContent, Validated};
+use hwpforge_core::{Document, Paragraph, RunContent, Section, Validated};
 use hwpforge_foundation::{Alignment, CharShapeIndex, HwpUnit, TextDirection};
 
 fn advance(family: &str, c: char) -> Option<u64> {
@@ -124,7 +124,7 @@ fn family<'a>(store: &'a HwpxStyleStore, shape: &HwpxCharShape, c: char) -> Opti
     } else {
         ("LATIN", shape.font_ref.latin)
     };
-    let font = store.iter_fonts().filter(|f| f.lang == lang).nth(id.get())?;
+    let font = store.language_font(lang, id.get())?;
     // Widths describe the measured regular TrueType faces with basic output definitions.
     if !matches!(font.font_type, None | Some(crate::style_store::HwpxFontType::Ttf))
         || font.substitute.is_some()
@@ -169,7 +169,15 @@ pub(crate) fn candidate(
                 continue;
             }
             let mut emitted = shape.clone();
-            if let Some(row) = rows.and_then(|rows| rows.iter().find(|r| offset < r.end)) {
+            // Placement rows tile the run in order, so the row holding this offset
+            // is found by its end without scanning the rows before it.
+            let row = rows.and_then(|rows| {
+                rows.get(rows.partition_point(|r| {
+                    crate::work::tick();
+                    r.end <= offset
+                }))
+            });
+            if let Some(row) = row {
                 // Unchanged rows assign the original Latin slot; assigning it again is harmless.
                 crate::font_slots::set(&mut emitted.font_ref, row.slot, row.family);
             }
@@ -244,74 +252,83 @@ fn paragraph_width(p: &Paragraph, store: &HwpxStyleStore, width: u64) -> Option<
     Some(available)
 }
 fn flow(paragraphs: &[Paragraph]) -> bool {
-    paragraphs.iter().flat_map(|p| &p.runs).all(|run| match &run.content {
-        RunContent::Text(_) => true,
-        RunContent::Table(table) => {
-            table.placement.clone().unwrap_or_else(crate::encoder::table_default_placement)
-                == crate::encoder::table_default_placement()
-                && table.rows.iter().flat_map(|r| &r.cells).all(|c| flow(&c.paragraphs))
+    paragraphs.iter().flat_map(|p| &p.runs).all(|run| {
+        crate::work::tick();
+        match &run.content {
+            RunContent::Text(_) => true,
+            RunContent::Table(table) => {
+                table.placement.clone().unwrap_or_else(crate::encoder::table_default_placement)
+                    == crate::encoder::table_default_placement()
+                    && table.rows.iter().flat_map(|r| &r.cells).all(|c| flow(&c.paragraphs))
+            }
+            _ => false,
         }
-        _ => false,
     })
 }
-/// Resolves body or unnested cell width from the same final table-margin plan as emission.
-pub(crate) fn available(
-    document: &Document<Validated>,
-    p: &Paragraph,
-    path: &[PathSeg],
-    store: &HwpxStyleStore,
-    tables: &crate::word_table_border_space::Projection,
-) -> Option<u64> {
-    let [section] = document.sections() else { return None };
-    if section.text_direction != TextDirection::Horizontal
-        || section.column_settings.is_some()
-        || section.page_border_fills.is_some()
-        || !section.headers.iter().chain(&section.footers).all(|h| flow(&h.paragraphs))
-        || !section.master_pages.iter().flatten().all(|m| flow(&m.paragraphs))
-        || !flow(&section.paragraphs)
-    {
-        return None;
+/// The document-wide half of the width proof. Nothing here depends on the
+/// paragraph, so one preparation settles it once for every paragraph.
+pub(crate) struct Scope<'a>(Option<&'a Section>);
+impl<'a> Scope<'a> {
+    pub(crate) fn new(document: &'a Document<Validated>) -> Self {
+        let [section] = document.sections() else { return Self(None) };
+        let admitted = section.text_direction == TextDirection::Horizontal
+            && section.column_settings.is_none()
+            && section.page_border_fills.is_none()
+            && section.headers.iter().chain(&section.footers).all(|h| flow(&h.paragraphs))
+            && section.master_pages.iter().flatten().all(|m| flow(&m.paragraphs))
+            && flow(&section.paragraphs);
+        Self(admitted.then_some(section))
     }
-    let width = match path {
-        [PathSeg::Section(0), PathSeg::BodyParagraph(_)] => {
-            let page = &section.page_settings;
-            // NARROWLY rotates the page in Hancom, but emission only preserves its
-            // dimensions and margins; the rotated body width is not established here.
-            if page.landscape {
-                return None;
+    /// Resolves body or unnested cell width from the same final table-margin plan as emission.
+    pub(crate) fn available(
+        &self,
+        p: &Paragraph,
+        path: &[PathSeg],
+        store: &HwpxStyleStore,
+        tables: &crate::word_table_border_space::Projection,
+    ) -> Option<u64> {
+        let section = self.0?;
+        let width = match path {
+            [PathSeg::Section(0), PathSeg::BodyParagraph(_)] => {
+                let page = &section.page_settings;
+                // NARROWLY rotates the page in Hancom, but emission only preserves its
+                // dimensions and margins; the rotated body width is not established here.
+                if page.landscape {
+                    return None;
+                }
+                let mut width = i64::from(page.width.as_i32());
+                for margin in [page.margin_left, page.margin_right, page.gutter] {
+                    width = width.checked_sub(i64::from(margin.as_i32().max(0)))?;
+                }
+                u64::try_from(width).ok()?
             }
-            let mut width = i64::from(page.width.as_i32());
-            for margin in [page.margin_left, page.margin_right, page.gutter] {
-                width = width.checked_sub(i64::from(margin.as_i32().max(0)))?;
-            }
-            u64::try_from(width).ok()?
-        }
-        [PathSeg::Section(0), PathSeg::BodyParagraph(pi), PathSeg::Run(ri), PathSeg::TableCell { row, cell }, PathSeg::NestedParagraph(_)] =>
-        {
-            let RunContent::Table(table) = &section.paragraphs.get(*pi)?.runs.get(*ri)?.content
-            else {
-                return None;
-            };
-            let cell_value = table.rows.get(*row)?.cells.get(*cell)?;
-            if (cell_value.col_span, cell_value.row_span) != (1, 1)
-                || cell_value.line_wrap != hwpforge_core::table::CellLineWrap::Break
-                || !table.cell_zones.is_empty()
-                || table.cell_spacing.is_some_and(|space| space != HwpUnit::ZERO)
+            [PathSeg::Section(0), PathSeg::BodyParagraph(pi), PathSeg::Run(ri), PathSeg::TableCell { row, cell }, PathSeg::NestedParagraph(_)] =>
             {
-                return None;
+                let RunContent::Table(table) = &section.paragraphs.get(*pi)?.runs.get(*ri)?.content
+                else {
+                    return None;
+                };
+                let cell_value = table.rows.get(*row)?.cells.get(*cell)?;
+                if (cell_value.col_span, cell_value.row_span) != (1, 1)
+                    || cell_value.line_wrap != hwpforge_core::table::CellLineWrap::Break
+                    || !table.cell_zones.is_empty()
+                    || table.cell_spacing.is_some_and(|space| space != HwpUnit::ZERO)
+                {
+                    return None;
+                }
+                let margin = tables.width_margin(&path[..3], (*row, *cell), table, store)?;
+                let default = &crate::encoder::section::DEFAULT_CELL_MARGIN;
+                let (left, right) = margin
+                    .map_or((default.left, default.right), |m| (m.left.as_i32(), m.right.as_i32()));
+                let width = i64::from(cell_value.width.as_i32())
+                    - i64::from(left.max(0))
+                    - i64::from(right.max(0));
+                u64::try_from(width).ok()?
             }
-            let margin = tables.width_margin(&path[..3], (*row, *cell), table, store)?;
-            let default = &crate::encoder::section::DEFAULT_CELL_MARGIN;
-            let (left, right) = margin
-                .map_or((default.left, default.right), |m| (m.left.as_i32(), m.right.as_i32()));
-            let width = i64::from(cell_value.width.as_i32())
-                - i64::from(left.max(0))
-                - i64::from(right.max(0));
-            u64::try_from(width).ok()?
-        }
-        _ => return None,
-    };
-    paragraph_width(p, store, width)
+            _ => return None,
+        };
+        paragraph_width(p, store, width)
+    }
 }
 
 #[cfg(test)]
@@ -458,8 +475,7 @@ mod admission_tests {
             doc.add_section(hwpforge_core::Section::with_paragraphs(vec![p.clone()], page));
             let doc = doc.validate().unwrap();
             let tables = crate::word_table_border_space::prepare(&doc, &store).unwrap();
-            let width = available(
-                &doc,
+            let width = Scope::new(&doc).available(
                 &p,
                 &[PathSeg::Section(0), PathSeg::BodyParagraph(0)],
                 &store,
@@ -470,6 +486,25 @@ mod admission_tests {
                 width.and_then(|w| candidate(&p, &store, p.end_char_shape, w, None)),
                 if landscape { None } else { Some(87) }
             );
+        }
+    }
+    // 이것을 실패시키는 것: 문서 전체 판정(Scope::new)을 문단마다 다시 계산.
+    #[test]
+    fn bounded_document_scope_is_walked_once_per_preparation() {
+        for count in [4, 8] {
+            let (p, store) = fixture();
+            let mut doc = Document::new();
+            doc.set_layout_profile(hwpforge_core::LayoutProfile::WordCompatible);
+            doc.add_section(hwpforge_core::Section::with_paragraphs(
+                vec![p; count],
+                hwpforge_core::PageSettings::a4(),
+            ));
+            let doc = doc.validate().unwrap();
+            crate::work::WORK.set(0);
+            let (output, _) = crate::word_paragraph_mark::prepare(&doc, &store).unwrap();
+            // Each paragraph holds two runs, and every paragraph took the bounded spacing.
+            assert_eq!(crate::work::WORK.get(), 2 * count);
+            assert_eq!(output.para_shape_count(), store.para_shape_count() + 1);
         }
     }
     // 이것을 실패시키는 것: 문단별 원본 배수 권한/100% 하한/실제 문자 칸/비기본 글꼴 정의/빈 조각/명시 꺼짐 구분 생략.
