@@ -1481,6 +1481,19 @@ impl<'a> DecoderState<'a> {
     }
 
     fn start_blockquote_tag(&mut self) {
+        for (lost, reason) in [
+            (self.frame.blockquote_depth > 0, "nesting_flattened"),
+            (self.frame.in_item, "container_flattened"),
+        ] {
+            if lost {
+                self.warnings.push(MdWarning::RepresentationLost {
+                    kind: "blockquote",
+                    reason,
+                    paths: vec![],
+                    range: Some(self.event_range.clone()),
+                });
+            }
+        }
         self.frame.blockquote_depth += 1;
     }
 
@@ -3273,8 +3286,9 @@ text
 
     /// A heading or a rule in a list item is a paragraph outside the item:
     /// one loss each, with the item's list and the paragraph's path (in its
-    /// section); a block quote stays in the item, no loss.
-    /// 이것을 실패시키는 것: 기록 삭제 · 구역 안 위치 대신 전체 위치.
+    /// section); a block quote retains its list membership and reports
+    /// the flattened quote container separately.
+    /// 이것을 실패시키는 것: 기록 삭제 · 구역 안 위치 대신 전체 위치 · 목록 안 인용 손실 경고 삭제.
     #[test]
     fn item_heading_and_rule_are_reported_detached() {
         let md = MdDecoder::decode_with_default(
@@ -3297,7 +3311,16 @@ text
             };
         assert_eq!(
             md.warnings,
-            [lost(0, "paragraphs[1]", bullet(0)), lost(1, "paragraphs[1]", number(0))]
+            [
+                MdWarning::RepresentationLost {
+                    kind: "blockquote",
+                    reason: "container_flattened",
+                    paths: vec![],
+                    range: Some(55..62)
+                },
+                lost(0, "paragraphs[1]", bullet(0)),
+                lost(1, "paragraphs[1]", number(0)),
+            ]
         );
         let second: Vec<_> =
             md.document.sections()[1].paragraphs.iter().map(|p| p.text_content()).collect();

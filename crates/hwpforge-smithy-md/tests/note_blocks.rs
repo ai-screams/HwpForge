@@ -132,14 +132,22 @@ fn note_code_blocks_keep_note_identity() {
         assert!(md.style_registry.para_shape(p.para_shape_id).unwrap().list.is_none());
     }
 }
-// 이것을 실패시키는 것: 지연 문단의 인용 문맥에서 주석 역할 파생 호출 한 줄 삭제하기.
+// 이것을 실패시키는 것: 지연 문단의 인용 문맥에서 주석 역할 파생 호출 또는 예약 이름 등록 삭제.
 #[test]
 fn note_quotes_and_lazy_content_use_note_styles() {
     for block in ["> QUOTE", "> [LINK](https://example.invalid/)", "> ![PIC](p.png)"] {
         let md = MdDecoder::decode_with_default(&input("a", block, false)).unwrap();
         let p = &note(&md)[0];
         assert_eq!(size(&md, p), 900);
-        assert_eq!(p.style_ref.unwrap().get(), 33);
+        assert_eq!(
+            p.style_ref,
+            Some(
+                md.style_registry
+                    .get_style("__hwpforge_md_footnote_blockquote")
+                    .unwrap()
+                    .style_ref()
+            )
+        );
     }
 }
 // 이것을 실패시키는 것: 표 문단의 주석 파생 호출 한 줄 삭제하기 또는 표 칸 기본형을 주석으로 바꾸기.
@@ -389,4 +397,50 @@ fn detached_note_paths_follow_cells_nested_notes_and_sections() {
         })
         .collect();
     assert_eq!(warnings, [(1, "paragraphs[0].runs[0].table.rows[0].cells[0].paragraphs[0].runs[1].control.footnote.paragraphs[0].runs[1].control.endnote.paragraphs[1]", "item_block_detached")]);
+}
+
+// 이것을 실패시키는 것: 중첩 경고 제거·깊이 1에 경고 또는 정의 전개 때 경고 복제.
+#[test]
+fn flattened_quote_nesting_warns_at_its_original_source_once() {
+    for (input, range) in [
+        ("\u{feff}---\ntitle: T\n---\n> A\n>\n> > B", 28..31),
+        ("R[^a][^a]\n\n[^a]: > A\n    >\n    > > B", 33..36),
+    ] {
+        let md = MdDecoder::decode_with_default(input).unwrap();
+        assert_eq!(
+            md.warnings,
+            [MdWarning::RepresentationLost {
+                kind: "blockquote",
+                reason: "nesting_flattened",
+                paths: vec![],
+                range: Some(range),
+            }]
+        );
+    }
+    assert!(MdDecoder::decode_with_default("> ONE").unwrap().warnings.is_empty());
+}
+
+// 이것을 실패시키는 것: 목록 안 인용 경고 제거 또는 목록 소속을 인용으로 덮기.
+#[test]
+fn flattened_quotes_keep_list_membership_and_report_the_source() {
+    let md = MdDecoder::decode_with_default("- ITEM\n\n  > QUOTE").unwrap();
+    assert_eq!(
+        md.warnings,
+        [MdWarning::RepresentationLost {
+            kind: "blockquote",
+            reason: "container_flattened",
+            paths: vec![],
+            range: Some(10..17),
+        }]
+    );
+    let ps = &md.document.sections()[0].paragraphs;
+    assert_eq!(ps.iter().map(Paragraph::text_content).collect::<Vec<_>>(), ["ITEM", "QUOTE"]);
+    let name = md
+        .style_registry
+        .style_entries()
+        .iter()
+        .find(|(_, e)| Some(e.style_ref()) == ps[1].style_ref)
+        .unwrap()
+        .0;
+    assert_eq!(name, "__hwpforge_md_list_continuation_level_0");
 }
