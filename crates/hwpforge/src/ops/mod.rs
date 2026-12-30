@@ -54,12 +54,13 @@
 //!
 //! `ops-hwpx` gives the HWPX-only operations, `ops-md` adds the Markdown
 //! ones, and `ops` remains an alias for `ops-md`. `ops-docx` independently
-//! adds DOCX import to the HWPX backend. Imported numbered, bulleted and outline paragraphs
-//! retain their source paragraph-end formatting in HWPX output. Equal-size end marks permit
+//! adds DOCX import to the HWPX backend. Eligible numbered paragraphs may replace their
+//! paragraph-end formatting in HWPX output; bulleted and outline paragraphs retain it.
+//! Equal-size end marks permit
 //! eligible Latin percentage-spacing correction when they use the body's Latin font family.
 //! Smaller end marks retain their formatting and also permit it when their fonts and
 //! conservative layout attributes match the final nonempty text run. Eligible oversized marks
-//! on other paragraphs are replaced only in output and reported through
+//! on unnumbered paragraphs are replaced only in output and reported through
 //! [`OpsWarning::Encode`]; Core keeps the source mark.
 //! Eligible imported, unnumbered Cambria/Calibri minimum spacing is approximated
 //! with percentages to match line advance immediately after import. Each changed
