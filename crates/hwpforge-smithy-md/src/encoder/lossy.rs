@@ -6,7 +6,7 @@ use hwpforge_core::{
     classify_paragraph, Control, Document, ListItemKind, ParaKind, Paragraph, ParagraphListRef,
     RunContent, StyleLookup, Table, Validated,
 };
-use hwpforge_foundation::ParaShapeIndex;
+use hwpforge_foundation::{ParaShapeIndex, StyleRef};
 
 use super::list_format::{self, ListIndent};
 use super::markup::{Cell, Md, Piece};
@@ -75,6 +75,21 @@ pub(crate) fn encode_with_styles_report(
 struct RegistryLists<'a>(&'a StyleRegistry);
 
 impl StyleLookup for RegistryLists<'_> {
+    // The document must still use this template registry's reference space.
+    fn style_name(&self, id: StyleRef) -> Option<&str> {
+        self.0
+            .style_entries()
+            .iter()
+            .find(|(_, entry)| entry.style_ref() == id)
+            .map(|(name, _)| name.as_str())
+    }
+    fn para_style_name(&self, id: ParaShapeIndex) -> Option<&str> {
+        self.0
+            .style_entries()
+            .iter()
+            .find(|(_, entry)| entry.para_shape_id == id)
+            .map(|(name, _)| name.as_str())
+    }
     fn para_list(&self, id: ParaShapeIndex) -> Option<ParagraphListRef> {
         self.0.para_shape(id)?.list
     }
@@ -82,6 +97,9 @@ impl StyleLookup for RegistryLists<'_> {
 
 #[derive(Default)]
 struct RenderState<'a> {
+    styles: Option<&'a dyn StyleLookup>,
+    quote_name: Option<&'a str>,
+    in_note: bool,
     values: std::collections::HashSet<String>,
     links: super::SourceLosses<'a>,
     at: (usize, usize),
@@ -97,6 +115,8 @@ struct Written {
     /// inside the item. Anything else (a heading, a body paragraph, a
     /// block written outside its item) is not.
     as_item: bool,
+    /// The whole paragraph was emitted under quote markers.
+    as_quote: bool,
 }
 
 /// The section bodies as blocks, checked. `report`: `styles` are the
@@ -110,8 +130,12 @@ fn encode_body(
     warnings: &mut Vec<super::MdWarning>,
 ) -> String {
     use super::guard::{Block, Source};
-    let mut state =
-        RenderState { links: super::SourceLosses::new(document.sections()), ..Default::default() };
+    let mut state = RenderState {
+        links: super::SourceLosses::new(document.sections()),
+        styles,
+        quote_name: styles.and_then(|styles| body_quote_name(mapping, styles)),
+        ..Default::default()
+    };
     let mut blocks: Vec<Block> = Vec::new();
     let mut lists = ListIndent::default();
     let mut measures = ListMeasures::default();
@@ -209,12 +233,20 @@ fn encode_body(
                 }
                 _ => written.markdown,
             };
+            state.links.quote_projection(
+                paragraph,
+                !written.as_quote && body_quote(paragraph, mapping, styles),
+                !markdown.trim().is_empty(),
+                at,
+            );
             if !markdown.trim().is_empty() {
                 let text = fallback_text(paragraph, &mut state.values);
                 // A continuation is its own block, as in the styled view.
                 if continuation && !fills_item {
                     let depth = Held::Continuation(lists.depth());
                     measures.written(at, paragraph.para_shape_id, depth);
+                } else if written.as_quote {
+                    measures.written(at, paragraph.para_shape_id, Held::BlockQuote);
                 } else if written.as_item
                     && !markdown.contains("\n\n")
                     && list_format::holds_no_table(paragraph)
@@ -313,6 +345,17 @@ fn encode_paragraph(
     lists: &mut ListIndent,
 ) -> Written {
     let item = list_item_kind(paragraph, styles);
+    let quote = body_quote(paragraph, mapping, styles);
+    if quote && super::inline_content(paragraph, 0, true) {
+        let first_warning = warnings.len();
+        let text = paragraph_text_markdown(paragraph, warnings, state).into_string();
+        let markdown = quote_text(&text);
+        if super::quote_single_paragraph(&markdown) {
+            return Written { markdown, laid: false, as_item: false, as_quote: true };
+        }
+        warnings.truncate(first_warning);
+    }
+
     if paragraph.runs.len() == 1 {
         if let RunContent::Table(_) | RunContent::Image(_) = &paragraph.runs[0].content {
             // Standalone objects keep their existing style exemption, but
@@ -340,10 +383,20 @@ fn encode_paragraph(
                 }
                 None => {
                     lists.reset();
-                    return Written { markdown: block, laid: false, as_item: false };
+                    return Written {
+                        markdown: block,
+                        laid: false,
+                        as_item: false,
+                        as_quote: false,
+                    };
                 }
             };
-            return Written { markdown, laid: true, as_item: item.is_some() && !continuation };
+            return Written {
+                markdown,
+                laid: true,
+                as_item: item.is_some() && !continuation,
+                as_quote: false,
+            };
         }
     }
 
@@ -362,7 +415,7 @@ fn encode_paragraph(
             styles,
             lists,
         );
-        return Written { markdown, laid: false, as_item: false };
+        return Written { markdown, laid: false, as_item: false, as_quote: false };
     }
 
     let pieces = paragraph_pieces_at::<Md>(paragraph, warnings, state, 0);
@@ -406,7 +459,7 @@ fn encode_paragraph(
         }
     }
     flush_inline(&mut inline, &mut out, lists);
-    Written { markdown: Md::from_pieces(out).into_string(), laid: false, as_item }
+    Written { markdown: Md::from_pieces(out).into_string(), laid: false, as_item, as_quote: false }
 }
 
 fn format_paragraph_text(
@@ -435,9 +488,7 @@ fn format_paragraph_text(
             }
             // The paragraph's own text in a fence no line of it can close.
             ParagraphKind::Code => Md::code_block(&raw_text(paragraph)).into_string(),
-            ParagraphKind::BlockQuote => {
-                text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")
-            }
+            ParagraphKind::BlockQuote => text,
             ParagraphKind::ListItem => lists.mapped_item(text.trim_start()),
             ParagraphKind::ListContinuation(_) => text,
             ParagraphKind::Body => text,
@@ -445,6 +496,32 @@ fn format_paragraph_text(
     } else {
         text
     }
+}
+
+/// Resolve the template role before applying the shared quote classification.
+fn body_quote(
+    paragraph: &Paragraph,
+    mapping: Option<&MdMapping>,
+    styles: Option<&dyn StyleLookup>,
+) -> bool {
+    let Some(styles) = styles else { return false };
+    super::is_blockquote_paragraph(paragraph, styles, None, body_quote_name(mapping, styles))
+}
+
+fn body_quote_name<'a>(
+    mapping: Option<&MdMapping>,
+    styles: &'a dyn StyleLookup,
+) -> Option<&'a str> {
+    match mapping {
+        Some(mapping) => styles
+            .style_name(mapping.blockquote.style_ref)
+            .filter(|name| Some(*name) != styles.style_name(mapping.body.style_ref)),
+        None => Some("blockquote"),
+    }
+}
+
+pub(super) fn quote_text(text: &str) -> String {
+    text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")
 }
 
 /// The list item a paragraph is written as, by the shared classification
@@ -720,7 +797,10 @@ fn paragraph_pieces_at<S: Sink>(
                             );
                             state.links.note_breaks(paragraphs, state.at);
                         }
+                        let was_in_note = state.in_note;
+                        state.in_note |= prefix.is_some();
                         let children = container_pieces_at(paragraphs, warnings, state, depth);
+                        state.in_note = was_in_note;
                         if prefix.is_none() {
                             let rendered = written(&children);
                             if rendered {
@@ -918,7 +998,17 @@ fn table_to_markdown<S: Sink>(
                         if i > 0 {
                             text.push_md(Md::syntax(" "));
                         }
-                        text.push(paragraph_text_at(p, warnings, state, depth + 1));
+                        let part: Cell = paragraph_text_at(p, warnings, state, depth + 1);
+                        let quote = state.styles.filter(|_| !state.in_note).is_some_and(|styles| {
+                            super::is_blockquote_paragraph(p, styles, None, state.quote_name)
+                        });
+                        state.links.quote_projection(
+                            p,
+                            quote,
+                            !part.as_str().trim().is_empty(),
+                            state.at,
+                        );
+                        text.push(part);
                     }
                     text
                 })
@@ -3784,5 +3874,60 @@ mod tests {
             doc("https://a)<img/src=x/onerror=y>"),
             "[t](https://a\\)\\<img/src=x/onerror=y\\>)"
         );
+    }
+
+    // 이것을 실패시키는 것: 탈락한 인용을 모양 매핑 없이 바로 반환하거나 첫 시도의 경고를 남기기.
+    #[test]
+    fn rejected_quote_uses_the_plain_template_path() {
+        let template = builtin_default().unwrap();
+        let (mapping, registry) = resolve_mapping(&template).unwrap();
+        let styles = RegistryLists(&registry);
+        for with_note in [false, true] {
+            let paragraph = |quoted| {
+                let mut p = Paragraph::with_runs(
+                    vec![Run::text("A\n\nB", mapping.body.char_shape_id)],
+                    mapping.code.para_shape_id,
+                );
+                p.style_ref = Some(if quoted {
+                    mapping.blockquote.style_ref
+                } else {
+                    mapping.body.style_ref
+                });
+                if with_note {
+                    let mut table = sparse_table(2);
+                    table.rows[0].cells[0].row_span = 2;
+                    let note = Paragraph::with_runs(
+                        vec![Run::table(table, mapping.body.char_shape_id)],
+                        mapping.body.para_shape_id,
+                    );
+                    p.runs.push(Run::control(
+                        Control::Footnote { inst_id: None, paragraphs: vec![note] },
+                        mapping.body.char_shape_id,
+                    ));
+                }
+                validated_document(vec![p])
+            };
+            let draw = |quoted| {
+                let mut warnings = Vec::new();
+                let md = encode_body(
+                    &paragraph(quoted),
+                    Some(&mapping),
+                    Some(&styles),
+                    false,
+                    &mut warnings,
+                );
+                warnings.retain(|w| {
+                    !matches!(
+                        w,
+                        super::super::MdWarning::RepresentationLost { kind: "blockquote", .. }
+                    )
+                });
+                (md, warnings)
+            };
+            let quoted = draw(true);
+            let plain = draw(false);
+            assert_eq!(plain.0, "```\nA\n\nB\n```");
+            assert_eq!(quoted, plain);
+        }
     }
 }

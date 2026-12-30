@@ -18,6 +18,8 @@ pub(super) enum Held {
     /// A list item whose marker holds the whole paragraph in one Markdown
     /// paragraph, so it reads back as the item's first paragraph.
     Item(u8),
+    /// A body quote whose marker restores the default quote margin.
+    BlockQuote,
     /// A later text or code block of the open item at that depth, so it
     /// reads back as one.
     Continuation(u8),
@@ -32,7 +34,8 @@ pub(super) enum Held {
 /// `to-md` takes no template, so what that structure gives back is the
 /// default template's: a document made with another one, or a list with
 /// margins of its own, is reported, because reading its Markdown back gives
-/// other values. A block quote is too: the views write no quote marker.
+/// other values. Only body quotes participate in this accounting; note flows
+/// retain their conservative measure warnings.
 #[derive(Debug, Default)]
 pub(super) struct ListMeasures {
     written: BTreeMap<(usize, usize), (ParaShapeIndex, Held)>,
@@ -118,6 +121,7 @@ impl ListMeasures {
 /// kind's margin at a level is the same, and so is a code block's in an item.
 fn given_margin(held: Held, mapping: &MdMapping, registry: &StyleRegistry) -> Option<HwpUnit> {
     let style = match held {
+        Held::BlockQuote => mapping.blockquote,
         Held::Item(depth) => mapping.list_item_style(ListItemKind::Bullet, None, depth)?,
         Held::Continuation(depth) => mapping.list_continuation(depth),
     };

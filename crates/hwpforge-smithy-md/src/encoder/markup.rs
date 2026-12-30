@@ -370,7 +370,30 @@ impl Md {
     /// already right.
     /// 이것을 실패시키는 것: 역슬래시 두 배로 만들기 · 줄 끝 처리 삭제(`markup_safety`).
     pub(crate) fn into_cell(self) -> Cell {
-        Cell(self.0.replace('|', "\\|").replace('\n', "<br>"))
+        Cell(Self::cell_markup(&self.0))
+    }
+
+    /// The one rule that makes markup cell-safe, for [`Md::into_cell`],
+    /// [`Md::shows_in_cell`] and [`Md::part_shows_in_cell`]. It is applied
+    /// character by character, so a part's cell form is that part of the
+    /// whole's cell form.
+    fn cell_markup(markup: &str) -> String {
+        markup.replace('|', "\\|").replace('\n', "<br>")
+    }
+
+    /// Whether the markup leaves anything in a GFM table cell. It is asked of
+    /// the cell form, not of the markup: a line ending is whitespace in the
+    /// markup and a visible `<br>` in the cell.
+    /// 이것을 실패시키는 것: 칸 변환 전 글을 보기
+    /// (`line_ending_cell_quotes_report_the_written_break`).
+    pub(crate) fn shows_in_cell(&self) -> bool {
+        self.part_shows_in_cell(0..self.0.len())
+    }
+
+    /// [`Md::shows_in_cell`] for the bytes at `part` of the markup: what one
+    /// piece of a cell left in the cell as it is written.
+    pub(crate) fn part_shows_in_cell(&self, part: std::ops::Range<usize>) -> bool {
+        !Self::cell_markup(&self.0[part]).trim().is_empty()
     }
 
     /// The markup.

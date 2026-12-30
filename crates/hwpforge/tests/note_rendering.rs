@@ -281,7 +281,10 @@ fn generates_note_review_artifacts() {
         let doc = doc.validate().unwrap();
         let lookup = HwpxStyleLookup::new(&store, &images);
         let original = HwpxEncoder::encode(&doc, &store, &images).unwrap();
-        let out = MdEncoder::encode_styled(&doc, &lookup);
+        let file = HwpxDecoder::decode(&original).unwrap();
+        let file_lookup = HwpxStyleLookup::new(&file.style_store, &file.image_store);
+        let file_doc = file.document.validate().unwrap();
+        let out = MdEncoder::encode_styled(&file_doc, &file_lookup);
         let mut references = BTreeSet::new();
         let mut definitions = BTreeSet::new();
         for fragment in out.markdown.split("[^").skip(1) {
@@ -295,6 +298,8 @@ fn generates_note_review_artifacts() {
         assert_eq!(references, definitions, "{name}");
         if name == "note-heading-code-quote" {
             assert!(out.markdown.contains("```\n    CODE\n    ```"));
+            // 이것을 실패시키는 것: 인용을 일반 주석 인라인으로 쓰기.
+            assert!(out.markdown.contains("\n    > QUOTE"));
         }
         if name == "note-continuations" {
             assert!(out.markdown.contains("\n      ```\n       CODE\n      ```"));
@@ -335,6 +340,35 @@ fn generates_note_review_artifacts() {
             ),
             "{name} HWPX"
         );
+        if name == "note-heading-code-quote" {
+            // 이것을 실패시키는 것: 예약 인용 파생 또는 쓰기의 인용 문맥 제거.
+            let properties =
+                |ps: &[Paragraph], store: &hwpforge::hwpx::style_store::HwpxStyleStore| {
+                    let paragraphs = ps
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .find_map(|r| match &r.content {
+                            RunContent::Control(c) => match c.as_ref() {
+                                Control::Footnote { paragraphs, .. } => Some(paragraphs),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .unwrap();
+                    let quote = paragraphs.iter().find(|p| p.text_content() == "QUOTE").unwrap();
+                    (
+                        store.para_shape(quote.para_shape_id).unwrap().clone(),
+                        store.char_shape(quote.runs[0].char_shape_id).unwrap().clone(),
+                    )
+                };
+            assert_eq!(
+                properties(&file_doc.sections()[0].paragraphs, &file.style_store),
+                properties(
+                    &roundtrip_read.document.sections()[0].paragraphs,
+                    &roundtrip_read.style_store
+                )
+            );
+        }
         let nested = out
             .warnings
             .iter()
@@ -383,7 +417,7 @@ fn generates_note_review_artifacts() {
                     "note-equation-display" => concat!(
                         "수식 표시만 확인하며 ", "Equation 복원은 제외"
                     ),
-                    "note-heading-code-quote" => "인용 구조 역변환은 제외",
+                    "note-heading-code-quote" => "인용 구조·모양은 자동 시험하며 한컴 표시·재저장·외형은 별도 확인",
                     "note-numbering" => "공유 번호 화면 일치는 제외",
                     _ => "",
                 },

@@ -33,6 +33,34 @@ use crate::error::MdResult;
 
 pub use styled::MdOutput;
 
+/// A quote is a style identity in its actual flow, never a shape heuristic.
+/// File writers use `blockquote`; template writers supply their resolved role
+/// only while document references still belong to that template's registry.
+fn is_blockquote_paragraph(
+    paragraph: &hwpforge_core::Paragraph,
+    styles: &dyn hwpforge_core::StyleLookup,
+    role: Option<&str>,
+    body_name: Option<&str>,
+) -> bool {
+    if !matches!(
+        hwpforge_core::classify_paragraph(paragraph, styles),
+        hwpforge_core::ParaKind::Body
+    ) || list_format::continuation_level(paragraph, styles, role).is_some()
+        || list_format::code_continuation_level(paragraph, styles, role).is_some()
+    {
+        return false;
+    }
+    let expected = match role {
+        None => body_name,
+        Some("footnote") => Some("__hwpforge_md_footnote_blockquote"),
+        Some("endnote") => Some("__hwpforge_md_endnote_blockquote"),
+        Some(_) => None,
+    };
+    expected.is_some_and(|expected| {
+        paragraph.style_ref.and_then(|id| styles.style_name(id)) == Some(expected)
+    })
+}
+
 /// Markdown encoder entrypoint.
 pub struct MdEncoder;
 
@@ -314,6 +342,9 @@ enum SourceId {
     Caption(usize),
 }
 
+/// The loss a quote written without its container records.
+const QUOTE_LOSS: (&str, &str) = ("blockquote", "container_flattened");
+
 #[derive(Default)]
 struct SourceLosses<'a> {
     sections: &'a [hwpforge_core::Section],
@@ -321,6 +352,9 @@ struct SourceLosses<'a> {
     aliases: std::collections::HashMap<SourceId, SourceId>,
     groups: std::collections::BTreeMap<(usize, usize), Vec<LossGroup>>,
     omitted: std::collections::HashSet<hwpforge_core::node_path::CorePath>,
+    /// How many places in the rendering order were taken
+    /// ([`SourceLosses::turn`]).
+    turns: usize,
 }
 
 struct LossGroup {
@@ -328,6 +362,9 @@ struct LossGroup {
     reason: &'static str,
     paths: Vec<hwpforge_core::node_path::CorePath>,
     seen: std::collections::HashSet<hwpforge_core::node_path::CorePath>,
+    /// The turn each of `paths` was recorded at, ascending
+    /// ([`SourceLosses::turn`]); the first is where the group begins.
+    turns: Vec<usize>,
 }
 
 impl<'a> SourceLosses<'a> {
@@ -382,6 +419,47 @@ impl<'a> SourceLosses<'a> {
         self.record_path(path, at, kind, reason);
     }
 
+    /// Record a recognized quote only after its rendered projection has output.
+    /// `has_output` describes rendered text or pieces, including non-text objects.
+    fn quote_projection(
+        &mut self,
+        paragraph: &hwpforge_core::Paragraph,
+        quote: bool,
+        has_output: bool,
+        at: (usize, usize),
+    ) {
+        if quote && has_output {
+            let path = self.path(SourceId::Paragraph(paragraph as *const _ as usize), at);
+            self.record_path(path, at, QUOTE_LOSS.0, QUOTE_LOSS.1);
+        }
+    }
+
+    /// [`SourceLosses::quote_projection`] for the quotes of one table cell
+    /// written as one line, whose output is known only after the paragraphs
+    /// after them were rendered: each has the turn taken where it was
+    /// rendered ([`SourceLosses::turn`]), in ascending order, and is
+    /// recorded as if it were recorded then.
+    fn held_quote_projections<'p>(
+        &mut self,
+        quotes: impl Iterator<Item = (&'p hwpforge_core::Paragraph, usize)>,
+        at: (usize, usize),
+    ) {
+        let held = quotes
+            .map(|(p, turn)| (self.path(SourceId::Paragraph(p as *const _ as usize), at), turn))
+            .collect();
+        self.record_held(held, at, QUOTE_LOSS.0, QUOTE_LOSS.1);
+    }
+
+    /// The next place in the rendering order. Each loss is recorded at one;
+    /// one taken ahead holds a place for a loss decided later
+    /// ([`SourceLosses::record_held`]), and leaves nothing if it is not used.
+    fn turn(&mut self) -> usize {
+        self.turns += 1;
+        self.turns
+    }
+
+    /// Records a loss at the newest turn: the end of its group, and a new
+    /// group the last.
     fn record_path(
         &mut self,
         path: hwpforge_core::node_path::CorePath,
@@ -389,6 +467,7 @@ impl<'a> SourceLosses<'a> {
         kind: &'static str,
         reason: &'static str,
     ) {
+        let turn = self.turn();
         let groups = self.groups.entry(at).or_default();
         // 이것을 실패시키는 것: 묶음 비교에서 종류 또는 이유를 제외하기.
         if let Some(group) =
@@ -396,6 +475,7 @@ impl<'a> SourceLosses<'a> {
         {
             if group.seen.insert(path.clone()) {
                 group.paths.push(path);
+                group.turns.push(turn);
             }
         } else {
             groups.push(LossGroup {
@@ -403,7 +483,65 @@ impl<'a> SourceLosses<'a> {
                 reason,
                 seen: std::iter::once(path.clone()).collect(),
                 paths: vec![path],
+                turns: vec![turn],
             });
+        }
+    }
+
+    /// Records `held` losses (ascending turns) as if each were recorded at
+    /// its turn: merged once into the group's paths recorded since the first
+    /// of them, and a group that now begins earlier goes before the groups
+    /// begun later.
+    /// 이것을 실패시키는 것: 경로를 늘 끝에 넣기 · 묶음을 늘 끝에 두기 · 앞당겨진
+    /// 묶음을 옮기지 않기(`cell_quote_losses_keep_the_rendering_order`) · 하나씩
+    /// 끼워 넣기(`held_losses_merge_in_linear_time`).
+    fn record_held(
+        &mut self,
+        held: Vec<(hwpforge_core::node_path::CorePath, usize)>,
+        at: (usize, usize),
+        kind: &'static str,
+        reason: &'static str,
+    ) {
+        let Some(&(_, first)) = held.first() else { return };
+        let groups = self.groups.entry(at).or_default();
+        let index = groups
+            .iter()
+            .position(|group| group.kind == kind && group.reason == reason)
+            .unwrap_or_else(|| {
+                groups.push(LossGroup {
+                    kind,
+                    reason,
+                    paths: Vec::new(),
+                    seen: std::collections::HashSet::new(),
+                    turns: Vec::new(),
+                });
+                groups.len() - 1
+            });
+        let group = &mut groups[index];
+        let began = group.turns.first().copied();
+        // Only what was recorded after the first held turn is merged again.
+        let from = group.turns.partition_point(|&turn| turn < first);
+        let later = group.paths.split_off(from).into_iter().zip(group.turns.split_off(from));
+        let mut later = later.peekable();
+        for (path, turn) in held {
+            while let Some((path, turn)) = later.next_if(|(_, recorded)| *recorded < turn) {
+                group.paths.push(path);
+                group.turns.push(turn);
+            }
+            if group.seen.insert(path.clone()) {
+                group.paths.push(path);
+                group.turns.push(turn);
+            }
+        }
+        for (path, turn) in later {
+            group.paths.push(path);
+            group.turns.push(turn);
+        }
+        let begins = group.turns.first().copied();
+        if begins != began {
+            let group = groups.remove(index);
+            let to = groups.iter().position(|g| g.turns.first() > begins.as_ref());
+            groups.insert(to.unwrap_or(groups.len()), group);
         }
     }
 
@@ -486,6 +624,7 @@ impl<'a> SourceLosses<'a> {
                 reason: "container_omitted",
                 paths: vec![path.clone()],
                 seen: std::iter::once(path).collect(),
+                turns: vec![0],
             });
         });
     }
@@ -806,8 +945,13 @@ fn control_loss(
 impl MdEncoder {
     /// Encodes a validated document into markdown with frontmatter.
     ///
-    /// This method is mapping-aware and uses the provided template to map
-    /// paragraph style IDs back into markdown semantics.
+    /// The document must use this template registry's reference space, as
+    /// immediately after decoding Markdown with the same template, before
+    /// rebinding to file styles. Resolved quote role names (including custom
+    /// names) are recognized unless shared with the body role. File documents
+    /// need their paired style lookup via [`Self::encode_styled`] or
+    /// [`Self::encode_lossy_with_styles`]; this method neither checks their
+    /// origin nor rebinds references and may misclassify colliding numbers.
     pub fn encode(document: &Document<Validated>, template: &Template) -> MdResult<String> {
         lossy::encode_with_template(document, template)
     }
@@ -831,8 +975,10 @@ impl MdEncoder {
     /// list paragraph the view writes without its list semantics (in a table
     /// cell, a note, a caption, …) is reported
     /// ([`MdWarning::ListSemanticsLost`]), and so is a left margin or
-    /// first-line indent Markdown's lists do not give back
-    /// ([`MdWarning::ParagraphMeasureLost`]).
+    /// first-line indent Markdown's structure does not give back
+    /// ([`MdWarning::ParagraphMeasureLost`]). Body quotes use the exact
+    /// referenced style name `blockquote`, independent of shape numbers.
+    /// Notes retain their inline projection and measure warnings.
     pub fn encode_lossy_with_styles(
         document: &Document<Validated>,
         styles: &dyn StyleLookup,
@@ -841,7 +987,8 @@ impl MdEncoder {
     }
 
     /// Like [`MdEncoder::encode`], additionally reporting what the lossy
-    /// rendering dropped.
+    /// rendering dropped. The document must use the same template registry's
+    /// reference space; file documents need their paired style lookup instead.
     pub fn encode_with_report(
         document: &Document<Validated>,
         template: &Template,
@@ -863,7 +1010,10 @@ impl MdEncoder {
     ///
     /// Queries the provided [`StyleLookup`] for character/paragraph/style
     /// properties to emit inline formatting (bold, italic, strikeout),
-    /// heading markers, and extracted images.
+    /// heading markers, and extracted images. Body quotes require the exact
+    /// referenced style name `blockquote`. Note quotes require their matching
+    /// footnote/endnote reserved name and actual flow role; shape values alone
+    /// are never a quote signal. Note measure warnings remain conservative.
     pub fn encode_styled(document: &Document<Validated>, styles: &dyn StyleLookup) -> MdOutput {
         styled::encode_styled(document, styles)
     }
@@ -957,6 +1107,64 @@ pub(crate) fn link_url_allowed(url: &str) -> bool {
     }
     let lower = url.to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}
+
+/// Whether the paragraph's carriers can be drawn inline. Notes keep pictures
+/// on their existing block path; quotes can keep pictures without captions.
+/// Text syntax is checked separately on the actual rendered Markdown.
+fn inline_content(
+    paragraph: &hwpforge_core::Paragraph,
+    depth: usize,
+    inline_pictures: bool,
+) -> bool {
+    use hwpforge_core::Control;
+    spread_groups(&paragraph.runs).all(|(part, _)| match part {
+        Part::Table(_) => false,
+        Part::Image(image) => inline_pictures && image.caption.is_none(),
+        Part::Control(control) => {
+            let (paragraphs, caption) = match control {
+                Control::TextBox { paragraphs, caption, .. }
+                | Control::Ellipse { paragraphs, caption, .. }
+                | Control::Polygon { paragraphs, caption, .. } => {
+                    (paragraphs.as_slice(), caption.as_ref())
+                }
+                Control::Line { caption, .. }
+                | Control::Rect { caption, .. }
+                | Control::Arc { caption, .. }
+                | Control::Curve { caption, .. }
+                | Control::ConnectLine { caption, .. } => (&[][..], caption.as_ref()),
+                _ => return true,
+            };
+            let Some(inner) = guard::enter_depth(depth) else {
+                return true;
+            };
+            paragraphs
+                .iter()
+                .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
+                .all(|p| inline_content(p, inner, inline_pictures))
+        }
+        Part::Text(_) => true,
+    })
+}
+
+/// Admit the actual output only as one quote containing exactly one paragraph.
+/// Unlike `guard::body_structure`, neither tables nor HTML blocks are allowed.
+/// The parser's balanced events inside a paragraph describe inline content;
+/// check its enclosing structure without maintaining a list of block kinds.
+fn quote_single_paragraph(markdown: &str) -> bool {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut events = Parser::new_ext(markdown, md_options());
+    if !matches!(events.next(), Some(Event::Start(Tag::BlockQuote(None))))
+        || !matches!(events.next(), Some(Event::Start(Tag::Paragraph)))
+    {
+        return false;
+    }
+    for event in events.by_ref() {
+        if matches!(event, Event::End(TagEnd::Paragraph)) {
+            break;
+        }
+    }
+    matches!(events.next(), Some(Event::End(TagEnd::BlockQuote(_)))) && events.next().is_none()
 }
 
 /// One drawn piece of a paragraph, borrowed from the document: a run's

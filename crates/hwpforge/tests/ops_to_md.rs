@@ -84,10 +84,11 @@ fn margins_markdown_gives_back_are_not_lost() {
     }
     assert!(!measure_warnings(&bytes, MdMode::Lossless).is_empty());
 
-    // The views write no quote marker: reading back gives a body paragraph.
+    // 기본 인용은 실제 표지가 왼쪽 여백을 돌려준다.
+    // 이것을 실패시키는 것: styled 또는 lossy의 인용 Held 기록 제거.
     let quote = convert_md("> 인용\n", None, &ConvertMdOptions::default()).unwrap().bytes;
     for mode in [MdMode::Styled, MdMode::Lossy] {
-        assert_eq!(measure_warnings(&quote, mode).len(), 1, "{mode:?}");
+        assert_eq!(measure_warnings(&quote, mode), Vec::<String>::new(), "{mode:?}");
     }
 }
 

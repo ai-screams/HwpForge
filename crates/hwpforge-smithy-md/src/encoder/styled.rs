@@ -265,6 +265,8 @@ fn ordered_marker_escape(s: &str) -> Option<usize> {
 /// Text boxes, shapes and groups pass it on unchanged.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ctx {
+    /// The actual flow owning this content, also inside table cells.
+    role: Option<&'static str>,
     /// How many note bodies enclose this content; nested definitions report
     /// their original location as incompatible placement.
     note_depth: u32,
@@ -283,12 +285,13 @@ struct Ctx {
     /// it draws ends its block ([`Md::ending_block`]). Set in
     /// [`encode_paragraph_styled`] only; a heading, a memo, a note body and a
     /// one-table or one-picture paragraph's caption turn it off; everything
-    /// else passes it on. Captions separately select text escaping without
-    /// changing block boundaries or paragraph checks.
+    /// else passes it on. Captions and quotes separately select text escaping
+    /// without enabling guarded paragraph composition.
     guarded: bool,
-    /// Escape caption text without enabling guarded paragraph composition.
-    /// Note definitions and memo bodies turn this off with `guarded`.
-    caption_text: bool,
+    /// Escape caption and quote text without enabling guarded paragraph composition.
+    /// Note definitions reset this; their quote paragraphs turn it on again.
+    /// Memo bodies keep it off.
+    escaped_text: bool,
     /// This text group has visible output on both sides of its source spaces.
     underline_spaces: bool,
     /// Drawing a GFM table cell: inline content, so the
@@ -298,13 +301,13 @@ struct Ctx {
 }
 
 /// Document text in Markdown as the context needs it: [`Md::guarded_text`]
-/// where text is guarded or in a caption, [`Md::text`] elsewhere. Every place the styled
+/// where text is guarded or in a caption or quote, [`Md::text`] elsewhere. Every place the styled
 /// view writes document text that can start a line goes through it (link
 /// labels and picture alt text cannot: they follow `[` and hold no line
 /// ending).
 /// 이것을 실패시키는 것: `guarded` 무시(`guarded_text_reaches_every_carrier`).
 fn text(raw: &str, ctx: Ctx) -> Md {
-    if ctx.guarded || ctx.caption_text {
+    if ctx.guarded || ctx.escaped_text {
         Md::guarded_text(raw)
     } else {
         Md::text(raw)
@@ -615,6 +618,7 @@ fn render_paragraphs(
     measures: &mut ListMeasures,
     lists: &mut ListIndent,
 ) -> Vec<Block> {
+    let flow = Flow { ctx: Ctx { role: flow.role, ..flow.ctx }, ..flow };
     let mut blocks = Vec::new();
     // The plain-text fallback of a block: its paragraphs' raw text.
     let source = |texts: Vec<String>, at: Vec<(usize, usize)>| {
@@ -672,7 +676,9 @@ fn render_paragraphs(
             ParaKind::ListItem { kind, level, checked, .. } => Some((kind, level, checked)),
             ParaKind::Heading { .. } | ParaKind::Body => None,
         };
-        let code_font = is_code_paragraph(paragraph, styles);
+        let quote =
+            super::is_blockquote_paragraph(paragraph, styles, flow.role, Some("blockquote"));
+        let code_font = !quote && is_code_paragraph(paragraph, styles);
         let held = code_level.is_some() || (code_font && (text_level.is_some() || item.is_some()));
         let mut resumed = false;
         let mut one_paragraph = false;
@@ -720,106 +726,170 @@ fn render_paragraphs(
             let continuation = list_format::continuation_level(paragraph, styles, flow.role)
                 .is_some_and(|level| lists.resume_continuation(level));
             let fills_item = lists.fills_empty_item(paragraph);
-            let note_text = flow.role.is_some() && note_inline(paragraph, flow.ctx);
-            let inline = note_text
-                && !continuation
-                && matches!(classify_paragraph(paragraph, styles), ParaKind::Body);
-            let (markdown, drawn) = if inline {
-                let rendered = paragraph_text_styled_in_view(
-                    paragraph,
-                    styles,
-                    st,
-                    flow.ctx,
-                    Some(EmphasisView::Note { first: blocks.is_empty() }),
-                )
-                .layout(|s| s.trim().to_string());
-                (rendered.into_string(), Drawn::Body)
-            } else {
-                encode_paragraph_styled(paragraph, styles, st, lists, continuation, flow.ctx)
-            };
-            if !markdown.trim().is_empty() {
-                resumed = continuation && !fills_item;
-                one_paragraph = !markdown.contains("\n\n");
-                // Note fallback shares the inline renderer's container depth, including its cutoff.
-                let depth = if flow.role.is_some() { flow.ctx.depth } else { 0 };
-                let text =
-                    fallback(std::slice::from_ref(paragraph), depth, st).remove(0).into_string();
-                // A continuation is its own block (`join` writes the same
-                // blank line before it as appending did), so it can fall
-                // back alone and a Body block's check never sees it.
-                // 이것을 실패시키는 것: 직전 블록에 붙이기
-                // (`continuation_is_its_own_block`).
-                let markdown = match (continuation, drawn) {
-                    (true, Drawn::Block) => lists.block(&markdown),
-                    (true, _) => lists.continuation(&markdown),
-                    (false, Drawn::Item) => markdown,
-                    (false, _) => {
-                        lists.reset();
-                        markdown
-                    }
-                };
-                let body = if flow.role.is_some() { inline } else { drawn == Drawn::Body };
-                let tight = lists.take_tight();
-                let markdown = if note_text {
-                    let context = if continuation || drawn == Drawn::Item {
-                        lists.context(drawn == Drawn::Item)
-                    } else {
-                        String::new()
-                    };
-                    let candidate = |text: &Md| {
-                        let block = Block {
-                            lists: Vec::new(),
-                            markdown: format!("{context}{}", text.as_str()),
-                            source: None,
-                            body,
-                            tight,
-                        };
-                        if blocks.is_empty() || !context.is_empty() {
-                            render_note_definition("note", &[block])
-                        } else {
-                            render_note_definition(
-                                "note",
-                                &[
-                                    Block {
-                                        lists: Vec::new(),
-                                        markdown: "BEFORE".into(),
-                                        source: None,
-                                        body: true,
-                                        tight: false,
-                                    },
-                                    block,
-                                ],
-                            )
+            // Picture-bearing note paragraphs use the same block policy with or without a quote.
+            let note_text =
+                flow.role.is_some() && super::inline_content(paragraph, flow.ctx.depth, false);
+            let before_quote = quote.then(|| {
+                let marks = super::guard::loss_order(&paragraph.runs)
+                    .into_iter()
+                    .filter_map(|(id, kind)| match id {
+                        super::SourceId::Control(id) if matches!(kind, "footnote" | "endnote") => {
+                            let id = st.note_at(id);
+                            (!st.note_marks.contains_key(&id)).then_some(id)
                         }
-                    };
-                    let plain = |_: &mut State<'_>| {
-                        let placed = match (continuation, drawn) {
-                            (true, _) => lists.continuation_text(&text),
-                            (false, Drawn::Item) => lists.item_text(&text),
-                            (false, Drawn::Heading(level)) => {
-                                format!("{} {}", "#".repeat(level as usize), heading_text(&text))
-                            }
-                            _ => text.clone(),
-                        };
-                        Md::new().layout(|_| placed)
-                    };
-                    checked_note_text(
-                        Md::new().layout(|_| markdown),
-                        plain,
-                        candidate,
-                        inline,
-                        true,
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    st.warnings.len(),
+                    st.warned.contains(&st.at),
+                    st.notes.footnotes.len(),
+                    st.notes.endnotes.len(),
+                    marks,
+                )
+            });
+            let mut as_quote = quote;
+            loop {
+                let inline = !as_quote
+                    && note_text
+                    && !continuation
+                    && matches!(classify_paragraph(paragraph, styles), ParaKind::Body);
+                let (markdown, drawn) = if inline {
+                    let rendered = paragraph_text_styled_in_view(
+                        paragraph,
+                        styles,
                         st,
+                        flow.ctx,
+                        Some(EmphasisView::Note { first: blocks.is_empty() }),
                     )
-                    .0
-                    .into_string()
+                    .layout(|s| s.trim().to_string());
+                    (rendered.into_string(), Drawn::Body)
                 } else {
-                    markdown
+                    encode_paragraph_styled(
+                        paragraph,
+                        styles,
+                        st,
+                        lists,
+                        continuation,
+                        as_quote,
+                        flow.ctx,
+                    )
                 };
-                let source = source(vec![text], vec![st.at]);
-                blocks.push(Block { lists: Vec::new(), markdown, source, body, tight });
+                if !markdown.trim().is_empty() {
+                    resumed = continuation && !fills_item;
+                    one_paragraph = !markdown.contains("\n\n");
+                    // Note fallback shares the inline renderer's container depth, including its cutoff.
+                    let depth = if flow.role.is_some() { flow.ctx.depth } else { 0 };
+                    let text = fallback(std::slice::from_ref(paragraph), depth, st)
+                        .remove(0)
+                        .into_string();
+                    // A continuation is its own block (`join` writes the same
+                    // blank line before it as appending did), so it can fall
+                    // back alone and a Body block's check never sees it.
+                    // 이것을 실패시키는 것: 직전 블록에 붙이기
+                    // (`continuation_is_its_own_block`).
+                    let markdown = match (continuation, drawn) {
+                        (true, Drawn::Block) => lists.block(&markdown),
+                        (true, _) => lists.continuation(&markdown),
+                        (false, _) => markdown,
+                    };
+                    let body = if flow.role.is_some() { inline } else { drawn == Drawn::Body };
+                    let tight = lists.take_tight();
+                    let markdown = if note_text {
+                        let context = if continuation || drawn == Drawn::Item {
+                            lists.context(drawn == Drawn::Item)
+                        } else {
+                            String::new()
+                        };
+                        let candidate = |text: &Md| {
+                            let block = Block {
+                                lists: Vec::new(),
+                                markdown: format!("{context}{}", text.as_str()),
+                                source: None,
+                                body,
+                                tight,
+                            };
+                            if blocks.is_empty() || !context.is_empty() {
+                                render_note_definition("note", &[block])
+                            } else {
+                                render_note_definition(
+                                    "note",
+                                    &[
+                                        Block {
+                                            lists: Vec::new(),
+                                            markdown: "BEFORE".into(),
+                                            source: None,
+                                            body: true,
+                                            tight: false,
+                                        },
+                                        block,
+                                    ],
+                                )
+                            }
+                        };
+                        let plain = |_: &mut State<'_>| {
+                            let placed = match (continuation, drawn) {
+                                (true, _) => lists.continuation_text(&text),
+                                (false, Drawn::Item) => lists.item_text(&text),
+                                (false, Drawn::Quote) => super::lossy::quote_text(&text),
+                                (false, Drawn::Heading(level)) => {
+                                    format!(
+                                        "{} {}",
+                                        "#".repeat(level as usize),
+                                        heading_text(&text)
+                                    )
+                                }
+                                _ => text.clone(),
+                            };
+                            Md::new().layout(|_| placed)
+                        };
+                        checked_note_text(
+                            Md::new().layout(|_| markdown),
+                            plain,
+                            candidate,
+                            inline,
+                            true,
+                            st,
+                        )
+                        .0
+                        .into_string()
+                    } else {
+                        markdown
+                    };
+                    if drawn == Drawn::Quote && !super::quote_single_paragraph(&markdown) {
+                        // Replay diagnostics and note registrations on the ordinary path.
+                        let (warnings, warned, footnotes, endnotes, marks) =
+                            before_quote.as_ref().expect("only a quote attempt can be rejected");
+                        st.warnings.truncate(*warnings);
+                        if !warned {
+                            st.warned.remove(&st.at);
+                        }
+                        st.notes.footnotes.truncate(*footnotes);
+                        st.notes.endnotes.truncate(*endnotes);
+                        for id in marks {
+                            st.note_marks.remove(id);
+                        }
+                        as_quote = false;
+                        continue;
+                    }
+                    // Only a committed block closes the previous list.
+                    if !continuation && drawn != Drawn::Item {
+                        lists.reset();
+                    }
+                    st.links.quote_projection(
+                        paragraph,
+                        quote && drawn != Drawn::Quote,
+                        !markdown.trim().is_empty(),
+                        st.at,
+                    );
+                    if flow.role.is_none() && drawn == Drawn::Quote {
+                        measures.written(st.at, paragraph.para_shape_id, Held::BlockQuote);
+                    }
+                    let source = source(vec![text], vec![st.at]);
+                    blocks.push(Block { lists: Vec::new(), markdown, source, body, tight });
+                }
+                break drawn == Drawn::Item;
             }
-            drawn == Drawn::Item
         };
         // What the paragraph was written as decides, here only, whether
         // a section-body list paragraph keeps its list: written as
@@ -893,6 +963,8 @@ fn checked_note_text(
 enum Drawn {
     /// A Body block: not a continuation, drawn by the body branch.
     Body,
+    /// A quote block, carrying its own paragraph margin.
+    Quote,
     /// A list item ([`ListIndent::item`]), a one-table or one-picture list
     /// paragraph too (its marker and the block it holds).
     Item,
@@ -918,6 +990,7 @@ fn encode_paragraph_styled(
     st: &mut State<'_>,
     lists: &mut ListIndent,
     continuation: bool,
+    quote: bool,
     ctx: Ctx,
 ) -> (String, Drawn) {
     // Handle single-run block elements (table, image) as standalone blocks.
@@ -929,6 +1002,16 @@ fn encode_paragraph_styled(
     // text-blind, so it decides the context before drawing. Empty headings
     // render as nothing; empty list items render as their marker alone.
     let kind = classify_paragraph(paragraph, styles);
+    if quote && super::inline_content(paragraph, ctx.depth, true) {
+        let text = paragraph_text_styled_in_view(
+            paragraph,
+            styles,
+            st,
+            Ctx { guarded: false, escaped_text: true, ..ctx },
+            Some(EmphasisView::Quote),
+        );
+        return (super::lossy::quote_text(text.as_str()), Drawn::Quote);
+    }
     if paragraph.runs.len() == 1 {
         let block = match &paragraph.runs[0].content {
             RunContent::Table(table) => {
@@ -1130,6 +1213,7 @@ fn heading_text(text: &str) -> String {
 #[derive(Clone, Copy)]
 enum EmphasisView {
     Heading(u8),
+    Quote,
     Note { first: bool },
     Caption,
 }
@@ -1156,7 +1240,7 @@ fn paragraph_text_styled_in_view(
         let mut line = Line::default();
         guarded_runs(paragraph, styles, st, ctx, &mut line, false);
         if ctx.note_depth > 0 {
-            line.guard_note_text(ctx, st, !note_inline(paragraph, ctx));
+            line.guard_note_text(ctx, st, !super::inline_content(paragraph, ctx.depth, false));
         }
         return line.finish(ctx);
     }
@@ -1290,11 +1374,13 @@ fn render_items(items: &[Item], ctx: Ctx, tags: bool) -> Writer {
     let mut out = Writer::default();
     for (item, ctx) in items.iter().zip(space_contexts(items, ctx)) {
         match item {
-            Item::Text(raw, fmt) => out.place_joined(fmt.wrap_recorded(raw, ctx, tags)),
+            Item::Text(raw, fmt) => {
+                out.place_joined(fmt.wrap_recorded(raw, ctx, tags));
+            }
             Item::Raw(md) | Item::Plain(md, _) | Item::Math(md) => {
                 out.place(md.clone());
             }
-            Item::Joined(line) => out.place_joined(render_items(&line.items, ctx, tags)),
+            Item::Joined(line) => out.place_part(render_items(&line.items, ctx, tags)),
             Item::ShapeText(parts) => {
                 for part in parts {
                     if !out.out.is_empty() {
@@ -1604,10 +1690,13 @@ impl Line {
         self.items.iter().all(Item::is_blank)
     }
 
-    fn joined(&mut self, line: Line) {
-        if !line.is_empty() {
+    /// Whether `line` went in: an empty one is left out and writes nothing.
+    fn joined(&mut self, line: Line) -> bool {
+        let placed = !line.is_empty();
+        if placed {
             self.items.push(Item::Joined(line));
         }
+        placed
     }
 
     /// The whitespace at both ends dropped: text trimmed, whitespace-only
@@ -1635,7 +1724,9 @@ impl Line {
                 Item::Raw(md) => self.raw(md),
                 Item::Plain(md, raw) => self.plain(md, raw),
                 Item::Math(md) => self.math(md),
-                Item::Joined(line) => self.joined(line),
+                Item::Joined(line) => {
+                    self.joined(line);
+                }
                 Item::ShapeText(parts) => self.items.push(Item::ShapeText(parts)),
             }
         }
@@ -1772,6 +1863,15 @@ impl Line {
     /// returns its Markdown. After marker failure, plain-text fallback is
     /// reserved for the final structure checks in `guard::checked` and `list_text`.
     fn finish(self, ctx: Ctx) -> Md {
+        self.written(ctx).out
+    }
+
+    /// [`Line::finish`] with the chosen candidate's records, so a caller
+    /// reads what each joined piece left from the Markdown that is written
+    /// ([`Writer::parts`]) and not from a rendering of the piece alone: the
+    /// candidates differ (a marker candidate trims a shape's text, the tag
+    /// one does not), and the pieces around a piece decide which is chosen.
+    fn written(self, ctx: Ctx) -> Writer {
         let pieces = self.pieces(ctx);
         // Keep the four marker candidates in order. Only after all fail,
         // reuse stored text and objects with inline emphasis tags. The final
@@ -1784,10 +1884,50 @@ impl Line {
             let kept = w.markers.is_empty()
                 || emphasis_kept(w.out.as_str(), &w.markers, &w.texts, &w.math, ctx.cell);
             if kept {
-                return w.out;
+                return w;
             }
         }
-        tagged_items(&self.items, ctx)
+        render_items(&self.items, ctx, true)
+    }
+}
+
+/// A guarded GFM cell: its paragraphs joined into one line, so emphasis is
+/// checked over the whole cell, with each paragraph's place in that line
+/// kept, so what a paragraph left is read from the cell as written.
+#[derive(Default)]
+struct CellLine {
+    line: Line,
+    /// Per paragraph, which of the line's joined pieces it is; `None` for
+    /// an empty paragraph, which is not joined and writes nothing.
+    /// 이것을 실패시키는 것: 문단 번호를 조각 번호로 쓰기
+    /// (`cell_quote_loss_skips_empty_paragraphs`).
+    pieces: Vec<Option<usize>>,
+    joined: usize,
+}
+
+impl CellLine {
+    /// The next paragraph of the cell, after a line ending.
+    fn paragraph(&mut self, part: Line) {
+        if !self.pieces.is_empty() {
+            self.line.raw(Md::syntax("\n"));
+        }
+        let piece = self.line.joined(part).then_some(self.joined);
+        self.joined += usize::from(piece.is_some());
+        self.pieces.push(piece);
+    }
+
+    /// The cell's Markdown and, per paragraph, the range of it the
+    /// paragraph wrote (empty when it wrote nothing). The line endings
+    /// between paragraphs are in no paragraph's range.
+    fn finish(self, ctx: Ctx) -> (Md, Vec<std::ops::Range<usize>>) {
+        let written = self.line.written(ctx);
+        debug_assert_eq!(written.parts.len(), self.joined, "one range per joined paragraph");
+        let left = self
+            .pieces
+            .iter()
+            .map(|piece| piece.and_then(|i| written.parts.get(i).cloned()).unwrap_or(0..0))
+            .collect();
+        (written.out, left)
     }
 }
 
@@ -1888,7 +2028,7 @@ fn emit(pieces: &[Piece], keep_open: bool, by_length: bool, italic: &'static str
             Piece::Joined(pieces) => {
                 w.close(0, italic);
                 w.flush_space();
-                w.place_joined(emit(pieces, keep_open, by_length, italic));
+                w.place_part(emit(pieces, keep_open, by_length, italic));
             }
             Piece::Raw(md) => {
                 w.close(0, italic);
@@ -1957,6 +2097,10 @@ struct Writer {
     texts: Vec<(std::ops::Range<usize>, Vec<Mark>)>,
     /// Where equations went ([`Piece::Math`]).
     math: Vec<std::ops::Range<usize>>,
+    /// Where this writer's own joined pieces went, in order, one range each
+    /// (empty when the piece left nothing). A piece's own joined pieces are
+    /// not listed here.
+    parts: Vec<std::ops::Range<usize>>,
 }
 
 impl Writer {
@@ -1971,6 +2115,20 @@ impl Writer {
 
     /// Uses precisely the layout that the selected paragraph's reader sees.
     fn in_view(mut self, view: EmphasisView) -> Self {
+        if matches!(view, EmphasisView::Quote) {
+            let raw = self.out.as_str();
+            let starts: Vec<_> =
+                std::iter::once(0).chain(raw.match_indices('\n').map(|(i, _)| i + 1)).collect();
+            let shift = |r: std::ops::Range<usize>| {
+                r.start + 2 * starts.partition_point(|&i| i <= r.start)
+                    ..r.end + 2 * starts.partition_point(|&i| i < r.end)
+            };
+            self.markers = self.markers.into_iter().map(shift).collect();
+            self.texts = self.texts.into_iter().map(|(r, m)| (shift(r), m)).collect();
+            self.math = self.math.into_iter().map(shift).collect();
+            self.out = self.out.layout(|s| super::lossy::quote_text(&s));
+            return self;
+        }
         if matches!(view, EmphasisView::Heading(_) | EmphasisView::Note { .. }) {
             let start = self.out.len() - self.out.trim_start().len();
             let end = self.out.trim_end().len().max(start);
@@ -2051,11 +2209,11 @@ impl Writer {
     /// moving every child's marker/text range to its actual parent offset.
     /// 이것을 실패시키는 것: 자식 범위 버리기 · trim 보정 빼기
     /// (`captions_are_checked_in_the_final_body`).
-    fn place_joined(&mut self, child: Writer) {
+    fn place_joined(&mut self, child: Writer) -> std::ops::Range<usize> {
         let len = child.out.as_str().len();
         let at = self.place(child.out);
         if at.is_empty() {
-            return;
+            return at;
         }
         let trimmed = len - at.len();
         let shift = |r: std::ops::Range<usize>| {
@@ -2064,6 +2222,14 @@ impl Writer {
         self.markers.extend(child.markers.into_iter().map(shift));
         self.texts.extend(child.texts.into_iter().map(|(r, marks)| (shift(r), marks)));
         self.math.extend(child.math.into_iter().map(shift));
+        at
+    }
+
+    /// [`Writer::place_joined`] for a joined piece ([`Item::Joined`],
+    /// [`Piece::Joined`]), recording where it went ([`Writer::parts`]).
+    fn place_part(&mut self, child: Writer) {
+        let at = self.place_joined(child);
+        self.parts.push(at);
     }
 
     /// Appends `md`, keeping the recorded places right when an escape goes
@@ -2081,6 +2247,14 @@ impl Writer {
             }
             for r in self.math.iter_mut().rev().take_while(|r| r.start >= at) {
                 *r = r.start + 1..r.end + 1;
+            }
+            // The escape goes in before the `!` that ends what is written,
+            // so it belongs to the piece holding that `!`: the piece grows
+            // by it; a piece after it would move as a whole.
+            // 이것을 실패시키는 것: 이 이동 빼기 · 끝을 늘리지 않기
+            // (`joined_piece_ranges_follow_an_escape`).
+            for r in self.parts.iter_mut().rev().take_while(|r| r.end > at) {
+                *r = r.start + usize::from(r.start > at)..r.end + 1;
             }
         }
         range
@@ -2574,37 +2748,6 @@ fn omit_empty_note(
     true
 }
 
-/// Whether this paragraph's projection contains only inline content.
-/// Flattened shapes keep the text layout unless their contents emit real blocks.
-fn note_inline(paragraph: &Paragraph, ctx: Ctx) -> bool {
-    super::spread_groups(&paragraph.runs).all(|(part, _)| match part {
-        Part::Table(_) | Part::Image(_) => false,
-        Part::Control(control) => {
-            let (paragraphs, caption) = match control {
-                Control::TextBox { paragraphs, caption, .. }
-                | Control::Ellipse { paragraphs, caption, .. }
-                | Control::Polygon { paragraphs, caption, .. } => {
-                    (paragraphs.as_slice(), caption.as_ref())
-                }
-                Control::Line { caption, .. }
-                | Control::Rect { caption, .. }
-                | Control::Arc { caption, .. }
-                | Control::Curve { caption, .. }
-                | Control::ConnectLine { caption, .. } => (&[][..], caption.as_ref()),
-                _ => return true,
-            };
-            let Some(inner) = ctx.enter() else {
-                return true;
-            };
-            paragraphs
-                .iter()
-                .chain(caption.into_iter().flat_map(|c| &c.paragraphs))
-                .all(|p| note_inline(p, inner))
-        }
-        Part::Text(_) => true,
-    })
-}
-
 /// Registers a completed definition using the body's shared block renderer.
 fn register_note(
     control: &Control,
@@ -2646,7 +2789,7 @@ fn register_note(
                 note_depth: ctx.note_depth + 1,
                 cell: false,
                 guarded: false,
-                caption_text: false,
+                escaped_text: false,
                 ..inner
             };
             let mut lists = ListIndent::default();
@@ -2723,7 +2866,7 @@ fn math_free_text(raw: &str, ctx: Ctx) -> Md {
 /// Author/date are no longer carried (Memo): HWPX wire never surfaced them.
 fn memo(content: &[Paragraph], styles: &dyn StyleLookup, st: &mut State<'_>, ctx: Ctx) -> Md {
     let Some(inner) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
-    let inner = Ctx { in_comment: true, guarded: false, caption_text: false, ..inner };
+    let inner = Ctx { in_comment: true, guarded: false, escaped_text: false, ..inner };
     let body: Vec<Md> =
         content.iter().map(|p| paragraph_text_styled(p, styles, st, inner)).collect();
     let body = Md::join(body, " ");
@@ -2750,7 +2893,7 @@ fn extract_note_body(
         cell: ctx.cell,
         note_depth: ctx.note_depth + 1,
         guarded: false,
-        caption_text: false,
+        escaped_text: false,
         ..inner
     };
     paragraphs
@@ -2770,7 +2913,7 @@ fn extract_note_body_html(
 ) -> Vec<Html> {
     let Some(inner) = ctx.enter() else { return vec![Html::syntax(TOO_DEEP)] };
     let inner =
-        Ctx { note_depth: ctx.note_depth + 1, guarded: false, caption_text: false, ..inner };
+        Ctx { note_depth: ctx.note_depth + 1, guarded: false, escaped_text: false, ..inner };
     paragraphs
         .iter()
         .map(|p| extract_paragraph_text_html(p, styles, st, inner).trimmed())
@@ -3106,20 +3249,52 @@ fn table_to_gfm(table: &Table, styles: &dyn StyleLookup, st: &mut State<'_>, ctx
         for cell in row.cells.iter().take(if ri == 0 { usize::MAX } else { width }) {
             let ctx = Ctx { cell: true, ..ctx };
             if ctx.guarded {
-                let mut line = Line::default();
+                let mut line = CellLine::default();
+                // Each quote paragraph and the place its loss has in the
+                // rendering order: after what the paragraph itself lost,
+                // before the next paragraph's.
+                // 이것을 실패시키는 것: 칸을 쓴 뒤의 자리에 기록하기
+                // (`cell_quote_losses_keep_the_rendering_order`).
+                let mut quotes = Vec::new();
                 for (i, p) in cell.paragraphs.iter().enumerate() {
-                    if i > 0 {
-                        line.raw(Md::syntax("\n"));
-                    }
                     let mut part = Line::default();
                     guarded_runs(p, styles, st, ctx, &mut part, false);
-                    line.joined(part);
+                    line.paragraph(part);
+                    if super::is_blockquote_paragraph(p, styles, ctx.role, Some("blockquote")) {
+                        quotes.push((i, st.links.turn()));
+                    }
                 }
-                cells.push(line.finish(ctx).into_cell());
+                // What a quote paragraph leaves is read from the cell as it
+                // is written, in its cell form. The paragraph rendered alone
+                // can differ from its part of the cell: emphasis crossing in
+                // another paragraph moves the whole cell to tags, which keep
+                // a shape's line ending that markers trim.
+                // 이것을 실패시키는 것: 문단만 따로 그려 판단하기
+                // (`cell_quote_loss_follows_the_written_cell`) · 조각의 공백
+                // 여부로 판단하기
+                // (`line_ending_cell_quotes_report_the_written_break`).
+                let (md, left) = line.finish(ctx);
+                let written = quotes
+                    .into_iter()
+                    .filter(|(i, _)| md.part_shows_in_cell(left[*i].clone()))
+                    .map(|(i, turn)| (&cell.paragraphs[i], turn));
+                st.links.held_quote_projections(written, st.at);
+                cells.push(md.into_cell());
                 continue;
             }
-            let parts: Vec<Md> =
-                cell.paragraphs.iter().map(|p| paragraph_text_styled(p, styles, st, ctx)).collect();
+            let parts: Vec<Md> = cell
+                .paragraphs
+                .iter()
+                .map(|p| {
+                    let part = paragraph_text_styled(p, styles, st, ctx);
+                    // 이것을 실패시키는 것: 칸 변환 전 글의 공백 여부로 판단하기
+                    // (`line_ending_cell_quotes_report_the_written_break`).
+                    let quote =
+                        super::is_blockquote_paragraph(p, styles, ctx.role, Some("blockquote"));
+                    st.links.quote_projection(p, quote, quote && part.shows_in_cell(), st.at);
+                    part
+                })
+                .collect();
             cells.push(Md::join(parts, "\n").into_cell());
         }
         rows.push(cells);
@@ -3143,7 +3318,16 @@ fn table_to_html(table: &Table, styles: &dyn StyleLookup, st: &mut State<'_>, ct
             let parts: Vec<Html> = cell
                 .paragraphs
                 .iter()
-                .map(|p| extract_paragraph_text_html(p, styles, st, ctx))
+                .map(|p| {
+                    let part = extract_paragraph_text_html(p, styles, st, ctx);
+                    st.links.quote_projection(
+                        p,
+                        super::is_blockquote_paragraph(p, styles, ctx.role, Some("blockquote")),
+                        !part.as_str().trim().is_empty(),
+                        st.at,
+                    );
+                    part
+                })
                 .collect();
             lines.push(Html::td(cell.col_span, cell.row_span, Html::join(parts, "<br>")));
         }
@@ -3321,7 +3505,7 @@ fn styled_caption(
         st.links.caption(caption, st.at, kind, "container_flattened");
     }
     let Some(ctx) = ctx.enter() else { return Md::syntax(TOO_DEEP) };
-    let ctx = Ctx { caption_text: !ctx.in_comment && ctx.note_depth == 0, ..ctx };
+    let ctx = Ctx { escaped_text: !ctx.in_comment && ctx.note_depth == 0, ..ctx };
     let view =
         (!ctx.in_comment && ctx.note_depth == 0 && !ctx.cell).then_some(EmphasisView::Caption);
     let mut out = Md::new();
@@ -3329,7 +3513,11 @@ fn styled_caption(
         let t = paragraph_text_styled_in_view(p, styles, st, ctx, view);
         if !t.as_str().trim().is_empty() {
             let t = t.layout(|t| comments_after_text(&t));
-            let t = if ctx.note_depth > 0 && !ctx.in_comment && !ctx.cell && note_inline(p, ctx) {
+            let t = if ctx.note_depth > 0
+                && !ctx.in_comment
+                && !ctx.cell
+                && super::inline_content(p, ctx.depth, false)
+            {
                 checked_note_caption(
                     t,
                     |st| fallback(std::slice::from_ref(p), ctx.depth, st).remove(0),
@@ -4180,6 +4368,45 @@ mod tests {
             ("d", Li::Num(1)),
         ]);
         assert_eq!(out, depths(&[("a", 1), ("b", 2), ("d", 2)]));
+    }
+
+    /// An escape that goes in before a `!` already written (`!` then a
+    /// link) lengthens the output inside a joined piece's range or before
+    /// it: each recorded range still covers exactly its piece.
+    /// 이것을 실패시키는 것: 조각 범위의 이스케이프 이동 빼기 · 끝을 늘리지 않기 ·
+    /// `!` 로 시작하는 조각의 시작을 옮기기 · 앞 조각까지 옮기기.
+    #[test]
+    fn joined_piece_ranges_follow_an_escape() {
+        let child = |s: &'static str| {
+            let mut w = Writer::default();
+            w.place(Md::syntax(s));
+            w
+        };
+        let link = || Md::syntax("[x](y)");
+        // The `!` ends the last piece: that piece grows, the one before stays.
+        let mut w = Writer::default();
+        w.place_part(child("a"));
+        w.place(Md::syntax("\n"));
+        w.place_part(child("b!"));
+        w.place(link());
+        let parts: Vec<_> = w.parts.iter().map(|r| &w.out.as_str()[r.clone()]).collect();
+        assert_eq!(parts, ["a", "b\\!"]);
+        // The `!` starts the last piece: the escape before it is the piece's.
+        let mut w = Writer::default();
+        w.place_part(child("a"));
+        w.place_part(child("!"));
+        w.place(link());
+        let parts: Vec<_> = w.parts.iter().map(|r| &w.out.as_str()[r.clone()]).collect();
+        assert_eq!(parts, ["a", "\\!"]);
+        // The `!` is before the last piece (which wrote nothing): no piece changes.
+        let mut w = Writer::default();
+        w.place_part(child("a"));
+        w.place(Md::syntax("!"));
+        w.place_part(child(""));
+        w.place(link());
+        let parts: Vec<_> = w.parts.iter().map(|r| &w.out.as_str()[r.clone()]).collect();
+        assert_eq!(parts, ["a", ""]);
+        assert!(w.out.as_str().starts_with("a\\!["), "{}", w.out.as_str());
     }
 
     /// Text pieces escaped one by one can join into a marker (`1` then a
@@ -6896,5 +7123,53 @@ mod tests {
         let read = crate::MdDecoder::decode_with_default(&markdown).unwrap();
         assert_eq!(read.document.sections()[0].paragraphs.len(), 1);
         assert_eq!(read.warnings.len(), 1);
+    }
+
+    // 이것을 실패시키는 것: 재시도 전에 기존 경고 중복 방지 기록이나 등록된 주석까지 지우기.
+    #[test]
+    fn rejected_quote_keeps_prior_diagnostics_and_notes() {
+        let mut styles = MockStyles::new();
+        styles.style_names.insert(0, "blockquote".into());
+        let mut p = para(vec![
+            t("A\n\nB"),
+            Run::control(
+                Control::Footnote { inst_id: None, paragraphs: vec![para(vec![t("F")])] },
+                CharShapeIndex::new(0),
+            ),
+            Run::control(
+                Control::Endnote { inst_id: None, paragraphs: vec![para(vec![t("E")])] },
+                CharShapeIndex::new(0),
+            ),
+        ]);
+        p.style_ref = Some(StyleRef::new(0));
+        let doc = validated_document(vec![p]);
+        let p = &doc.sections()[0].paragraphs[0];
+        let mut st = State::new();
+        st.links = super::super::SourceLosses::new(doc.sections());
+        let ctx = Ctx::default();
+        for r in p.runs.iter().skip(1) {
+            let RunContent::Control(note) = &r.content else { unreachable!() };
+            let paragraphs = match note.as_ref() {
+                Control::Footnote { paragraphs, .. } | Control::Endnote { paragraphs, .. } => {
+                    paragraphs
+                }
+                _ => unreachable!(),
+            };
+            register_note(note, paragraphs, &styles, &mut st, ctx);
+        }
+        super::super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+        let blocks = render_paragraphs(
+            std::slice::from_ref(p),
+            Flow { section: 0, document: Some(&doc), role: None, ctx },
+            &styles,
+            &mut st,
+            &mut ListMeasures::default(),
+            &mut ListIndent::default(),
+        );
+        assert_eq!(super::super::guard::join(&blocks), "A\n\nB[^1][^e1]");
+        let definitions = st.notes.render_definitions();
+        assert_eq!(super::super::guard::join(&definitions), "[^1]: F\n\n[^e1]: E");
+        super::super::guard::written_as_text(&mut st.warnings, &mut st.warned, st.at);
+        assert_eq!(st.warnings, [MdWarning::MarkupWrittenAsText { section: 0, paragraph: 0 }]);
     }
 }

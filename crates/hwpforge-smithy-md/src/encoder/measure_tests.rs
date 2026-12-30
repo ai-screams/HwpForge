@@ -17,6 +17,9 @@ use super::MdWarning;
 struct Margins<'a>(&'a [(usize, i32)]);
 
 impl StyleLookup for Margins<'_> {
+    fn style_name(&self, id: hwpforge_foundation::StyleRef) -> Option<&str> {
+        (id.get() == BODY + 90).then_some("blockquote")
+    }
     fn char_font_name(&self, id: CharShapeIndex) -> Option<&str> {
         Styles.char_font_name(id)
     }
@@ -212,4 +215,70 @@ fn a_paragraph_that_fell_back_is_reported() {
     };
     assert_eq!(run(vec![]), Vec::<usize>::new());
     assert_eq!(run(vec![(0, 0)]), [BULLET]);
+}
+
+/// 이것을 실패시키는 것: 사용처 수 비교 제거 또는 칸·캡션·메모 사용처 누락.
+#[test]
+fn a_quote_shape_shared_with_unrestored_content_is_reported() {
+    let shape = BODY + 90;
+    let mut quote = p(shape, vec![t("QUOTE")]);
+    quote.style_ref = Some(hwpforge_foundation::StyleRef::new(shape));
+    let unmarked = p(shape, vec![t("OTHER")]);
+    let shared = [
+        unmarked.clone(),
+        body(vec![table(one_cell(unmarked.clone()))]),
+        body(vec![image("p.png", Some(vec![unmarked.clone()]))]),
+        body(vec![anchored_memo(vec![table(one_cell(unmarked))])]),
+    ];
+    assert_eq!(lost(&doc(vec![quote.clone()]), &[(shape, 2000)]), [vec![], Vec::<usize>::new()]);
+    for other in shared {
+        assert_eq!(
+            lost(&doc(vec![quote.clone(), other]), &[(shape, 2000)]),
+            [vec![shape], vec![shape]]
+        );
+    }
+}
+
+/// 이것을 실패시키는 것: 평문으로 대체된 인용의 Held 기록을 유지.
+#[test]
+fn a_quote_that_fell_back_keeps_its_measure_warning() {
+    let shape = BODY + 90;
+    let doc = doc(vec![p(shape, vec![t("QUOTE")])]);
+    let mut measures = ListMeasures::default();
+    measures.written((0, 0), ParaShapeIndex::new(shape), Held::BlockQuote);
+    let mut warnings = Vec::new();
+    measures.report(vec![(0, 0)], &doc, &Margins(&[(shape, 2000)]), &mut warnings);
+    assert_eq!(reported(&warnings), [shape]);
+}
+
+/// 이것을 실패시키는 것: 문자 단위 여백을 기본 인용의 절대 여백으로 간주.
+#[test]
+fn a_character_margin_is_not_exempted_by_a_quote_marker() {
+    use hwpforge_core::CharCount;
+    use hwpforge_foundation::StyleRef;
+    struct CharacterMargin;
+    impl StyleLookup for CharacterMargin {
+        fn style_name(&self, _: StyleRef) -> Option<&str> {
+            Some("blockquote")
+        }
+        fn para_indent_left(&self, _: ParaShapeIndex) -> Option<ParagraphMeasure> {
+            Some(ParagraphMeasure::CharCount(CharCount::from_ticks(2000)))
+        }
+    }
+    let shape = BODY + 90;
+    let mut quote = p(shape, vec![t("QUOTE")]);
+    quote.style_ref = Some(StyleRef::new(shape));
+    let doc = doc(vec![quote]);
+    let styled = super::styled::encode_styled(&doc, &CharacterMargin);
+    let lossy = super::lossy::encode_with_styles_report(&doc, &CharacterMargin).unwrap();
+    for warnings in [styled.warnings, lossy.1] {
+        assert_eq!(
+            warnings,
+            [MdWarning::ParagraphMeasureLost {
+                definition: shape,
+                field: "margin_left".into(),
+                measure: ParagraphMeasure::CharCount(CharCount::from_ticks(2000)),
+            }]
+        );
+    }
 }

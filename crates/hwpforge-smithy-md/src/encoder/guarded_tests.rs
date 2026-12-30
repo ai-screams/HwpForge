@@ -3614,3 +3614,68 @@ fn note_blank_line_indentation_keeps_emphasis_ranges() {
     assert_eq!(paragraphs[1].text_content(), "b");
     assert!(read.style_registry.char_shape(paragraphs[1].runs[0].char_shape_id).unwrap().bold);
 }
+
+/// The output itself must have one quote around one paragraph; inline tags
+/// and line breaks stay inside it. No source-text pattern guesses are needed.
+/// 이것을 실패시키는 것: 문단 수만 검사, 바깥 인용·문단·닫힘·EOF 검사 생략, 인라인 태그 거부,
+/// 알림 종류 하나씩 다시 허용하기.
+#[test]
+fn quote_output_has_exactly_one_paragraph() {
+    for markdown in [
+        "> A",
+        "> **B** *E* [L](https://example.invalid/) ![fig](a.png)",
+        "> A\n> B",
+        "> A  \n> B",
+        "> <u>A</u>",
+    ] {
+        assert!(super::quote_single_paragraph(markdown), "{markdown}");
+    }
+    for markdown in [
+        "A",
+        ">",
+        "> [!NOTE]\n> 본문",
+        "> [!TIP]\n> 본문",
+        "> [!IMPORTANT]\n> 본문",
+        "> [!WARNING]\n> 본문",
+        "> [!CAUTION]\n> 본문",
+        "> # A",
+        "> - A",
+        "> > A",
+        "> ---",
+        "> A\n>\n> B",
+        "> A\n>\n>     B",
+        "> A\n>\n> \tB",
+        "> A\n> <!-- memo -->B",
+        "> A\n\nOUT",
+        "> A\n\n> B",
+        "> | A |\n> | --- |",
+    ] {
+        assert!(!super::quote_single_paragraph(markdown), "{markdown}");
+    }
+}
+
+/// Each quote is parsed on its own; the previous paragraphs are not reread.
+/// 이것을 실패시키는 것: 인용을 검사할 때마다 앞의 블록을 모두 다시 파싱하기.
+#[test]
+fn many_quote_paragraphs_are_linear() {
+    struct Quotes;
+    impl hwpforge_core::StyleLookup for Quotes {
+        fn style_name(&self, _: hwpforge_foundation::StyleRef) -> Option<&str> {
+            Some("blockquote")
+        }
+    }
+    assert!(grows_linearly(4_000, |n| {
+        let paragraphs = (0..n)
+            .map(|_| {
+                let mut p = body(vec![t("QUOTE")]);
+                p.style_ref = Some(hwpforge_foundation::StyleRef::new(0));
+                p
+            })
+            .collect();
+        let doc = doc(paragraphs);
+        let out = super::styled::encode_styled(&doc, &Quotes);
+        assert_eq!(out.markdown.lines().filter(|l| l.starts_with("> ")).count(), n);
+        let (md, _) = super::lossy::encode_with_styles_report(&doc, &Quotes).unwrap();
+        assert_eq!(md.lines().filter(|l| l.starts_with("> ")).count(), n);
+    }));
+}

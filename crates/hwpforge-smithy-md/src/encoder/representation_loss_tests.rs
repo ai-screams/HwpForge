@@ -162,6 +162,31 @@ fn repeated_bookmark_losses_are_linear() {
     assert_eq!(paths.len(), 100_000);
 }
 
+// 뒤늦게 정해지는 손실 n개가 그 사이에 기록된 n개와 번갈아 놓일 때도 한 번의 병합이다.
+// 이것을 실패시키는 것: 받아 둔 손실을 하나씩 제자리에 끼워 넣기.
+#[test]
+#[cfg_attr(coverage, ignore = "fixed time bound; the coverage build is instrumented")]
+fn held_losses_merge_in_linear_time() {
+    const N: usize = 200_000;
+    let path = |name: &str, i: usize| CorePath::new(0, format!("{name}[{i}]"));
+    let mut losses = super::SourceLosses::new(&[]);
+    let started = std::time::Instant::now();
+    let held = (0..N)
+        .map(|i| {
+            losses.record_path(path("inner", i), (0, 0), "blockquote", "container_flattened");
+            (path("outer", i), losses.turn())
+        })
+        .collect();
+    losses.record_held(held, (0, 0), "blockquote", "container_flattened");
+    assert!(started.elapsed() < super::guarded_tests::LINEAR_BOUND, "{:?}", started.elapsed());
+    let warnings: Vec<_> = losses.warnings().collect();
+    let [MdWarning::RepresentationLost { paths, .. }] = warnings.as_slice() else {
+        panic!("{}", warnings.len())
+    };
+    let expected: Vec<_> = (0..N).flat_map(|i| [path("inner", i), path("outer", i)]).collect();
+    assert!(*paths == expected);
+}
+
 fn group(children: Vec<hwpforge_core::control::GroupChild>) -> Run {
     let mut c: Control =
         serde_yaml::from_str("!Group {children: [], width: 1000, height: 1000}").unwrap();

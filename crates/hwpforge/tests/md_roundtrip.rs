@@ -659,7 +659,7 @@ mod known_differences {
     }
 
     // 현재 동작을 고정하며 의도한 계약이 아니다.
-    // 이것을 실패시키는 것: LF와 공백의 비교를 생략하기.
+    // 이것을 실패시키는 것: LF와 공백의 비교를 생략하기 · styled 인용 분기 제거.
     #[test]
     fn line_breaks_in_containers_lose_structure_or_formatting() {
         const FOOTNOTE_RUN_SIZE_PATH: &str = "/sections/0/paragraphs/0/runs/1/content/Control/Footnote/paragraphs/0/runs/0/char_shape_id/size";
@@ -678,19 +678,7 @@ mod known_differences {
                 "- ITEM\n\n  A\n  B",
                 vec!["/sections/0/paragraphs/1/runs/0/content/Text"],
             ),
-            (
-                "quote",
-                "A\nB",
-                vec![
-                    "/sections/0/paragraphs/0/para_shape_id/alignment",
-                    "/sections/0/paragraphs/0/para_shape_id/indent_left/value",
-                    "/sections/0/paragraphs/0/runs/0/char_shape_id/italic",
-                    "/sections/0/paragraphs/0/runs/0/char_shape_id/text_color",
-                    "/sections/0/paragraphs/0/runs/0/content/Text",
-                    "/sections/0/paragraphs/0/style_ref/char/italic",
-                    "/sections/0/paragraphs/0/style_ref/char/text_color",
-                ],
-            ),
+            ("quote", "> A\n> B", vec!["/sections/0/paragraphs/0/runs/0/content/Text"]),
             ("caption", "| CELL |\n| --- |\n\nA\nB", vec!["/sections/0/paragraphs"]),
             (
                 "textbox",
@@ -1759,8 +1747,6 @@ fn other_line_break_source(
 }
 
 fn assert_other_line_break(context: &str, markdown: &str, paths: &[&str]) {
-    const QUOTE_MARGIN_WARNING: &str = "ParagraphMeasureLost { definition: 25, field: \"margin_left\", measure: HwpUnit(HwpUnit(2000)) }";
-
     let (doc, store, images) = other_line_break_source(context);
     let source = observed(&doc, &store, &images);
     let output = encode(doc, &store, &images);
@@ -1774,11 +1760,7 @@ fn assert_other_line_break(context: &str, markdown: &str, paths: &[&str]) {
         "textbox" => Some(write_loss("text_box", "container_flattened", "paragraphs[0].runs[0]")),
         _ => None,
     };
-    let expected_warnings = if context == "quote" {
-        vec![QUOTE_MARGIN_WARNING.to_owned()]
-    } else {
-        extra.iter().map(|w| format!("{w:?}")).collect()
-    };
+    let expected_warnings: Vec<_> = extra.iter().map(|w| format!("{w:?}")).collect();
     assert_eq!(
         output.warnings.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(),
         expected_warnings
@@ -1789,14 +1771,7 @@ fn assert_other_line_break(context: &str, markdown: &str, paths: &[&str]) {
             expected["sections"][0]["paragraphs"][1]["runs"][0]["content"] = json!({"Text":"A B"})
         }
         "quote" => {
-            let p = &mut expected["sections"][0]["paragraphs"][0];
-            p["runs"][0]["content"] = json!({"Text":"A B"});
-            p["runs"][0]["char_shape_id"]["italic"] = json!(false);
-            p["style_ref"]["char"]["italic"] = json!(false);
-            p["runs"][0]["char_shape_id"]["text_color"] = json!(0);
-            p["style_ref"]["char"]["text_color"] = json!(0);
-            p["para_shape_id"]["alignment"] = json!("Justify");
-            p["para_shape_id"]["indent_left"] = json!({"unit":"hwpunit","value":0});
+            expected["sections"][0]["paragraphs"][0]["runs"][0]["content"] = json!({"Text":"A B"});
         }
         "caption" => {
             let template = &source["sections"][0]["paragraphs"][0];
