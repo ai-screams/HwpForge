@@ -449,11 +449,8 @@ impl Resolver {
                 .map(|(_, levels)| levels)
                 .and_then(|levels| levels.get(&level));
             let over = number.and_then(|n| n.levels.get(&level));
-            if let Some(d) = base {
-                apply(&mut result, &d.delta, true, part, "numPr", w)?;
-                number_indent.overlay_indents(&d.delta.para);
-            }
-            if let Some(d) = over {
+            // A replacement level drops the base level's paragraph properties in Word.
+            if let Some(d) = lists::select_level(base, over) {
                 apply(&mut result, &d.delta, true, part, "numPr", w)?;
                 number_indent.overlay_indents(&d.delta.para);
             }

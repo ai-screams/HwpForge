@@ -92,6 +92,14 @@ pub(super) struct Level {
     pub(super) compiled: std::cell::OnceCell<Rc<Compiled>>,
 }
 impl Level {
+    /// The number this instance level restarts from. Word restarts only when the
+    /// level has a `startOverride`; a replacement `lvl` beside it then supplies
+    /// the number, and a replacement alone never restarts the sequence.
+    // Unmeasured: a replacement without its own start keeps the startOverride value.
+    fn reset_start(&self) -> Option<u32> {
+        let start = self.start_override?;
+        Some(self.start.filter(|_| self.defined).unwrap_or(start))
+    }
     pub(super) fn own_format(&self) -> Format {
         match self.format {
             Format::Number(_) if self.legal => Format::Number(NumberFormatType::Digit),
@@ -264,7 +272,7 @@ impl Lists {
                     .overrides_used
                     .insert((num, level as usize))
                     .then(|| {
-                        definitions.numbers[&num].levels.get(&level).and_then(|l| l.start_override)
+                        definitions.numbers[&num].levels.get(&level).and_then(Level::reset_start)
                     })
                     .flatten();
                 group.counter.advance_word(level as usize, reset, &group.restarts, part)?;
@@ -418,7 +426,7 @@ impl Lists {
                         number
                             .levels
                             .get(&(i as u32))
-                            .and_then(|l| l.start_override)
+                            .and_then(Level::reset_start)
                             .unwrap_or(group.counter.starts[i])
                     }
                 });

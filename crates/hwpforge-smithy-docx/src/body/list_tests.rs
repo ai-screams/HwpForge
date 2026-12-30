@@ -1059,7 +1059,7 @@ fn word_list_direct_indent_overrides_level() {
         )
     );
 }
-// 이것을 실패시키는 것: override clear 무시 또는 외부 namespace의 tab 수용.
+// 이것을 실패시키는 것: 원래 수준의 번호 탭을 재정의 수준에 합침 또는 외부 namespace의 tab 수용.
 #[test]
 fn word_number_tab_override_and_clear() {
     let base=level(0,"decimal","%1.","<w:pPr><w:ind w:left='720' w:hanging='360'/><w:tabs><w:tab w:val='num' w:pos='600'/></w:tabs></w:pPr>");
@@ -1070,7 +1070,7 @@ fn word_number_tab_override_and_clear() {
     ] {
         let over = format!(
             "<w:lvlOverride w:ilvl='0'>{}</w:lvlOverride>",
-            level(0, "decimal", "%1.", &format!("<w:pPr><w:tabs>{tab}</w:tabs></w:pPr>"))
+            level(0, "decimal", "%1.", &format!("<w:pPr><w:ind w:left='720' w:hanging='360'/><w:tabs>{tab}</w:tabs></w:pPr>"))
         );
         let d = read(&definitions(&base, &num(7, 1, &over)), &item(7, 0, "", "body"));
         assert_eq!(
@@ -3065,6 +3065,47 @@ fn ganada_ancestors_use_effective_formats_even_without_references() {
         assert_eq!(d.registry.numberings[0].levels[0].start, start);
         assert_eq!(d.registry.numberings[0].levels[0].num_format, format);
         assert_eq!(loss_count(&d, "list_numbering_split"), split);
+    }
+}
+
+// Word가 저장한 PDF의 번호: startOverride 3과 재정의 수준의 start 5가 함께 있으면 5·6,
+// 재정의만 있으면 원래 수준의 1·2.
+// 이것을 실패시키는 것: 재정의 수준의 start를 무시하거나, startOverride 없이 그 start로 다시 셈.
+#[test]
+fn replacement_level_start_needs_a_start_override() {
+    let base = level(0, "decimal", "%1.", "");
+    let five = base.replace("<w:start w:val='1'/>", "<w:start w:val='5'/>");
+    let none = base.replace("<w:start w:val='1'/>", "");
+    for (reset, replacement, start) in [
+        ("<w:startOverride w:val='3'/>", five.as_str(), 5),
+        ("", five.as_str(), 1),
+        ("<w:startOverride w:val='3'/>", "", 3),
+        ("<w:startOverride w:val='3'/>", none.as_str(), 3),
+    ] {
+        let over = format!("<w:lvlOverride w:ilvl='0'>{reset}{replacement}</w:lvlOverride>");
+        let d = read(
+            &definitions(&base, &num(7, 1, &over)),
+            &format!("{}{}", item(7, 0, "", "A"), item(7, 0, "", "B")),
+        );
+        assert_eq!(lists(&d), [number(0, 0), number(0, 0)]);
+        assert_eq!(d.registry.numberings[0].levels[0].start, start, "{over}");
+    }
+}
+
+// Word는 재정의 수준에 없는 내어쓰기와 탭을 원래 수준에서 가져오지 않는다.
+// 이것을 실패시키는 것: 원래 수준의 들여쓰기 또는 번호 탭을 재정의 수준에 합침.
+#[test]
+fn replacement_level_drops_base_indents_and_tabs() {
+    let base = level(0, "decimal", "%1.", "<w:pPr><w:tabs><w:tab w:val='num' w:pos='1440'/></w:tabs><w:ind w:left='1440' w:hanging='720'/></w:pPr>");
+    for ppr in ["", "<w:pPr><w:ind w:left='720'/></w:pPr>"] {
+        let replacement = level(0, "decimal", "%1.", ppr);
+        let over = format!("<w:lvlOverride w:ilvl='0'>{replacement}</w:lvlOverride>");
+        let shape = |levels: &str, extra: &str| {
+            let d = read(&definitions(levels, &num(7, 1, extra)), &item(7, 0, "", "A"));
+            let p = &d.document.sections()[0].paragraphs[0];
+            d.registry.para_shapes[p.para_shape_id.get()].clone()
+        };
+        assert_eq!(shape(&base, &over), shape(&replacement, ""), "{ppr}");
     }
 }
 

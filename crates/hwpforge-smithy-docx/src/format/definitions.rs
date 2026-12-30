@@ -117,9 +117,7 @@ impl Definitions {
         let base = self.numbering_base(number.abstract_id?).and_then(|(_, ls)| ls.get(&level));
         let over = number.levels.get(&level);
         let source = super::lists::select_level(base, over)?;
-        let mut tabs = base.map(|l| l.tabs.clone()).unwrap_or_default();
-        tabs.extend(over.into_iter().flat_map(|l| l.tabs.iter().map(|(&k, &v)| (k, v))));
-        Some((source, tabs))
+        Some((source, source.tabs.clone()))
     }
     pub(super) fn numbering_base(
         &self,
