@@ -9,14 +9,14 @@ use hwpforge_foundation::{CharShapeIndex, FontIndex};
 use regular_font_coverage::{CAMBRIA_COVERAGE, MALGUN_COVERAGE};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Action {
     Retain,
     Assign(usize, FontIndex),
     Preserve(bool),
     Skip,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Span {
     start: u32,
     end: u32,
@@ -68,7 +68,12 @@ fn append(plan: &mut Plan, start: u32, end: u32, action: Action) -> HwpxResult<(
     plan.push(Span { start, end, action });
     Ok(())
 }
-fn plan(registry: &StyleRegistry, source: usize, shape: &HwpxCharShape) -> HwpxResult<Plan> {
+fn plan(
+    registry: &StyleRegistry,
+    source: usize,
+    shape: &HwpxCharShape,
+    families: &BTreeMap<&str, usize>,
+) -> HwpxResult<Plan> {
     let ranges = &registry.char_shapes[source].font_ranges;
     let base = fonts(&shape.font_ref);
     let mut result = Vec::new();
@@ -97,10 +102,8 @@ fn plan(registry: &StyleRegistry, source: usize, shape: &HwpxCharShape) -> HwpxR
                 });
                 Action::Preserve(different)
             } else if let Some(family) = request {
-                let target = registry
-                    .fonts
-                    .iter()
-                    .position(|f| f.as_str() == family)
+                let target = *families
+                    .get(family)
                     .ok_or_else(|| invalid("Unregistered range font family"))?;
                 if base[slot as usize] == FontIndex::new(target) {
                     Action::Retain
@@ -125,15 +128,19 @@ pub(crate) fn connect(
         return Ok(());
     }
     let base_count = store.char_shape_count();
-    let mut groups: BTreeMap<usize, Vec<(Plan, CharShapeIndex)>> = BTreeMap::new();
+    let mut families = BTreeMap::new();
+    for (index, font) in registry.fonts.iter().enumerate() {
+        families.entry(font.as_str()).or_insert(index);
+    }
+    let mut groups: BTreeMap<usize, BTreeMap<Plan, CharShapeIndex>> = BTreeMap::new();
     let mut by_reference = BTreeMap::new();
     let mut final_ids: Vec<_> = (0..base_count).map(CharShapeIndex::new).collect();
     for (source, reference) in references.iter_mut().enumerate() {
         let base = *reference;
         let shape = store.char_shape(base)?.clone();
-        let plan = plan(registry, source, &shape)?;
+        let plan = plan(registry, source, &shape, &families)?;
         let group = groups.entry(base.get()).or_default();
-        if let Some((_, previous)) = group.iter().find(|(previous, _)| *previous == plan) {
+        if let Some(previous) = group.get(&plan) {
             *reference = *previous;
             continue;
         }
@@ -144,7 +151,7 @@ pub(crate) fn connect(
             final_ids.push(base);
         }
         by_reference.insert(reference.get(), plan.clone());
-        group.push((plan, *reference));
+        group.insert(plan, *reference);
     }
     store.font_placement =
         Some(Plans { base_count, final_ids, by_reference, fingerprint: fingerprint(store)? });
@@ -196,24 +203,23 @@ impl Projection {
         !self.fragments.is_empty() || !self.markers.is_empty()
     }
     pub(crate) fn intern(&mut self, store: &mut HwpxStyleStore) -> HwpxResult<()> {
-        let derived_start = store.char_shape_count();
+        let mut derived = BTreeMap::new();
         for key in &self.order {
             for fragment in self.fragments.get_mut(key).unwrap() {
                 // Unchanged fragments retain their run's final base identity.
                 if *store.char_shape(fragment.id)? == fragment.shape {
                     continue;
                 }
-                let existing = store
-                    .iter_char_shapes()
-                    .enumerate()
-                    .skip(derived_start)
-                    .find_map(|(id, shape)| (*shape == fragment.shape).then_some(id));
-                fragment.id = match existing {
-                    Some(id) => CharShapeIndex::new(id),
+                let key =
+                    serde_json::to_vec(&fragment.shape).map_err(|e| invalid(e.to_string()))?;
+                fragment.id = match derived.get(&key) {
+                    Some(&id) => id,
                     None => {
                         u32::try_from(store.char_shape_count() + 1)
                             .map_err(|_| invalid("Character definitions overflow"))?;
-                        store.push_char_shape(fragment.shape.clone())
+                        let id = store.push_char_shape(fragment.shape.clone());
+                        derived.insert(key, id);
+                        id
                     }
                 };
             }
@@ -464,11 +470,8 @@ fn prepare_marker(
                 continue;
             }
         };
-        let name = store
-            .iter_fonts()
-            .filter(|font| font.lang == LANGUAGES[slot])
-            .nth(family.get())
-            .map(|font| font.face_name.as_str());
+        let name =
+            store.language_font(LANGUAGES[slot], family.get()).map(|font| font.face_name.as_str());
         if identity.is_some_and(|(_, previous)| previous != family) {
             eligible = false;
         }
@@ -492,12 +495,7 @@ impl Marker {
         if !self.eligible {
             return None;
         }
-        let name = store
-            .iter_fonts()
-            .filter(|font| font.lang == LANGUAGES[slot])
-            .nth(family.get())?
-            .face_name
-            .as_str();
+        let name = store.language_font(LANGUAGES[slot], family.get())?.face_name.as_str();
         Some((name, self.shape.height.as_i32(), crate::word_line_spacing::font_metrics(name)?))
     }
 }
@@ -580,11 +578,8 @@ fn prepare_run(
         };
         // 배정이 없으면 LATIN 칸은 읽히지 않는 기본값이다.
         let (slot, family) = assigned.unwrap_or((1, shape.font_ref.latin));
-        let family_name = store
-            .iter_fonts()
-            .filter(|font| font.lang == LANGUAGES[slot])
-            .nth(family.get())
-            .map(|font| font.face_name.as_str());
+        let family_name =
+            store.language_font(LANGUAGES[slot], family.get()).map(|font| font.face_name.as_str());
         let placement = Placement {
             start,
             end: start + scalar.len_utf8(),
@@ -643,18 +638,42 @@ pub(crate) fn placed_metrics<'a>(
     if !placement.eligible {
         return None;
     }
-    let family = store
-        .iter_fonts()
-        .filter(|font| font.lang == LANGUAGES[placement.slot])
-        .nth(placement.family.get())?
-        .face_name
-        .as_str();
+    let family =
+        store.language_font(LANGUAGES[placement.slot], placement.family.get())?.face_name.as_str();
     Some((family, shape.height.as_i32(), crate::word_line_spacing::font_metrics(family)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 이것을 실패시키는 것: 파생 모양의 첫 사용 번호를 바꾸거나 원본 모양과 합친다.
+    #[test]
+    fn derived_shapes_reuse_first_emitted_identity_only() {
+        let mut store = HwpxStyleStore::new();
+        store.push_char_shape(HwpxCharShape::default());
+        let mut projection = Projection::default();
+        for (index, bold, italic) in
+            [(0, true, false), (1, false, true), (2, true, false), (3, false, false)]
+        {
+            let key = vec![PathSeg::Run(index)];
+            projection.order.push(key.clone());
+            projection.fragments.insert(
+                key,
+                vec![Fragment {
+                    start: 0,
+                    end: 1,
+                    id: CharShapeIndex::new(0),
+                    shape: HwpxCharShape { bold, italic, ..Default::default() },
+                }],
+            );
+        }
+        projection.intern(&mut store).unwrap();
+        let ids: Vec<_> =
+            projection.order.iter().map(|key| projection.fragments[key][0].id.get()).collect();
+        assert_eq!(ids, [1, 2, 1, 0]);
+        assert_eq!(store.char_shape_count(), 3);
+    }
+
     // 이것을 실패시키는 것: 구간의 순서·경계·틈을 바꾸거나 끝 경계를 제외.
     #[test]
     fn coverage_ranges_are_sorted_and_keep_inclusive_boundaries() {

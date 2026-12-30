@@ -162,7 +162,7 @@ fn font_context(
         }
         None => old.char_pr_id_ref,
     };
-    let latin = store.iter_fonts().filter(|f| f.lang == "LATIN").nth(context.font_ref.latin.get());
+    let latin = store.language_font("LATIN", context.font_ref.latin.get());
     let measured_family = placed.map_or_else(
         || latin.map(|font| font.face_name.as_str()),
         |marker| marker.metrics(store).map(|(family, _, _)| family),

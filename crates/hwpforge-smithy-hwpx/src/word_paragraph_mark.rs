@@ -158,7 +158,7 @@ fn plain(shape: &HwpxCharShape) -> bool {
         && shape.height.as_i32() > 0
 }
 fn font<'a>(store: &'a HwpxStyleStore, lang: &str, index: usize) -> Option<&'a str> {
-    Some(store.iter_fonts().filter(|f| f.lang == lang).nth(index)?.face_name.as_str())
+    Some(store.language_font(lang, index)?.face_name.as_str())
 }
 fn latin_scalar(c: char) -> bool {
     matches!(c, ' '..='~' | '\n' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}' | '\u{f8}'..='\u{ff}')
@@ -862,7 +862,7 @@ impl Projection {
         fonts: &crate::font_placement::Projection,
         store: &mut HwpxStyleStore,
     ) -> HwpxResult<()> {
-        let start = store.char_shape_count();
+        let mut derived = BTreeMap::new();
         for (path, marker) in fonts.markers() {
             let Some(requirement) = self.marker_requirements.get_mut(path) else { continue };
             let source = if requirement.metrics.char_pr_id_ref == u32::MAX {
@@ -875,16 +875,15 @@ impl Projection {
             let id = if *store.char_shape(source)? == shape {
                 source
             } else {
-                let existing =
-                    store.iter_char_shapes().enumerate().skip(start).find_map(|(id, previous)| {
-                        (*previous == shape).then_some(CharShapeIndex::new(id))
-                    });
-                match existing {
-                    Some(id) => id,
+                let key = serde_json::to_vec(&shape).map_err(|e| invalid(&e.to_string()))?;
+                match derived.get(&key) {
+                    Some(&id) => id,
                     None => {
                         u32::try_from(store.char_shape_count() + 1)
                             .map_err(|_| invalid("Marker character definitions overflow"))?;
-                        store.push_char_shape(shape)
+                        let id = store.push_char_shape(shape);
+                        derived.insert(key, id);
+                        id
                     }
                 }
             };

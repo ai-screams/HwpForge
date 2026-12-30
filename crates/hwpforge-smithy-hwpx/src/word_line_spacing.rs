@@ -102,11 +102,7 @@ pub(crate) fn text_shape<'a>(
     {
         return None;
     }
-    let family = &store
-        .iter_fonts()
-        .filter(|f| f.lang == "LATIN")
-        .nth(shape.font_ref.latin.get())?
-        .face_name;
+    let family = &store.language_font("LATIN", shape.font_ref.latin.get())?.face_name;
     let metrics = font_metrics(family)?;
     Some((family, shape.height.as_i32(), metrics))
 }

@@ -1186,6 +1186,9 @@ pub struct HwpxStyleStore {
     /// The 한글 version style set used when injecting default styles.
     style_set: HancomStyleSet,
     fonts: Vec<HwpxFont>,
+    #[serde(skip)]
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    font_positions: BTreeMap<String, Vec<usize>>,
     char_shapes: Vec<HwpxCharShape>,
     para_shapes: Vec<HwpxParaShape>,
     pub(crate) styles: Vec<HwpxStyle>,
@@ -1253,6 +1256,7 @@ impl<'de> Deserialize<'de> for HwpxStyleStore {
         let mut store = Self {
             style_set: wire.style_set,
             fonts: wire.fonts,
+            font_positions: BTreeMap::new(),
             char_shapes: wire.char_shapes,
             para_shapes: wire.para_shapes,
             styles: wire.styles,
@@ -1270,6 +1274,9 @@ impl<'de> Deserialize<'de> for HwpxStyleStore {
             style_positions: std::sync::Arc::new(wire.style_positions),
             style_references: Default::default(),
         };
+        for (index, font) in store.fonts.iter().enumerate() {
+            store.font_positions.entry(font.lang.clone()).or_default().push(index);
+        }
         store.rebuild_style_references().map_err(serde::de::Error::custom)?;
         crate::list_marker_layout::validate_requests(&store).map_err(serde::de::Error::custom)?;
         Ok(store)
@@ -1502,8 +1509,13 @@ impl HwpxStyleStore {
     /// for lookup and renumbered within its language group when encoding.
     pub fn push_font(&mut self, font: HwpxFont) -> FontIndex {
         let idx = FontIndex::new(self.fonts.len());
+        self.font_positions.entry(font.lang.clone()).or_default().push(idx.get());
         self.fonts.push(font);
         idx
+    }
+
+    pub(crate) fn language_font(&self, language: &str, index: usize) -> Option<&HwpxFont> {
+        self.fonts.get(*self.font_positions.get(language)?.get(index)?)
     }
 
     /// Returns the font at the zero-based position in the complete font vector.
@@ -1984,7 +1996,8 @@ fn registry_font_index(registry: &StyleRegistry, font: &str) -> FontIndex {
 // and registry before encoding. Reused shapes remain candidates for later shapes.
 #[derive(Default)]
 struct CharPrAllocator {
-    entries: BTreeMap<Vec<u8>, Vec<(HwpxCharShape, CharShapeIndex, bool)>>,
+    has_ranges: bool,
+    entries: BTreeMap<Vec<u8>, (CharShapeIndex, Option<CharShapeIndex>)>,
 }
 
 impl CharPrAllocator {
@@ -1994,20 +2007,22 @@ impl CharPrAllocator {
         source: &hwpforge_blueprint::style::CharShape,
         output: HwpxCharShape,
     ) -> HwpxResult<CharShapeIndex> {
+        if !self.has_ranges {
+            return Ok(store.push_char_shape(output));
+        }
         let has_ranges = !source.font_ranges.is_empty();
         let mut key = source.clone();
         key.font_ranges.clear();
-        let key = serde_json::to_vec(&key)
+        let key = serde_json::to_vec(&(key, &output))
             .map_err(|e| HwpxError::InvalidStructure { detail: e.to_string() })?;
-        let entries = self.entries.entry(key).or_default();
-        let id = entries
-            .iter()
-            .find(|(shape, _, candidate_has_ranges)| {
-                *shape == output && (has_ranges || *candidate_has_ranges)
-            })
-            .map(|(_, id, _)| *id)
-            .unwrap_or_else(|| store.push_char_shape(output.clone()));
-        entries.push((output, id, has_ranges));
+        let previous = self.entries.get(&key);
+        let id = previous
+            .and_then(|&(first, ranged)| if has_ranges { Some(first) } else { ranged })
+            .unwrap_or_else(|| store.push_char_shape(output));
+        let entry = self.entries.entry(key).or_insert((id, None));
+        if has_ranges && entry.1.is_none() {
+            entry.1 = Some(id);
+        }
         Ok(id)
     }
 }
@@ -2021,6 +2036,7 @@ fn registry_range_error(index: usize, message: String) -> HwpxError {
 }
 
 fn check_registry_ranges(registry: &StyleRegistry) -> HwpxResult<()> {
+    let families: BTreeSet<_> = registry.fonts.iter().map(|font| font.as_str()).collect();
     for (i, shape) in registry.char_shapes.iter().enumerate() {
         if shape.font_ranges.is_empty() {
             continue;
@@ -2031,7 +2047,7 @@ fn check_registry_ranges(registry: &StyleRegistry) -> HwpxResult<()> {
         serde_json::from_value::<hwpforge_blueprint::style::CharShape>(wire)
             .map_err(|e| invalid(e.to_string()))?;
         for (j, range) in shape.font_ranges.iter().enumerate() {
-            if !registry.fonts.iter().any(|font| font.as_str() == range.family()) {
+            if !families.contains(range.family()) {
                 return Err(HwpxError::InvalidStructure {
                     detail: format!(
                         "char_shapes[{i}].font_ranges[{j}].family: unregistered_family"
@@ -2141,11 +2157,18 @@ fn build_store_from_registry_with(
     }
 
     let mut warnings = Vec::new();
-    let mut allocator = CharPrAllocator::default();
+    let mut font_positions = BTreeMap::new();
+    for (index, font) in registry.fonts.iter().enumerate() {
+        font_positions.entry(font.as_str()).or_insert(index);
+    }
+    let mut allocator = CharPrAllocator {
+        has_ranges: registry.char_shapes.iter().any(|shape| !shape.font_ranges.is_empty()),
+        ..Default::default()
+    };
     let mut char_shape_map = Vec::with_capacity(registry.char_shapes.len());
     for (char_shape, cs) in registry.char_shapes.iter().enumerate() {
         let mut font_index = |name: &str, slot| -> HwpxResult<FontIndex> {
-            if let Some(index) = registry.fonts.iter().position(|f| f.as_str() == name) {
+            if let Some(&index) = font_positions.get(name) {
                 return Ok(FontIndex::new(index));
             }
             // An empty table synthesizes the default face, not a failed lookup.
@@ -2507,8 +2530,7 @@ impl StyleLookup for HwpxStyleStore {
 
     fn char_font_name(&self, id: CharShapeIndex) -> Option<&str> {
         let cs = self.char_shapes.get(id.get())?;
-        let font =
-            self.fonts.iter().filter(|f| f.lang == "HANGUL").nth(cs.font_ref.hangul.get())?;
+        let font = self.language_font("HANGUL", cs.font_ref.hangul.get())?;
         Some(font.face_name.as_str())
     }
 
@@ -2530,7 +2552,7 @@ impl StyleLookup for HwpxStyleStore {
         ];
         let mut out: Vec<&str> = Vec::new();
         for (lang, idx) in axes {
-            let Some(font) = self.fonts.iter().filter(|f| f.lang == lang).nth(idx) else {
+            let Some(font) = self.language_font(lang, idx) else {
                 continue; // 그룹 미존재/미등록 축은 판정에서 제외 (거짓 불일치 방지)
             };
             if !out.contains(&font.face_name.as_str()) {
@@ -4798,6 +4820,18 @@ mod range_registry_tests {
         assert_eq!(result.store.char_shape_count(), 9);
     }
 
+    // 이것을 실패시키는 것: 범위가 없는 할당에서도 원본 키를 직렬화하여 후보표를 만든다.
+    #[test]
+    fn empty_range_allocator_does_not_build_candidate_keys() {
+        let mut store = HwpxStyleStore::new();
+        let mut allocator = CharPrAllocator::default();
+        for _ in 0..1024 {
+            allocator.allocate(&mut store, &shape(), HwpxCharShape::default()).unwrap();
+        }
+        assert!(allocator.entries.is_empty());
+        assert_eq!(store.char_shape_count(), 1024);
+    }
+
     // 이것을 실패시키는 것: 두 범위표가 모두 비어 있을 때도 중복 제거하기.
     #[test]
     fn empty_range_shapes_keep_append_identity() {
@@ -4820,7 +4854,7 @@ mod range_registry_tests {
         assert_eq!(result.store.char_shape(result.char_shape_map[0]).unwrap().height, first.size);
         assert_eq!(result.store.char_shape(result.char_shape_map[1]).unwrap().height, second_size);
         let mut store = HwpxStyleStore::new();
-        let mut allocator = CharPrAllocator::default();
+        let mut allocator = CharPrAllocator { has_ranges: true, ..Default::default() };
         let output = HwpxCharShape::default();
         let a = allocator.allocate(&mut store, &first, output.clone()).unwrap();
         // 이것을 실패시키는 것: 범위표 외 원본 값이 달라도 출력만 같으면 합치기.
@@ -4932,6 +4966,42 @@ mod range_registry_tests {
             r.char_shapes[0].font = extra.as_str().into();
             let dual = build(&r).store;
             assert_eq!(face(&dual, dual.char_shapes[1].font_ref.latin), "Range face");
+        }
+    }
+}
+
+#[cfg(test)]
+mod language_font_tests {
+    use super::*;
+
+    // 이것을 실패시키는 것: 언어 안의 위치 대신 전체 위치나 font.id로 조회한다.
+    #[test]
+    fn language_font_positions_preserve_interleaving_and_round_trips() {
+        let mut store = HwpxStyleStore::new();
+        for (language, label, id) in [
+            ("LATIN", "Latin first", 81),
+            ("HANGUL", "Hangul first", 10),
+            ("LATIN", "Latin second", 2),
+            ("USER", "User first", 0),
+            ("HANGUL", "Hangul second", 10),
+        ] {
+            store.push_font(HwpxFont::new(id, label, language));
+        }
+        let wire = serde_json::to_vec(&store).unwrap();
+        assert!(!String::from_utf8_lossy(&wire).contains("font_positions"));
+        let restored: HwpxStyleStore = serde_json::from_slice(&wire).unwrap();
+        for mut value in [store, restored] {
+            for language in ["LATIN", "HANGUL", "USER", "SYMBOL"] {
+                let expected: Vec<_> = value.iter_fonts().filter(|f| f.lang == language).collect();
+                for (index, font) in expected.iter().enumerate() {
+                    assert_eq!(value.language_font(language, index), Some(*font));
+                }
+                assert!(value.language_font(language, expected.len()).is_none());
+            }
+            value.replace_font("Latin second", "changed");
+            assert_eq!(value.language_font("LATIN", 1).unwrap().face_name, "changed");
+            value.push_font(HwpxFont::new(0, "last", "LATIN"));
+            assert_eq!(value.language_font("LATIN", 2).unwrap().face_name, "last");
         }
     }
 }
