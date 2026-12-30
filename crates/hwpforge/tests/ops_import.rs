@@ -518,7 +518,7 @@ fn mapped_bullets_reach_wire() {
         .collect();
     assert_eq!(heads, [(Some("1"), Some("0")), (Some("2"), Some("1"))]);
 }
-// 이것을 실패시키는 것: 링크 URL/Category 정규화, begin/end 참조 혼동, 본문 첫 링크의 secPr/placeholder 위치 손상.
+// 이것을 실패시키는 것: 링크 URL 정규화, 대문자 mailto를 URL 종류로 분류, begin/end 참조 혼동, 본문 첫 링크의 secPr/placeholder 위치 손상.
 #[test]
 fn external_hyperlink_fields_keep_wire_parameters_and_order() {
     let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -526,7 +526,7 @@ fn external_hyperlink_fields_keep_wire_parameters_and_order() {
         ("http://example.org", "HWPHYPERLINK_TYPE_URL"),
         ("https://example.org/a?x=%2G&amp;y=한글#part", "HWPHYPERLINK_TYPE_URL"),
         ("mailto:a@example.org", "HWPHYPERLINK_TYPE_EMAIL"),
-        ("MAILTO:a@example.org", "HWPHYPERLINK_TYPE_URL"),
+        ("MAILTO:a@example.org", "HWPHYPERLINK_TYPE_EMAIL"),
         ("HTTP://example.org/100%", "HWPHYPERLINK_TYPE_URL"),
     ] {
         let body=format!("<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:hyperlink xmlns:r='{r}' r:id='a'><w:r><w:rPr><w:b/></w:rPr><w:t>A &amp; 한글</w:t></w:r></w:hyperlink></w:p>");

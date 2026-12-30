@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- 하이퍼링크 주소의 `mailto:`를 대소문자 구분 없이 이메일 종류로 쓴다. `MAILTO:` 주소는 그동안 웹 주소 종류로 나갔다. 주소 글자는 그대로 둔다.
+
 - Improve percentage spacing for eligible imported unnumbered mixed text using measured regular fonts and bounded output widths. Explicit line fragments must require the same ratio; BASELINE alignment is retained. Omitted source width or layout effects can leave different line counts that this correction does not restore. Height changes across fragments add together, baseline and pagination differences can remain, and editing text, fonts or cell widths can invalidate eligibility.
 
 - 가져온 번호 없는 auto 문단 중 원래 배수가 100% 이상이고 같은 측정 Latin 글꼴의 보통체 크기만 섞인 일부 문단의 백분율 줄 간격을 보정하고 BASELINE 정렬을 유지한다.
