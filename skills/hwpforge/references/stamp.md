@@ -1,6 +1,10 @@
 # Stamping — turning placeholders into 누름틀
 
-A template without 누름틀 marks blanks with prose placeholders (`□`, `(   )`, `년 월 일`, `(인)`, `@`) or leaves the cell next to a label empty. `stamp` converts them into named click-here fields once, after which `fields` / `fill` work. It re-encodes the package, so **a 한컴-saved template is refused** (`INPUT_ENTRIES_NOT_CARRIED`) — there, use `to-json --section N` → `patch` ([editing-workflow.md](editing-workflow.md)).
+A template without 누름틀 marks blanks with prose placeholders (`□`, `(   )`, `년 월 일`, `(인)`, `@`) or leaves the cell next to a label empty. `stamp` converts them into named click-here fields once, after which `fields` / `fill` work. Hancom-saved documents can be stamped when their source can be edited safely. Body bytes outside the edits and the header stay unchanged. Line layout records for changed and affected following paragraphs, and existing Preview, are removed (`PREVIEW_REMOVED`).
+
+If source editing is unsafe, the existing admission checks and whole-document re-encoding are used. If those also fail, both the admission error and the source-preservation reason are reported. Unproven preservation of unread content, stored page numbers or formula values that could become stale, and markers inside highlights can cause refusal.
+
+The `stamp-plan` candidate list does not guarantee stamping will succeed. Markers inside grouped objects, memos, field annotations and master pages are excluded. If every candidate is `ignore`, the original bytes are returned. Request errors (`STAMP_NAME_DUPLICATE`, `STAMP_SPEC_STALE`, …) are reported before admission errors, but after a document that cannot be read.
 
 ## 1. Plan
 
@@ -92,12 +96,12 @@ hwpforge fields form.hwpx --json                                    # the new fi
 hwpforge fill form.hwpx --set 성명=홍길동 -o form.filled.hwpx
 ```
 
-| Refusal                                                  | Meaning / next step                                                     |
-| -------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `STAMP_CANDIDATE_UNCOVERED`                              | an unguarded candidate has no spec — classify every one                 |
-| `STAMP_SOURCE_HASH_MISMATCH`                             | the document changed since the plan — re-run `stamp-plan`               |
-| `STAMP_CELL_NOT_ANCHOR`                                  | a cell spec points inside a merged region; the message names the anchor |
-| `INVALID_STAMP_MAP`                                      | map JSON shape is wrong (see the table above)                           |
-| `INPUT_NOT_ROUNDTRIP_SAFE` / `INPUT_ENTRIES_NOT_CARRIED` | the input cannot be re-encoded losslessly (e.g. 한컴-saved)             |
+| Refusal                                                  | Meaning / next step                                                      |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `STAMP_CANDIDATE_UNCOVERED`                              | an unguarded candidate has no spec — classify every one                  |
+| `STAMP_SOURCE_HASH_MISMATCH`                             | the document changed since the plan — re-run `stamp-plan`                |
+| `STAMP_CELL_NOT_ANCHOR`                                  | a cell spec points inside a merged region; the message names the anchor  |
+| `INVALID_STAMP_MAP`                                      | map JSON shape is wrong (see the table above)                            |
+| `INPUT_NOT_ROUNDTRIP_SAFE` / `INPUT_ENTRIES_NOT_CARRIED` | source editing is unsafe and admission also failed; inspect both reasons |
 
-In the diff, stamping shows `field_values` `added`; text stamps change the marker's paragraph or cell text, and cell stamps appear as a `raw` entry on the table's paragraph whose `detail` ends in `.content.Control`. `package.changed` lists `Contents/header.xml` and the section XML.
+In the diff, stamping shows `field_values` `added`; text stamps change the marker's paragraph or cell text, and cell stamps appear as a `raw` entry on the table's paragraph whose `detail` ends in `.content.Control`. On the source-preserving path, `Contents/header.xml` stays byte-for-byte; changed section XML and Preview removal appear in the package diff.

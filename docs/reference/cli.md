@@ -410,6 +410,8 @@ hwpforge delete-para [OPTIONS] --section <SECTION> --output <OUTPUT> <FILE>
 hwpforge stamp-plan [OPTIONS] <FILE>
 ```
 
+`stamp-plan`의 후보 목록은 stamp가 성공한다는 뜻이 아닙니다. 묶음 개체, 메모, 필드 주석, 바탕쪽 안의 표시는 후보에 나오지 않습니다.
+
 출력의 각 후보에 `{"field":{"name":"…"}}` 또는 `"ignore"` 액션을 붙여 명세 맵을 만든 뒤 `stamp --map`을 실행합니다. 지침 문맥의 후보(guarded)는 자동 적용되지 않습니다.
 
 ### stamp
@@ -426,7 +428,11 @@ hwpforge stamp [OPTIONS] --map <MAP_JSON> --output <OUTPUT> <FILE>
 | `-o`, `--output`        | 출력 HWPX 경로(필수)                                   |
 | `--manifest <MANIFEST>` | 매니페스트 JSON 경로(기본값: `<output>.manifest.json`) |
 
-실패 시 아무것도 쓰지 않는 admission 게이트(무변경 왕복 + ZIP 닫힌 세계 검사) 뒤에서 동작하고, 결과물은 곧바로 `fields`·`fill`에 쓸 수 있습니다.
+한컴에서 저장한 문서도 원문을 안전하게 고칠 수 있으면 stamp할 수 있습니다. 바꾸는 자리 밖의 본문 바이트와 header는 그대로 두고, 바꾼 문단과 영향을 받는 뒤 문단의 줄 배치 기록 및 기존 미리보기(Preview)는 지우며 `PREVIEW_REMOVED`를 알립니다.
+
+원문을 안전하게 고칠 수 없으면 기존 입장 검사를 거쳐 문서 전체를 다시 씁니다. 그것도 안 되면 거부하고 입장 오류와 원문 보존이 안 되는 사유를 함께 알립니다. 읽지 못한 내용이 원문에 남는다고 확인할 수 없는 문서, 쪽 번호나 계산식처럼 저장된 값이 틀려질 수 있는 문서, 형광펜 안의 표시 등이 거부될 수 있습니다. 실패하면 아무것도 쓰지 않으며, 성공한 결과물은 곧바로 `fields`·`fill`에 쓸 수 있습니다. 모든 후보를 `ignore`로 지정하면 원본과 같은 바이트를 냅니다.
+
+문서를 읽은 뒤에는 요청 오류(`STAMP_NAME_DUPLICATE`, `STAMP_SPEC_STALE` 등)를 입장 검사 오류보다 먼저 알립니다. 읽을 수 없는 문서는 요청과 관계없이 거부합니다. 문서 전체를 다시 쓰던 이전 버전과는 결과 바이트가 다르므로, 저장해 둔 출력 해시와 비교하지 않습니다.
 
 ## 부가
 
