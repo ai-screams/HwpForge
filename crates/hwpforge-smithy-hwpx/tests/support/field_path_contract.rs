@@ -110,6 +110,7 @@ fn snapshot() -> String {
 // 이것을 실패시키는 것: 상위 보호 prefix 생략, 빈 문단까지 보호, cursor 복구 길이 오류,
 // Memo anchor 생략, 필드 변형/flow 순서 누락, slot suffix 또는 순서 변경.
 #[test]
+// 이것을 실패시키는 것: 묶음 산문 후보를 경로 계약에 되살림.
 fn field_path_contract() {
     let actual = snapshot();
     assert_eq!(actual, include_str!("../data/field_path_contract.txt"));

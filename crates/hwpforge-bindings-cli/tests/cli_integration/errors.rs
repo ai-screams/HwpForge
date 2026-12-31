@@ -231,8 +231,9 @@ fn hwp5_decoder_core_shared_fixture() {
 
 #[test]
 fn editors_share_decode_and_admission_fixtures() {
+    // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
     // 이것을 실패시키는 것: cell·stamp admission 호출 목적을 Output으로 변경.
-    // 이것을 실패시키는 것: v2 admission 호출 목적을 Output으로 변경.
+    // 이것을 실패시키는 것: stamp admission의 입력 손실 거부 삭제.
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hwpforge/tests/data");
     let dir = test_tmp();
     let out = dir.join("out.hwpx");
@@ -271,6 +272,17 @@ fn editors_share_decode_and_admission_fixtures() {
         } else {
             input.clone()
         };
+        let stamp_input = if ids[3] == "stamp.admission" {
+            let bytes = stamping::admission_input(&cell_document::editable(), cell_package::splice);
+            let path = dir.join("stamp-input.hwpx");
+            std::fs::write(&path, &bytes).unwrap();
+            std::fs::write(&map, serde_json::to_vec(&stamping::approved_text(&bytes)).unwrap())
+                .unwrap();
+            path
+        } else {
+            input.clone()
+        };
+        let stamp_file = stamp_input.to_str().unwrap();
         let cell_file = cell_input.to_str().unwrap();
         let output = out.to_str().unwrap();
         for (id, args) in [
@@ -297,15 +309,19 @@ fn editors_share_decode_and_admission_fixtures() {
                 ],
             ),
             (ids[2], vec!["delete-para", file, "--section", "0", "--index", "0", "-o", output]),
-            (ids[3], vec!["stamp", file, "--map", map.to_str().unwrap(), "-o", output]),
+            (ids[3], vec!["stamp", stamp_file, "--map", map.to_str().unwrap(), "-o", output]),
         ] {
             let (error, _, exit) = run_json(&args);
             assert_cli_manifest_case(id, &error, exit);
             assert!(!out.exists());
         }
     }
-    let input = data.join("edit-empty-section.hwpx");
-    let v2_map = data.join("stamp-v2-admission.json");
+    let bytes = stamping::admission_input(&cell_document::editable(), cell_package::splice);
+    let input = dir.join("stamp-v2-input.hwpx");
+    std::fs::write(&input, &bytes).unwrap();
+    let v2_map = dir.join("stamp-map.json");
+    std::fs::write(&v2_map, serde_json::to_vec(&stamping::admission_request(&bytes)).unwrap())
+        .unwrap();
     let (error, _, exit) = run_json(&[
         "stamp",
         input.to_str().unwrap(),
@@ -365,3 +381,6 @@ pub(super) mod cell_document;
 #[cfg(test)]
 #[path = "../../../hwpforge-smithy-hwpx/tests/support/package.rs"]
 pub(super) mod cell_package;
+
+#[path = "../../../hwpforge/tests/support/stamping.rs"]
+pub(super) mod stamping;

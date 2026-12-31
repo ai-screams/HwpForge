@@ -431,9 +431,10 @@ fn single_section_failure_reason_and_noop() {
     failures(&[]);
 }
 
-// 이것을 실패시키는 것: 새 section 근거가 있는 stamp 입력의 공통 손실 거부 생략.
+// 이것을 실패시키는 것: 무편집 stamp가 원문 writer 또는 재인코드를 실행.
 #[test]
 fn single_section_other_editors_and_reencode_unchanged() {
+    // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
     let mut successes = [0; 4];
     let field = editor_control(&generated(), "editor control");
     for (seed, has_loss, expected) in [
@@ -497,14 +498,17 @@ fn single_section_other_editors_and_reencode_unchanged() {
                 bytes.to_vec()
             }
         };
+        crate::stamp::preserving::PRESERVING_APPLIES.set(0);
+        crate::stamp::preserving::REENCODE_APPLIES.set(0);
         assert_editor_result(
-            ("stamp", expected[0], &mut successes[0]),
+            ("stamp", true, &mut successes[0]),
             &base,
             &control,
             crate::stamp::HwpxStamper::stamp_with_diagnostics(&base, &[]),
             crate::stamp::HwpxStamper::stamp_with_diagnostics(&control, &[]),
             normalize,
             |r, input| {
+                assert_eq!(r.bytes, input);
                 content_preserved(&r.bytes, input);
                 assert_eq!(r.manifest.source_sha256, crate::patch::sha256_hex(input));
                 assert_eq!(r.manifest.output_sha256, crate::patch::sha256_hex(&r.bytes));
@@ -518,6 +522,8 @@ fn single_section_other_editors_and_reencode_unchanged() {
                 )
             },
         );
+        assert_eq!(crate::stamp::preserving::PRESERVING_APPLIES.get(), 0);
+        assert_eq!(crate::stamp::preserving::REENCODE_APPLIES.get(), 0);
         let patch = |input: &[u8], d: &HwpxDocument| {
             let mut section = d.document.sections()[0].clone();
             section.paragraphs[1] = paragraph("edited\u{1}");
@@ -583,7 +589,7 @@ fn single_section_other_editors_and_reencode_unchanged() {
             },
         );
     }
-    assert_eq!(successes, [1, 4, 2, 4], "stamp/patch/fill/insert success counts");
+    assert_eq!(successes, [4, 4, 2, 4], "stamp/patch/fill/insert success counts");
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 
@@ -863,4 +869,13 @@ fn single_section_linear_controls_keep_derived_and_bytes() {
             }
         }
     }
+}
+
+// 이것을 실패시키는 것: Field 요청에서 순서 손실을 거부하거나 해당 패키지 원문을 재작성.
+#[test]
+fn field_stamp_preserves_single_section_order_source() {
+    assert_field_stamp_keeps_loss_source(
+        &section_no(&carry_base()),
+        crate::decoder::preserved_loss::LossCause::SingleSectionNonlinearOrder,
+    );
 }

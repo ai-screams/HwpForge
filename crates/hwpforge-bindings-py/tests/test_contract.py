@@ -24,6 +24,7 @@ from _ffi_names import (
 )
 from conftest import FONT_UNRESOLVED, REPO, all_paragraphs
 
+import hwpforge
 from hwpforge import Document, HwpForgeError, _hwpforge
 
 if TYPE_CHECKING:
@@ -584,6 +585,7 @@ def test_io_hierarchy_and_restoration(tmp_path, monkeypatch, table_bytes):
 
     data = Path(__file__).resolve().parents[2] / "hwpforge/tests/data"
     manifest = json.loads((data / "error_contract_018.json").read_text())
+    stamp_input = _stamp_admission_input()
     calls = {
         "decode.input": partial(
             Document(
@@ -640,13 +642,19 @@ def test_io_hierarchy_and_restoration(tmp_path, monkeypatch, table_bytes):
                 ),
                 f"structural.{suffix}": partial(doc.insert_para, section=0, anchor=0, text="text"),
                 f"structural_delete.{suffix}": partial(doc.delete_para, section=0, indexes=[0]),
-                f"stamp.{suffix}": partial(doc.stamp, []),
+                f"stamp.{suffix}": (
+                    partial(
+                        Document(stamp_input).stamp, _stamp_admission_request(stamp_input)["text"]
+                    )
+                    if suffix == "admission"
+                    else partial(doc.stamp, [])
+                ),
             }
         )
-    # 이것을 실패시키는 것: v2 admission 호출 목적을 Output으로 변경.
+    # 이것을 실패시키는 것: stamp admission의 입력 손실 거부 삭제.
     calls["stamp.v2_admission"] = partial(
-        Document((data / "edit-empty-section.hwpx").read_bytes()).stamp,
-        json.loads((data / "stamp-v2-admission.json").read_text()),
+        Document(stamp_input).stamp,
+        _stamp_admission_request(stamp_input),
     )
     calls["stamp_plan.input_decode"] = Document(
         (data / "corrupt-input.hwpx").read_bytes()
@@ -875,3 +883,36 @@ def test_preserving_insert_keeps_source_and_reports_refusals(generated_bytes: by
     with pytest.raises(HwpForgeError) as caught:
         document.insert_para(section=0, anchor=0, before=True, text=["추가"])
     assert caught.value.code == "INSERT_BEFORE_SECTION_PROPERTIES"
+
+
+def _stamp_admission_input() -> bytes:
+    original = hwpforge.convert_md("( )").document.to_bytes()
+    with zipfile.ZipFile(io.BytesIO(original)) as source:
+        parts = {name: source.read(name) for name in source.namelist()}
+    parts["Contents/section0.xml"] = parts["Contents/section0.xml"].replace(
+        b"<hp:t>( )</hp:t>", b"<hp:t><![CDATA[( )]]></hp:t><hp:imaginary/>"
+    )
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as target:
+        for name, payload in parts.items():
+            target.writestr(name, payload)
+    return output.getvalue()
+
+
+def _stamp_admission_request(data: bytes) -> StampRequestV2:
+    plan = Document(data).stamp_plan()
+    return {
+        "schema_version": 2,
+        "source_sha256": plan["source_sha256"],
+        "text": [
+            {
+                "section": c["section"],
+                "path": c["path"],
+                "span": c["span"],
+                "marker": c["marker"],
+                "action": {"field": {"name": "target", "hint": None}},
+            }
+            for c in plan["text"]
+        ],
+        "cells": [],
+    }

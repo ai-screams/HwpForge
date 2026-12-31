@@ -17,6 +17,10 @@ pub(crate) enum FlowBoundary {
     EndOfBody,
 }
 pub(crate) enum DerivedEdit<'a> {
+    Stamp {
+        section: usize,
+        edits: &'a [CheckedStampEdit],
+    },
     Delete {
         section: usize,
         paragraphs: &'a [FlowOrdinal],
@@ -26,7 +30,7 @@ pub(crate) enum DerivedEdit<'a> {
         at: FlowBoundary,
         fragment: &'a str,
     },
-    #[allow(dead_code, reason = "text edits retain their existing admission contract")]
+    #[cfg(test)]
     Text {
         section: usize,
         changed: &'a [FlowOrdinal],
@@ -59,7 +63,103 @@ struct Part<'a> {
     note_policies: [NotePolicy; 2],
     fields: BTreeMap<usize, Field>,
     map: Option<&'a crate::decoder::source_map::SourceMap>,
+    #[cfg(test)]
     text_spans: BTreeSet<(usize, usize)>,
+    bindings: Option<Vec<Rc<NamespaceBindings>>>,
+}
+/// Only source checking can construct an edit admitted to derived effects.
+pub(crate) struct CheckedStampEdit {
+    section: usize,
+    outer: Range<usize>,
+    paragraph: usize,
+}
+
+#[derive(Default)]
+struct StampFlow {
+    valid: bool,
+    open: HashMap<&'static str, usize>,
+    spans: Vec<Range<usize>>,
+}
+
+/// Facts shared by every target in one section. Parents precede children.
+pub(crate) struct StampContext<'facts, 'source> {
+    part: &'facts Part<'source>,
+    bindings: Vec<Rc<NamespaceBindings>>,
+    owners: Vec<usize>,
+    fields: Vec<Range<usize>>,
+    flows: HashMap<usize, StampFlow>,
+}
+impl<'facts, 'source> StampContext<'facts, 'source> {
+    fn new(part: &'facts Part<'source>) -> HwpxResult<Self> {
+        let bindings = match &part.bindings {
+            Some(bindings) => bindings.clone(),
+            None => resolve_tags(&part.xml, &part.source)?.1,
+        };
+        let mut owners = vec![0; part.source.elements().len()];
+        let mut flows = HashMap::<usize, StampFlow>::new();
+        for (id, e) in part.source.elements().iter().enumerate().skip(1) {
+            crate::work::tick();
+            let owner = if matches!(e.name(), "subList" | "sec") { id } else { owners[e.parent()] };
+            owners[id] = owner;
+            let flow = flows
+                .entry(owner)
+                .or_insert_with(|| StampFlow { valid: true, ..Default::default() });
+            let (kind, start) = match e.name() {
+                "markpenBegin" => ("markpen", true),
+                "markpenEnd" => ("markpen", false),
+                "insertBegin" => ("insert", true),
+                "insertEnd" => ("insert", false),
+                "deleteBegin" => ("delete", true),
+                "deleteEnd" => ("delete", false),
+                _ => continue,
+            };
+            if start {
+                flow.valid &= flow.open.insert(kind, flow.spans.len()).is_none();
+                flow.spans.push(e.outer().start..e.outer().start);
+            } else if let Some(index) = flow.open.remove(kind) {
+                flow.spans[index].end = e.outer().end;
+            } else {
+                flow.valid = false;
+            }
+        }
+        for flow in flows.values_mut() {
+            crate::work::tick();
+            flow.valid &= flow.open.is_empty();
+            merge_spans(&mut flow.spans);
+        }
+        let mut fields = part
+            .fields
+            .iter()
+            .map(|(&begin, field)| {
+                crate::work::tick();
+                part.source.elements()[begin].outer().start
+                    ..part.source.elements()[field.end].outer().end
+            })
+            .collect();
+        merge_spans(&mut fields);
+        Ok(Self { part, bindings, owners, fields, flows })
+    }
+    pub(crate) fn source(&self) -> &XmlSource {
+        &self.part.source
+    }
+    pub(crate) fn bindings(&self) -> &[Rc<NamespaceBindings>] {
+        &self.bindings
+    }
+    pub(crate) fn element_at(&self, start: usize) -> HwpxResult<usize> {
+        self.part.element_at(start)
+    }
+}
+fn merge_spans(spans: &mut Vec<Range<usize>>) {
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for span in spans.drain(..) {
+        crate::work::tick();
+        if let Some(last) = merged.last_mut().filter(|last| span.start <= last.end) {
+            last.end = last.end.max(span.end);
+        } else {
+            merged.push(span);
+        }
+    }
+    *spans = merged;
 }
 #[derive(Clone, Copy)]
 enum NotePolicy {
@@ -77,6 +177,7 @@ struct Field {
 pub(crate) struct DerivedFacts<'a> {
     parts: Vec<Part<'a>>,
     targets: BTreeMap<TargetKey, Vec<(usize, usize)>>,
+    sections: HashMap<usize, usize>,
 }
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum TargetKey {
@@ -123,7 +224,13 @@ impl<'a> DerivedFacts<'a> {
             decoded.document.sections(),
         );
         require(inventory.diagnostics().is_empty())?;
+        let mut fields_by_section = HashMap::<_, Vec<_>>::new();
+        for entry in inventory.fields() {
+            crate::work::tick();
+            fields_by_section.entry(entry.section()).or_default().push(entry);
+        }
         for part in &mut parts {
+            crate::work::tick();
             if let Some(map) = part.map {
                 let section = part.section.ok_or_else(invalid)?;
                 let by_span: HashMap<_, _> = part
@@ -134,7 +241,8 @@ impl<'a> DerivedFacts<'a> {
                         ((r.start, r.end), id)
                     })
                     .collect();
-                for entry in inventory.fields().iter().filter(|f| f.section() == section) {
+                for entry in fields_by_section.get(&section).into_iter().flatten() {
+                    crate::work::tick();
                     let node = map
                         .node(&hwpforge_core::node_path::CorePath::new(section, entry.start()))
                         .ok_or_else(invalid)?;
@@ -163,6 +271,7 @@ impl<'a> DerivedFacts<'a> {
         let mut targets = BTreeMap::<_, Vec<_>>::new();
         for (part_index, part) in parts.iter().enumerate() {
             for (id, e) in part.source.elements().iter().enumerate().skip(1) {
+                crate::work::tick();
                 let tag = &part.tags[id];
                 if e.name() == "bookmark"
                     || e.name() == "fieldBegin"
@@ -197,10 +306,106 @@ impl<'a> DerivedFacts<'a> {
                 }
             }
         }
-        Self { parts, targets }
+        let sections =
+            parts.iter().enumerate().filter_map(|(i, p)| p.section.map(|s| (s, i))).collect();
+        Self { parts, targets, sections }
     }
     fn section(&self, section: usize) -> HwpxResult<&Part<'a>> {
-        self.parts.iter().find(|p| p.section == Some(section)).ok_or_else(invalid)
+        self.sections.get(&section).map(|&i| &self.parts[i]).ok_or_else(invalid)
+    }
+    /// Every numeric ID in the package. An attribute value that cannot be read is an
+    /// error here: the output check reads all of them, in every part, and by then
+    /// the source has been edited and nothing falls back.
+    pub(crate) fn stamp_ids(&self) -> HwpxResult<std::collections::HashSet<u64>> {
+        let mut ids = std::collections::HashSet::new();
+        for part in &self.parts {
+            for e in part.source.elements().iter().skip(1) {
+                crate::work::tick();
+                for a in source_start(&part.xml, e).ok_or_else(invalid)?.attributes() {
+                    let a = a.map_err(|_| invalid())?;
+                    let value = a
+                        .normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                        .map_err(|_| invalid())?;
+                    if matches!(a.key.as_ref(), "id" | "instId" | "instid" | "beginIDRef") {
+                        ids.extend(crate::decoder::section::reference_object_id(&value));
+                    }
+                }
+            }
+        }
+        Ok(ids)
+    }
+    pub(crate) fn stamp_context(&self, section: usize) -> HwpxResult<StampContext<'_, 'a>> {
+        StampContext::new(self.section(section)?)
+    }
+    pub(crate) fn check_stamp_source(
+        &self,
+        context: &StampContext<'_, '_>,
+        edit: &crate::stamp::preserving::StampSourceEdit,
+    ) -> HwpxResult<CheckedStampEdit> {
+        require(!edit.replacement.chars().any(crate::wire_xml::is_xml_forbidden_char))?;
+        let part = self.section(edit.path.section())?;
+        require(std::ptr::eq(part, context.part))?;
+        let map = part.map.ok_or_else(invalid)?;
+        let node = map.node(&edit.path).ok_or_else(invalid)?;
+        require(
+            node.kind() == hwpforge_core::node_path::NodeKind::Text
+                && node.ranges() == [edit.outer.clone()],
+        )?;
+        let id = part.element_at(edit.outer.start)?;
+        let element = &part.source.elements()[id];
+        require(element.outer() == edit.outer && matches!(element.name(), "t" | "run"))?;
+        require(contains(&edit.outer, &edit.span))?;
+        require(!intersects(&context.fields, &edit.outer))?;
+        let flow = &context.flows[&context.owners[id]];
+        require(flow.valid && !intersects(&flow.spans, &edit.outer))?;
+        let bindings = &context.bindings;
+        // Replacing the element itself leaves the fragment in its parent's scope;
+        // only an insertion inside an open run keeps the run's declarations.
+        let parent = if edit.span == edit.outer { element.parent() } else { id };
+        let fragment = format!("<wrapper>{}</wrapper>", edit.replacement);
+        let (_, source) = XmlSource::read(&fragment).map_err(|_| invalid())?;
+        let (tags, _) = resolve_tags_in(&fragment, &source, bindings[parent].clone())?;
+        let mut boundaries = Vec::new();
+        for (i, e) in source.elements().iter().enumerate().skip(1) {
+            crate::work::tick();
+            require(e.name() == "wrapper" || tags[i].name == e.name())?;
+            require(matches!(
+                e.name(),
+                "wrapper"
+                    | "run"
+                    | "ctrl"
+                    | "fieldBegin"
+                    | "parameters"
+                    | "integerParam"
+                    | "stringParam"
+                    | "t"
+                    | "fieldEnd"
+                    | "lineBreak"
+                    | "nbSpace"
+                    | "fwSpace"
+                    | "tab"
+            ))?;
+            if e.name() == "fieldBegin" {
+                let id = tags[i].attrs.get("id").and_then(|v| v.parse::<u64>().ok());
+                boundaries.push((true, id.ok_or_else(invalid)?));
+            }
+            if e.name() == "fieldEnd" {
+                let id = tags[i].attrs.get("beginIDRef").and_then(|v| v.parse::<u64>().ok());
+                boundaries.push((false, id.ok_or_else(invalid)?));
+            }
+        }
+        require(!edit.field_ids.is_empty())?;
+        // Each field closes before the next one opens.
+        require(
+            boundaries
+                .into_iter()
+                .eq(edit.field_ids.iter().flat_map(|&id| [(true, id), (false, id)])),
+        )?;
+        Ok(CheckedStampEdit {
+            section: edit.path.section(),
+            outer: edit.outer.clone(),
+            paragraph: part.flow.paragraph_at(edit.outer.start).ok_or_else(invalid)?,
+        })
     }
     pub(crate) fn field_encloses(&self, section: usize, offset: usize) -> HwpxResult<bool> {
         let part = self.section(section)?;
@@ -243,6 +448,7 @@ impl<'a> Part<'a> {
         map: Option<&'a crate::decoder::source_map::SourceMap>,
     ) -> HwpxResult<Self> {
         let tables = table_ledger::TableLedger::from_source(&source, &flow)?;
+        #[cfg(test)]
         let text_spans = if let Some(map) = map {
             map.text_slots()
                 .iter()
@@ -276,12 +482,12 @@ impl<'a> Part<'a> {
         // Only decoder-validated sections with a bound root and no local-name
         // clues can avoid semantic collection. Unverified/aliased/rebound parts parse.
         let negative = map.is_some() && safe_negative(&xml);
-        let (tags, fields) = if negative {
-            (vec![Tag::default(); source.elements().len()], BTreeMap::new())
+        let (tags, fields, bindings) = if negative {
+            (vec![Tag::default(); source.elements().len()], BTreeMap::new(), None)
         } else {
             let (tags, bindings) = resolve_tags(&xml, &source)?;
             let fields = pair_fields(&xml, source.elements(), &tags, &bindings)?;
-            (tags, fields)
+            (tags, fields, Some(bindings))
         };
         let mut part = Self {
             section,
@@ -293,7 +499,9 @@ impl<'a> Part<'a> {
             tags,
             fields,
             map,
+            #[cfg(test)]
             text_spans,
+            bindings,
             note_policies: [NotePolicy::Unknown; 2],
         };
         if !negative {
@@ -370,14 +578,26 @@ impl<'a> Part<'a> {
         Ok(matches[0])
     }
 }
+pub(crate) fn stamp_bindings(
+    xml: &str,
+    source: &XmlSource,
+) -> HwpxResult<Vec<Rc<NamespaceBindings>>> {
+    resolve_tags(xml, source).map(|(_, bindings)| bindings)
+}
 fn resolve_tags(
     xml: &str,
     source: &XmlSource,
 ) -> HwpxResult<(Vec<Tag>, Vec<Rc<NamespaceBindings>>)> {
+    resolve_tags_in(xml, source, Rc::new(NamespaceBindings::new()))
+}
+fn resolve_tags_in(
+    xml: &str,
+    source: &XmlSource,
+    inherited: Rc<NamespaceBindings>,
+) -> HwpxResult<(Vec<Tag>, Vec<Rc<NamespaceBindings>>)> {
     let elements = source.elements();
     let mut tags = vec![Tag::default(); elements.len()];
-    let empty_bindings = Rc::new(NamespaceBindings::new());
-    let mut bindings = vec![empty_bindings; elements.len()];
+    let mut bindings = vec![inherited; elements.len()];
     for (id, e) in elements.iter().enumerate().skip(1) {
         let outer = e.outer();
         let end = e.inner().map_or(outer.end, |r| r.start);
@@ -421,6 +641,13 @@ fn pair_fields(
     crate::structural::xml_values::scan_fields(xml, |start, kind, params| {
         require(values.insert(start, (kind.to_owned(), params.clone())).is_none())
     })?;
+    let mut text_prefix = Vec::with_capacity(elements.len() + 1);
+    text_prefix.push(0usize);
+    for e in elements {
+        crate::work::tick();
+        let display = e.name() == "t" && e.inner().is_some_and(|r| !xml[r].is_empty());
+        text_prefix.push(text_prefix.last().unwrap() + usize::from(display));
+    }
     let mut fields = BTreeMap::new();
     let mut open: HashMap<(usize, String), usize> = HashMap::new();
     let mut seen_fields = BTreeSet::new();
@@ -443,9 +670,7 @@ fn pair_fields(
             let begin = open.remove(&key).ok_or_else(invalid)?;
             let f = fields.get_mut(&begin).ok_or_else(invalid)?;
             f.end = id;
-            f.display = elements[begin + 1..id]
-                .iter()
-                .any(|t| t.name() == "t" && t.inner().is_some_and(|r| !xml[r].is_empty()));
+            f.display = text_prefix[id] > text_prefix[begin + 1];
         }
     }
     require(open.is_empty() && values.is_empty())?;
@@ -587,6 +812,9 @@ fn intersects(ranges: &[Range<usize>], span: &Range<usize>) -> bool {
     before > 0 && ranges[before - 1].end > span.start
 }
 
+fn contains(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start <= b.start && b.end <= a.end
+}
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
@@ -594,7 +822,9 @@ fn edit_section(edit: &DerivedEdit<'_>) -> usize {
     match edit {
         DerivedEdit::Delete { section, .. }
         | DerivedEdit::Insert { section, .. }
-        | DerivedEdit::Text { section, .. } => *section,
+        | DerivedEdit::Stamp { section, .. } => *section,
+        #[cfg(test)]
+        DerivedEdit::Text { section, .. } => *section,
     }
 }
 fn effects(
@@ -663,6 +893,20 @@ fn effects(
                 effect.flow = true;
                 effect.body_structure = true;
             }
+            DerivedEdit::Stamp { edits, .. } => {
+                require(!edits.is_empty())?;
+                for edit in *edits {
+                    crate::work::tick();
+                    require(edit.section == section)?;
+                    let p = edit.paragraph;
+                    effect.changed.insert(p);
+                    effect.seeds[p] = true;
+                    effect.proof[p] = false;
+                    effect.touched.push(edit.outer.clone());
+                }
+                effect.flow = true;
+            }
+            #[cfg(test)]
             DerivedEdit::Text { changed, proven, slots, .. } => {
                 require(proven.len() == n && !changed.is_empty() && !slots.is_empty())?;
                 let requested: BTreeSet<_> = changed.iter().map(|p| p.0).collect();
@@ -873,6 +1117,7 @@ impl DerivedEffects<'_, '_> {
         require(part.source.elements()[part.element_at(span.start)?].outer() == *span)?;
         if let Some(effect) = self.effects.get(&section) {
             require(effect.survives(span)?)?;
+            require(!effect.touches(span))?;
             require(!self.affected_tables[&section].overlaps(span))?;
         }
         Ok(())

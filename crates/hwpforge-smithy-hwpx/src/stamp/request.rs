@@ -181,10 +181,15 @@ pub fn parse_stamp_map(json: &str) -> Result<StampMap, StampMapError> {
     }
 }
 
-fn validate_request(request: &StampRequestV2) -> Result<(), StampMapError> {
-    if request.schema_version != STAMP_MAP_VERSION {
-        return Err(StampMapError::UnsupportedVersion(request.schema_version));
+pub(super) fn validate_schema_version(version: u32) -> Result<(), StampMapError> {
+    if version != STAMP_MAP_VERSION {
+        return Err(StampMapError::UnsupportedVersion(version));
     }
+    Ok(())
+}
+
+fn validate_request(request: &StampRequestV2) -> Result<(), StampMapError> {
+    validate_schema_version(request.schema_version)?;
     let sha = &request.source_sha256;
     if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(StampMapError::InvalidSourceHash(sha.clone()));

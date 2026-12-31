@@ -1481,3 +1481,31 @@ fn duplicate_note_numbering_is_unknown_before_public_decode() {
         );
     }
 }
+
+// 이것을 실패시키는 것: 중첩 필드마다 본문 요소를 다시 훑어 표시 유무를 계산.
+#[test]
+fn nested_field_display_work_scales_with_elements() {
+    let measure = |n, with_text| {
+        let mut body = (0..n)
+            .map(|id| format!("<hp:ctrl><hp:fieldBegin id='{id}' type='DATE'/></hp:ctrl>"))
+            .collect::<String>();
+        if with_text {
+            body.push_str("<hp:t> </hp:t>");
+        }
+        for id in (0..n).rev() {
+            body.push_str(&format!("<hp:ctrl><hp:fieldEnd beginIDRef='{id}'/></hp:ctrl>"));
+        }
+        let xml = section(&p(&body));
+        crate::work::WORK.set(0);
+        let facts = facts(&[xml]);
+        assert_eq!(facts.parts[0].fields.len(), n);
+        assert!(facts.parts[0].fields.values().all(|field| field.display == with_text));
+        crate::work::WORK.get()
+    };
+    for with_text in [false, true] {
+        let small = measure(128, with_text);
+        let large = measure(256, with_text);
+        eprintln!("nested fields (text={with_text}): {small} -> {large}");
+        assert!(small > 0 && large > small && large * 10 < small * 21, "{small} -> {large}");
+    }
+}

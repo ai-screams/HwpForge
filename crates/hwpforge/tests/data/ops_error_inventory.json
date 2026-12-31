@@ -599,6 +599,12 @@
       "wrapped": true,
       "variants": [
         {
+          "name": "PreservingStampRefused",
+          "shape": "struct",
+          "cfg": [],
+          "discriminant": null
+        },
+        {
           "name": "Codec",
           "shape": "tuple",
           "cfg": [],

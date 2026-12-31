@@ -13,6 +13,8 @@ mod document;
 use document::text_para;
 #[path = "support/package.rs"]
 mod package;
+#[path = "support/xml.rs"]
+mod xml;
 use package::{section_xml_utf8 as section_xml, splice};
 use std::collections::BTreeMap;
 
@@ -720,15 +722,19 @@ fn stamp_v2_removes_a_control_from_a_cell_hint() {
 }
 
 #[test]
-fn stamp_v2_keeps_u001f_in_a_cell_hint_as_a_fixed_width_space() {
-    // The entry keeps U+001F, so the shown hint has its fixed-width space. The
-    // field's `Direction` and `Command` parameters are not text runs and cannot
-    // hold it; the section scan removes it there and reports both.
-    // 이것을 실패시키는 것: U+001F 를 판정 집합에 넣는 것 (입구 경고가 하나 더 붙는다).
+fn stamp_v2_writes_u001f_in_a_cell_hint_as_a_plain_space() {
+    // The field's `Direction` and `Command` parameters cannot hold U+001F. A
+    // fixed-width space only in the shown hint would make Hancom take the hint
+    // for content and print it, so both get a plain space and nothing is lost.
+    // 이것을 실패시키는 것: 안내문 정리에서 U+001F 를 그대로 두는 것.
     let diagnosed = stamp_cell("H\u{1F}I").expect("stamp");
 
-    assert!(section_xml(&diagnosed.value.bytes).contains("H<hp:fwSpace/>I"));
-    assert_eq!(diagnosed.encode_warnings, vec![removed("hp:stringParam", 2)]);
+    let tree = xml::Element::parse(&section_xml(&diagnosed.value.bytes));
+    assert_eq!(tree.descendants("hp:tc")[1].find("hp:t"), &xml::Element::parse("<hp:t>H I</hp:t>"));
+    let values: Vec<_> =
+        tree.descendants("hp:stringParam").iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(values, ["Clickhere:set:45:Direction:wstring:3:H I HelpState:wstring:0:  ", "H I"]);
+    assert_eq!(diagnosed.encode_warnings, vec![]);
 }
 
 #[test]
@@ -800,11 +806,17 @@ fn stamp_v2_removes_a_control_from_a_text_hint() {
 // insert 제거 경고 누락, insert 제거 개수 부풀리기.
 #[test]
 fn f4_edit_surfaces_share_independent_fold_and_removal_expectations() {
-    for (input, want, wire, count) in [
-        ("a\r\x01\nb", "a\nb", "a<hp:lineBreak/>b", 1),
-        ("a\r\x01\x02\nb", "a\nb", "a<hp:lineBreak/>b", 2),
-        ("a\r\x01b", "a\nb", "a<hp:lineBreak/>b", 1),
-        ("a\r\u{1F}\nb", "a\n\u{1F}\nb", "a<hp:lineBreak/><hp:fwSpace/><hp:lineBreak/>b", 0),
+    for (input, want, wire, stamp_wire, count) in [
+        ("a\r\x01\nb", "a\nb", "a<hp:lineBreak/>b", "<hp:t>a b</hp:t>", 1),
+        ("a\r\x01\x02\nb", "a\nb", "a<hp:lineBreak/>b", "<hp:t>a b</hp:t>", 2),
+        ("a\r\x01b", "a\nb", "a<hp:lineBreak/>b", "<hp:t>a b</hp:t>", 1),
+        (
+            "a\r\u{1F}\nb",
+            "a\n\u{1F}\nb",
+            "a<hp:lineBreak/><hp:fwSpace/><hp:lineBreak/>b",
+            "<hp:t>a b</hp:t>",
+            0,
+        ),
     ] {
         let patch = patch_para2(&clean(), input);
         let fill = fill(&clean(), "f1", input).unwrap();
@@ -813,13 +825,19 @@ fn f4_edit_surfaces_share_independent_fold_and_removal_expectations() {
         assert_eq!(texts(&patch.value.bytes)[2], want);
         assert_eq!(texts(&fill.value.bytes)[1], format!("[{want}]"));
         assert_eq!(cell00(&cell.value.bytes), want);
-        for (bytes, warnings, location) in [
-            (&patch.value.bytes, &patch.encode_warnings, PARA2_SLOT),
-            (&fill.value.bytes, &fill.encode_warnings, F1),
-            (&cell.value.bytes, &cell.encode_warnings, CELL00),
-            (&stamp.value.bytes, &stamp.encode_warnings, "field 'f' hint"),
+        for bytes in [&patch.value.bytes, &fill.value.bytes, &cell.value.bytes] {
+            assert!(section_xml(bytes).contains(wire), "{input:?}");
+        }
+        // 이것을 실패시키는 것: 금지 문자를 줄바꿈 구간 정리 뒤에 지우기.
+        let tree = xml::Element::parse(&section_xml(&stamp.value.bytes));
+        let expected = xml::Element::parse(stamp_wire);
+        assert_eq!(tree.descendants("hp:tc")[1].find("hp:t"), &expected, "{input:?}");
+        for (warnings, location) in [
+            (&patch.encode_warnings, PARA2_SLOT),
+            (&fill.encode_warnings, F1),
+            (&cell.encode_warnings, CELL00),
+            (&stamp.encode_warnings, "field 'f' hint"),
         ] {
-            assert!(section_xml(bytes).contains(wire), "{location}: {input:?}");
             let removed: usize = warnings
                 .iter()
                 .filter_map(|w| match w {

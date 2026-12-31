@@ -18,11 +18,47 @@ pub(crate) fn validate_recreatable_inline_markup(
     t_qualified_name: &str,
     inner: &str,
 ) -> Result<(), String> {
+    scan_inline(t_qualified_name, inner, false).map(|_| ())
+}
+
+pub(crate) struct InlineTextBoundaries {
+    pub(crate) text: String,
+    pub(crate) boundaries: Vec<(usize, usize)>,
+}
+
+#[cfg(test)]
+thread_local! { pub(crate) static CHANGE_PROJECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub(crate) fn inline_text_boundaries(
+    qname: &str,
+    inner: &str,
+) -> Result<InlineTextBoundaries, String> {
+    let result = scan_inline(qname, inner, true)?;
+    #[cfg(test)]
+    let result = {
+        let mut result = result;
+        if CHANGE_PROJECTION.replace(false) {
+            result.text.push('x');
+        }
+        result
+    };
+    Ok(result)
+}
+
+fn scan_inline(qname: &str, inner: &str, collect: bool) -> Result<InlineTextBoundaries, String> {
     use quick_xml::{events::Event, Reader};
-    let prefix = t_qualified_name.split_once(':').map(|(prefix, _)| prefix);
-    let mut reader = Reader::from_str(inner);
+    let prefix = qname.split_once(':').map(|(prefix, _)| prefix);
+    let (feff, rest) = crate::wire_xml::split_leading_feff(inner);
+    let mut reader = Reader::from_str(rest);
+    let mut result = InlineTextBoundaries {
+        text: feff.to_owned(),
+        boundaries: (0..=feff.chars().count()).map(|n| (n * 3, n * 3)).collect(),
+    };
     loop {
-        match reader.read_event() {
+        let start = feff.len() + reader.buffer_position() as usize;
+        let event = reader.read_event();
+        let end = feff.len() + reader.buffer_position() as usize;
+        let projected = match event {
             Ok(Event::Empty(element)) => {
                 let name = element.name();
                 let (local, child_prefix) = name.decompose();
@@ -34,17 +70,42 @@ pub(crate) fn validate_recreatable_inline_markup(
                 if element.attributes().next().is_some() {
                     return Err(format!("attribute on <{}>", name.as_ref()));
                 }
+                match local.as_ref() {
+                    "lineBreak" => "\n",
+                    "nbSpace" => "\u{00a0}",
+                    "fwSpace" => "\u{001f}",
+                    _ => "\t",
+                }
+                .to_owned()
             }
-            Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) => {}
-            Ok(Event::Eof) => return Ok(()),
+            Ok(Event::Text(_)) if collect => {
+                // Body decoding preserves both halves of a raw CRLF as line breaks.
+                for (offset, ch) in inner[start..end].char_indices() {
+                    result.text.push(if ch == '\r' { '\n' } else { ch });
+                    result.boundaries.push((result.text.len(), start + offset + ch.len_utf8()));
+                }
+                continue;
+            }
+            Ok(Event::GeneralRef(reference)) if collect => {
+                let text =
+                    crate::wire_xml::resolve_general_ref(&reference).map_err(|e| e.to_string())?;
+                crate::wire_xml::body_text_line_breaks(&text, false).into_owned()
+            }
+            Ok(Event::CData(_)) if collect => return Err("cdata".into()),
+            Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) => continue,
+            Ok(Event::Eof) => return Ok(result),
             Ok(Event::Start(element)) => {
-                return Err(format!("start tag <{}>", element.name().as_ref()));
+                return Err(format!("start tag <{}>", element.name().as_ref()))
             }
             Ok(Event::Comment(_)) => return Err("comment".into()),
             Ok(Event::PI(_)) => return Err("pi".into()),
             Ok(Event::Decl(_)) => return Err("decl".into()),
             Ok(Event::DocType(_)) => return Err("doctype".into()),
             _ => return Err("invalid XML".into()),
+        };
+        if collect {
+            result.text.push_str(&projected);
+            result.boundaries.push((result.text.len(), end));
         }
     }
 }
@@ -65,6 +126,11 @@ pub(crate) fn requires_inline_text_markup(text: &str) -> bool {
 /// - `U+001F` → `<hp:fwSpace/>` (mirrors the HWP5 wire control byte for the
 ///   "fixed-width space" so the round-trip through Core is lossless)
 pub(crate) fn encode_inline_text_xml(text: &str) -> String {
+    encode_inline_text_xml_with_prefix(text, "hp")
+}
+
+fn encode_inline_text_xml_with_prefix(text: &str, prefix: &str) -> String {
+    let ns = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
     if text.is_empty() {
         return String::new();
     }
@@ -84,19 +150,19 @@ pub(crate) fn encode_inline_text_xml(text: &str) -> String {
         match ch {
             '\n' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:lineBreak/>");
+                encoded.push_str(&format!("<{ns}lineBreak/>"));
             }
             '\t' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:tab/>");
+                encoded.push_str(&format!("<{ns}tab/>"));
             }
             '\u{00A0}' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:nbSpace/>");
+                encoded.push_str(&format!("<{ns}nbSpace/>"));
             }
             '\u{001F}' => {
                 flush_plain(&mut plain, &mut encoded);
-                encoded.push_str("<hp:fwSpace/>");
+                encoded.push_str(&format!("<{ns}fwSpace/>"));
             }
             _ => plain.push(ch),
         }
@@ -109,10 +175,16 @@ pub(crate) fn encode_inline_text_xml(text: &str) -> String {
 /// Wraps plain-text content in an `<hp:t>` element, emitting mixed content
 /// when necessary.
 pub(crate) fn build_text_element_xml(text: &str) -> String {
+    build_text_element_xml_with_prefix(text, "hp")
+}
+
+/// Wraps text with a validated paragraph namespace prefix, or the default namespace.
+pub(crate) fn build_text_element_xml_with_prefix(text: &str, prefix: &str) -> String {
+    let ns = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
     if text.is_empty() {
-        "<hp:t/>".to_string()
+        format!("<{ns}t/>")
     } else {
-        format!("<hp:t>{}</hp:t>", encode_inline_text_xml(text))
+        format!("<{ns}t>{}</{ns}t>", encode_inline_text_xml_with_prefix(text, prefix))
     }
 }
 
@@ -252,6 +324,32 @@ mod recreation_tests {
                 Err(reason.to_owned()),
                 "{inner}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+    use crate::test_support::xml::Element;
+
+    // 이것을 실패시키는 것: 접두어 분기 고정, 빈 t 확장, 인라인 토큰 접두어 고정.
+    #[test]
+    fn text_prefix_covers_empty_and_inline_tokens() {
+        for (prefix, tag, children) in [
+            ("p", "p:t", ["p:lineBreak", "p:tab", "p:nbSpace", "p:fwSpace"]),
+            ("", "t", ["lineBreak", "tab", "nbSpace", "fwSpace"]),
+        ] {
+            let empty = build_text_element_xml_with_prefix("", prefix);
+            assert_eq!(Element::parse(&empty).name, tag);
+            assert_eq!(empty, format!("<{tag}/>"));
+            let tree = Element::parse(&build_text_element_xml_with_prefix(
+                "hp:값\n\t\u{00a0}\u{001f}",
+                prefix,
+            ));
+            assert_eq!(tree.name, tag);
+            assert_eq!(tree.text, "hp:값");
+            assert_eq!(tree.child_names(), children);
         }
     }
 }

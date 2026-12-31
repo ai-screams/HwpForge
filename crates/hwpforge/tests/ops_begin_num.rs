@@ -80,6 +80,7 @@ fn edit_cell(bytes: &[u8]) -> Result<hwpforge::ops::edit::SetCellOutput, hwpforg
 /// 손실 경고를 지우는 것(편집이 5 를 1 로 다시 씀).
 #[test]
 fn set_cell_and_stamp_keep_hancoms_header_start_numbers() {
+    // 이것을 실패시키는 것: 원본 대신 admission 재인코드 패키지를 보존 적용에 사용.
     let source = editable();
     let edited = edit_cell(&source).expect("set-cell");
     assert_hancom_numbers(&edited.bytes, "set-cell");
@@ -98,7 +99,10 @@ fn set_cell_and_stamp_keep_hancoms_header_start_numbers() {
         edited.warnings
     );
     let stamped = stamp_all(&zero).expect("stamp repairs a header of 0");
-    assert_hancom_numbers(&stamped.bytes, "stamp of a header of 0");
+    assert_eq!(
+        cell_package::part(&stamped.bytes, "Contents/header.xml"),
+        cell_package::part(&zero, "Contents/header.xml")
+    );
     assert!(
         stamped.warnings.iter().any(|w| w.info().code == "BEGIN_NUM_REPAIRED"),
         "{:?}",

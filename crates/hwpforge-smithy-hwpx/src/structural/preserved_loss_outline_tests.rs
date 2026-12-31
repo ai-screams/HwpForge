@@ -709,6 +709,7 @@ fn outline_tables_and_caches_stay_scoped() {
 // 손실 입력의 오류 비교와 재인코드의 구역 선택 보존을 함께 확인한다.
 #[test]
 fn outline_other_editors_and_reencode_unchanged() {
+    // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
     let mut successes = [0; 4];
     for (base, has_loss, expected) in [
         (outline_input(), true, [false, true, false, true]),
@@ -818,14 +819,17 @@ fn outline_other_editors_and_reencode_unchanged() {
                 bytes.to_vec()
             }
         };
+        crate::stamp::preserving::PRESERVING_APPLIES.set(0);
+        crate::stamp::preserving::REENCODE_APPLIES.set(0);
         assert_editor_result(
-            ("stamp", expected[0], &mut successes[0]),
+            ("stamp", true, &mut successes[0]),
             &base,
             &control,
             crate::stamp::HwpxStamper::stamp_with_diagnostics(&base, &[]),
             crate::stamp::HwpxStamper::stamp_with_diagnostics(&control, &[]),
             normalize,
             |r, input| {
+                assert_eq!(r.bytes, input);
                 assert_eq!(r.manifest.source_sha256, crate::patch::sha256_hex(input));
                 assert_eq!(r.manifest.output_sha256, crate::patch::sha256_hex(&r.bytes));
                 (
@@ -838,6 +842,8 @@ fn outline_other_editors_and_reencode_unchanged() {
                 )
             },
         );
+        assert_eq!(crate::stamp::preserving::PRESERVING_APPLIES.get(), 0);
+        assert_eq!(crate::stamp::preserving::REENCODE_APPLIES.get(), 0);
         let patch = |input: &[u8], d: &HwpxDocument| {
             let mut section = d.document.sections()[0].clone();
             section.paragraphs[1] = paragraph("edited\u{1}");
@@ -894,7 +900,7 @@ fn outline_other_editors_and_reencode_unchanged() {
             |bytes, _| (bytes, ()),
         );
     }
-    assert_eq!(successes, [1, 4, 1, 4], "stamp/patch/fill/insert success counts");
+    assert_eq!(successes, [4, 4, 1, 4], "stamp/patch/fill/insert success counts");
     assert!(successes.into_iter().all(|count| count >= 1));
 }
 

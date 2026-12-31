@@ -5,15 +5,15 @@
 //! current document (spec↔candidate identity, marker equality, name
 //! uniqueness against both the spec set and existing document fields,
 //! coverage of every unguarded candidate) BEFORE any mutation. The mutation
-//! walker mirrors `patch.rs::collect_semantic_text_slots` path construction
-//! exactly — a coverage-mirror test locks the pair.
+//! walker uses the supported candidate paths. Every approved address must be
+//! consumed on a copy before it replaces the caller's document.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
 use hwpforge_core::run::{Run, RunContent};
-use hwpforge_core::{Control, Document, Draft, Paragraph, Section};
+use hwpforge_core::{Control, Document, Draft, Paragraph};
 use hwpforge_foundation::FieldType;
 
 use super::detect::BuiltinPattern;
@@ -30,7 +30,8 @@ pub enum StampAction {
     Field {
         /// Unique field name (unique across specs AND existing fields).
         name: String,
-        /// Optional hint; defaults to the original marker text.
+        /// Optional hint; defaults to the field name. CR/LF runs and adjacent
+        /// ASCII spaces become one space; the original marker remains the body.
         hint: Option<String>,
     },
     /// Explicitly leave this candidate unstamped.
@@ -69,7 +70,7 @@ pub struct StampedField {
     pub path: String,
     /// UTF-8 byte span of the marker within the original slot text.
     pub span: Range<usize>,
-    /// The original marker, now the field's body and default hint.
+    /// The original marker, now the field's body.
     pub marker: String,
     /// Which detector produced the candidate (manifest provenance).
     pub pattern: BuiltinPattern,
@@ -184,13 +185,35 @@ impl std::error::Error for StampError {}
 ///
 /// # Errors
 ///
-/// See [`StampError`] — every variant is a preflight rejection.
+/// See [`StampError`] — request and application checks leave the document untouched.
 /// Nesting depth above 32 is rejected as [`StampError::UnknownSpec`], with the
 /// depth diagnostic in `path` and an empty span; planning again gives the same rejection.
 pub fn apply(
     document: &mut Document<Draft>,
     specs: &[StampSpec],
 ) -> Result<StampOutcome, StampError> {
+    let planned = preflight_text(document, specs)?;
+    commit_text(document, planned)
+}
+
+#[derive(Clone)]
+pub(super) struct TextApplyPlan {
+    pub(super) edits: Vec<PlannedTextEdit>,
+    pub(super) ignored: usize,
+    pub(super) skipped_guarded: Vec<StampCandidate>,
+}
+
+#[derive(Clone)]
+pub(super) struct PlannedTextEdit {
+    pub(super) spec: StampSpec,
+    pub(super) pattern: BuiltinPattern,
+    pub(super) hint: String,
+}
+
+pub(super) fn preflight_text(
+    document: &Document<Draft>,
+    specs: &[StampSpec],
+) -> Result<TextApplyPlan, StampError> {
     // 이것을 실패시키는 것: apply의 깊이 관문 삭제.
     for (section, value) in document.sections().iter().enumerate() {
         value.check_nesting_depth().map_err(|error| StampError::UnknownSpec {
@@ -200,7 +223,7 @@ pub fn apply(
         })?;
     }
 
-    let candidates = plan(&*document);
+    let candidates = plan(document);
 
     // ── preflight ───────────────────────────────────────────────────
     let mut by_key: HashMap<String, &StampCandidate> = HashMap::new();
@@ -274,48 +297,156 @@ pub fn apply(
         }
     }
 
-    // ── mutation (cannot fail: everything verified above and we hold
-    //    exclusive access) ───────────────────────────────────────────
-    let mut index = SpecIndex::default();
-    let mut stamped = Vec::new();
-    let mut ignored = 0usize;
+    let mut edits = Vec::new();
+    let mut ignored = 0;
     for spec in specs {
-        match &spec.action {
+        match spec.action {
             StampAction::Ignore => ignored += 1,
-            StampAction::Field { name, hint } => {
-                // Preflight verified every spec resolves to a live candidate.
-                let pattern = by_key
-                    .get(&candidate_key(spec.section, &spec.path, &spec.span))
-                    .map(|c| c.pattern)
-                    .expect("preflight guarantees a matching candidate");
-                stamped.push(StampedField {
-                    name: name.clone(),
-                    section: spec.section,
-                    path: spec.path.clone(),
-                    span: spec.span.clone(),
-                    marker: spec.marker.clone(),
-                    pattern,
-                });
-                index.by_slot.entry(slot_key(spec.section, &spec.path)).or_default().push(
-                    ApprovedField {
-                        span: spec.span.clone(),
-                        marker: spec.marker.clone(),
-                        name: name.clone(),
-                        hint: hint.clone(),
-                    },
-                );
-            }
+            StampAction::Field { ref name, ref hint } => edits.push(PlannedTextEdit {
+                hint: super::clean_hint(hint.as_deref().unwrap_or(name), "", "", &mut Vec::new()),
+                pattern: by_key[&candidate_key(spec.section, &spec.path, &spec.span)].pattern,
+                spec: spec.clone(),
+            }),
         }
     }
+    Ok(TextApplyPlan { edits, ignored, skipped_guarded })
+}
+
+#[cfg(test)]
+thread_local! { pub(super) static SKIP_APPROVED_TARGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+pub(super) fn commit_text(
+    document: &mut Document<Draft>,
+    plan: TextApplyPlan,
+) -> Result<StampOutcome, StampError> {
+    let mut index = SpecIndex::default();
+    for (order, edit) in plan.edits.iter().enumerate() {
+        let StampAction::Field { name, .. } = &edit.spec.action else {
+            unreachable!("only Field edits are planned")
+        };
+        index.by_slot.entry(slot_key(edit.spec.section, &edit.spec.path)).or_default().push(
+            ApprovedField {
+                span: edit.spec.span.clone(),
+                marker: edit.spec.marker.clone(),
+                name: name.clone(),
+                hint: edit.hint.clone(),
+                order,
+            },
+        );
+    }
     for fields in index.by_slot.values_mut() {
-        fields.sort_by_key(|f| f.span.start);
+        fields.sort_by_key(|field| field.span.start);
     }
-
-    for (section_idx, section) in document.sections_mut().iter_mut().enumerate() {
-        transform_section(section, section_idx, &index);
+    let mut copy = document.clone();
+    let mut consumed = vec![false; plan.edits.len()];
+    let mut stamped = Vec::new();
+    let mut first_error = None;
+    visit_stamp_paragraphs_mut(&mut copy, &mut |section, prefix, paragraph| {
+        let result = (|| {
+            // Moving is enough: a failed edit discards the whole copy.
+            let mut runs = Vec::with_capacity(paragraph.runs.len());
+            for (run_index, run) in std::mem::take(&mut paragraph.runs).into_iter().enumerate() {
+                let path = format!("{prefix}.runs[{run_index}].text");
+                let Some(fields) = index.by_slot.remove(&slot_key(section, &path)) else {
+                    runs.push(run);
+                    continue;
+                };
+                #[cfg(test)]
+                if SKIP_APPROVED_TARGET.replace(false) {
+                    runs.push(run);
+                    continue;
+                }
+                let fragments = split_text_run(&run, &fields).map_err(|error| match error {
+                    StampError::UnknownSpec { span, .. } => {
+                        StampError::UnknownSpec { section, path: path.clone(), span }
+                    }
+                    StampError::MarkerMismatch { expected, found, .. } => {
+                        StampError::MarkerMismatch { path: path.clone(), expected, found }
+                    }
+                    other => other,
+                })?;
+                runs.extend(fragments);
+                for field in fields {
+                    consumed[field.order] = true;
+                    stamped.push((
+                        field.order,
+                        StampedField {
+                            name: field.name,
+                            section,
+                            path: path.clone(),
+                            span: field.span,
+                            marker: field.marker,
+                            pattern: plan.edits[field.order].pattern,
+                        },
+                    ));
+                }
+            }
+            paragraph.runs = runs;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+    });
+    if let Some(error) = first_error {
+        return Err(error);
     }
+    if let Some((_, edit)) = plan.edits.iter().enumerate().find(|(order, _)| !consumed[*order]) {
+        return Err(StampError::UnknownSpec {
+            section: edit.spec.section,
+            path: edit.spec.path.clone(),
+            span: edit.spec.span.clone(),
+        });
+    }
+    stamped.sort_by_key(|(order, _)| *order);
+    *document = copy;
+    Ok(StampOutcome {
+        stamped: stamped.into_iter().map(|(_, field)| field).collect(),
+        ignored: plan.ignored,
+        skipped_guarded: plan.skipped_guarded,
+    })
+}
 
-    Ok(StampOutcome { stamped, ignored, skipped_guarded })
+pub(super) fn split_text_run(run: &Run, fields: &[ApprovedField]) -> Result<Vec<Run>, StampError> {
+    let RunContent::Text(text) = &run.content else {
+        return Err(StampError::UnknownSpec {
+            section: 0,
+            path: String::new(),
+            span: fields[0].span.clone(),
+        });
+    };
+    let mut runs = Vec::new();
+    let mut cursor = 0;
+    for field in fields {
+        match text.get(field.span.clone()) {
+            Some(marker) if marker == field.marker => {}
+            found => {
+                return Err(StampError::MarkerMismatch {
+                    path: String::new(),
+                    expected: field.marker.clone(),
+                    found: found.unwrap_or_default().into(),
+                })
+            }
+        }
+        if field.span.start > cursor {
+            runs.push(Run::text(&text[cursor..field.span.start], run.char_shape_id));
+        }
+        runs.push(Run::control(
+            Control::Field {
+                field_type: FieldType::ClickHere,
+                hint_text: Some(field.hint.clone()),
+                help_text: None,
+                name: Some(field.name.clone()),
+                display_text: field.marker.clone(),
+            },
+            run.char_shape_id,
+        ));
+        cursor = field.span.end;
+    }
+    if cursor < text.len() {
+        runs.push(Run::text(&text[cursor..], run.char_shape_id));
+    }
+    Ok(runs)
 }
 
 fn candidate_key(section: usize, path: &str, span: &Range<usize>) -> String {
@@ -327,11 +458,12 @@ fn slot_key(section: usize, path: &str) -> String {
 }
 
 #[derive(Debug, Clone)]
-struct ApprovedField {
-    span: Range<usize>,
-    marker: String,
-    name: String,
-    hint: Option<String>,
+pub(super) struct ApprovedField {
+    pub(super) span: Range<usize>,
+    pub(super) marker: String,
+    pub(super) name: String,
+    pub(super) hint: String,
+    pub(super) order: usize,
 }
 
 #[derive(Debug, Default)]
@@ -340,27 +472,32 @@ struct SpecIndex {
     by_slot: HashMap<String, Vec<ApprovedField>>,
 }
 
-// ── mutation walker — MUST mirror collect_semantic_text_slots paths ──
+// ── mutation walker — MUST mirror collect_stamp_text_slots paths ──
 
-fn transform_section(section: &mut Section, section_idx: usize, index: &SpecIndex) {
-    transform_paragraphs(&mut section.paragraphs, "paragraphs", section_idx, index);
-    let header_count = section.headers.len();
-    for (idx, header) in section.headers.iter_mut().enumerate() {
-        let prefix = if header_count == 1 {
-            "header.paragraphs".to_string()
-        } else {
-            format!("headers[{idx}].paragraphs")
-        };
-        transform_paragraphs(&mut header.paragraphs, &prefix, section_idx, index);
-    }
-    let footer_count = section.footers.len();
-    for (idx, footer) in section.footers.iter_mut().enumerate() {
-        let prefix = if footer_count == 1 {
-            "footer.paragraphs".to_string()
-        } else {
-            format!("footers[{idx}].paragraphs")
-        };
-        transform_paragraphs(&mut footer.paragraphs, &prefix, section_idx, index);
+pub(super) fn visit_stamp_paragraphs_mut(
+    document: &mut Document<Draft>,
+    visitor: &mut impl FnMut(usize, &str, &mut Paragraph),
+) {
+    for (section_idx, section) in document.sections_mut().iter_mut().enumerate() {
+        transform_paragraphs(&mut section.paragraphs, "paragraphs", section_idx, visitor);
+        let header_count = section.headers.len();
+        for (idx, header) in section.headers.iter_mut().enumerate() {
+            let prefix = if header_count == 1 {
+                "header.paragraphs".to_string()
+            } else {
+                format!("headers[{idx}].paragraphs")
+            };
+            transform_paragraphs(&mut header.paragraphs, &prefix, section_idx, visitor);
+        }
+        let footer_count = section.footers.len();
+        for (idx, footer) in section.footers.iter_mut().enumerate() {
+            let prefix = if footer_count == 1 {
+                "footer.paragraphs".to_string()
+            } else {
+                format!("footers[{idx}].paragraphs")
+            };
+            transform_paragraphs(&mut footer.paragraphs, &prefix, section_idx, visitor);
+        }
     }
 }
 
@@ -368,7 +505,7 @@ fn transform_paragraphs(
     paragraphs: &mut [Paragraph],
     prefix: &str,
     section_idx: usize,
-    index: &SpecIndex,
+    visitor: &mut impl FnMut(usize, &str, &mut Paragraph),
 ) {
     for (paragraph_idx, paragraph) in paragraphs.iter_mut().enumerate() {
         let paragraph_prefix = format!("{prefix}[{paragraph_idx}]");
@@ -385,7 +522,7 @@ fn transform_paragraphs(
                             &mut caption.paragraphs,
                             &format!("{table_prefix}.caption.paragraphs"),
                             section_idx,
-                            index,
+                            visitor,
                         );
                     }
                     for (row_idx, row) in table.rows.iter_mut().enumerate() {
@@ -396,7 +533,7 @@ fn transform_paragraphs(
                                     "{table_prefix}.rows[{row_idx}].cells[{cell_idx}].paragraphs"
                                 ),
                                 section_idx,
-                                index,
+                                visitor,
                             );
                         }
                     }
@@ -407,7 +544,7 @@ fn transform_paragraphs(
                             &mut caption.paragraphs,
                             &format!("{run_prefix}.image.caption.paragraphs"),
                             section_idx,
-                            index,
+                            visitor,
                         );
                     }
                 }
@@ -416,78 +553,37 @@ fn transform_paragraphs(
                         control,
                         &format!("{run_prefix}.control"),
                         section_idx,
-                        index,
+                        visitor,
                     );
                 }
                 _ => {}
             }
         }
 
-        // 2) rebuild this paragraph's runs when any spec targets them
-        let needs_rebuild = (0..paragraph.runs.len()).any(|j| {
-            index
-                .by_slot
-                .contains_key(&slot_key(section_idx, &format!("{paragraph_prefix}.runs[{j}].text")))
-        });
-        if !needs_rebuild {
-            continue;
-        }
-        let old_runs = std::mem::take(&mut paragraph.runs);
-        let mut new_runs = Vec::with_capacity(old_runs.len());
-        for (run_idx, run) in old_runs.into_iter().enumerate() {
-            let key = slot_key(section_idx, &format!("{paragraph_prefix}.runs[{run_idx}].text"));
-            let Some(fields) = index.by_slot.get(&key) else {
-                new_runs.push(run);
-                continue;
-            };
-            let RunContent::Text(text) = &run.content else {
-                // Preflight matched these specs against Text-slot candidates
-                // of this exact document under exclusive access.
-                debug_assert!(false, "stamp spec resolved to a non-Text run");
-                new_runs.push(run);
-                continue;
-            };
-            let char_shape = run.char_shape_id;
-            let mut cursor = 0usize;
-            for field in fields {
-                if field.span.start > cursor {
-                    new_runs.push(Run::text(&text[cursor..field.span.start], char_shape));
-                }
-                new_runs.push(Run::control(
-                    Control::Field {
-                        field_type: FieldType::ClickHere,
-                        hint_text: Some(field.hint.clone().unwrap_or_else(|| field.marker.clone())),
-                        help_text: None,
-                        name: Some(field.name.clone()),
-                        display_text: field.marker.clone(),
-                    },
-                    char_shape,
-                ));
-                cursor = field.span.end;
-            }
-            if cursor < text.len() {
-                new_runs.push(Run::text(&text[cursor..], char_shape));
-            }
-        }
-        paragraph.runs = new_runs;
+        visitor(section_idx, &paragraph_prefix, paragraph);
     }
 }
 
-fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, index: &SpecIndex) {
+fn transform_control(
+    control: &mut Control,
+    prefix: &str,
+    section_idx: usize,
+    visitor: &mut impl FnMut(usize, &str, &mut Paragraph),
+) {
     match control {
         Control::TextBox { paragraphs, caption, .. } => {
             transform_paragraphs(
                 paragraphs,
                 &format!("{prefix}.textbox.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
             if let Some(caption) = caption.as_mut() {
                 transform_paragraphs(
                     &mut caption.paragraphs,
                     &format!("{prefix}.textbox.caption.paragraphs"),
                     section_idx,
-                    index,
+                    visitor,
                 );
             }
         }
@@ -496,7 +592,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 paragraphs,
                 &format!("{prefix}.footnote.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         Control::Endnote { paragraphs, .. } => {
@@ -504,7 +600,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 paragraphs,
                 &format!("{prefix}.endnote.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         Control::Ellipse { paragraphs, caption, .. } => {
@@ -512,14 +608,14 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 paragraphs,
                 &format!("{prefix}.ellipse.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
             if let Some(caption) = caption.as_mut() {
                 transform_paragraphs(
                     &mut caption.paragraphs,
                     &format!("{prefix}.ellipse.caption.paragraphs"),
                     section_idx,
-                    index,
+                    visitor,
                 );
             }
         }
@@ -528,14 +624,14 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 paragraphs,
                 &format!("{prefix}.polygon.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
             if let Some(caption) = caption.as_mut() {
                 transform_paragraphs(
                     &mut caption.paragraphs,
                     &format!("{prefix}.polygon.caption.paragraphs"),
                     section_idx,
-                    index,
+                    visitor,
                 );
             }
         }
@@ -544,7 +640,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 &mut caption.paragraphs,
                 &format!("{prefix}.rect.caption.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         Control::Line { caption: Some(caption), .. } => {
@@ -552,7 +648,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 &mut caption.paragraphs,
                 &format!("{prefix}.line.caption.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         Control::Arc { caption: Some(caption), .. } => {
@@ -560,7 +656,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 &mut caption.paragraphs,
                 &format!("{prefix}.arc.caption.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         Control::Curve { caption: Some(caption), .. } => {
@@ -568,7 +664,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 &mut caption.paragraphs,
                 &format!("{prefix}.curve.caption.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         Control::ConnectLine { caption: Some(caption), .. } => {
@@ -576,7 +672,7 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
                 &mut caption.paragraphs,
                 &format!("{prefix}.connect_line.caption.paragraphs"),
                 section_idx,
-                index,
+                visitor,
             );
         }
         _ => {}
@@ -587,22 +683,23 @@ fn transform_control(control: &mut Control, prefix: &str, section_idx: usize, in
 mod tests {
     use hwpforge_core::page::PageSettings;
     use hwpforge_core::table::{Table, TableCell, TableRow};
+    use hwpforge_core::Section;
     use hwpforge_foundation::{CharShapeIndex, HwpUnit, ParaShapeIndex};
 
     use super::super::detect::BuiltinPattern;
     use super::*;
 
-    fn text_para(text: &str) -> Paragraph {
+    pub(super) fn text_para(text: &str) -> Paragraph {
         Paragraph::with_runs(vec![Run::text(text, CharShapeIndex::new(0))], ParaShapeIndex::new(0))
     }
 
-    fn doc_with_paras(paras: Vec<Paragraph>) -> Document {
+    pub(super) fn doc_with_paras(paras: Vec<Paragraph>) -> Document {
         let mut doc = Document::new();
         doc.add_section(Section::with_paragraphs(paras, PageSettings::default()));
         doc
     }
 
-    fn field_spec(c: &StampCandidate, name: &str) -> StampSpec {
+    pub(super) fn field_spec(c: &StampCandidate, name: &str) -> StampSpec {
         StampSpec {
             section: c.section,
             path: c.path.clone(),
@@ -725,7 +822,8 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(name.as_deref(), Some("성명"));
-                    assert_eq!(hint_text.as_deref(), Some("(   )"), "hint defaults to marker");
+                    // 이것을 실패시키는 것: 기본 안내문을 표시 글자로 되돌리기.
+                    assert_eq!(hint_text.as_deref(), Some("성명"), "hint defaults to name");
                     assert_eq!(display_text, "(   )", "body keeps the marker verbatim");
                 }
                 other => panic!("expected ClickHere field, got {other:?}"),
@@ -852,5 +950,206 @@ mod tests {
         let outcome = apply(&mut doc, &specs).unwrap();
         assert_eq!(outcome.stamped.len(), 8);
         assert_eq!(plan(&doc).len(), 0, "walker must reach every planned container");
+    }
+}
+
+#[cfg(test)]
+mod atomic_tests {
+    use super::tests::{doc_with_paras, field_spec, text_para};
+    use super::*;
+    use hwpforge_foundation::{CharShapeIndex, HwpUnit, ParaShapeIndex};
+
+    fn excluded_documents() -> Vec<(Document<Draft>, &'static str)> {
+        use hwpforge_core::control::{FieldBoundary, FieldStart, GroupChild};
+        use hwpforge_core::section::MasterPage;
+        let mut para = text_para("( )");
+        para.add_run(Run::control(
+            Control::Field {
+                field_type: FieldType::ClickHere,
+                hint_text: Some("기존".into()),
+                help_text: None,
+                name: Some("기존".into()),
+                display_text: "기존".into(),
+            },
+            CharShapeIndex::new(0),
+        ));
+        use hwpforge_core::table::{Table, TableCell, TableRow};
+        para.add_run(Run::table(
+            // The label makes the empty cell a candidate wherever the scope allows it.
+            Table::new(vec![TableRow::new(vec![
+                TableCell::new(vec![text_para("라벨")], HwpUnit::new(8000).unwrap()),
+                TableCell::new(vec![text_para("")], HwpUnit::new(8000).unwrap()),
+            ])]),
+            CharShapeIndex::new(0),
+        ));
+        let group = Control::Group {
+            children: vec![GroupChild::Shape(Control::text_box(
+                vec![para.clone()],
+                HwpUnit::ZERO,
+                HwpUnit::ZERO,
+            ))],
+            width: HwpUnit::ZERO,
+            height: HwpUnit::ZERO,
+            frame: hwpforge_core::ObjectFrame::new(),
+            placement: None,
+            inst_id: None,
+        };
+        let memo = Control::memo(vec![para.clone()]);
+        let mut start = FieldStart::default();
+        start.id = "outer".into();
+        start.kind = "BOOKMARK".into();
+        start.annotation = Some(vec![para.clone()]);
+        let annotation = Control::FieldBoundary { boundary: FieldBoundary::Start(Box::new(start)) };
+        let mut result = Vec::new();
+        for (control, path) in [
+            (group, "paragraphs[0].runs[0].control.group.children[0].textbox.paragraphs[0].runs[0].text"),
+            (memo, "paragraphs[0].runs[0].control.memo.paragraphs[0].runs[0].text"),
+            (annotation, "paragraphs[0].runs[0].control.annotation.paragraphs[0].runs[0].text"),
+        ] {
+            let mut host = Paragraph::with_runs(vec![Run::control(control, CharShapeIndex::new(0))], ParaShapeIndex::new(0));
+            if path.contains(".annotation.") {
+                host.add_run(Run::control(Control::FieldBoundary { boundary: FieldBoundary::End { begin_id: "outer".into(), field_id: "".into() } }, CharShapeIndex::new(0)));
+            }
+            result.push((doc_with_paras(vec![host]), path));
+        }
+        let mut master = doc_with_paras(vec![text_para("평문")]);
+        master.sections_mut()[0].master_pages =
+            Some(vec![MasterPage::new(Default::default(), vec![para])]);
+        result.push((master, "master_pages[0].paragraphs[0].runs[0].text"));
+        result
+    }
+
+    // 이것을 실패시키는 것: 제외 문자열 각각 삭제 또는 본문까지 후보에서 제외.
+    #[test]
+    fn stamp_scope_matches_field_editability() {
+        use hwpforge_core::field_inventory::FieldEditability;
+        for (doc, path) in excluded_documents() {
+            assert_eq!(plan(&doc).len(), 0, "{path}");
+            assert_eq!(super::super::plan_cells(&doc).candidates.len(), 0, "{path}");
+            let inventory = FieldInventory::from_sections(doc.sections());
+            let field = inventory
+                .fields()
+                .iter()
+                .find(|field| field.name().as_deref() == Some("기존"))
+                .unwrap();
+            assert_eq!(field.editability(), FieldEditability::UnsupportedRange, "{path}");
+            assert!(!super::super::stamp_scope_supported(path));
+        }
+        use hwpforge_core::table::{Table, TableCell, TableRow};
+        let table = Table::new(vec![TableRow::new(vec![
+            TableCell::new(vec![text_para("라벨")], HwpUnit::new(8000).unwrap()),
+            TableCell::new(vec![text_para("")], HwpUnit::new(8000).unwrap()),
+        ])]);
+        let body = doc_with_paras(vec![
+            text_para("( )"),
+            Paragraph::with_runs(
+                vec![Run::table(table, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+        ]);
+        assert_eq!(plan(&body).len(), 1);
+        assert_eq!(super::super::plan_cells(&body).candidates.len(), 1);
+    }
+
+    // 이것을 실패시키는 것: 후보 필터를 적용하지 않은 채 spec을 승인.
+    #[test]
+    fn stale_scope_specs_are_unknown() {
+        for (mut doc, path) in excluded_documents() {
+            let spec = StampSpec {
+                section: 0,
+                path: path.into(),
+                span: 0..3,
+                marker: "( )".into(),
+                action: StampAction::Ignore,
+            };
+            match apply(&mut doc, &[spec]).unwrap_err() {
+                StampError::UnknownSpec { section, path: actual, span } => {
+                    assert_eq!(section, 0);
+                    assert_eq!(actual, path);
+                    assert_eq!(span, 0..3);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    // 이것을 실패시키는 것: 남은 spec 검사 삭제 또는 사본 대신 원본에 적용.
+    #[test]
+    fn text_commit_missing_target_keeps_document() {
+        let mut doc = doc_with_paras(vec![text_para("□"), text_para("( )")]);
+        let cs = plan(&doc);
+        let mut plan =
+            preflight_text(&doc, &[field_spec(&cs[0], "앞"), field_spec(&cs[1], "뒤")]).unwrap();
+        // An unreachable approved address simulates a walker omitting its second target.
+        plan.edits[1].spec.path = "paragraphs[2].runs[0].text".into();
+        let before = doc.clone();
+        match commit_text(&mut doc, plan).unwrap_err() {
+            StampError::UnknownSpec { section, path, span } => {
+                assert_eq!(section, 0);
+                assert_eq!(path, "paragraphs[2].runs[0].text");
+                assert_eq!(span, 0..3);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(doc, before);
+    }
+
+    // 이것을 실패시키는 것: 실제 소비 순서로 outcome을 정렬.
+    #[test]
+    fn text_preflight_is_read_only_and_commit_keeps_order() {
+        let mut doc = doc_with_paras(vec![text_para("□ ( )")]);
+        let before = doc.clone();
+        let cs = plan(&doc);
+        let planned =
+            preflight_text(&doc, &[field_spec(&cs[1], "뒤"), field_spec(&cs[0], "앞")]).unwrap();
+        assert_eq!(doc, before);
+        let outcome = commit_text(&mut doc, planned).unwrap();
+        assert_eq!(
+            outcome.stamped.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["뒤", "앞"]
+        );
+        let names = doc.sections()[0].paragraphs[0]
+            .runs
+            .iter()
+            .filter_map(|run| match run.content.as_control() {
+                Some(Control::Field { name, .. }) => name.as_deref(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["앞", "뒤"]);
+    }
+
+    // 이것을 실패시키는 것: non-Text를 건너뛰거나 marker 검사 생략.
+    #[test]
+    fn text_commit_rechecks_target_content() {
+        for replacement in [
+            Run::control(Control::bookmark("기존"), CharShapeIndex::new(0)),
+            Run::text("다름", CharShapeIndex::new(0)),
+            Run::text("", CharShapeIndex::new(0)),
+        ] {
+            let mut doc = doc_with_paras(vec![text_para("□")]);
+            let c = plan(&doc).remove(0);
+            let planned = preflight_text(&doc, &[field_spec(&c, "새필드")]).unwrap();
+            doc.sections_mut()[0].paragraphs[0].runs[0] = replacement;
+            let before = doc.clone();
+            let error = commit_text(&mut doc, planned).unwrap_err();
+            match &before.sections()[0].paragraphs[0].runs[0].content {
+                RunContent::Text(text) => match error {
+                    StampError::MarkerMismatch { path, expected, found } => {
+                        assert_eq!(path, "paragraphs[0].runs[0].text");
+                        assert_eq!(expected, "□");
+                        let value = match text.as_str() {
+                            "다름" => "다",
+                            "" => "",
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(found, value);
+                    }
+                    other => panic!("{other:?}"),
+                },
+                _ => assert!(matches!(error, StampError::UnknownSpec { .. })),
+            }
+            assert_eq!(doc, before);
+        }
     }
 }

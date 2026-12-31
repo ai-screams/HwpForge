@@ -7,6 +7,8 @@
 
 #[path = "support/encoding.rs"]
 mod encoding;
+#[path = "support/package.rs"]
+mod package;
 use encoding::minimal_store;
 use hwpforge_core::control::Control;
 use hwpforge_core::image::ImageStore;
@@ -241,6 +243,7 @@ fn short_heading_text_keeps_title_mark() {
 // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
 #[test]
 fn stamper_rejects_unresolved_image_reference() {
+    // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
     use hwpforge_smithy_hwpx::stamp::{HwpxStamper, StamperError};
 
     let store = minimal_store();
@@ -251,10 +254,16 @@ fn stamper_rejects_unresolved_image_reference() {
     );
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
-        vec![Paragraph::with_runs(
-            vec![Run::image(picture, CharShapeIndex::new(0))],
-            ParaShapeIndex::new(0),
-        )],
+        vec![
+            Paragraph::with_runs(
+                vec![Run::text("( )", CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+            Paragraph::with_runs(
+                vec![Run::image(picture, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+        ],
         PageSettings::a4(),
     ));
     let validated = doc.validate().expect("validate");
@@ -268,7 +277,23 @@ fn stamper_rejects_unresolved_image_reference() {
     assert!(outcome.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ImageReferenceUnresolved { reference, .. } if reference == "missing")));
     let base = outcome.bytes;
 
-    let err = HwpxStamper::stamp(&base, &[]).expect_err("누락 그림 참조를 무음 반환하면 안 됨");
+    assert_eq!(HwpxStamper::stamp(&base, &[]).unwrap_err().to_string(), "stamp preflight: unguarded candidate \"( )\" (section 0, paragraphs[0].runs[0].text [0..3]) has no spec — name it or ignore it explicitly");
+    let base = package::splice(&base, "<hp:t>( )</hp:t>", "<hp:t><![CDATA[( )]]></hp:t>");
+    let specs = HwpxStamper::plan_bytes(&base)
+        .unwrap()
+        .into_iter()
+        .map(|c| hwpforge_smithy_hwpx::stamp::StampSpec {
+            section: c.section,
+            path: c.path,
+            span: c.span,
+            marker: c.marker,
+            action: hwpforge_smithy_hwpx::stamp::StampAction::Field {
+                name: "target".into(),
+                hint: None,
+            },
+        })
+        .collect::<Vec<_>>();
+    let err = HwpxStamper::stamp(&base, &specs).expect_err("누락 그림 참조를 무음 반환하면 안 됨");
 
     // `Codec(String)` 이 아니라 typed 경고를 실은 변형이어야 한다.
     let StamperError::SemanticLoss { warnings, others } = &err else {

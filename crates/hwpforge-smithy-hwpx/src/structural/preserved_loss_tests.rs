@@ -1045,3 +1045,202 @@ fn a_missing_picture_keeps_loss_evidence_in_place() {
         HwpxStructuralEditor::delete_paragraphs_with_codec_diagnostics(&base, &[TARGET]).unwrap();
     assert_eq!(out.decode_warnings, decoded.warnings);
 }
+
+fn folded_loss_input() -> Vec<u8> {
+    let mut doc = Document::new();
+    let field = hwpforge_core::Control::memo_with_anchor(
+        vec![paragraph("메모")],
+        vec![Run::text("필드본문", CharShapeIndex::new(0))],
+    );
+    doc.add_section(Section::with_paragraphs(
+        vec![
+            paragraph("처음"),
+            paragraph("삭제"),
+            Paragraph::with_runs(
+                vec![Run::control(field, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+        ],
+        PageSettings::a4(),
+    ));
+    let base = crate::HwpxEncoder::encode(
+        &doc.validate().unwrap(),
+        &crate::style_store_for_preset("default").unwrap(),
+        &ImageStore::new(),
+    )
+    .unwrap();
+    let base = extra(&base, "Scripts/opaque.bin", b"carry");
+    inline(&base, "필드본문")
+}
+
+// 이것을 실패시키는 것: Run 기여 범위를 단일 [span]으로 제한 또는 같은 Run의 중복 범위를 여러 소유자로 계산.
+#[test]
+fn loss_evidence_accepts_one_folded_run_contribution() {
+    use hwpforge_core::node_path::CorePath;
+    let base = folded_loss_input();
+    let mut decoded = HwpxDecoder::decode(&base).unwrap();
+    let path = CorePath::new(0, "paragraphs[2].runs[0]");
+    let node = decoded.source_maps[0].node(&path).unwrap();
+    assert_eq!(node.ranges().len(), 3);
+    let original = xml(&base);
+    let fragments =
+        node.ranges().iter().map(|span| original[span.clone()].to_string()).collect::<Vec<_>>();
+    let mut duplicates = node.ranges().to_vec();
+    duplicates.extend(node.ranges().iter().cloned());
+    decoded.source_maps[0].set_node_ranges(&path, duplicates);
+    let package = RawPackage::read(&base).unwrap();
+    let facts = crate::derived_values::DerivedFacts::collect(&package, &decoded).unwrap();
+    let effects = facts.effects(&[]).unwrap();
+    preserved_loss::check_candidates(&base, &package, &decoded).unwrap();
+    preserved_loss::check_locations(&decoded, &effects).unwrap();
+    let deleted = HwpxStructuralEditor::delete_paragraphs(&base, &[TARGET]).unwrap();
+    let inserted = HwpxStructuralEditor::insert_paragraphs(
+        &base,
+        ParagraphLocator { section: 0, index: 0 },
+        InsertPosition::After,
+        &["추가".into()],
+    )
+    .unwrap();
+    for (output, field_index) in [(deleted, 1), (inserted, 3)] {
+        let decoded = HwpxDecoder::decode(&output).unwrap();
+        let output_xml = xml(&output);
+        let output_node = decoded.source_maps[0]
+            .node(&CorePath::new(0, format!("paragraphs[{field_index}].runs[0]")))
+            .unwrap();
+        assert_eq!(
+            output_node
+                .ranges()
+                .iter()
+                .map(|span| output_xml[span.clone()].to_string())
+                .collect::<Vec<_>>(),
+            fragments
+        );
+        let tree = crate::test_support::xml::Element::parse(&output_xml);
+        assert_eq!(tree.find("hp:fieldBegin").attr("type"), Some("MEMO"));
+        assert_eq!(tree.descendants("hp:t").last().unwrap().text, "필드본문");
+    }
+}
+
+// 이것을 실패시키는 것: 소유자 수를 늘리지 않고 1로 덮어쓰기.
+#[test]
+fn loss_evidence_rejects_duplicate_owners() {
+    use hwpforge_core::node_path::CorePath;
+    let base = inline(&carry_base(), "남음");
+    let mut decoded = HwpxDecoder::decode(&base).unwrap();
+    let owner = decoded.source_maps[0]
+        .node(&CorePath::new(0, "paragraphs[2].runs[0]"))
+        .unwrap()
+        .ranges()
+        .to_vec();
+    decoded.source_maps[0].set_node_ranges(&CorePath::new(0, "paragraphs[0].runs[0]"), owner);
+    let package = RawPackage::read(&base).unwrap();
+    let original = HwpxDecoder::decode(&base).unwrap();
+    let facts = crate::derived_values::DerivedFacts::collect(&package, &original).unwrap();
+    let effects = facts.effects(&[]).unwrap();
+    assert_eq!(
+        preserved_loss::check_locations(&decoded, &effects).unwrap_err().to_string(),
+        "Invalid HWPX structure: unproven input decode loss"
+    );
+}
+
+// 이것을 실패시키는 것: 증거 누락을 허용하거나 warning index 대조 생략.
+#[test]
+fn loss_evidence_rejects_missing_and_reordered_records() {
+    let base = inline(&carry_base(), "남음");
+    let package = RawPackage::read(&base).unwrap();
+    for missing in [true, false] {
+        let mut decoded = HwpxDecoder::decode(&base).unwrap();
+        let evidence = &mut std::sync::Arc::make_mut(decoded.source_basis.as_mut().unwrap()).losses;
+        if missing {
+            evidence.clear();
+        } else {
+            evidence[0].warning = usize::MAX;
+        }
+        assert_eq!(
+            preserved_loss::check_candidates(&base, &package, &decoded).unwrap_err().to_string(),
+            "Invalid HWPX structure: unproven input decode loss"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 증거 없는 경고에서 오류 대신 continue.
+#[test]
+fn loss_evidence_ole_has_no_proof() {
+    let base = body_object(&carry_base(), "남음", "<hp:ole id=\"99\"/>");
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    let package = RawPackage::read(&base).unwrap();
+    assert_eq!(decoded.warnings.iter().filter(|warning| warning.is_content_loss()).count(), 1);
+    assert_eq!(
+        preserved_loss::check_candidates(&base, &package, &decoded).unwrap_err().to_string(),
+        "Invalid HWPX structure: unproven input decode loss"
+    );
+}
+
+fn assert_field_stamp_keeps_loss_source(
+    base: &[u8],
+    cause: crate::decoder::preserved_loss::LossCause,
+) {
+    use crate::decoder::preserved_loss::LossLocation;
+    use crate::stamp::{HwpxStamper, StampAction, StampSpec};
+    let marker = "<hp:p id='991' paraPrIDRef='0' styleIDRef='0' pageBreak='0' columnBreak='0' merged='0'><hp:run charPrIDRef='0'><hp:t>□</hp:t></hp:run></hp:p></hs:sec>";
+    let base = replace(base, SECTION, "</hs:sec>", marker);
+    let decoded = HwpxDecoder::decode(&base).unwrap();
+    assert!(decoded.source_basis.as_ref().unwrap().losses.iter().any(|loss| loss.cause == cause));
+    let requested: Vec<_> = HwpxStamper::plan_bytes(&base)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| StampSpec {
+            section: c.section,
+            path: c.path,
+            span: c.span,
+            marker: c.marker,
+            action: StampAction::Field { name: format!("new{i}"), hint: None },
+        })
+        .collect();
+    assert_eq!(requested.len(), 1);
+    crate::stamp::preserving::PRESERVING_APPLIES.set(0);
+    crate::stamp::preserving::REENCODE_APPLIES.set(0);
+    let result = HwpxStamper::stamp_with_diagnostics(&base, &requested).unwrap();
+    assert_eq!(result.value.outcome.stamped.len(), 1);
+    assert_eq!(result.decode_warnings, decoded.warnings);
+    assert_eq!(
+        (
+            crate::stamp::preserving::PRESERVING_APPLIES.get(),
+            crate::stamp::preserving::REENCODE_APPLIES.get()
+        ),
+        (1, 0)
+    );
+    let before = RawPackage::read(&base).unwrap();
+    let after = RawPackage::read(&result.value.bytes).unwrap();
+    for path in before.entry_paths().filter(|p| *p != SECTION) {
+        assert_eq!(before.read_entry(path).unwrap(), after.read_entry(path).unwrap(), "{path}");
+    }
+    for loss in &decoded.source_basis.as_ref().unwrap().losses {
+        if let LossLocation::Body { part, span, .. } = &loss.location {
+            let raw = &before.read_entry(part).unwrap()[span.clone()];
+            assert!(after.read_entry(part).unwrap().windows(raw.len()).any(|w| w == raw));
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 실제 Field 요청에서 비대상 도형 손실을 거부하거나 원문을 재작성.
+#[test]
+fn field_stamp_preserves_object_loss_source() {
+    use crate::decoder::preserved_loss::LossCause;
+    let extent = body_object(&carry_base(), "남음", &shape());
+    assert_field_stamp_keeps_loss_source(&extent, LossCause::DrawnExtentOnly);
+    let pic = picture("1", r#"<hp:lineShape style="SOLID" width="42"/>"#);
+    let appearance =
+        body_object(&carry_base(), "남음", &object("container", 1000, 1000, "1", &pic));
+    assert_field_stamp_keeps_loss_source(&appearance, LossCause::GroupPictureAppearance);
+}
+
+// 이것을 실패시키는 것: Field 요청에서 비선형 header 순서의 손실 원문을 재작성.
+#[test]
+fn field_stamp_preserves_header_order_source() {
+    assert_field_stamp_keeps_loss_source(
+        &header_order(&carry_base()),
+        crate::decoder::preserved_loss::LossCause::HeaderOnlyNonlinearOrder,
+    );
+}

@@ -228,15 +228,24 @@ fn editor_rust_cases() -> Vec<(&'static str, OpsError)> {
                 )
                 .unwrap_err(),
             ),
-            (
-                ids[3],
+            (ids[3], {
+                let input = if ids[3] == "stamp.admission" {
+                    stamping::admission_input(&document::editable(), cell_package::splice)
+                } else {
+                    bytes.to_vec()
+                };
+                let specs = if ids[3] == "stamp.admission" {
+                    stamping::approved_text(&input)
+                } else {
+                    vec![]
+                };
                 ops::stamp::stamp(
-                    bytes,
-                    &hwpforge::hwpx::stamp::StampMap::Legacy(vec![]),
+                    &input,
+                    &hwpforge::hwpx::stamp::StampMap::Legacy(specs),
                     &Default::default(),
                 )
-                .unwrap_err(),
-            ),
+                .unwrap_err()
+            }),
         ]);
     }
     cases.push((
@@ -252,6 +261,7 @@ fn editor_rust_cases() -> Vec<(&'static str, OpsError)> {
 // FillError::Patch 위임을 FILL_FAILED 로 고정, patch 원본 decode 를 Rejected 로 감싸기,
 // metadata 검사를 원본 decode 뒤로 옮기기, 구역 범위 검사를 Rejected 로, fill 입력 decode 를 Workflow 로.
 fn read_and_io_causes_are_canonical() {
+    // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
     // 이것을 실패시키는 것: 제외 필터 접두사를 `editor.` 가 아닌 값으로 바꾸기.
     // 이것을 실패시키는 것: Codec·Invariant 매핑을 InvalidInput으로 변경, Draft 전용 Rust case 제외 제거.
     // 이것을 실패시키는 것: read 매핑을 InvalidInput으로 치환하거나 NotFound/기타 I/O 매핑을 뒤바꿈.
@@ -392,4 +402,40 @@ fn preserving_insert_uses_admission_code_and_its_own_hint() {
         detail: "admission".into(),
     }));
     assert_eq!(unwrapped.hint(), Some("이 입력은 무손실 재인코드가 증명되지 않아 편집을 거부합니다 (fail-closed) — 텍스트는 to-json(section) → patch, 누름틀은 fill을 사용하세요"));
+}
+
+#[path = "support/stamping.rs"]
+mod stamping;
+
+// 이것을 실패시키는 것: stamp wrapper의 admission 코드 위임 제거 또는 중앙 안내보다 일반 안내를 먼저 선택.
+#[test]
+fn preserving_stamp_uses_admission_code_and_its_own_hint() {
+    use hwpforge_smithy_hwpx::stamp::StamperError as E;
+    use hwpforge_smithy_hwpx::{CodecFailure, CodecStage, HwpxErrorCode};
+    for admission in [
+        E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+        E::UncarriedZipEntries { entries: vec!["Custom/extra.bin".into()] },
+        E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "input".into(),
+        }),
+    ] {
+        let expected_code = match &admission {
+            E::NotRoundTripSafe { .. } | E::Codec(_) => {
+                hwpforge::foundation::diagnostics::OpsCode::InputNotRoundtripSafe
+            }
+            E::UncarriedZipEntries { .. } => {
+                hwpforge::foundation::diagnostics::OpsCode::InputEntriesNotCarried
+            }
+            _ => unreachable!(),
+        };
+        let error = OpsError::Stamper(E::PreservingStampRefused {
+            admission: Box::new(admission),
+            reason: "document: unsupported source".into(),
+        });
+        assert_eq!(error.code(), expected_code);
+        assert_eq!(error.to_string().matches("; source-preserving stamping: ").count(), 1);
+        assert_eq!(error.hint(), Some("원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 그 후보를 \"ignore\"로 지정하세요."));
+    }
 }

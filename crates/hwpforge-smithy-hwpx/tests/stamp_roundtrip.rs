@@ -10,6 +10,10 @@ mod document;
 use document::text_para;
 #[path = "support/encoding.rs"]
 mod encoding;
+#[path = "support/package.rs"]
+mod package;
+#[path = "support/xml.rs"]
+mod xml;
 use encoding::encode;
 use std::collections::BTreeMap;
 
@@ -23,6 +27,70 @@ use hwpforge_smithy_hwpx::stamp::{
 };
 use hwpforge_smithy_hwpx::style_store::{HwpxCharShape, HwpxParaShape, HwpxStyleStore};
 use hwpforge_smithy_hwpx::{HwpxDecoder, HwpxEncoder, HwpxFiller};
+
+// 이것을 실패시키는 것: 원문 보존 대신 입장 재인코드를 먼저 실행.
+#[test]
+fn stamping_keeps_header_and_auxiliary_payload_for_text_and_empty_cell() {
+    use hwpforge_core::table::grid::GridCoord;
+    use hwpforge_smithy_hwpx::stamp::{CellStampAction, CellStampSpec, StampRequestV2};
+    let width = HwpUnit::new(8000).unwrap();
+    let mut host = Paragraph::new(ParaShapeIndex::new(0));
+    host.add_run(Run::table(
+        Table::new(vec![TableRow::new(vec![
+            TableCell::new(vec![text_para("성명")], width),
+            TableCell::new(vec![text_para("")], width),
+        ])]),
+        CharShapeIndex::new(0),
+    ));
+    let mut doc = Document::new();
+    doc.add_section(Section::with_paragraphs(
+        vec![text_para("앞□뒤"), host],
+        PageSettings::default(),
+    ));
+    let base = package::append_entry(&encode(doc), "Custom/extra.bin", b"keep");
+    let candidate = HwpxStamper::plan_bytes(&base).unwrap().remove(0);
+    let text = vec![StampSpec {
+        section: candidate.section,
+        path: candidate.path,
+        span: candidate.span,
+        marker: candidate.marker,
+        action: StampAction::Field { name: "A".into(), hint: None },
+    }];
+    let request = StampRequestV2 {
+        schema_version: 2,
+        source_sha256: HwpxStamper::plan_bytes_v2(&base).unwrap().source_sha256,
+        text,
+        cells: vec![CellStampSpec {
+            table: 0,
+            at: GridCoord::new(0, 1),
+            label: None,
+            action: CellStampAction::Field { name: "B".into(), hint: "입력".into() },
+        }],
+    };
+    let stamped = HwpxStamper::stamp_v2(&base, &request).unwrap();
+    assert_eq!(
+        package::part(&stamped.bytes, "Contents/header.xml"),
+        package::part(&base, "Contents/header.xml")
+    );
+    assert_eq!(package::part(&stamped.bytes, "Custom/extra.bin"), "keep");
+    let tree = xml::Element::parse(&package::section_xml(&stamped.bytes));
+    let fields = tree.descendants("hp:fieldBegin");
+    assert_eq!(fields.iter().map(|f| f.attr("name")).collect::<Vec<_>>(), [Some("A"), Some("B")]);
+    assert_eq!(tree.descendants("hp:fieldEnd").len(), 2);
+    let filled = HwpxFiller::fill(
+        &stamped.bytes,
+        &BTreeMap::from([("A".into(), "선택".into()), ("B".into(), "홍길동".into())]),
+    )
+    .unwrap();
+    assert_eq!(
+        HwpxFiller::list_fields(&filled.bytes)
+            .unwrap()
+            .iter()
+            .map(|f| f.current.as_str())
+            .collect::<Vec<_>>(),
+        ["선택", "홍길동"]
+    );
+}
 
 #[test]
 fn stamped_document_round_trips_through_fields_and_fill() {
@@ -143,6 +211,7 @@ fn stamped_output_decode_encode_is_a_fixed_point() {
 
 #[test]
 fn stamper_stamps_bytes_and_builds_manifest() {
+    // 이것을 실패시키는 것: 검증 후 원본 header에 주석을 덧붙여 재작성.
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
         vec![text_para("성명: (   )")],
@@ -163,6 +232,11 @@ fn stamper_stamps_bytes_and_builds_manifest() {
 
     let result = HwpxStamper::stamp(&base, &specs).expect("stamp");
     assert_eq!(result.outcome.stamped.len(), 1);
+    // 이것을 실패시키는 것: 검증 후 원본 header에 주석을 덧붙여 재작성.
+    assert_eq!(
+        package::part(&result.bytes, "Contents/header.xml"),
+        package::part(&base, "Contents/header.xml")
+    );
 
     // manifest invariants
     let m = &result.manifest;
@@ -190,7 +264,8 @@ fn stamper_stamps_bytes_and_builds_manifest() {
 }
 
 #[test]
-fn stamper_rejects_input_with_uncarried_zip_entries() {
+fn stamper_preserves_extra_package_entries() {
+    // 이것을 실패시키는 것: 재인코드 ZIP carry 검사 삭제.
     use std::io::{Cursor, Write};
 
     let mut doc = Document::new();
@@ -218,13 +293,24 @@ fn stamper_rejects_input_with_uncarried_zip_entries() {
         marker: candidates[0].marker.clone(),
         action: StampAction::Field { name: "슬롯".into(), hint: None },
     }];
-    let err = HwpxStamper::stamp(&tampered, &specs).unwrap_err();
-    match err {
-        StamperError::UncarriedZipEntries { entries } => {
-            assert_eq!(entries, vec!["Custom/extra.bin".to_string()]);
-        }
-        other => panic!("expected UncarriedZipEntries, got {other}"),
-    }
+    let result = HwpxStamper::stamp(&tampered, &specs).unwrap();
+    assert_eq!(package::part(&result.bytes, "Custom/extra.bin"), "payload");
+    assert_eq!(
+        package::part(&result.bytes, "Contents/header.xml"),
+        package::part(&tampered, "Contents/header.xml")
+    );
+    // 이것을 실패시키는 것: 보존 자격 탈락 뒤 ZIP carry 검사를 삭제.
+    let fallback =
+        package::splice(&tampered, "<hp:t>(   )</hp:t>", "<hp:t><![CDATA[(   )]]></hp:t>");
+    let StamperError::PreservingStampRefused { admission, reason } =
+        HwpxStamper::stamp(&fallback, &specs).unwrap_err()
+    else {
+        panic!("missing combined refusal")
+    };
+    assert!(reason.contains("cdata"));
+    assert!(
+        matches!(*admission, StamperError::UncarriedZipEntries { entries } if entries == ["Custom/extra.bin"])
+    );
 }
 
 // ── 에러 Display 표면 (거부 메시지가 CLI/MCP 힌트의 원천) ────────────
@@ -296,6 +382,7 @@ fn stamper_error_display_names_the_rejection() {
 
 #[test]
 fn stamp_v2_cells_end_to_end() {
+    // 이것을 실패시키는 것: 검증 후 원본 header에 주석을 덧붙여 재작성.
     use hwpforge_core::table::grid::GridCoord;
     use hwpforge_smithy_hwpx::stamp::{
         plan_cells, CellLabelClaim, CellStampAction, CellStampSpec, StampOriginV2, StampRequestV2,
@@ -373,6 +460,11 @@ fn stamp_v2_cells_end_to_end() {
         ],
     };
     let result = HwpxStamper::stamp_v2(&bytes, &request).expect("stamp_v2");
+    // 이것을 실패시키는 것: 검증 후 원본 header에 주석을 덧붙여 재작성.
+    assert_eq!(
+        package::part(&result.bytes, "Contents/header.xml"),
+        package::part(&bytes, "Contents/header.xml")
+    );
 
     // outcome + delta records
     assert_eq!(result.outcome.text.stamped.len(), 1);

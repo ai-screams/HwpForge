@@ -389,7 +389,10 @@ pub fn cli_error(cmd: Command, err: OpsError) -> CliError {
         OpsError::StructuralEdit(
             hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused { .. }
             | hwpforge_smithy_hwpx::StructuralEditError::PreservingInsertRefused { .. },
-        ) => {
+        )
+        | OpsError::Stamper(hwpforge_smithy_hwpx::stamp::StamperError::PreservingStampRefused {
+            ..
+        }) => {
             return CliError::new(
                 CliCode::Ops(canonical),
                 cli_message(cmd, canonical, err.to_string()),

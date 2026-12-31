@@ -132,10 +132,10 @@ fn specs(input: &[u8]) -> Vec<StampSpec> {
         .collect()
 }
 
-// 이것을 실패시키는 것: carry 원본을 출력 파일명으로 조회하거나 legacy stamp가 원본 대신 캐시 없는 baseline을 carry에 전달.
+// 이것을 실패시키는 것: stamp source part를 원래 읽기 순서 대신 파일 번호로 조회.
 #[test]
 fn stamp_keeps_caches_in_reading_order_without_cross_section_transfer() {
-    check_matrix(false, |input, _| {
+    check_matrix(true, |input, _| {
         let result = HwpxStamper::stamp_with_diagnostics(input, &specs(input)).unwrap();
         assert_eq!(
             hwpforge_smithy_hwpx::HwpxFiller::list_fields(&result.value.bytes).unwrap().len(),
@@ -145,10 +145,10 @@ fn stamp_keeps_caches_in_reading_order_without_cross_section_transfer() {
     });
 }
 
-// 이것을 실패시키는 것: carry 원본을 출력 파일명으로 조회하거나 v2 stamp가 원본 대신 캐시 없는 baseline을 carry에 전달.
+// 이것을 실패시키는 것: v2 stamp source part를 원래 읽기 순서 대신 파일 번호로 조회.
 #[test]
 fn stamp_v2_keeps_caches_in_reading_order_without_cross_section_transfer() {
-    check_matrix(false, |input, _| {
+    check_matrix(true, |input, _| {
         let plan = HwpxStamper::plan_bytes_v2(input).unwrap();
         let request = StampRequestV2 {
             schema_version: 2,
@@ -163,4 +163,37 @@ fn stamp_v2_keeps_caches_in_reading_order_without_cross_section_transfer() {
         );
         result.value.bytes
     });
+}
+
+// 이것을 실패시키는 것: 재인코드 cache carry 원본을 cache 없는 admission bytes로 바꿈.
+#[test]
+fn stamp_fallback_keeps_caches_in_reading_order_without_cross_section_transfer() {
+    for v2 in [false, true] {
+        check_matrix(false, |input, _| {
+            let input = package::splice(
+                input,
+                "<hp:t>성명: (   )</hp:t>",
+                "<hp:t><![CDATA[성명: (   )]]></hp:t>",
+            );
+            let fields = specs(&input);
+            let bytes = if v2 {
+                let plan = HwpxStamper::plan_bytes_v2(&input).unwrap();
+                HwpxStamper::stamp_v2(
+                    &input,
+                    &StampRequestV2 {
+                        schema_version: 2,
+                        source_sha256: plan.source_sha256,
+                        text: fields,
+                        cells: vec![],
+                    },
+                )
+                .unwrap()
+                .bytes
+            } else {
+                HwpxStamper::stamp(&input, &fields).unwrap().bytes
+            };
+            assert_eq!(hwpforge_smithy_hwpx::HwpxFiller::list_fields(&bytes).unwrap().len(), 1);
+            bytes
+        });
+    }
 }

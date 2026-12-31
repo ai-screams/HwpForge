@@ -144,7 +144,20 @@ fn deep_group_plan_small_stack() {
             PageSettings::a4(),
         ));
         let candidates = stamp::plan(&d);
-        assert!(candidates.len() == 1 && candidates[0].marker == "@");
+        // 이것을 실패시키는 것: 묶음 범위를 후보에 포함.
+        assert_eq!(candidates.len(), 0);
+        // No candidate is expected, so check separately that the walk got to the leaf.
+        let mut reached = false;
+        hwpforge_core::field_inventory::FieldInventory::visit_flows(
+            d.sections(),
+            |_, paragraphs, _| {
+                reached |= paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.runs)
+                    .any(|run| run.content.as_text() == Some("@ "));
+            },
+        );
+        assert!(reached);
     });
 }
 

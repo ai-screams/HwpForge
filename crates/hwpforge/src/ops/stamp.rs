@@ -7,11 +7,12 @@
 //!
 //! # Fail-closed
 //!
-//! Stamping regenerates the package, so it runs behind the admission gate
-//! (no-op round-trip equality plus a ZIP closed-world check) and refuses to
-//! emit bytes when the encode reports semantic loss. Both refusals live in
-//! `smithy-hwpx`; this module only classifies them
-//! (`ENCODE_SEMANTIC_LOSS` and the `INPUT_NOT_ROUNDTRIP_SAFE` family).
+//! Stamping first tries safe source editing, including Hancom-saved input.
+//! Body bytes outside edits and the header stay unchanged. Changed and affected
+//! following paragraphs lose their line layout records; existing Preview is
+//! removed with `PREVIEW_REMOVED`. If source editing is unsafe, the existing
+//! admission checks and whole-document re-encoding apply. If admission also
+//! fails, the error keeps both reasons. All-ignore requests return original bytes.
 //!
 //! # Two manifest shapes
 //!
@@ -41,30 +42,11 @@
 //! [`stamp_plan`] is a query: it decodes and projects, so it reports the
 //! decoder's warnings ([`OpsWarning::Decode`]).
 //!
-//! [`stamp`] runs both halves of the codec, so it reports both, in that
-//! order: **what decoding the input reported ([`OpsWarning::Decode`]), then
-//! what the successful encode raised ([`OpsWarning::Encode`])**.
-//!
-//! The decode half is the admission gate's read of the input — the decode
-//! whose document this stamp mutates, so it is the one that says what the
-//! codec could not carry across the regeneration. Three further decodes run
-//! and none is reported: the gate re-decodes its own no-op encode, the v2
-//! fixed-point check decodes a re-encode, and the manifest re-reads the
-//! output. Each reads a package that is either discarded or derived from the
-//! decode already reported, so carrying them would report one document's
-//! losses more than once.
-//!
-//! The encode half is the other half of the fail-closed contract: an encode
-//! that loses meaning produces no bytes, and an encode that succeeds hands
-//! back its **non-semantic** warnings. Only the encode that produced the
-//! output is reported — the admission gate and the v2 fixed-point check also
-//! encode, but those packages are discarded verification artefacts.
-//!
-//! That encode list is empty for every document available today: the only
-//! non-semantic `EncodeWarning` is `LayoutCacheDropped`, which the encoder
-//! raises only under `EncodeOptions::emit_layout_cache`, an opt-in a
-//! preserve-first editor must never set. It is carried rather than discarded
-//! so a future warning needs no API change.
+//! [`stamp`] reports the input decode warnings once, followed by hint-cleaning
+//! warnings and, on the source-preserving path, any `PREVIEW_REMOVED` warning.
+//! The re-encoding path keeps the successful output encode's non-semantic
+//! warnings. Discarded verification artefacts do not add duplicate diagnostics.
+//! An encode that loses meaning returns `ENCODE_SEMANTIC_LOSS` without bytes.
 
 use std::path::{Path, PathBuf};
 
@@ -279,9 +261,8 @@ pub struct StampOutput {
     /// Guarded candidates left untouched because no spec approved them,
     /// both classes combined.
     pub skipped_guarded: usize,
-    /// What decoding the input reported, then the successful encode's
-    /// non-semantic warnings — see the module docs for the order and for
-    /// which of the codec passes on this path are reported.
+    /// Input decode warnings once, then output diagnostics for hint cleaning,
+    /// Preview removal or successful re-encoding. See the module docs for order.
     pub warnings: Vec<OpsWarning>,
 }
 
@@ -406,8 +387,7 @@ pub fn stamp(
             )
         }
     };
-    // Documented order: the input decode first, then the encode that produced
-    // the output.
+    // Report the input decode first, then diagnostics for the successful output.
     let mut warnings: Vec<OpsWarning> =
         decode_warnings.into_iter().map(OpsWarning::Decode).collect();
     warnings.extend(encode_warnings.into_iter().map(OpsWarning::Encode));

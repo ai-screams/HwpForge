@@ -6130,6 +6130,33 @@ mod group_tests {
             .replace("</hp:rect>", r#"<hp:sz width="1000" widthRelTo="ABSOLUTE" height="1000" heightRelTo="ABSOLUTE" protect="0"/></hp:rect>"#)
     }
 
+    fn cdata_stamp_input(bytes: &[u8]) -> (Vec<u8>, Vec<crate::stamp::StampSpec>) {
+        let mut package = crate::raw_package::RawPackage::read(bytes).unwrap();
+        let part = package.section_path(0).unwrap();
+        let xml = package.read_text_entry(&part).unwrap().replace("</hs:sec>", "<hp:p id=\"999\" paraPrIDRef=\"0\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"0\"><hp:t><![CDATA[( )]]></hp:t></hp:run></hp:p></hs:sec>");
+        package.replace_text_entry(&part, xml);
+        let bytes = package.write().unwrap();
+        let specs = crate::stamp::HwpxStamper::plan_bytes(&bytes)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| crate::stamp::StampSpec {
+                section: c.section,
+                path: c.path,
+                span: c.span,
+                marker: c.marker,
+                action: crate::stamp::StampAction::Field { name: format!("field{i}"), hint: None },
+            })
+            .collect();
+        (bytes, specs)
+    }
+    fn admission(error: crate::stamp::StamperError) -> crate::stamp::StamperError {
+        let crate::stamp::StamperError::PreservingStampRefused { admission, reason } = error else {
+            panic!("missing combined refusal")
+        };
+        assert!(!reason.is_empty());
+        *admission
+    }
     fn assert_loss_rejects_editors(bytes: &[u8], kind: &str) {
         use crate::stamp::{HwpxStamper, StampRequestV2, StamperError, STAMP_MAP_VERSION};
         let check = |component: String, diff_path: String| {
@@ -6142,22 +6169,20 @@ mod group_tests {
             assert_eq!(component, format!("input decode: CONTENT_LOST {kind}"), "{diff_path}");
             assert!(diff_path.starts_with("Contents/section0.xml:"), "{diff_path}");
         };
-        match HwpxStamper::stamp(bytes, &[]) {
-            Err(StamperError::NotRoundTripSafe { component, diff_path }) => {
-                check(component, diff_path)
-            }
+        assert_eq!(HwpxStamper::stamp(bytes, &[]).unwrap().bytes, bytes);
+        let (fallback, specs) = cdata_stamp_input(bytes);
+        match admission(HwpxStamper::stamp(&fallback, &specs).unwrap_err()) {
+            StamperError::NotRoundTripSafe { component, diff_path } => check(component, diff_path),
             other => panic!("stamp v1: {other:?}"),
         }
         let request = StampRequestV2 {
             schema_version: STAMP_MAP_VERSION,
-            source_sha256: crate::patch::sha256_hex(bytes),
-            text: Vec::new(),
+            source_sha256: crate::patch::sha256_hex(&fallback),
+            text: specs,
             cells: Vec::new(),
         };
-        match HwpxStamper::stamp_v2(bytes, &request) {
-            Err(StamperError::NotRoundTripSafe { component, diff_path }) => {
-                check(component, diff_path)
-            }
+        match admission(HwpxStamper::stamp_v2(&fallback, &request).unwrap_err()) {
+            StamperError::NotRoundTripSafe { component, diff_path } => check(component, diff_path),
             other => panic!("stamp v2: {other:?}"),
         }
         match crate::HwpxCellEditor::set_cells(bytes, &[]) {
@@ -6171,6 +6196,8 @@ mod group_tests {
     /// 이것을 실패시키는 것: head/tail 모양/크기 손실 경고 또는 편집 차단 삭제.
     #[test]
     fn discarded_arrow_endpoints_reject_editors_in_both_hosts() {
+        // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
+        // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
         for grouped in [false, true] {
             for side in ["head", "tail"] {
                 for unknown in ["Style", "Sz"] {
@@ -6181,7 +6208,8 @@ mod group_tests {
                     let good = encode(&HwpxDecoder::decode(&package_with_group(&shape)).unwrap());
                     // Start from a stable package, so refusal must be this loss,
                     // not unrelated ZIP carry or pre-existing geometry drift.
-                    crate::stamp::HwpxStamper::stamp(&good, &[]).unwrap();
+                    let (stamp_input, requested) = cdata_stamp_input(&good);
+                    crate::stamp::HwpxStamper::stamp(&stamp_input, &requested).unwrap();
                     crate::HwpxCellEditor::set_cells(&good, &[]).unwrap();
                     let xml = section0_xml(&good);
                     let old = format!(
@@ -6220,14 +6248,18 @@ mod group_tests {
         };
         assert!(!warning.is_content_loss());
         crate::stamp::reject_input_content_loss(&[warning]).unwrap();
-        let stamped = crate::stamp::HwpxStamper::stamp(&bytes, &[]).unwrap();
-        assert!(section0_xml(&stamped.bytes).contains("headSz=\"LARGE_LARGE\""));
+        let (stamp_input, requested) = cdata_stamp_input(&bytes);
+        let stamped = crate::stamp::HwpxStamper::stamp(&stamp_input, &requested).unwrap();
+        let tree = crate::test_support::xml::Element::parse(&section0_xml(&stamped.bytes));
+        assert_eq!(tree.find("hp:lineShape").attr("headSz"), Some("LARGE_LARGE"));
         crate::HwpxCellEditor::set_cells(&bytes, &[]).unwrap();
     }
 
     /// 이것을 실패시키는 것: 면 없음+무늬 손실 진단/독립·묶음 공용 경로 삭제.
     #[test]
     fn transparent_pattern_background_is_located_and_rejects_editors() {
+        // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
+        // 이것을 실패시키는 것: 보존 사유를 버리고 admission 오류만 반환.
         for grouped in [false, true] {
             let brush = r##"<hc:fillBrush><hc:winBrush faceColor="none" hatchColor="#000000" hatchStyle="SLASH" alpha="0"/></hc:fillBrush>"##;
             let shape = loss_test_rect().replace("</hp:rect>", &format!("{brush}</hp:rect>"));
@@ -6250,7 +6282,8 @@ mod group_tests {
                 .warnings
                 .iter()
                 .any(crate::DecodeWarning::is_content_loss));
-            crate::stamp::HwpxStamper::stamp(&opaque, &[]).unwrap();
+            let (stamp_input, requested) = cdata_stamp_input(&opaque);
+            crate::stamp::HwpxStamper::stamp(&stamp_input, &requested).unwrap();
             crate::HwpxCellEditor::set_cells(&opaque, &[]).unwrap();
         }
     }
@@ -6265,20 +6298,22 @@ mod group_tests {
             assert!(diff_path.starts_with("Contents/section0.xml:"), "{surface}: {diff_path}");
         };
 
-        match HwpxStamper::stamp(&bytes, &[]) {
-            Err(StamperError::NotRoundTripSafe { component, diff_path }) => {
+        assert_eq!(HwpxStamper::stamp(&bytes, &[]).unwrap().bytes, bytes);
+        let (fallback, specs) = cdata_stamp_input(&bytes);
+        match admission(HwpxStamper::stamp(&fallback, &specs).unwrap_err()) {
+            StamperError::NotRoundTripSafe { component, diff_path } => {
                 check(&component, &diff_path, "stamp v1");
             }
             other => panic!("{name} stamp v1: {other:?}"),
         }
         let request = StampRequestV2 {
             schema_version: STAMP_MAP_VERSION,
-            source_sha256: crate::patch::sha256_hex(&bytes),
-            text: Vec::new(),
+            source_sha256: crate::patch::sha256_hex(&fallback),
+            text: specs,
             cells: Vec::new(),
         };
-        match HwpxStamper::stamp_v2(&bytes, &request) {
-            Err(StamperError::NotRoundTripSafe { component, diff_path }) => {
+        match admission(HwpxStamper::stamp_v2(&fallback, &request).unwrap_err()) {
+            StamperError::NotRoundTripSafe { component, diff_path } => {
                 check(&component, &diff_path, "stamp v2");
             }
             other => panic!("{name} stamp v2: {other:?}"),
@@ -6301,6 +6336,8 @@ mod group_tests {
     /// 지우는 것 (그 표면만 다른 결과가 된다).
     #[test]
     fn editors_refuse_an_input_with_a_slanted_group_child() {
+        // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
+        // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
         let doc = HwpxDecoder::decode(&fixture("group-slanted-child.hwpx")).unwrap();
         assert_eq!(lost_kinds(&doc.warnings), ["group_child_transform"]);
         assert_refused_by_stamp_and_set_cell("group-slanted-child.hwpx", "group_child_transform");
@@ -6311,14 +6348,18 @@ mod group_tests {
     /// already differs and the older admission check refuses it first.
     #[test]
     fn editors_refuse_an_input_with_a_sheared_group_child() {
+        // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
+        // 이것을 실패시키는 것: 보존 사유를 버리고 admission 오류만 반환.
         use crate::stamp::{HwpxStamper, StamperError};
         use crate::{CellEditError, HwpxCellEditor};
         let bytes = fixture("group-sheared-child.hwpx");
         let doc = HwpxDecoder::decode(&bytes).unwrap();
         assert_eq!(lost_kinds(&doc.warnings), ["group_child_transform"]);
+        assert_eq!(HwpxStamper::stamp(&bytes, &[]).unwrap().bytes, bytes);
+        let (fallback, specs) = cdata_stamp_input(&bytes);
         assert!(matches!(
-            HwpxStamper::stamp(&bytes, &[]),
-            Err(StamperError::NotRoundTripSafe { .. })
+            admission(HwpxStamper::stamp(&fallback, &specs).unwrap_err()),
+            StamperError::NotRoundTripSafe { .. }
         ));
         assert!(matches!(
             HwpxCellEditor::set_cells(&bytes, &[]),
@@ -6335,12 +6376,13 @@ mod group_tests {
     fn editors_accept_an_input_with_an_object_inside_a_group_child() {
         use crate::stamp::{HwpxStamper, StampRequestV2, STAMP_MAP_VERSION};
         use crate::HwpxCellEditor;
-        let bytes = fixture("group-nested-table.hwpx");
-        HwpxStamper::stamp(&bytes, &[]).expect("stamp v1");
+        let original = fixture("group-nested-table.hwpx");
+        let (bytes, requested) = cdata_stamp_input(&original);
+        HwpxStamper::stamp(&bytes, &requested).expect("stamp v1");
         let request = StampRequestV2 {
             schema_version: STAMP_MAP_VERSION,
             source_sha256: crate::patch::sha256_hex(&bytes),
-            text: Vec::new(),
+            text: requested,
             cells: Vec::new(),
         };
         HwpxStamper::stamp_v2(&bytes, &request).expect("stamp v2");
@@ -6374,6 +6416,7 @@ mod group_tests {
     /// 옮기는 것 (stamp v1·v2·set-cell 각각 — 그 표면이 `NotRoundTripSafe` 로 바뀐다).
     #[test]
     fn uncarried_entries_keep_their_code_over_lost_content() {
+        // 이것을 실패시키는 것: 재인코드 ZIP carry 검사 삭제.
         use crate::stamp::{HwpxStamper, StampRequestV2, StamperError, STAMP_MAP_VERSION};
         use crate::{CellEditError, HwpxCellEditor};
         let bytes = with_uncarried_entry(&fixture("group-slanted-child.hwpx"));
@@ -6381,18 +6424,20 @@ mod group_tests {
         assert_eq!(lost_kinds(&doc.warnings), ["group_child_transform"]);
 
         let uncarried = |entries: &[String]| entries == ["Preview/PrvText.txt"];
-        match HwpxStamper::stamp(&bytes, &[]) {
-            Err(StamperError::UncarriedZipEntries { entries }) if uncarried(&entries) => {}
+        assert_eq!(HwpxStamper::stamp(&bytes, &[]).unwrap().bytes, bytes);
+        let (fallback, specs) = cdata_stamp_input(&bytes);
+        match admission(HwpxStamper::stamp(&fallback, &specs).unwrap_err()) {
+            StamperError::UncarriedZipEntries { entries } if uncarried(&entries) => {}
             other => panic!("stamp v1: {other:?}"),
         }
         let request = StampRequestV2 {
             schema_version: STAMP_MAP_VERSION,
-            source_sha256: crate::patch::sha256_hex(&bytes),
-            text: Vec::new(),
+            source_sha256: crate::patch::sha256_hex(&fallback),
+            text: specs,
             cells: Vec::new(),
         };
-        match HwpxStamper::stamp_v2(&bytes, &request) {
-            Err(StamperError::UncarriedZipEntries { entries }) if uncarried(&entries) => {}
+        match admission(HwpxStamper::stamp_v2(&fallback, &request).unwrap_err()) {
+            StamperError::UncarriedZipEntries { entries } if uncarried(&entries) => {}
             other => panic!("stamp v2: {other:?}"),
         }
         match HwpxCellEditor::set_cells(&bytes, &[]) {

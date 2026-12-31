@@ -109,7 +109,7 @@ pub fn run_plan(file: &Path, json_mode: bool) {
     }
 }
 
-/// Run the `stamp` command (admission-gated apply + manifest).
+/// Run the `stamp` command (source-preserving apply with admission/re-encode fallback + manifest).
 pub fn run(
     file: &Path,
     map: &PathBuf,

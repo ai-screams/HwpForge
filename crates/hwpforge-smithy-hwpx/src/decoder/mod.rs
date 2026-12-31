@@ -197,22 +197,6 @@ impl HwpxDocument {
         }
         Ok(())
     }
-    pub(crate) fn require_source_slot(&self, section: usize, path: &str) -> HwpxResult<()> {
-        let Some(core) = self.document.sections().get(section) else {
-            return Ok(());
-        };
-        if !crate::patch::collect_semantic_text_slots(core, section).iter().any(|s| s.path == path)
-        {
-            return Ok(());
-        }
-        let key = hwpforge_core::node_path::CorePath::new(section, path);
-        if self.source_map(section).and_then(|m| m.node(&key)).is_none() {
-            return Err(crate::HwpxError::InvalidStructure {
-                detail: format!("internal decoder source-map defect: no slot {path}"),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// 디코드 중 표면화된 비치명 경고.

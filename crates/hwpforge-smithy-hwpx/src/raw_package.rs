@@ -171,11 +171,19 @@ impl RawPackage {
                     return Err(violation(MIMETYPE_PART, "must be stored uncompressed"));
                 }
             }
+            let rewritten: std::collections::HashSet<_> = changes
+                .rewritten
+                .iter()
+                .map(|path| {
+                    crate::work::tick();
+                    path.as_str()
+                })
+                .collect();
             let mut deleted = std::collections::BTreeSet::new();
             for path in &changes.deleted {
                 let entry = original.index_by_path.get(path).map(|&i| &original.entries[i]);
                 if !deleted.insert(path)
-                    || changes.rewritten.contains(path)
+                    || rewritten.contains(path.as_str())
                     || entry.is_none_or(|entry| entry.opaque)
                 {
                     return Err(violation(path, "invalid deletion declaration"));
@@ -195,7 +203,7 @@ impl RawPackage {
                     .get(entry.path.as_str())
                     .map(|&i| &after[i])
                     .ok_or_else(|| violation(&entry.path, "missing part"))?;
-                if changes.rewritten.contains(&entry.path) {
+                if rewritten.contains(entry.path.as_str()) {
                     continue;
                 }
                 if !same {
@@ -213,7 +221,7 @@ impl RawPackage {
                     let before = &original.entries[i];
                     !Self::is_directory_placeholder(&before.path, before.opaque)
                 });
-                if !was_content && !changes.rewritten.contains(path) {
+                if !was_content && !rewritten.contains(path.as_str()) {
                     return Err(violation(path, "undeclared new part"));
                 }
             }
@@ -244,8 +252,16 @@ impl RawPackage {
     }
 
     pub(crate) fn read(bytes: &[u8]) -> HwpxResult<Self> {
+        Self::read_with_limits(bytes, MAX_ENTRY_SIZE, MAX_TOTAL_SIZE)
+    }
+
+    pub(crate) fn read_with_limits(
+        bytes: &[u8],
+        max_entry: u64,
+        max_total: u64,
+    ) -> HwpxResult<Self> {
         let reader = PackageReader::new(bytes)?;
-        let mut package = Self::read_capped(bytes, MAX_ENTRY_SIZE, MAX_TOTAL_SIZE)?;
+        let mut package = Self::read_capped(bytes, max_entry, max_total)?;
         package.order = reader.order;
         Ok(package)
     }
