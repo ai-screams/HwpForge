@@ -186,7 +186,7 @@ impl WidthPlan {
                     Some(part),
                     Some(&self.at),
                     if scaled {
-                        "Table/column widths use container proportions and final-column rounding remainder"
+                        "Columns are scaled to the table width and rounded at the column edges"
                     } else {
                         "Cell width preferences differ from the resolved column widths"
                     },
