@@ -121,7 +121,8 @@ fn nested_table_width_deferred_diagnostics_preserve_source_order() {
     let width = d.warnings.iter().position(|w| w.action() == "use_container").unwrap();
     let shade = d.warnings.iter().position(|w| w.loss() == "cell_background").unwrap();
     assert!(width < shade);
-    assert_eq!(d.warnings[width].count(), 2);
+    assert_eq!(d.warnings[width].count(), 1);
+    assert_eq!(count(&d, "table_width", "use_columns"), 1);
     assert_eq!(d.warnings[width].location(), Some("tblW#5"));
 }
 
@@ -178,7 +179,7 @@ fn nested_table_width_overflow_fails_closed_and_narrow_columns_pass() {
         (grid(100, 100), Some(500)),
     ] {
         let input = inner("auto", "0", &g, "");
-        let body = format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{input}</w:tc></w:tr></w:tbl>");
+        let body = format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/><w:tblLayout w:type='fixed'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{input}</w:tc></w:tr></w:tbl>");
         let decoded = decode_docx(&package(&body, &[]));
         assert_eq!(decoded.is_err(), column.is_none());
         if let Some(column) = column {
@@ -214,19 +215,25 @@ fn nested_table_width_diagnostics_do_not_move_deferred_list_warnings() {
     assert!(!d.warnings.iter().any(|w| w.loss() == "table_width"));
 }
 
-const CELL_WIDTH_BODIES: [(&str, &str, u64); 4] = [
-    ("auto", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='auto'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>", 1),
-    ("nil", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='nil'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>", 1),
-    ("auto_with_cell_width", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='auto'/><w:tcW w:type='auto'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>", 2),
-    ("nil_with_cell_width", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='nil'/><w:tcW w:type='auto'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>", 2),
+const CELL_WIDTH_BODIES: [(&str, &str); 4] = [
+    ("auto", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='auto'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"),
+    ("nil", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='nil'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"),
+    ("auto_with_cell_width", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='auto'/><w:tcW w:type='auto'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"),
+    ("nil_with_cell_width", "<w:tbl><w:tblPr><w:tblW w:w='2000'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tblW w:type='nil'/><w:tcW w:type='auto'/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"),
 ];
 
 // 이것을 실패시키는 것: 칸 tblW를 표의 지연 경로로 보내거나 즉시 폭 진단을 누락.
 #[test]
 fn cell_table_width_warnings_preserve_first_location_and_count() {
-    for (name, body, expected_count) in CELL_WIDTH_BODIES {
+    for (name, body) in CELL_WIDTH_BODIES {
         let d = decode_docx(&package(body, &[])).unwrap();
-        let warnings: Vec<_> = d.warnings.iter().filter(|w| w.loss() == "table_width").collect();
+        // An automatic cell width reports the columns instead.
+        assert_eq!(count(&d, "table_width", "use_columns"), u64::from(body.contains("<w:tcW")));
+        let warnings: Vec<_> = d
+            .warnings
+            .iter()
+            .filter(|w| w.loss() == "table_width" && w.action() != "use_columns")
+            .collect();
         assert_eq!(warnings.len(), 1, "{name}");
         let w = warnings[0];
         assert_eq!(
@@ -235,7 +242,7 @@ fn cell_table_width_warnings_preserve_first_location_and_count() {
                 "DOCX_TABLE_WIDTH_APPROXIMATED",
                 "table_width",
                 "use_container",
-                expected_count,
+                1,
                 Some("text/body.xml"),
                 Some("tblW#11"),
             ),
@@ -390,10 +397,10 @@ fn zero_width_columns_do_not_refuse_the_document() {
         narrow_cells(&d),
         [(vec![0, 1500], vec!["".into(), "b".into()]), (vec![0], vec!["x".into()])]
     );
-    // Three columns that each round up leave the last one less than nothing.
+    // Three columns round up when rounded one by one; together they still fit.
     let cells = "<w:tc><w:p/></w:tc>".repeat(4);
     let body = format!("<w:tbl><w:tblPr><w:tblW w:w='0.4' w:type='dxa'/></w:tblPr><w:tblGrid><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/><w:gridCol w:w='1'/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl><w:p/>");
-    assert!(decode_docx(&package(&body, &[])).is_err());
+    assert_eq!(narrow_cells(&narrow_decode(&body))[0].0, [1, 0, 1, 0]);
     // A negative width stays a malformed grid.
     let body = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w='-1'/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>";
     assert!(decode_docx(&package(body, &[])).is_err());

@@ -158,10 +158,10 @@ fn width_rounding_and_conflicts() {
     );
     assert_eq!(
         tables(&d)[0].rows[0].cells.iter().map(|c| c.width.as_i32()).collect::<Vec<_>>(),
-        [33, 33, 34]
+        [33, 34, 33]
     );
     assert!(d.warnings.iter().any(|w| w.code() == "DOCX_TABLE_WIDTH_APPROXIMATED"));
-    // One unit shared by three columns: rounding leaves the first two without
+    // One unit shared by three columns: rounding leaves two of them without
     // width, and the document still converts with every column.
     let d = read(
         ZERO_MARGIN_STYLE,
@@ -169,7 +169,7 @@ fn width_rounding_and_conflicts() {
     );
     assert_eq!(
         tables(&d)[0].rows[0].cells.iter().map(|c| c.width.as_i32()).collect::<Vec<_>>(),
-        [0, 0, 1]
+        [0, 1, 0]
     );
 }
 // 이것을 실패시키는 것: printable_width 사용 또는 pct를 원본 숫자로 계산.
@@ -776,7 +776,7 @@ fn non_absolute_width_ignores_numeric_syntax() {
                 let d = structure(&small_table(&pr, &cells));
                 assert_eq!(tables(&d)[0].rows[0].cells[0].paragraphs[0].text_content(), "A");
                 assert!(d.warnings.iter().any(|w| w.code() == "DOCX_TABLE_WIDTH_APPROXIMATED"
-                    && w.action() == "use_container"));
+                    && w.action() == if cell_width { "use_columns" } else { "use_container" }));
             }
         }
     }

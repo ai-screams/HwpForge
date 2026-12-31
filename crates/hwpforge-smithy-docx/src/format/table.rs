@@ -398,15 +398,15 @@ pub(crate) fn width(
             .transpose()
             .map(Option::flatten),
         Some("auto" | "nil" | "pct") => {
-            warn(
-                w,
-                part,
-                at,
-                Kind::TableWidthApproximated,
-                "table_width",
-                "use_container",
-                "Relative or automatic width uses the container and known column proportions",
-            )?;
+            let (action, message) = if e.name == "tcW" {
+                ("use_columns", "Relative or automatic cell width uses the table grid or the other cells of its column")
+            } else {
+                (
+                    "use_container",
+                    "Relative or automatic width uses the container and known column proportions",
+                )
+            };
+            warn(w, part, at, Kind::TableWidthApproximated, "table_width", action, message)?;
             Ok(None)
         }
         _ => {

@@ -3,11 +3,21 @@ use super::*;
 /// Word ends a table it shrank to the text area half a point inside that area.
 const SHRUNK_TABLE_GAP: std::ops::RangeInclusive<i64> = 1..=100;
 
-/// Rounds `weight / total` of `width`; every value is a nonnegative HwpUnit.
-fn share(weight: i32, total: i64, width: i32) -> Option<i32> {
-    let total = i128::from(total);
-    let scaled = i128::from(weight).checked_mul(i128::from(width))?;
-    i32::try_from((scaled * 2 + total) / (total * 2)).ok()
+/// Scales columns to `width`. Rounding the column edges, not the columns, keeps every
+/// column at zero or more and the total exact.
+fn scale(columns: &[i32], width: i32) -> Option<Vec<i32>> {
+    let total = i128::from(sum(columns));
+    let (mut before, mut edge) = (0_i128, 0_i128);
+    columns
+        .iter()
+        .map(|column| {
+            before += i128::from(*column);
+            let next = (before * i128::from(width) * 2 + total).checked_div(total * 2)?;
+            let value = next - edge;
+            edge = next;
+            i32::try_from(value).ok()
+        })
+        .collect()
 }
 fn sum(columns: &[i32]) -> i64 {
     columns.iter().map(|v| i64::from(*v)).sum()
@@ -112,14 +122,14 @@ impl WidthPlan {
         let known = self.columns(target.or(limit));
         let missing = known.iter().filter(|v| v.is_none()).count() as i64;
         let stated: i64 = known.iter().flatten().map(|v| i64::from(*v)).sum();
-        let natural = i32::try_from(stated).ok().filter(|v| *v <= HwpUnit::MAX_VALUE);
+        // Without a declared width the columns decide, unless they are not all known or
+        // an automatic layout does not fit the area it is limited to.
+        let limited_by = limit.filter(|limit| i64::from(*limit) < stated);
+        let by_container = missing > 0 || limited_by.is_some();
         let width = match target {
             Some(width) => width,
-            None if missing > 0 => container,
-            None => {
-                let natural = natural.ok_or_else(error)?;
-                limit.map_or(natural, |limit| natural.min(limit))
-            }
+            None if by_container => container,
+            None => i32::try_from(stated).map_err(|_| error())?,
         };
         // Columns nothing describes share what the others leave.
         let rest = (i64::from(width) - stated).max(0);
@@ -133,35 +143,17 @@ impl WidthPlan {
                 })
             })
             .collect();
-        let total = sum(&columns);
-        if total <= 0 {
-            return Err(error());
-        }
-        let scaled = missing > 0 || total != i64::from(width);
+        let scaled = missing > 0 || sum(&columns) != i64::from(width);
         if let Some(diagnostic) = &self.width_diagnostic {
             // The warning says that the container set the width.
-            if i64::from(width) != stated {
+            if by_container {
                 diagnostic.container.set(true);
             } else {
                 diagnostic.grid.set(true);
             }
         }
-        let mut output = Vec::with_capacity(columns.len());
-        let mut used = 0_i32;
-        for (i, weight) in columns.iter().enumerate() {
-            let value = if i + 1 == columns.len() {
-                width.checked_sub(used).ok_or_else(error)?
-            } else {
-                share(*weight, total, width).ok_or_else(error)?
-            };
-            // Rounding may leave a narrow column no width; the table keeps the column.
-            if value < 0 {
-                return Err(error());
-            }
-            used = used.checked_add(value).ok_or_else(error)?;
-            output.push(value);
-        }
-        let columns = output;
+        // Rounding may leave a narrow column no width; the table keeps the column.
+        let columns = scale(&columns, width).ok_or_else(error)?;
         table.width = Some(HwpUnit::new(width).map_err(|_| error())?);
         let margin = table.in_margin.unwrap_or_default();
         let mut approximate = scaled;
@@ -260,10 +252,22 @@ fn move_anchors(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 이것을 실패시키는 것: 비율 분모를 무시하거나 컨테이너 폭을 곱하지 않음.
+    // 이것을 실패시키는 것: 열을 따로 반올림해 나머지를 한 열에 몰거나 음수 열을 만듦, 합이 폭과 달라짐.
     #[test]
-    fn share_uses_container_width() {
-        assert_eq!(share(1, 2, 1000), Some(500));
+    fn scaled_columns_are_never_negative_and_fill_the_width() {
+        for (columns, width, expected) in [
+            (vec![1, 1], 1000, vec![500, 500]),
+            (vec![1, 1, 1], 100, vec![33, 34, 33]),
+            (vec![4000, 4000, 4000, 1], 5000, vec![1667, 1666, 1667, 0]),
+            (vec![2000, 4000], 6000, vec![2000, 4000]),
+        ] {
+            assert_eq!(scale(&columns, width), Some(expected));
+        }
+        let columns: Vec<i32> = [vec![1000; 29], vec![1]].concat();
+        let scaled = scale(&columns, 43200).unwrap();
+        assert!(scaled.iter().all(|v| *v >= 0));
+        assert_eq!(sum(&scaled), 43200);
+        assert_eq!(scale(&[0, 0], 100), None);
     }
     // 이것을 실패시키는 것: 열의 첫 칸만 봄, 병합 폭을 열 수로 나눔, 넓은 병합을 먼저 처리,
     // 남은 폭의 나눗셈 나머지를 버림, 모자란 병합 폭을 넓히지 않음.

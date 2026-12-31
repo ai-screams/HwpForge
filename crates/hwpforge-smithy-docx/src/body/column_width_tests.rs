@@ -1,7 +1,9 @@
-//! Table and column widths. Word's own output supplies the expected widths of every
-//! case except the ones that say otherwise.
+//! Table and column widths. The rules come from Word's own output. Where a table fills
+//! or shrinks to the text area Word stops half a point inside it, and the importer uses
+//! the whole area; comments mark the cases that were not measured.
 use super::tests::package;
 use crate::{decode_docx, DocxDecoded};
+use hwpforge_core::table::TableRow;
 
 const AUTO: &str = "<w:tblW w:w='0' w:type='auto'/>";
 const FIXED: &str = "<w:tblW w:w='0' w:type='auto'/><w:tblLayout w:type='fixed'/>";
@@ -40,10 +42,10 @@ fn read(body: &str, styles: &str) -> DocxDecoded {
 fn widths(d: &DocxDecoded) -> Vec<Vec<Vec<i32>>> {
     let mut out = Vec::new();
     d.document.for_each_table(|t| {
-        let rows: Vec<Vec<i32>> =
-            t.rows.iter().map(|r| r.cells.iter().map(|c| c.width.as_i32() / 5).collect()).collect();
-        assert_eq!(rows[0].iter().sum::<i32>(), t.width.unwrap().as_i32() / 5);
-        out.push(rows);
+        let first = t.rows[0].cells.iter().map(|c| c.width.as_i32());
+        assert_eq!(first.sum::<i32>(), t.width.unwrap().as_i32());
+        let row = |r: &TableRow| r.cells.iter().map(|c| c.width.as_i32() / 5).collect();
+        out.push(t.rows.iter().map(row).collect());
     });
     out
 }
@@ -161,6 +163,8 @@ fn layout_is_inherited_and_overridden() {
 #[test]
 fn only_container_widths_warn() {
     for (properties, cells, container, fitted, expected) in [
+        // The container sets the width even when the known columns happen to equal it.
+        (AUTO, [None, Some(8640)], 1, 1, [0, 8639]),
         (AUTO, [Some(2000), Some(4000)], 0, 0, [2000, 4000]),
         (AUTO, [Some(6000), Some(6000)], 1, 1, [4320, 4320]),
         // Not measured in Word: an unknown column takes what the text area leaves.
@@ -171,4 +175,23 @@ fn only_container_widths_warn() {
         assert_eq!((count(&d, "use_container"), count(&d, "fit_columns")), (container, fitted));
         assert_eq!(widths(&d), [[expected.to_vec()]]);
     }
+}
+// 이것을 실패시키는 것: 열을 따로 반올림해 마지막 열이 음수가 된 문서를 거부, 줄일 수 있는 표의 큰 합을 거부.
+#[test]
+fn extreme_columns_do_not_refuse_the_document() {
+    let uneven: Vec<_> = [4000, 4000, 4000, 1].map(|w| (1, Some(w), "")).to_vec();
+    let d = read(&table(&dxa(1000), &[250; 4], &[&uneven]), "");
+    assert_eq!(widths(&d)[0][0].len(), 4);
+    let huge = Some(10_000_001);
+    let d = read(&pair(AUTO, [10_000_001; 2], [huge, huge]), "");
+    assert_eq!(widths(&d), [[[4320, 4320]]]);
+}
+// 이것을 실패시키는 것: 격자를 쓴 칸의 자동 폭을 담는 폭을 썼다고 알림.
+#[test]
+fn automatic_cell_widths_report_the_column_source() {
+    let body = pair(AUTO, [2000, 4000], [Some(1), Some(1)])
+        .replace("<w:tcW w:w='1' w:type='dxa'/>", "<w:tcW w:w='0' w:type='auto'/>");
+    let d = read(&body, "");
+    assert_eq!(widths(&d), [[[2000, 4000]]]);
+    assert_eq!((count(&d, "use_columns"), count(&d, "use_container")), (2, 0));
 }
