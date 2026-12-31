@@ -1830,7 +1830,7 @@ impl Body<'_> {
             std::mem::take(&mut self.tables.pending),
             &mut self.paragraphs,
             &boundaries,
-            content_width.as_i32(),
+            (content_width.as_i32(), true),
             self.part,
             self.warnings,
         )?;
@@ -2085,6 +2085,8 @@ mod table_tests;
 
 #[cfg(test)]
 mod auto_spacing_tests;
+#[cfg(test)]
+mod column_width_tests;
 
 #[cfg(test)]
 mod table_horizontal_placement_tests;

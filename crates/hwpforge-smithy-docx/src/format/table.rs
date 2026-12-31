@@ -33,6 +33,7 @@ pub(crate) struct TableProperties {
     pub(crate) width_kind: WidthKind,
     // The one declaration this width came from; the declaration list has another owner.
     pub(crate) width_diagnostic: Option<Rc<WidthDiagnostic>>,
+    pub(crate) fixed: Option<bool>,
     pub(crate) indent: Option<i32>,
     pub(crate) alignment: Option<TableAlignment>,
     pub(crate) bidi: Option<bool>,
@@ -110,6 +111,9 @@ impl TableProperties {
             if b.is_some() {
                 *a = b;
             }
+        }
+        if other.fixed.is_some() {
+            self.fixed = other.fixed;
         }
         if other.indent.is_some() {
             self.indent = other.indent;
@@ -250,7 +254,17 @@ impl TableProperties {
                 Ok(TableProperty::Headers)
             }
             (TableProperty::Headers, "header") => omitted(part, at, w),
-            (TableProperty::Root, "tblLayout") => omitted(part, at, w),
+            (TableProperty::Root, "tblLayout") => match attr(e, "type") {
+                Some(kind @ ("fixed" | "autofit")) => {
+                    self.fixed = Some(kind == "fixed");
+                    Ok(TableProperty::Leaf)
+                }
+                None => {
+                    self.fixed = Some(false);
+                    Ok(TableProperty::Leaf)
+                }
+                _ => omitted(part, at, w),
+            },
             (TableProperty::Root | TableProperty::CellRoot, "shd") => {
                 warn(
                     w,

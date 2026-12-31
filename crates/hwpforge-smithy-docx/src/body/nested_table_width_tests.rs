@@ -16,7 +16,7 @@ fn grid(a: i32, b: i32) -> String {
 }
 fn decode(inner: &str, nested: bool) -> DocxDecoded {
     let body = if nested {
-        format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>")
+        format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/><w:tblLayout w:type='fixed'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl>")
     } else {
         format!("{inner}<w:sectPr><w:pgSz w:w='2052' w:h='16838'/><w:pgMar w:top='0' w:right='0' w:bottom='0' w:left='0' w:header='0' w:footer='0' w:gutter='0'/></w:sectPr>")
     };
@@ -49,7 +49,6 @@ fn nested_table_width_preserves_known_grid() {
             assert_eq!(t.rows[0].cells[1].width.as_i32(), b * 5);
             assert_eq!(count(&d, "table_width", "use_container"), 0);
             assert_eq!(count(&d, "table_width", "fit_columns"), 0);
-            assert_eq!(count(&d, "table_width_conflict", "use_grid"), 0);
         }
     }
 }
@@ -60,6 +59,7 @@ fn nested_table_width_unknown_percentage_and_top_level() {
         ("unknown", "3402", true, 0, 1),
         ("pct", "5000", true, 1, 0),
         ("pct", "2500", true, 1, 0),
+        // The page limits a table of the text; no cell width has to shrink with it.
         ("auto", "0", false, 1, 0),
     ] {
         let d = decode(&inner(kind, value, &grid(1701, 1701), ""), nested);
@@ -70,7 +70,6 @@ fn nested_table_width_unknown_percentage_and_top_level() {
         assert_eq!(count(&d, "table_width", "fit_columns"), 1);
         assert_eq!(count(&d, "table_width", "use_container"), container);
         assert_eq!(count(&d, "table_width_type", "omit"), unsupported);
-        assert_eq!(count(&d, "table_width_conflict", "use_grid"), 0);
         if unsupported == 1 {
             let w = d.warnings.iter().find(|w| w.loss() == "table_width_type").unwrap();
             assert_eq!(w.code(), "DOCX_UNSUPPORTED_ATTRIBUTE");
@@ -79,38 +78,38 @@ fn nested_table_width_unknown_percentage_and_top_level() {
         }
     }
 }
-// 이것을 실패시키는 것: dxa 충돌 진단 제거/중복, tcW 충돌까지 숨김.
+// 이것을 실패시키는 것: 명시한 표 폭 대신 grid 합계 사용, 열을 맞춘 사실이나 tcW 충돌의 경고 누락.
 #[test]
 fn nested_table_width_conflicts_are_distinct() {
     let d = decode(&inner("dxa", "2000", &grid(1134, 1134), ""), true);
-    assert_eq!(tables(&d)[1].width.unwrap().as_i32(), 11340);
-    assert_eq!(count(&d, "table_width_conflict", "use_grid"), 1);
-    assert_eq!(count(&d, "table_width", "fit_columns"), 0);
+    assert_eq!(tables(&d)[1].width.unwrap().as_i32(), 10000);
+    assert_eq!(count(&d, "table_width", "fit_columns"), 1);
     let d = decode(&inner("auto", "0", &grid(1134, 1134), "<w:tcW w:w='1000'/>"), true);
     assert_eq!(tables(&d)[1].rows[0].cells[0].width.as_i32(), 5670);
     assert_eq!(count(&d, "table_width", "use_container"), 0);
     assert_eq!(count(&d, "table_width", "fit_columns"), 1);
     assert_eq!(
         d.warnings.iter().find(|w| w.action() == "fit_columns").unwrap().message(),
-        "Cell width preferences differ from preserved table grid widths"
+        "Cell width preferences differ from the resolved column widths"
     );
 }
-// 이것을 실패시키는 것: tcW로 보완한 weights를 원본 grid로 오인, 불완전 grid 진단 억제.
+// 이것을 실패시키는 것: 열 정보가 없는 표의 진단 억제, 명시한 표 폭을 고정 배치 바깥 칸으로 제한.
 #[test]
-fn nested_table_width_incomplete_grid_retains_approximation() {
-    for (kind, g, cell, container) in [
-        ("auto", "", "", 1),
+fn nested_table_width_with_an_incomplete_grid() {
+    for (kind, g, cell, width, approximated) in [
+        ("auto", "", "", 10260, 1),
         (
             "dxa",
             "<w:tblGrid><w:gridCol/><w:gridCol w:w='1701'/></w:tblGrid>",
             "<w:tcW w:w='1701'/>",
+            17010,
             0,
         ),
     ] {
         let d = decode(&inner(kind, "3402", g, cell), true);
-        assert_eq!(tables(&d)[1].width.unwrap().as_i32(), 10260);
-        assert_eq!(count(&d, "table_width", "use_container"), container);
-        assert_eq!(count(&d, "table_width", "fit_columns"), 1);
+        assert_eq!(tables(&d)[1].width.unwrap().as_i32(), width);
+        assert_eq!(count(&d, "table_width", "use_container"), approximated);
+        assert_eq!(count(&d, "table_width", "fit_columns"), approximated);
     }
 }
 
@@ -133,11 +132,12 @@ fn nested_table_width_inherited_declarations_are_settled_once() {
     let styled = inner("absent", "0", &grid(1134, 1134), "")
         .replace("<w:tblPr>", "<w:tblPr><w:tblStyle w:val='s'/>");
     let outer = |content: &str| {
-        format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/></w:tblPr><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>")
+        format!("<w:tbl><w:tblPr><w:tblW w:w='2268'/><w:tblLayout w:type='fixed'/></w:tblPr><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>")
     };
+    let unknown = styled.replace(&grid(1134, 1134), "");
     for (body, expected) in [
         (outer(&format!("{styled}{styled}")), 0),
-        (format!("{styled}{}", outer(&styled)), 1),
+        (format!("{unknown}{}", outer(&styled)), 1),
         ("<w:p/>".to_string(), 1),
         (outer(&styled.replace("</w:tblPr>", "<w:tblW w:type='pct' w:w='5000'/></w:tblPr>")), 2),
     ] {
@@ -202,7 +202,7 @@ fn nested_table_width_diagnostics_do_not_move_deferred_list_warnings() {
     let nested = inner("auto", "0", &grid(1134, 1134), "")
         .replacen("<w:p/>", &item("b"), 1)
         .replacen("<w:p/>", &item("c"), 1);
-    let body = format!("{}<w:tbl><w:tblPr><w:tblW w:w='2268'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{nested}{}</w:tc></w:tr></w:tbl>{}<w:sectPr><w:docGrid w:type='lines'/></w:sectPr>",item("a"),item("d"),item("e"));
+    let body = format!("{}<w:tbl><w:tblPr><w:tblW w:w='2268'/><w:tblLayout w:type='fixed'/></w:tblPr><w:tblGrid><w:gridCol w:w='2268'/></w:tblGrid><w:tr><w:tc>{nested}{}</w:tc></w:tr></w:tbl>{}<w:sectPr><w:docGrid w:type='lines'/></w:sectPr>",item("a"),item("d"),item("e"));
     let d = decode_docx(&package(&body, &[("numbering", "numbering.xml", &numbering)])).unwrap();
     let warnings = d
         .warnings
@@ -249,12 +249,14 @@ fn cell_table_width_warnings_preserve_first_location_and_count() {
 fn table_width_declarations_are_finalized_in_each_context() {
     for kind in ["auto", "nil"] {
         for nested in [false, true] {
-            let d = decode(&inner(kind, "0", &grid(1134, 1134), ""), nested);
-            assert_eq!(count(&d, "table_width", "use_container"), if nested { 0 } else { 1 });
+            for (grid, expected) in [(grid(500, 500), 0), (String::new(), 1)] {
+                let d = decode(&inner(kind, "0", &grid, ""), nested);
+                assert_eq!(count(&d, "table_width", "use_container"), expected);
+            }
         }
         for context in ["tblPr", "tcPr"] {
             let styles = format!("<w:styles xmlns:w='{}'><w:style w:type='table' w:styleId='T'><w:{context}><w:tblW w:type='{kind}'/></w:{context}></w:style></w:styles>", super::tests::W);
-            let body = "<w:tbl><w:tblPr><w:tblStyle w:val='T'/></w:tblPr><w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+            let body = "<w:tbl><w:tblPr><w:tblStyle w:val='T'/></w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
             let d = decode_docx(&package(body, &[("styles", "styles.xml", &styles)])).unwrap();
             assert_eq!(
                 count(&d, "table_width", "use_container"),
@@ -401,9 +403,14 @@ const FIELD: &str = "<w:p><w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:i
 // Its warning waits for the end of the document, like the table width warning.
 const LINK: &str =
     "<w:p><w:hyperlink w:anchor='x' w:tooltip='t'><w:r><w:t>A</w:t></w:r></w:hyperlink></w:p>";
-fn one_cell(properties: &str, grid: bool, content: &str) -> String {
-    let grid = if grid { "<w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid>" } else { "" };
-    format!("<w:tbl><w:tblPr>{properties}</w:tblPr>{grid}<w:tr><w:tc><w:tcPr><w:tcW w:w='2000' w:type='dxa'/></w:tcPr>{content}</w:tc></w:tr></w:tbl>")
+// Without `known` nothing states the column, so an automatic table takes its container.
+fn one_cell(properties: &str, known: bool, content: &str) -> String {
+    let (grid, width) = if known {
+        ("<w:tblGrid><w:gridCol w:w='2000'/></w:tblGrid>", "<w:tcW w:w='2000' w:type='dxa'/>")
+    } else {
+        ("", "")
+    };
+    format!("<w:tbl><w:tblPr>{properties}</w:tblPr>{grid}<w:tr><w:tc><w:tcPr>{width}</w:tcPr>{content}</w:tc></w:tr></w:tbl>")
 }
 fn delayed(d: &DocxDecoded) -> Vec<(&str, u64, Option<&str>)> {
     d.warnings
@@ -422,9 +429,9 @@ fn delayed(d: &DocxDecoded) -> Vec<(&str, u64, Option<&str>)> {
 fn auto_width_warning_keeps_its_place_among_other_warnings() {
     const AUTO: &str = "<w:tblW w:type='auto'/>";
     const NIL: &str = "<w:tblW w:type='nil'/>";
-    let kept = |properties| one_cell(properties, true, "<w:p/>");
-    // A nested table with a complete grid keeps the grid; its declaration does not warn.
-    let discarded = one_cell("<w:tblW w:w='2000'/>", true, &(kept(AUTO) + "<w:p/>"));
+    let kept = |properties| one_cell(properties, false, "<w:p/>");
+    // A table whose columns are known does not need its container and does not warn.
+    let discarded = one_cell(AUTO, true, "<w:p/>");
     for (body, expected) in [
         (
             format!("{FIELD}{}", kept(AUTO)),
@@ -436,14 +443,14 @@ fn auto_width_warning_keeps_its_place_among_other_warnings() {
         ),
         (
             format!("{discarded}{FIELD}{}", kept(NIL)),
-            vec![("field_function", 1, None), ("table_width", 1, Some("tblW#36"))],
+            vec![("field_function", 1, None), ("table_width", 1, Some("tblW#26"))],
         ),
         (
-            one_cell(AUTO, true, LINK),
+            one_cell(AUTO, false, LINK),
             vec![("table_width", 1, Some("tblW#5")), ("hyperlink_target", 1, None)],
         ),
         (
-            format!("{LINK}{}", one_cell(AUTO, true, LINK)),
+            format!("{LINK}{}", one_cell(AUTO, false, LINK)),
             vec![("hyperlink_target", 2, None), ("table_width", 1, Some("tblW#9"))],
         ),
     ] {
@@ -469,7 +476,7 @@ fn auto_width_warning_keeps_its_place_among_numbering_warnings() {
     let numbering = format!("<w:numbering xmlns:w='{}'><w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num></w:numbering>", super::tests::W);
     let body = |outer: &str, inner: &str, tail: &str| {
         let nested = one_cell(inner, false, &item("c"));
-        let table = one_cell(outer, true, &format!("{}{nested}{}", item("b"), item("d")));
+        let table = one_cell(outer, false, &format!("{}{nested}{}", item("b"), item("d")));
         format!("{}{table}{}{tail}<w:p/>", item("a"), item("e"))
     };
     for (body, expected) in [
@@ -479,11 +486,11 @@ fn auto_width_warning_keeps_its_place_among_numbering_warnings() {
         ),
         (
             body("", AUTO, ""),
-            vec![("list_numbering_split", 4, None), ("table_width", 1, Some("tblW#27"))],
+            vec![("list_numbering_split", 4, None), ("table_width", 1, Some("tblW#24"))],
         ),
         (
             body("", "", &one_cell(AUTO, false, "<w:p/>")),
-            vec![("list_numbering_split", 4, None), ("table_width", 1, Some("tblW#54"))],
+            vec![("list_numbering_split", 4, None), ("table_width", 1, Some("tblW#50"))],
         ),
     ] {
         let d =
@@ -496,7 +503,7 @@ fn auto_width_warning_keeps_its_place_among_numbering_warnings() {
 // 경고 기록 한 번이 선언 수만큼 비교하게 하는 것.
 #[test]
 fn auto_width_declarations_do_not_lengthen_warning_lookups() {
-    let table = one_cell("<w:tblW w:type='auto'/>", true, "<w:p/>");
+    let table = one_cell("<w:tblW w:type='auto'/>", false, "<w:p/>");
     let hidden = "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>A</w:t></w:r></w:p>";
     let body = table.repeat(256) + &hidden.repeat(1024);
     crate::warning::take_lookups();

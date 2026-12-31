@@ -75,11 +75,12 @@ struct Saved {
 pub(super) struct WidthPlan {
     at: Location,
     columns: Vec<Option<i32>>,
-    recovered_widths: Vec<(usize, usize, i32)>,
+    /// Column, span and width of every source cell that states one.
+    preferences: Vec<(usize, usize, i32)>,
     width: Option<i32>,
     width_kind: properties::WidthKind,
     width_diagnostic: Option<Rc<properties::WidthDiagnostic>>,
-    nested: bool,
+    fixed: bool,
     cells: Vec<CellWidth>,
 }
 struct CellWidth {
@@ -639,20 +640,15 @@ impl Body<'_> {
     }
     pub(super) fn finish_table(&mut self, at: &Location) -> Result<()> {
         let source = self.tables.stack.pop().unwrap();
-        // Recover widths before removing merge continuations. Previously admitted
-        // grids keep their established width plan and warning decisions.
-        let recovered_widths = if source.grid_present && source.grid.len() < source.columns {
-            source
-                .rows
-                .iter()
-                .flat_map(|r| &r.cells)
-                .filter_map(|c| {
-                    c.properties.width.flatten().map(|width| (c.col, usize::from(c.span), width))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // Merge continuations state widths too, and assembly removes them.
+        let preferences = source
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .filter_map(|c| {
+                c.properties.width.flatten().map(|width| (c.col, usize::from(c.span), width))
+            })
+            .collect();
         let Saved { paragraphs, origins, pending_shapes, pending_tables, layout_known } =
             source.saved;
         self.paragraphs = paragraphs;
@@ -716,8 +712,7 @@ impl Body<'_> {
             heights.apply(&mut table.rows, self.part)?;
         }
         table.placement = placement;
-        plan.nested = self.tables.inside();
-        plan.recovered_widths = recovered_widths;
+        plan.preferences = preferences;
         // A real empty paragraph supplies canonical styles to synthesized cells and table holders.
         self.empty_container_paragraph(at, false)?;
         let holder = self.paragraphs.last_mut().unwrap();
@@ -1144,11 +1139,11 @@ fn assemble(
         WidthPlan {
             at,
             columns,
-            recovered_widths: Vec::new(),
+            preferences: Vec::new(),
             width: properties.width.flatten(),
             width_kind: properties.width_kind,
             width_diagnostic: properties.width_diagnostic,
-            nested: false,
+            fixed: properties.fixed == Some(true),
             cells: plans,
         },
         height_input,

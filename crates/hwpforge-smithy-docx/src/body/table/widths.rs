@@ -1,43 +1,95 @@
 use super::*;
 
-// Widths remain rational until each final column is rounded once.
-#[derive(Clone, Copy)]
-struct Fraction {
-    n: i128,
-    d: i128,
+/// Word ends a table it shrank to the text area half a point inside that area.
+const SHRUNK_TABLE_GAP: std::ops::RangeInclusive<i64> = 1..=100;
+
+/// Rounds `weight / total` of `width`; every value is a nonnegative HwpUnit.
+fn share(weight: i32, total: i64, width: i32) -> Option<i32> {
+    let total = i128::from(total);
+    let scaled = i128::from(weight).checked_mul(i128::from(width))?;
+    i32::try_from((scaled * 2 + total) / (total * 2)).ok()
 }
-impl Fraction {
-    fn new(n: i128, d: i128) -> Self {
-        let g = gcd(n, d);
-        Self { n: n / g, d: d / g }
-    }
-    fn add(self, b: Self) -> Option<Self> {
-        let g = gcd(self.d, b.d);
-        let d = self.d.checked_mul(b.d / g)?;
-        Some(Self::new(self.n.checked_mul(b.d / g)?.checked_add(b.n.checked_mul(self.d / g)?)?, d))
-    }
-    fn ratio(self, total: Self, width: i32) -> Option<i32> {
-        let n = self.n.checked_mul(total.d)?.checked_mul(i128::from(width))?;
-        let d = self.d.checked_mul(total.n)?;
-        i32::try_from(n.checked_mul(2)?.checked_add(d)? / d.checked_mul(2)?).ok()
-    }
+fn sum(columns: &[i32]) -> i64 {
+    columns.iter().map(|v| i64::from(*v)).sum()
 }
-fn gcd(mut a: i128, mut b: i128) -> i128 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
+/// Column widths the cells ask for: the widest cell of one column, then spans from
+/// narrow to wide. A span gives what its known columns leave to the others, and
+/// widens its columns in proportion when they are all known and too narrow.
+fn cell_columns(count: usize, preferences: &[(usize, usize, i32)]) -> Vec<Option<i32>> {
+    let mut columns: Vec<Option<i32>> = vec![None; count];
+    let mut spans = Vec::new();
+    for &(col, span, width) in preferences {
+        if span == 1 {
+            columns[col] = columns[col].max(Some(width));
+        } else {
+            spans.push((col, span, width));
+        }
     }
-    a.max(1)
+    spans.sort_by_key(|(_, span, _)| *span);
+    for (col, span, width) in spans {
+        let range = &mut columns[col..col + span];
+        let known: i64 = range.iter().flatten().map(|v| i64::from(*v)).sum();
+        let missing = range.iter().filter(|v| v.is_none()).count() as i64;
+        let extra = i64::from(width) - known;
+        if extra <= 0 {
+            continue;
+        }
+        let (mut taken, mut seen) = (0, 0);
+        for column in range {
+            let part = match *column {
+                Some(value) if missing == 0 => {
+                    seen += i64::from(value);
+                    i64::from(value) + extra * seen / known - taken
+                }
+                Some(_) => continue,
+                None => {
+                    seen += 1;
+                    extra * seen / missing - taken
+                }
+            };
+            taken += part - column.map_or(0, i64::from);
+            // Every part is at most the i32 span width.
+            *column = Some(part as i32);
+        }
+    }
+    columns
 }
 impl WidthPlan {
+    /// Word lays a table out from its cell widths and stores the result in the grid.
+    /// The grid therefore wins only where the cell widths could have produced it: an
+    /// automatic layout may widen a column for its content, and narrows columns only
+    /// to fit the area it is limited to. Any other grid is ignored.
+    fn columns(&self, limit: Option<i32>) -> Vec<Option<i32>> {
+        let mut columns = cell_columns(self.columns.len(), &self.preferences);
+        if !self.fixed {
+            if let Some(grid) = self.columns.iter().copied().collect::<Option<Vec<_>>>() {
+                let wide_enough = self
+                    .preferences
+                    .iter()
+                    .all(|&(col, span, width)| sum(&grid[col..col + span]) >= i64::from(width));
+                let shrunk =
+                    limit.is_some_and(|v| SHRUNK_TABLE_GAP.contains(&(i64::from(v) - sum(&grid))));
+                if wide_enough || shrunk {
+                    return self.columns.clone();
+                }
+            }
+        }
+        for (column, grid) in columns.iter_mut().zip(&self.columns) {
+            *column = column.or(*grid);
+        }
+        columns
+    }
+    /// `limited` is false inside a fixed layout table, whose cells do not hold back
+    /// a wider table.
     pub(super) fn apply(
         self,
         table: &mut Table,
         container: i32,
+        limited: bool,
         part: &str,
         w: &mut Vec<DocxWarning>,
     ) -> Result<()> {
+        use properties::WidthKind;
         let error = || {
             DocxError::invalid(
                 part,
@@ -49,108 +101,70 @@ impl WidthPlan {
         if container < 0 {
             return Err(error());
         }
-        let preserve_grid = self.nested
-            && matches!(
-                self.width_kind,
-                properties::WidthKind::Unspecified
-                    | properties::WidthKind::Dxa
-                    | properties::WidthKind::Auto
-                    | properties::WidthKind::Nil
-            )
-            && self.columns.iter().all(Option::is_some);
-        let width = if preserve_grid {
-            self.columns
-                .iter()
-                .try_fold(0_i32, |sum, v| sum.checked_add(v.unwrap()))
-                .filter(|v| *v <= HwpUnit::MAX_VALUE)
-                .ok_or_else(error)?
-        } else {
-            self.width.unwrap_or(container).min(container)
+        let relative = matches!(self.width_kind, WidthKind::Pct | WidthKind::Unknown);
+        let limit = ((limited && !self.fixed) || relative).then_some(container);
+        // The declared width, if any, is what the columns have to add up to.
+        let target = match (self.width, limit) {
+            (Some(width), Some(limit)) => Some(width.min(limit)),
+            (Some(width), None) => Some(width),
+            (None, _) => relative.then_some(container),
         };
-        if let Some(diagnostic) = &self.width_diagnostic {
-            if preserve_grid {
-                diagnostic.grid.set(true);
-            } else {
-                diagnostic.container.set(true);
+        let known = self.columns(target.or(limit));
+        let missing = known.iter().filter(|v| v.is_none()).count() as i64;
+        let stated: i64 = known.iter().flatten().map(|v| i64::from(*v)).sum();
+        let natural = i32::try_from(stated).ok().filter(|v| *v <= HwpUnit::MAX_VALUE);
+        let width = match target {
+            Some(width) => width,
+            None if missing > 0 => container,
+            None => {
+                let natural = natural.ok_or_else(error)?;
+                limit.map_or(natural, |limit| natural.min(limit))
             }
-        }
-        if preserve_grid && self.width.is_some_and(|v| v != width) {
-            record(w, Kind::TableWidthApproximated, "table_width_conflict", "use_grid", || {
-                (
-                    Some(part),
-                    Some(&self.at),
-                    "Explicit table width differs from preserved table grid widths",
-                )
-            })?;
-        }
-        let mut approximate =
-            !preserve_grid && (self.width.is_none() || self.width.is_some_and(|v| v > container));
-        let mut weights: Vec<_> =
-            self.columns.iter().map(|v| v.map(|n| Fraction::new(i128::from(n), 1))).collect();
-        // A declared grid wins every conflicting cell preference. Where the grid
-        // leaves a column unspecified, the first explicit cell supplies its share.
-        let preferences = self.recovered_widths.iter().copied().chain(
-            self.cells
-                .iter()
-                .filter_map(|cell| cell.preferred.map(|width| (cell.col, cell.span, width))),
-        );
-        for (col, span, preferred) in preferences {
-            let share = Fraction::new(i128::from(preferred), span as i128);
-            for weight in &mut weights[col..col + span] {
-                if weight.is_none() {
-                    *weight = Some(share);
-                }
-            }
-        }
-        let known = weights
+        };
+        // Columns nothing describes share what the others leave.
+        let rest = (i64::from(width) - stated).max(0);
+        let mut seen = 0;
+        let columns: Vec<i32> = known
             .iter()
-            .flatten()
-            .try_fold(Fraction::new(0, 1), |a, b| a.add(*b))
-            .ok_or_else(error)?;
-        let missing = weights.iter().filter(|v| v.is_none()).count();
-        let remainder = i128::from(width)
-            .checked_mul(known.d)
-            .and_then(|v| v.checked_sub(known.n))
-            .ok_or_else(error)?;
-        if missing > 0 {
-            approximate = true;
-            let share = if remainder > 0 {
-                Fraction::new(remainder, known.d.checked_mul(missing as i128).ok_or_else(error)?)
-            } else {
-                Fraction::new(1, 1)
-            };
-            for weight in &mut weights {
-                if weight.is_none() {
-                    *weight = Some(share);
-                }
-            }
-        }
-        let total = weights
-            .iter()
-            .flatten()
-            .try_fold(Fraction::new(0, 1), |a, b| a.add(*b))
-            .ok_or_else(error)?;
-        if total.n <= 0 {
+            .map(|v| {
+                v.unwrap_or_else(|| {
+                    seen += 1;
+                    ((rest * seen / missing - rest * (seen - 1) / missing) as i32).max(1)
+                })
+            })
+            .collect();
+        let total = sum(&columns);
+        if total <= 0 {
             return Err(error());
         }
-        approximate |= total.n != i128::from(width) * total.d;
-        let mut columns = Vec::with_capacity(weights.len());
-        let mut sum = 0_i32;
-        for (i, weight) in weights.iter().enumerate() {
-            let value = if i + 1 == weights.len() {
-                width.checked_sub(sum).ok_or_else(error)?
+        let scaled = missing > 0 || total != i64::from(width);
+        if let Some(diagnostic) = &self.width_diagnostic {
+            // The warning says that the container set the width.
+            if i64::from(width) != stated {
+                diagnostic.container.set(true);
             } else {
-                weight.unwrap().ratio(total, width).ok_or_else(error)?
+                diagnostic.grid.set(true);
+            }
+        }
+        let mut output = Vec::with_capacity(columns.len());
+        let mut used = 0_i32;
+        for (i, weight) in columns.iter().enumerate() {
+            let value = if i + 1 == columns.len() {
+                width.checked_sub(used).ok_or_else(error)?
+            } else {
+                share(*weight, total, width).ok_or_else(error)?
             };
             // Rounding may leave a narrow column no width; the table keeps the column.
             if value < 0 {
                 return Err(error());
             }
-            sum = sum.checked_add(value).ok_or_else(error)?;
-            columns.push(value);
+            used = used.checked_add(value).ok_or_else(error)?;
+            output.push(value);
         }
+        let columns = output;
         table.width = Some(HwpUnit::new(width).map_err(|_| error())?);
         let margin = table.in_margin.unwrap_or_default();
+        let mut approximate = scaled;
         for cell in self.cells {
             let width: i32 = columns[cell.col..cell.col + cell.span].iter().sum();
             approximate |= cell.preferred.is_some_and(|p| p != width);
@@ -169,7 +183,7 @@ impl WidthPlan {
                 cell.nested,
                 &mut target.paragraphs,
                 &cell.anchor_boundaries,
-                container,
+                (container, !self.fixed),
                 part,
                 w,
             )?;
@@ -179,10 +193,10 @@ impl WidthPlan {
                 (
                     Some(part),
                     Some(&self.at),
-                    if preserve_grid {
-                        "Cell width preferences differ from preserved table grid widths"
-                    } else {
+                    if scaled {
                         "Table/column widths use container proportions and final-column rounding remainder"
+                    } else {
+                        "Cell width preferences differ from the resolved column widths"
                     },
                 )
             })?;
@@ -194,7 +208,7 @@ pub(in crate::body) fn apply_pending(
     pending: Vec<(usize, WidthPlan)>,
     paragraphs: &mut Vec<Paragraph>,
     boundaries: &[usize],
-    container: i32,
+    (container, limited): (i32, bool),
     part: &str,
     w: &mut Vec<DocxWarning>,
 ) -> Result<Vec<usize>> {
@@ -205,7 +219,7 @@ pub(in crate::body) fn apply_pending(
         else {
             return Err(DocxError::invalid(part, &plan.at, "missing deferred table"));
         };
-        plan.apply(table, container, part, w)?;
+        plan.apply(table, container, limited, part, w)?;
     }
     Ok(move_anchors(paragraphs, &synthetic, boundaries))
 }
@@ -248,7 +262,24 @@ mod tests {
     use super::*;
     // 이것을 실패시키는 것: 비율 분모를 무시하거나 컨테이너 폭을 곱하지 않음.
     #[test]
-    fn normalized_half_uses_container_width() {
-        assert_eq!(Fraction::new(1, 2).ratio(Fraction::new(1, 1), 1000), Some(500));
+    fn share_uses_container_width() {
+        assert_eq!(share(1, 2, 1000), Some(500));
+    }
+    // 이것을 실패시키는 것: 열의 첫 칸만 봄, 병합 폭을 열 수로 나눔, 넓은 병합을 먼저 처리,
+    // 남은 폭의 나눗셈 나머지를 버림, 모자란 병합 폭을 넓히지 않음.
+    #[test]
+    fn cell_widths_settle_columns() {
+        for (preferences, expected) in [
+            (vec![(0, 1, 2000), (1, 1, 4000), (0, 1, 3000), (1, 1, 3000)], [3000, 4000, -1]),
+            (vec![(0, 2, 4000), (0, 1, 1000)], [1000, 3000, -1]),
+            (vec![(0, 3, 9000), (0, 2, 4000), (0, 1, 1000)], [1000, 3000, 5000]),
+            (vec![(0, 3, 100)], [33, 33, 34]),
+            (vec![(0, 1, 1000), (1, 1, 3000), (0, 2, 8001)], [2000, 6001, -1]),
+            (vec![(0, 1, 1000), (0, 2, 500)], [1000, -1, -1]),
+        ] {
+            let columns: Vec<i32> =
+                cell_columns(3, &preferences).iter().map(|v| v.unwrap_or(-1)).collect();
+            assert_eq!(columns, expected, "{preferences:?}");
+        }
     }
 }

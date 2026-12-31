@@ -132,10 +132,10 @@ fn equivalent_border_sources() {
 fn small_table(width: &str, inner: &str) -> String {
     format!("<w:tbl><w:tblPr>{width}</w:tblPr><w:tr>{inner}</w:tr></w:tbl>")
 }
-// 이것을 실패시키는 것: 잔여를 앞 열에 넣거나 중간 값을 정수로 절삭.
+// 이것을 실패시키는 것: 잔여를 버리거나 한 열에 몰아 넣음.
 #[test]
 fn width_rounding_and_conflicts() {
-    for (width, expected) in [("20", [33, 33, 34]), ("20.2", [34, 34, 33])] {
+    for (width, expected) in [("20", [33, 33, 34]), ("20.2", [33, 34, 34])] {
         let d = read(
             ZERO_MARGIN_STYLE,
             &small_table(
@@ -454,14 +454,14 @@ fn cell_and_table_boundaries_keep_trailing_breaks_local() {
     assert!(!cells[1].paragraphs[0].page_break);
     assert!(!d.document.sections()[0].paragraphs[0].page_break);
 }
-// 이것을 실패시키는 것: tblGrid 대신 충돌하는 tcW 비율을 사용하거나 tcW 추정을 생략.
+// 이것을 실패시키는 것: 칸 폭과 어긋난 tblGrid 비율을 사용하거나 tcW 추정을 생략.
 #[test]
-fn nonuniform_grid_wins_cell_preferences() {
+fn cell_preferences_win_over_a_conflicting_grid() {
     let row = cell("<w:tcW w:type='dxa' w:w='20'/>", "A").repeat(3);
     let d=read(ZERO_MARGIN_STYLE,&format!("<w:tbl><w:tblPr><w:tblW w:type='dxa' w:w='60'/></w:tblPr><w:tblGrid><w:gridCol w:w='10'/><w:gridCol w:w='20'/><w:gridCol w:w='30'/></w:tblGrid><w:tr>{row}</w:tr></w:tbl>"));
     assert_eq!(
         tables(&d)[0].rows[0].cells.iter().map(|c| c.width.as_i32()).collect::<Vec<_>>(),
-        [50, 100, 150]
+        [100, 100, 100]
     );
     let row = [20, 40, 60]
         .iter()
