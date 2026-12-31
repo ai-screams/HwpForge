@@ -34,8 +34,8 @@ use hwpforge_core::Control;
 use hwpforge_foundation::FieldType;
 
 use super::cells::{is_stampable_empty, plan_cells, table_in_field, CellStampCandidate};
+use super::normalize_label;
 use super::request::{CellLabelClaim, CellStampAction, CellStampSpec};
-use crate::cell_edit::normalize_label;
 use crate::table_inventory::{for_each_table_mut, tables_in_document};
 use hwpforge_core::field_inventory::FieldInventory;
 
@@ -343,6 +343,7 @@ pub(crate) fn preflight_cells(
                 if name.trim().is_empty() {
                     return Err(CellStampError::EmptyName);
                 }
+                let hint = super::clean_hint(hint, "", "", &mut Vec::new());
                 if hint.trim().is_empty() {
                     return Err(CellStampError::BlankHint { name: name.clone() });
                 }
@@ -358,7 +359,7 @@ pub(crate) fn preflight_cells(
                     cell_idx: anchor.cell_idx,
                     at: spec.at,
                     name: name.clone(),
-                    hint: hint.clone(),
+                    hint,
                     label: spec.label.clone(),
                 });
             }

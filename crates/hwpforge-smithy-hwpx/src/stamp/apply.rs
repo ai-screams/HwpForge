@@ -30,7 +30,8 @@ pub enum StampAction {
     Field {
         /// Unique field name (unique across specs AND existing fields).
         name: String,
-        /// Optional hint; defaults to the original marker text.
+        /// Optional hint; defaults to the field name. CR/LF runs and adjacent
+        /// ASCII spaces become one space; the original marker remains the body.
         hint: Option<String>,
     },
     /// Explicitly leave this candidate unstamped.
@@ -69,7 +70,7 @@ pub struct StampedField {
     pub path: String,
     /// UTF-8 byte span of the marker within the original slot text.
     pub span: Range<usize>,
-    /// The original marker, now the field's body and default hint.
+    /// The original marker, now the field's body.
     pub marker: String,
     /// Which detector produced the candidate (manifest provenance).
     pub pattern: BuiltinPattern,
@@ -206,6 +207,7 @@ pub(super) struct TextApplyPlan {
 pub(super) struct PlannedTextEdit {
     pub(super) spec: StampSpec,
     pub(super) pattern: BuiltinPattern,
+    pub(super) hint: String,
 }
 
 pub(super) fn preflight_text(
@@ -300,7 +302,8 @@ pub(super) fn preflight_text(
     for spec in specs {
         match spec.action {
             StampAction::Ignore => ignored += 1,
-            StampAction::Field { .. } => edits.push(PlannedTextEdit {
+            StampAction::Field { ref name, ref hint } => edits.push(PlannedTextEdit {
+                hint: super::clean_hint(hint.as_deref().unwrap_or(name), "", "", &mut Vec::new()),
                 pattern: by_key[&candidate_key(spec.section, &spec.path, &spec.span)].pattern,
                 spec: spec.clone(),
             }),
@@ -318,7 +321,7 @@ pub(super) fn commit_text(
 ) -> Result<StampOutcome, StampError> {
     let mut index = SpecIndex::default();
     for (order, edit) in plan.edits.iter().enumerate() {
-        let StampAction::Field { name, hint } = &edit.spec.action else {
+        let StampAction::Field { name, .. } = &edit.spec.action else {
             unreachable!("only Field edits are planned")
         };
         index.by_slot.entry(slot_key(edit.spec.section, &edit.spec.path)).or_default().push(
@@ -326,7 +329,7 @@ pub(super) fn commit_text(
                 span: edit.spec.span.clone(),
                 marker: edit.spec.marker.clone(),
                 name: name.clone(),
-                hint: hint.clone(),
+                hint: edit.hint.clone(),
                 order,
             },
         );
@@ -431,7 +434,7 @@ pub(super) fn split_text_run(run: &Run, fields: &[ApprovedField]) -> Result<Vec<
         runs.push(Run::control(
             Control::Field {
                 field_type: FieldType::ClickHere,
-                hint_text: Some(field.hint.clone().unwrap_or_else(|| field.marker.clone())),
+                hint_text: Some(field.hint.clone()),
                 help_text: None,
                 name: Some(field.name.clone()),
                 display_text: field.marker.clone(),
@@ -459,7 +462,7 @@ pub(super) struct ApprovedField {
     pub(super) span: Range<usize>,
     pub(super) marker: String,
     pub(super) name: String,
-    pub(super) hint: Option<String>,
+    pub(super) hint: String,
     pub(super) order: usize,
 }
 
@@ -819,7 +822,8 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(name.as_deref(), Some("성명"));
-                    assert_eq!(hint_text.as_deref(), Some("(   )"), "hint defaults to marker");
+                    // 이것을 실패시키는 것: 기본 안내문을 표시 글자로 되돌리기.
+                    assert_eq!(hint_text.as_deref(), Some("성명"), "hint defaults to name");
                     assert_eq!(display_text, "(   )", "body keeps the marker verbatim");
                 }
                 other => panic!("expected ClickHere field, got {other:?}"),

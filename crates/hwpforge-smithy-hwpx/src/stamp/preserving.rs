@@ -250,7 +250,7 @@ pub(super) fn plan(
         crate::work::tick();
         let spec = &edit.spec;
         let path = CorePath::new(spec.section, &spec.path);
-        let StampAction::Field { name, hint } = &spec.action else { unreachable!() };
+        let StampAction::Field { name, .. } = &spec.action else { unreachable!() };
         let run = runs.get(&path).ok_or_else(|| invariant("missing preflight run"))?;
         let target = targets.entry(path.clone()).or_insert_with(|| StampedTarget {
             original_run: run.clone(),
@@ -267,7 +267,7 @@ pub(super) fn plan(
             name: name.clone(),
             id: 0,
             span: spec.span.clone(),
-            hint: hint.clone().unwrap_or_else(|| spec.marker.clone()),
+            hint: edit.hint.clone(),
             display: spec.marker.clone(),
         });
     }
@@ -743,7 +743,7 @@ fn replacement(
                     span: f.span.clone(),
                     marker: f.display.clone(),
                     name: f.name.clone(),
-                    hint: Some(f.hint.clone()),
+                    hint: f.hint.clone(),
                     order,
                 })
                 .collect();

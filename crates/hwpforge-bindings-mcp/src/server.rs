@@ -238,6 +238,8 @@ pub struct StampRequest {
     /// `marker` are its identity and are re-verified against the document —
     /// and add `action` ({"field":{"name":"…"}} or "ignore"). Every
     /// unguarded candidate must be covered (all-or-nothing).
+    /// Omitted text hints default to the field name; the original marker stays
+    /// as content. Hint CR/LF runs and adjacent ASCII spaces become one space.
     #[serde(default)]
     pub specs: Vec<ops::StampSpec>,
     /// Approved cell specs (class-B, from hwpforge_stamp_plan `cells`).
@@ -900,7 +902,7 @@ impl HwpForgeServer {
     /// Promote placeholders to named click-here fields (stamping).
     #[tool(
         name = "hwpforge_stamp",
-        description = "Promote prose placeholders to named click-here fields (누름틀) using the approved spec list from hwpforge_stamp_plan. All-or-nothing; writes the stamped HWPX and a manifest. Hancom-saved documents can be stamped when their source can be edited safely: body bytes outside the edits and the header stay unchanged. Line layout records for changed and affected following paragraphs, and existing Preview, are removed (PREVIEW_REMOVED). If source editing is unsafe, the existing admission checks and whole-document re-encoding are used; if those also fail, both reasons are reported. Unproven preservation of unread content, stored page numbers or formula values that could become stale, and markers inside highlights can cause refusal. If every candidate is ignore, the original bytes are returned. The output is immediately usable with hwpforge_fields/hwpforge_fill."
+        description = "Promote prose placeholders to named click-here fields (누름틀) using the approved spec list from hwpforge_stamp_plan. All-or-nothing; writes the stamped HWPX and a manifest. Hancom-saved documents can be stamped when their source can be edited safely: body bytes outside the edits and the header stay unchanged. Line layout records for changed and affected following paragraphs, and existing Preview, are removed (PREVIEW_REMOVED). If source editing is unsafe, the existing admission checks and whole-document re-encoding are used; if those also fail, both reasons are reported. Unproven preservation of unread content, stored page numbers or formula values that could become stale, and markers inside highlights can cause refusal. If every candidate is ignore, the original bytes are returned. Omitted prose hints default to the field name; the original marker stays as content. Hint CR/LF runs and adjacent ASCII spaces become one space. Cell hints are required; suggested_hint uses the normalized label. The output is immediately usable with hwpforge_fields/hwpforge_fill."
     )]
     async fn hwpforge_stamp(
         &self,

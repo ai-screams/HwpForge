@@ -730,6 +730,10 @@ class Document:
     ) -> DocumentResult[StampReport]:
         """Return a new document with the template stamped; the receiver is unchanged.
 
+        Omitted prose hints default to the field name; the original marker stays as content.
+        Hint CR/LF runs and adjacent ASCII spaces become one space. Cell hints are required;
+        suggested_hint uses the normalized label.
+
         Hancom-saved documents can be stamped when their source can be edited
         safely. Body bytes outside the edits and the header stay unchanged.
         Line layout records for changed and affected following paragraphs,

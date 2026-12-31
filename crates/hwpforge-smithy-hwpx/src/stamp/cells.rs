@@ -28,7 +28,7 @@ use hwpforge_core::table::grid::{GridCell, GridCoord, TableGrid};
 use hwpforge_core::table::{Table, TableCell};
 
 use super::detect::{paragraph_guard, GuardReason};
-use crate::cell_edit::normalize_label;
+use super::normalize_label;
 use crate::table_inventory::{render_path, PathSeg, TableEntry};
 
 /// Direction from a label cell to the class-B target it annotates.
@@ -182,7 +182,7 @@ pub struct CellStampCandidate {
     /// grounded name suggestion, never applied automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_name: Option<String>,
-    /// Raw text of the preferred clean label — a grounded hint suggestion,
+    /// Normalized text of the preferred clean label — a grounded hint suggestion,
     /// never applied automatically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_hint: Option<String>,
@@ -270,7 +270,7 @@ pub fn plan_cells(document: &Document<Draft>) -> CellPlan {
             let suggested_name = preferred
                 .filter(|label| label.duplicate_count == 1)
                 .map(|label| label.normalized.clone());
-            let suggested_hint = preferred.map(|label| label.raw.clone());
+            let suggested_hint = preferred.map(|label| label.normalized.clone());
             candidates.push(CellStampCandidate {
                 table: entry.ordinal,
                 section: entry.section,

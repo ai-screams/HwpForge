@@ -696,16 +696,12 @@ fn clean_text_hints(
         .map(|spec| {
             let mut spec = spec.clone();
             if let StampAction::Field { name, hint: Some(hint) } = &mut spec.action {
-                *hint = crate::wire_xml::sanitize_edit_text(
+                *hint = super::clean_hint(
                     hint,
                     &package.section_path(spec.section).unwrap_or_default(),
                     &format!("field '{name}' hint"),
                     warnings,
                 );
-                // The decoder reads a parameter of XML white space as empty.
-                if hint.trim_matches([' ', '\t', '\r', '\n']).is_empty() {
-                    hint.clear();
-                }
             }
             spec
         })
@@ -731,7 +727,7 @@ fn clean_cell_hints(
             let mut spec = spec.clone();
             if let CellStampAction::Field { name, hint } = &mut spec.action {
                 let section = sections.get(spec.table).copied().unwrap_or(0);
-                *hint = crate::wire_xml::sanitize_edit_text(
+                *hint = super::clean_hint(
                     hint,
                     &package.section_path(section).unwrap_or_default(),
                     &format!("field '{name}' hint"),

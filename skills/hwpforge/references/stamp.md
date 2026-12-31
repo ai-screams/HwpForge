@@ -1,5 +1,9 @@
 # Stamping — turning placeholders into 누름틀
 
+Omitted prose `hint` defaults to the field name; the original marker remains as content. CRLF, LF and CR runs in prose and cell hints, with adjacent ASCII spaces, become one space. Other leading/trailing spaces, tabs and NBSP are kept; U+001F (fixed-width space) becomes a plain space. XML-whitespace-only prose hints become empty; blank cell hints are refused. Cell hints are required; `suggested_hint` uses the normalized label, while `labels[].raw` stays unchanged.
+
+한컴 does not print a 누름틀 whose content equals its hint. That is why a prose marker stays as content: it still prints when nobody fills it. Someone filling the form by hand deletes the marker or types inside it. To make the marker the hint instead, pass the same text as `hint`.
+
 A template without 누름틀 marks blanks with prose placeholders (`□`, `(   )`, `년 월 일`, `(인)`, `@`) or leaves the cell next to a label empty. `stamp` converts them into named click-here fields once, after which `fields` / `fill` work. Hancom-saved documents can be stamped when their source can be edited safely. Body bytes outside the edits and the header stay unchanged. Line layout records for changed and affected following paragraphs, and existing Preview, are removed (`PREVIEW_REMOVED`).
 
 If source editing is unsafe, the existing admission checks and whole-document re-encoding are used. If those also fail, both the admission error and the source-preservation reason are reported. Unproven preservation of unread content, stored page numbers or formula values that could become stale, and markers inside highlights can cause refusal.

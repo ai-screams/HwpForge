@@ -233,6 +233,10 @@ pub(crate) fn delete_para<'py>(
 
 /// Applies an approved stamp map, all or nothing.
 ///
+/// Omitted prose hints default to the field name; the original marker stays as content.
+/// Hint CR/LF runs and adjacent ASCII spaces become one space. Cell hints are required;
+/// suggested_hint uses the normalized label.
+///
 /// Args:
 ///     data: The HWPX package or HWP5 (.hwp) bytes.
 ///     accept_conversion_loss: Allow semantic conversion loss (default false).

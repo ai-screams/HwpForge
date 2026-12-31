@@ -7,7 +7,7 @@
       "type": "string"
     },
     "specs": {
-      "description": "Approved text specs: one per candidate from hwpforge_stamp_plan.\nCopy the candidate object unchanged — `section`, `path`, `span` and\n`marker` are its identity and are re-verified against the document —\nand add `action` ({\"field\":{\"name\":\"…\"}} or \"ignore\"). Every\nunguarded candidate must be covered (all-or-nothing).",
+      "description": "Approved text specs: one per candidate from hwpforge_stamp_plan.\nCopy the candidate object unchanged — `section`, `path`, `span` and\n`marker` are its identity and are re-verified against the document —\nand add `action` ({\"field\":{\"name\":\"…\"}} or \"ignore\"). Every\nunguarded candidate must be covered (all-or-nothing).\nOmitted text hints default to the field name; the original marker stays\nas content. Hint CR/LF runs and adjacent ASCII spaces become one space.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/StampSpec"
@@ -115,7 +115,7 @@
                   "type": "string"
                 },
                 "hint": {
-                  "description": "Optional hint; defaults to the original marker text.",
+                  "description": "Optional hint; defaults to the field name. CR/LF runs and adjacent\nASCII spaces become one space; the original marker remains the body.",
                   "type": [
                     "string",
                     "null"

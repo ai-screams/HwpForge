@@ -1192,6 +1192,22 @@ fn replaced_empty_run_must_carry_its_own_namespace() {
         assert_eq!(facts.test_stamp_source(&edit).is_ok(), accepted);
     }
 }
+// 이것을 실패시키는 것: 열린 run 안에 넣는 조각을 run 바깥의 이름공간으로 풀기.
+#[test]
+fn insertion_in_an_open_run_uses_the_namespace_it_declares() {
+    let base = package::splice(
+        &cells_base(),
+        "<hp:run charPrIDRef=\"0\"><hp:t/></hp:run>",
+        "<p:run xmlns:p=\"http://www.hancom.co.kr/hwpml/2011/paragraph\" charPrIDRef=\"0\"></p:run>",
+    );
+    let mut request = cell_request(&base);
+    request.cells.truncate(1);
+    reset();
+    let stamped = HwpxStamper::stamp_v2(&base, &request).unwrap();
+    assert_eq!((PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()), (1, 0));
+    let tree = xml::Element::parse(&package::section_xml(&stamped.bytes));
+    assert_eq!(tree.find("p:run").child_names(), ["p:ctrl", "p:t", "p:ctrl"]);
+}
 // 이것을 실패시키는 것: 원문 지도가 없는 구역의 슬롯 색인을 검사 없이 꺼내기.
 #[test]
 fn a_section_without_a_source_map_is_ineligible() {
@@ -2077,7 +2093,8 @@ fn new_ids_avoid_other_sections_and_raw_fields() {
     assert_eq!(second.find("hp:fieldEnd").attr("beginIDRef"), Some("alpha"));
 }
 
-// 이것을 실패시키는 것: 정리한 hint 대신 원래 제어 문자를 payload에 전달.
+// 이것을 실패시키는 것: 정리한 hint 대신 원래 제어 문자를 payload에 전달,
+// 또는 CR/LF 구간을 접지 않기.
 #[test]
 fn cleaned_hints_keep_the_prose_preserving_route() {
     for (hint, expected, removed) in [
@@ -2085,7 +2102,7 @@ fn cleaned_hints_keep_the_prose_preserving_route() {
         ("\0", "", 1),
         ("\u{1}", "", 1),
         ("\u{1}\t값", "\t값", 1),
-        ("가\r\n나", "가\r\n나", 0),
+        ("가\r\n나", "가 나", 0),
     ] {
         let base = encode(vec![paragraph("□")]);
         let mut fields = specs(&base);
@@ -2114,17 +2131,29 @@ fn cleaned_hints_keep_the_prose_preserving_route() {
     }
 }
 
-// 이것을 실패시키는 것: XML 금지 문자를 보존 적격으로 승인하거나 빈 hint 검사를 건너뜀.
+// 이것을 실패시키는 것: XML 금지 문자를 보존 적격으로 승인, 안내문의 U+001F 를 남기기,
+// 빈 hint 검사를 건너뜀.
 #[test]
-fn cell_hint_wire_limits_keep_fallback_and_blank_rejection() {
+fn cell_wire_limits_keep_routes_and_blank_rejection() {
     let base = cells_base();
     let mut request = cell_request(&base);
     request.cells[0].action =
         CellStampAction::Field { name: "성명".into(), hint: "앞\u{1f}뒤".into() };
     reset();
     let result = HwpxStamper::stamp_v2(&base, &request).unwrap();
+    assert_eq!((PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()), (1, 0));
+    assert_eq!(crate::HwpxFiller::list_fields(&result.bytes).unwrap()[0].current, "앞 뒤");
+    // A name is an identifier, so it is not cleaned; the source route leaves the
+    // refusal to the existing one.
+    request.cells[0].action =
+        CellStampAction::Field { name: "성\u{1f}명".into(), hint: "이름".into() };
+    reset();
+    let error = HwpxStamper::stamp_v2(&base, &request).unwrap_err();
+    assert!(
+        matches!(&error, StamperError::DeltaMismatch { stage, .. } if stage == "stamped_cell"),
+        "{error:?}"
+    );
     assert_eq!((PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()), (0, 1));
-    assert_eq!(crate::HwpxFiller::list_fields(&result.bytes).unwrap()[0].current, "앞\u{1f}뒤");
     request.cells[0].action =
         CellStampAction::Field { name: "성명".into(), hint: "\0\u{1}".into() };
     reset();
@@ -2595,6 +2624,70 @@ fn cell_stamp_work_scales_with_targets() {
     assert!(small > 0 && large > small && large * 10 < small * 21, "{small} -> {large}");
 }
 
+// A target that passes eligibility must not fail the output check: nothing falls
+// back after the source is edited, so the caller gets an error for an input that
+// re-encoding accepts. Any text may reach a name, a hint or the body.
+// 이것을 실패시키는 것: 출력 검증의 글자 해석이 디코더나 방출과 달라지는 것
+// (예: 첫 U+FEFF 버리기, 공백뿐인 안내문을 빈 안내문으로 정리하지 않기).
+#[test]
+fn accepted_text_never_fails_the_output_check() {
+    // Controls and spaces one by one; letters and digits all take one path.
+    let mut pieces: Vec<String> = (0u32..=0x2F)
+        .chain([0x41, 0x5B, 0x5D, 0x7E, 0x7F, 0x80, 0x85, 0x9F, 0xA0, 0xAD])
+        .chain([0x0300, 0x034F, 0x0600, 0x1100, 0x1161, 0x11A8, 0x180E, 0x2000, 0x2007, 0x200B])
+        .chain([0x200D, 0x200E, 0x2028, 0x2029, 0x202E, 0x202F, 0x205F, 0x2060, 0x3000, 0x3164])
+        .chain([0xAC00, 0xD7A3, 0xE000, 0xF8FF, 0xFDD0, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFFC, 0xFFFD])
+        .chain([0xFFFE, 0xFFFF, 0x10000, 0x1F600, 0x1FFFE, 0xE0001, 0xF0000, 0x10FFFF])
+        .filter_map(char::from_u32)
+        .map(String::from)
+        .collect();
+    for text in
+        ["]]>", "<hp:t>", "&amp;", "&#x41;", "<!--", "\r\n", "\n\r", ":", "HelpState:wstring:0:"]
+    {
+        pieces.push(text.into());
+    }
+    let plain = encode(vec![paragraph("□")]);
+    let cells = cells_base();
+    let mut accepted = [0usize; 4];
+    for piece in &pieces {
+        for text in
+            [piece.clone(), format!("{piece}가"), format!("가{piece}나"), format!("가{piece}")]
+        {
+            let prose = |base: &[u8], name: &str, hint: Option<&str>| {
+                let mut requested = specs(base);
+                requested[0].action =
+                    StampAction::Field { name: name.into(), hint: hint.map(Into::into) };
+                HwpxStamper::stamp(base, &requested).map(|_| ())
+            };
+            let mut request = cell_request(&cells);
+            request.cells[0].action =
+                CellStampAction::Field { name: "칸".into(), hint: text.clone() };
+            let mut results = vec![
+                (0, prose(&plain, &text, None)),
+                (1, prose(&plain, "이름", Some(&text))),
+                (2, HwpxStamper::stamp_v2(&cells, &request).map(|_| ())),
+            ];
+            // Forbidden characters never come out of a decoded body.
+            if !text.chars().any(crate::wire_xml::is_xml_forbidden_char) {
+                let base = encode(vec![paragraph(&format!("{text}□{text}"))]);
+                if specs(&base).len() == 1 {
+                    results.push((3, prose(&base, "이름", None)));
+                }
+            }
+            for (kind, result) in results {
+                match result {
+                    Ok(()) => accepted[kind] += 1,
+                    // An unusable name or a blank cell hint is the caller's error.
+                    Err(StamperError::ManifestInvariant { .. }) if kind == 0 => {}
+                    Err(StamperError::CellStamp(_)) if kind == 2 => {}
+                    Err(StamperError::Stamp(_)) if kind == 0 => {}
+                    Err(error) => panic!("kind {kind} {text:?}: {error:?}"),
+                }
+            }
+        }
+    }
+    assert!(accepted.iter().all(|&n| n > 200), "{accepted:?} of {}", pieces.len() * 4);
+}
 // 이것을 실패시키는 것: 고치지 않는 구역의 읽을 수 없는 속성을 넘기고 원문을 고치기.
 #[test]
 fn an_unreadable_attribute_in_another_section_is_settled_before_editing() {
@@ -2625,17 +2718,23 @@ fn an_unreadable_attribute_in_another_section_is_settled_before_editing() {
 fn leading_feff_is_text_in_bodies_names_and_hints() {
     for value in ["\u{FEFF}가", "가\u{FEFF}나", "가\u{FEFF}", "\u{FEFF}\u{FEFF}가"] {
         let base = encode(vec![paragraph(&format!("{value}□뒤"))]);
-        let hint = Some(value.to_string());
-        let mut requested = specs(&base);
-        requested[0].action = StampAction::Field { name: value.into(), hint };
+        for hint in [None, Some(value.to_string())] {
+            let mut requested = specs(&base);
+            requested[0].action = StampAction::Field { name: value.into(), hint };
+            reset();
+            let stamped = HwpxStamper::stamp(&base, &requested).unwrap();
+            assert_eq!((PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()), (1, 0), "{value:?}");
+            let tree = xml::Element::parse(&package::section_xml(&stamped.bytes));
+            let texts: Vec<_> = tree.descendants("hp:t").iter().map(|t| t.text.clone()).collect();
+            assert_eq!(texts, [value, "□", "뒤"]);
+            let field = &crate::HwpxFiller::list_fields(&stamped.bytes).unwrap()[0];
+            assert_eq!((field.name.as_deref(), field.hint.as_deref()), (Some(value), Some(value)));
+        }
+        // An element after the text shifts every later byte position.
+        let base = encode(vec![paragraph(&format!("{value}a\t□"))]);
         reset();
-        let stamped = HwpxStamper::stamp(&base, &requested).unwrap();
+        HwpxStamper::stamp(&base, &specs(&base)).unwrap();
         assert_eq!((PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()), (1, 0), "{value:?}");
-        let tree = xml::Element::parse(&package::section_xml(&stamped.bytes));
-        let texts: Vec<_> = tree.descendants("hp:t").iter().map(|t| t.text.clone()).collect();
-        assert_eq!(texts, [value, "□", "뒤"]);
-        let field = &crate::HwpxFiller::list_fields(&stamped.bytes).unwrap()[0];
-        assert_eq!((field.name.as_deref(), field.hint.as_deref()), (Some(value), Some(value)));
         let base = cells_base();
         let mut request = cell_request(&base);
         request.cells[0].action = CellStampAction::Field { name: "칸".into(), hint: value.into() };
@@ -2737,4 +2836,233 @@ fn stamp_fragment_reuses_parent_namespace_scope() {
     let after = hwpforge_core::source_xml::source_work();
     assert_eq!(after.0 - before.0, 1);
     assert_eq!(after.1 - before.1, edit.replacement.len() + "<wrapper></wrapper>".len());
+}
+
+fn assert_hint_wire(bytes: &[u8], hint: &str, body: &str) {
+    let tree = xml::Element::parse(&package::section_xml(bytes));
+    let fields = tree.descendants("hp:fieldBegin");
+    assert_eq!(fields.len(), 1);
+    let parameters = fields[0].find("hp:parameters").descendants("hp:stringParam");
+    let value = |name| &parameters.iter().find(|p| p.attr("name") == Some(name)).unwrap().text;
+    assert_eq!(value("Direction"), hint);
+    let rest =
+        format!("Direction:wstring:{}:{hint} HelpState:wstring:0:  ", hint.encode_utf16().count());
+    assert_eq!(
+        value("Command"),
+        &format!("Clickhere:set:{}:{rest}", rest.encode_utf16().count() - 1)
+    );
+    let text = tree.descendants("hp:t");
+    assert_eq!(text.len(), 1);
+    assert!(text[0].descendants("hp:lineBreak").is_empty());
+    assert_eq!(text[0].text, body);
+}
+
+// 이것을 실패시키는 것: preflight 기본값을 표시 글자로 되돌리기,
+// 보존 경로 또는 재인코드 경로에서 계획의 안내문 대신 표시 글자를 쓰기,
+// 지정 안내문을 이름으로 덮기, 산문·이름 안내문의 정리 생략.
+#[test]
+fn prose_hint_default_and_explicit_values_share_all_entry_points() {
+    for (name, hint, expected) in [
+        ("이름😀", None, "이름😀"),
+        ("이름😀", Some("지정 안내"), "지정 안내"),
+        ("이름😀", Some("  앞 \r\n \n\r 뒤  "), "  앞 뒤  "),
+        ("이름😀", Some("앞\0\r\n뒤"), "앞 뒤"),
+        ("이름😀", Some("\r\n\n\r"), ""),
+        ("이름\n😀", None, "이름 😀"),
+    ] {
+        let base = encode(vec![paragraph("(서명 또는 인)")]);
+        let mut requested = specs(&base);
+        requested[0].action =
+            StampAction::Field { name: name.into(), hint: hint.map(String::from) };
+        for fallback in [false, true] {
+            let input = if fallback {
+                package::splice(
+                    &base,
+                    "<hp:t>(서명 또는 인)</hp:t>",
+                    "<hp:t><![CDATA[(서명 또는 인)]]></hp:t>",
+                )
+            } else {
+                base.clone()
+            };
+            reset();
+            let result = HwpxStamper::stamp(&input, &requested).unwrap();
+            assert_eq!(
+                (PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()),
+                if fallback { (0, 1) } else { (1, 0) }
+            );
+            assert_hint_wire(&result.bytes, expected, "(서명 또는 인)");
+            assert_eq!(result.manifest.fields[0].field.hint.as_deref(), Some(expected));
+            assert_eq!(result.manifest.fields[0].field.current, "(서명 또는 인)");
+            // 이것을 실패시키는 것: fill 시 기존 표시 글자를 새 값 앞에 남기기.
+            let filled = crate::HwpxFiller::fill(
+                &result.bytes,
+                &std::collections::BTreeMap::from([(name.into(), "새 값".into())]),
+            )
+            .unwrap();
+            assert_hint_wire(&filled.bytes, expected, "새 값");
+        }
+        let mut direct = HwpxDecoder::decode(&base).unwrap();
+        super::super::apply(&mut direct.document, &requested).unwrap();
+        let inventory = hwpforge_core::field_inventory::FieldInventory::from_sections(
+            direct.document.sections(),
+        );
+        assert_eq!(inventory.fields()[0].hint().as_deref(), Some(expected));
+    }
+}
+
+// 이것을 실패시키는 것: 바이트 입구 또는 공개 apply_cells의 안내문 정리 생략,
+// 정리 전 안내문을 outcome에 싣기, 줄바꿈만 있는 칸 안내문을 승인.
+#[test]
+fn cell_hint_breaks_match_body_outcome_and_manifest() {
+    for (hint, expected) in [
+        ("앞\r\n뒤", "앞 뒤"),
+        ("앞\n뒤", "앞 뒤"),
+        ("앞\r뒤", "앞 뒤"),
+        ("앞\0\r\n뒤", "앞 뒤"),
+        ("  앞  \r\n \n\r  뒤  ", "  앞 뒤  "),
+        ("\r\n\n\r", ""),
+    ] {
+        let base = encode(vec![Paragraph::with_runs(
+            vec![Run::table(
+                hwpforge_core::table::Table::new(vec![hwpforge_core::table::TableRow::new(vec![
+                    hwpforge_core::table::TableCell::new(
+                        vec![paragraph("")],
+                        HwpUnit::new(8000).unwrap(),
+                    ),
+                ])]),
+                CharShapeIndex::new(0),
+            )],
+            ParaShapeIndex::new(0),
+        )]);
+        let mut request = cell_request(&base);
+        request.cells.truncate(1);
+        request.cells[0].action = CellStampAction::Field { name: "칸".into(), hint: hint.into() };
+        let mut direct = HwpxDecoder::decode(&base).unwrap();
+        let direct_result = super::super::apply_cells(&mut direct.document, &request.cells);
+        if expected.is_empty() {
+            assert!(matches!(direct_result, Err(super::super::CellStampError::BlankHint { .. })));
+        } else {
+            let outcome = direct_result.unwrap();
+            assert_eq!(outcome.stamped[0].hint, expected);
+            let bytes = crate::HwpxEncoder::encode(
+                &direct.document.validate().unwrap(),
+                &direct.style_store,
+                &direct.image_store,
+            )
+            .unwrap();
+            assert_hint_wire(&bytes, expected, expected);
+        }
+        for fallback in [false, true] {
+            let input = if fallback {
+                package::splice(&base, "<hp:t/>", "<hp:t><![CDATA[ ]]></hp:t>")
+            } else {
+                base.clone()
+            };
+            request.source_sha256 = crate::patch::sha256_hex(&input);
+            reset();
+            let result = HwpxStamper::stamp_v2(&input, &request);
+            if expected.is_empty() {
+                assert!(matches!(
+                    result,
+                    Err(StamperError::CellStamp(super::super::CellStampError::BlankHint { .. }))
+                ));
+                continue;
+            }
+            let result = result.unwrap();
+            assert_eq!(
+                (PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()),
+                if fallback { (0, 1) } else { (1, 0) }
+            );
+            assert_hint_wire(&result.bytes, expected, expected);
+            assert_eq!(result.outcome.cells.stamped[0].hint, expected);
+            assert_eq!(result.manifest.fields[0].field.hint.as_deref(), Some(expected));
+            assert_eq!(result.manifest.fields[0].field.current, expected);
+        }
+    }
+}
+
+// 이것을 실패시키는 것: 라벨 정리에서 고정폭 빈칸(U+001F)을 공백으로 보지 않기.
+#[test]
+fn suggestions_from_a_label_with_a_fixed_width_space_can_be_used_as_they_are() {
+    use hwpforge_core::table::{Table, TableCell, TableRow};
+    let width = HwpUnit::new(8000).unwrap();
+    let base = encode(vec![Paragraph::with_runs(
+        vec![Run::table(
+            Table::new(vec![TableRow::new(vec![
+                TableCell::new(vec![paragraph("·\u{1F}담당 \u{1F}강사\u{1F}")], width),
+                TableCell::new(vec![paragraph("")], width),
+            ])]),
+            CharShapeIndex::new(0),
+        )],
+        ParaShapeIndex::new(0),
+    )]);
+    let plan = HwpxStamper::plan_bytes_v2(&base).unwrap();
+    let candidate = &plan.cells[0];
+    assert_eq!(candidate.suggested_name.as_deref(), Some("· 담당 강사"));
+    assert_eq!(candidate.suggested_hint.as_deref(), Some("· 담당 강사"));
+    let mut request = cell_request(&base);
+    request.cells = vec![CellStampSpec {
+        table: 0,
+        at: candidate.at,
+        label: None,
+        action: CellStampAction::Field {
+            name: candidate.suggested_name.clone().unwrap(),
+            hint: candidate.suggested_hint.clone().unwrap(),
+        },
+    }];
+    reset();
+    let stamped = HwpxStamper::stamp_v2(&base, &request).unwrap();
+    assert_eq!((PRESERVING_APPLIES.get(), REENCODE_APPLIES.get()), (1, 0));
+    let field = &crate::HwpxFiller::list_fields(&stamped.bytes).unwrap()[0];
+    assert_eq!(
+        (field.hint.as_deref(), field.current.as_str()),
+        (Some("· 담당 강사"), "· 담당 강사")
+    );
+}
+// 이것을 실패시키는 것: suggested_hint에 normalized 대신 raw를 쓰기.
+#[test]
+fn multiline_label_suggests_single_line_hint_without_changing_raw() {
+    use hwpforge_core::table::{Table, TableCell, TableRow};
+    let width = HwpUnit::new(8000).unwrap();
+    let base = encode(vec![Paragraph::with_runs(
+        vec![Run::table(
+            Table::new(vec![TableRow::new(vec![
+                TableCell::new(vec![paragraph("교육부/\n산업통상부")], width),
+                TableCell::new(vec![paragraph("")], width),
+            ])]),
+            CharShapeIndex::new(0),
+        )],
+        ParaShapeIndex::new(0),
+    )]);
+    let plan = HwpxStamper::plan_bytes_v2(&base).unwrap();
+    let candidate = &plan.cells[0];
+    assert_eq!(candidate.labels[0].raw, "교육부/\n산업통상부");
+    assert_eq!(candidate.suggested_hint.as_deref(), Some("교육부/ 산업통상부"));
+    let request = StampRequestV2 {
+        schema_version: 2,
+        source_sha256: crate::patch::sha256_hex(&base),
+        text: vec![],
+        cells: vec![CellStampSpec {
+            table: candidate.table,
+            at: candidate.at,
+            label: None,
+            action: CellStampAction::Field {
+                name: "부처".into(),
+                hint: candidate.suggested_hint.clone().unwrap(),
+            },
+        }],
+    };
+    let result = HwpxStamper::stamp_v2(&base, &request).unwrap();
+    let tree = xml::Element::parse(&package::section_xml(&result.bytes));
+    let target = tree.descendants("hp:tc")[1];
+    let text = target.descendants("hp:t");
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0].text, "교육부/ 산업통상부");
+    assert!(text[0].descendants("hp:lineBreak").is_empty());
+    let direction = target
+        .descendants("hp:stringParam")
+        .into_iter()
+        .find(|p| p.attr("name") == Some("Direction"))
+        .unwrap();
+    assert_eq!(direction.text, text[0].text);
 }
