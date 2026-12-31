@@ -862,7 +862,7 @@ impl HwpForgeServer {
     /// Discover prose placeholder candidates for template stamping.
     #[tool(
         name = "hwpforge_stamp_plan",
-        description = "Discover class-A placeholder candidates (checkbox/paren-blank/date-blank/standalone-@/seal tokens) in an HWPX for template stamping. Author one spec per candidate (field name or ignore) and pass them to hwpforge_stamp. Guarded candidates (instruction context) are never auto-applied."
+        description = "Discover class-A placeholder candidates (checkbox/paren-blank/date-blank/standalone-@/seal tokens) in an HWPX for template stamping. Author one spec per candidate (field name or ignore) and pass them to hwpforge_stamp. Guarded candidates (instruction context) are never auto-applied. Candidate discovery does not guarantee stamping will succeed. Markers inside grouped objects, memos, field annotations and master pages are excluded."
     )]
     async fn hwpforge_stamp_plan(
         &self,
@@ -900,7 +900,7 @@ impl HwpForgeServer {
     /// Promote placeholders to named click-here fields (stamping).
     #[tool(
         name = "hwpforge_stamp",
-        description = "Promote prose placeholders to named click-here fields (누름틀) using the approved spec list from hwpforge_stamp_plan. Fail-closed admission gate (lossless round-trip + ZIP closed-world) + all-or-nothing preflight; writes the stamped HWPX and a manifest. The gate refuses a document whose ZIP entries the encoder cannot all carry — a document saved by Hancom, which adds Preview/* and META-INF/container.rdf — while hwpforge_to_json + hwpforge_patch (text) and hwpforge_fill (click-here fields) still accept it. The output is immediately usable with hwpforge_fields/hwpforge_fill."
+        description = "Promote prose placeholders to named click-here fields (누름틀) using the approved spec list from hwpforge_stamp_plan. All-or-nothing; writes the stamped HWPX and a manifest. Hancom-saved documents can be stamped when their source can be edited safely: body bytes outside the edits and the header stay unchanged. Line layout records for changed and affected following paragraphs, and existing Preview, are removed (PREVIEW_REMOVED). If source editing is unsafe, the existing admission checks and whole-document re-encoding are used; if those also fail, both reasons are reported. Unproven preservation of unread content, stored page numbers or formula values that could become stale, and markers inside highlights can cause refusal. If every candidate is ignore, the original bytes are returned. The output is immediately usable with hwpforge_fields/hwpforge_fill."
     )]
     async fn hwpforge_stamp(
         &self,

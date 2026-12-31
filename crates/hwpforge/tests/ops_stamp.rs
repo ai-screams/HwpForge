@@ -80,12 +80,7 @@ fn a_legacy_map_stamps_and_reports_the_v1_manifest() {
     assert!(out.stamped_cells.is_empty(), "a legacy request never carries cell specs");
     assert_eq!(out.ignored, 0);
     assert_eq!(out.skipped_guarded, 0);
-    // A successful stamp now reports the encode's non-semantic warnings
-    // instead of a hard-coded empty list; this document produces none. The
-    // only non-semantic `EncodeWarning` needs `emit_layout_cache`, which a
-    // preserve-first editor never sets, so an empty list here is the real
-    // answer rather than a dropped one. The forwarding is proven in
-    // `smithy-hwpx`'s `encoder::tests::split_successful_encode`.
+    // This clean input has no decode, hint-cleaning or Preview-removal warnings.
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
 }
 
@@ -151,8 +146,9 @@ fn an_unclassified_candidate_blocks_the_whole_stamp() {
 }
 
 #[test]
+// 이것을 실패시키는 것: 무편집 결과 바이트 변경, manifest 출력 해시 변조 또는 stamped 항목 합성.
 fn an_explicit_ignore_covers_a_candidate_without_stamping_it() {
-    let bytes = two_candidates();
+    let bytes = note_package::append_entry(&two_candidates(), "Preview/PrvText.txt", b"preview");
     let specs: Vec<StampSpec> = approve_all(&bytes)
         .into_iter()
         .map(|spec| StampSpec { action: StampAction::Ignore, ..spec })
@@ -160,6 +156,10 @@ fn an_explicit_ignore_covers_a_candidate_without_stamping_it() {
 
     let out = stamp(&bytes, &StampMap::Legacy(specs), &StampOptions::default()).expect("stamp");
 
+    assert_eq!(out.bytes, bytes);
+    assert!(out.stamped.is_empty());
+    let manifest = serde_json::to_value(out.manifest.as_ref().unwrap()).unwrap();
+    assert_eq!(manifest["source_sha256"], manifest["output_sha256"]);
     assert!(
         HwpxFiller::list_fields(&out.bytes).expect("list_fields").is_empty(),
         "an ignored candidate creates no field"
@@ -252,29 +252,24 @@ fn meta_carries_exactly_the_documented_keys() {
     assert_eq!(value["warnings"], serde_json::json!([]));
 }
 
-/// A stamp decodes its input behind the admission gate, so the caller hears
-/// what that decode reported.
-///
-/// The documented order is decode first, then the successful encode's
-/// non-semantic warnings; the encode half is empty for every document
-/// reachable today (its only member needs `emit_layout_cache`, which a
-/// preserve-first editor never sets), so what is asserted here is the decode
-/// half and the absence of anything after it.
-///
-/// One warning, not four: the admission gate decodes the re-encoded package,
-/// the manifest decodes the output, and the v2 path decodes a fixed-point
-/// re-encode. Those three describe packages that are either discarded or
-/// derived from the decode already reported, so only the input decode is
-/// carried.
+/// Input decode warnings remain distinct from Preview-removal diagnostics.
+// 이것을 실패시키는 것: ops stamp가 encode 경고를 버리거나 decode 경고를 중복 전달하거나 결과 이름·Custom payload를 변경.
 #[test]
 fn decode_warnings_reach_the_stamp_output() {
-    let bytes = warning_fixture();
+    let bytes = note_package::append_entry(&warning_fixture(), "Preview/PrvText.txt", b"preview");
+    let bytes = note_package::append_entry(&bytes, "Custom/extra.bin", b"keep");
     let request = StampMap::Legacy(approve_all(&bytes));
 
     let out = stamp(&bytes, &request, &StampOptions::default()).expect("stamp");
 
     let codes: Vec<String> = out.meta().warnings.into_iter().map(|w| w.code).collect();
-    assert_eq!(codes, ["LAYOUT_CACHE_DROPPED"], "one input decode, reported once: {codes:?}");
+    assert_eq!(
+        codes,
+        ["LAYOUT_CACHE_DROPPED", "PREVIEW_REMOVED"],
+        "one input decode, reported once: {codes:?}"
+    );
+    assert_eq!(out.stamped[0].name, "성명");
+    assert_eq!(note_package::part(&out.bytes, "Custom/extra.bin"), "keep");
     assert!(out.manifest.is_some(), "the stamp itself still happened");
 }
 
@@ -403,3 +398,57 @@ mod note_package;
 
 #[path = "support/stamping.rs"]
 mod stamping;
+
+// 이것을 실패시키는 것: stamp wrapper 코드 위임·중앙 안내 제거 또는 Display 사유 중복·대상 주소 제거.
+#[test]
+fn preserving_stamp_refusal_keeps_admission_code() {
+    let bytes =
+        note_package::splice(&label_form(), "<hp:run charPrIDRef=\"0\"><hp:t/></hp:run>", "");
+    let bytes = note_package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+    let plan = stamp_plan(&bytes).unwrap().plan;
+    let request = StampMap::V2(StampRequestV2 {
+        schema_version: 2,
+        source_sha256: plan.source_sha256,
+        text: vec![],
+        cells: vec![CellStampSpec {
+            table: 0,
+            at: GridCoord::new(0, 1),
+            label: None,
+            action: CellStampAction::Field { name: "성명".into(), hint: "이름".into() },
+        }],
+    });
+    let err = stamp(&bytes, &request, &Default::default()).unwrap_err();
+    assert_eq!(err.code(), OpsCode::InputEntriesNotCarried);
+    let message = err.to_string();
+    assert_eq!(message.matches("; source-preserving stamping: ").count(), 1);
+    assert!(message.contains("Custom/extra.bin"), "{message}");
+    assert!(message.contains("table=0 row=0 col=1"), "{message}");
+    assert_eq!(err.hint(), Some("원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 그 후보를 \"ignore\"로 지정하세요."));
+}
+
+// 이것을 실패시키는 것: admission 검사를 요청 preflight 앞으로 이동.
+#[test]
+fn stamp_request_preflight_has_surface_priority() {
+    let bytes = note_package::splice(
+        &two_candidates(),
+        "<hp:t>성명: (   )</hp:t>",
+        "<hp:t><![CDATA[성명: (   )]]></hp:t>",
+    );
+    let bytes = note_package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+    let mut specs = approve_all(&bytes);
+    for spec in &mut specs {
+        spec.action = StampAction::Field { name: "같음".into(), hint: None };
+    }
+    let err = stamp(&bytes, &StampMap::Legacy(specs), &Default::default()).unwrap_err();
+    assert_eq!(err.code(), OpsCode::StampNameDuplicate);
+}
+
+// 이것을 실패시키는 것: 출력 검증 오류를 성공 바이트로 반환.
+#[test]
+fn stamp_output_failure_returns_no_bytes() {
+    let bytes = two_candidates();
+    let mut specs = approve_all(&bytes);
+    specs[0].action = StampAction::Field { name: "bad\0".into(), hint: None };
+    let err = stamp(&bytes, &StampMap::Legacy(specs), &Default::default()).unwrap_err();
+    assert_eq!(err.code(), OpsCode::StampManifestInvariant, "{err}");
+}

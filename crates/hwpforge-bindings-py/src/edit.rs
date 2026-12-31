@@ -11,8 +11,9 @@
 //! paragraph and one Text run; changed values remove existing Preview with
 //! PREVIEW_REMOVED. If any target cannot be preserved, the whole batch uses
 //! the existing admission checks and re-encoding. Address and verification
-//! errors return errors. The **regenerating** edits (`stamp`, `restyle` and
-//! `set_cell` batches requiring re-encoding) encode the document again,
+//! errors return errors. Stamping first tries safe source editing, with existing
+//! admission checks and re-encoding as fallback. The **regenerating** edits (`restyle` and
+//! `stamp`/`set_cell` batches requiring re-encoding) encode the document again,
 //! and refuse to return bytes when that encode
 //! reported a semantic loss — `HwpForgeError(ENCODE_SEMANTIC_LOSS)` rather
 //! than a document that quietly means something else.

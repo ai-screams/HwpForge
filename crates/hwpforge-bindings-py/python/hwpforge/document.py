@@ -369,6 +369,10 @@ class Document:
     def stamp_plan(self) -> StampPlanReport:
         """Find the places a template could be stamped.
 
+        Candidate discovery does not guarantee stamping will succeed. Markers
+        inside grouped objects, memos, field annotations and master pages are
+        excluded.
+
         Returns:
             The text and cell candidates, the tables that had to be skipped and
             the hash of the document the plan was built from.
@@ -726,11 +730,16 @@ class Document:
     ) -> DocumentResult[StampReport]:
         """Return a new document with the template stamped; the receiver is unchanged.
 
-        This operation re-encodes the whole document, so it refuses to produce
-        bytes at all if encoding would lose meaning, and raises
-        ``ENCODE_SEMANTIC_LOSS`` instead. For the same reason it refuses a
-        document carrying package entries the encoder would not keep —
-        `Preview/*` and `META-INF/container.rdf` on anything Hancom saved.
+        Hancom-saved documents can be stamped when their source can be edited
+        safely. Body bytes outside the edits and the header stay unchanged.
+        Line layout records for changed and affected following paragraphs,
+        and existing Preview, are removed (``PREVIEW_REMOVED``).
+        If source editing is unsafe, the existing admission checks and
+        whole-document re-encoding are used. If those also fail, both reasons
+        are reported. Unproven preservation of unread content, stored page
+        numbers or formula values that could become stale, and markers inside
+        highlights can cause refusal. If every candidate is ``ignore``, the
+        original bytes are returned.
 
         HWP5 (.hwp) input is converted first; results are HWPX.
         Semantic conversion loss raises ``HWP5_CONVERSION_LOSS`` unless accepted.
@@ -749,10 +758,11 @@ class Document:
             unapproved, and any warnings.
 
         Raises:
-            HwpForgeError: If the request does not match the document, if the
-                document carries package entries a re-encode would not keep
-                (``INPUT_ENTRIES_NOT_CARRIED``, ``INPUT_NOT_ROUNDTRIP_SAFE``),
-                or if encoding would lose meaning.
+            HwpForgeError: If the request does not match the document, if both
+                source editing and admission fail (the admission code and
+                ``; source-preserving stamping: <reason>`` are retained), or
+                if output verification or re-encoding fails. No edited
+                document is returned on failure.
         """
         data, report = _hwpforge.stamp(
             self._data,

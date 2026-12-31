@@ -1564,6 +1564,7 @@ fn semantic_loss_variants_become_the_uniform_envelope() {
 }
 
 #[test]
+// 이것을 실패시키는 것: stamp 보존 거부를 일반 안내문 유일성 검사 대상으로 복원.
 fn one_code_never_offers_two_different_hints() {
     // Source-preserving refusal variants have operation-specific recovery advice.
     let mut skipped = 0;
@@ -1575,7 +1576,7 @@ fn one_code_never_offers_two_different_hints() {
                 OpsError::StructuralEdit(
                     StructuralEditError::PreservingDeleteRefused { .. }
                         | StructuralEditError::PreservingInsertRefused { .. }
-                )
+                ) | OpsError::Stamper(StamperError::PreservingStampRefused { .. })
             ) {
                 skipped += 1;
                 continue;
@@ -1584,7 +1585,7 @@ fn one_code_never_offers_two_different_hints() {
         }
     }
 
-    assert_eq!(skipped, 2, "source-preserving refusal variants have separate hints");
+    assert_eq!(skipped, 3, "source-preserving refusal variants have separate hints");
     for (code, hints) in &hints_per_code {
         assert_eq!(hints.len(), 1, "{code} offers {} different hints: {hints:?}", hints.len());
     }

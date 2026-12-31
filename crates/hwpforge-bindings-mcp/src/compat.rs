@@ -163,8 +163,8 @@ const TABLE: &[Row] = &[
     row!(InsertPara, UpstreamUnmapped, "The structural edit was refused."),
     row!(DeletePara, UpstreamUnmapped, "The structural edit was refused."),
 
-    row!(Stamp, InputNotRoundtripSafe, "이 입력은 무손실 재인코드가 증명되지 않아 스탬핑을 거부합니다 (fail-closed). 텍스트는 hwpforge_to_json(section) → hwpforge_patch, 누름틀은 hwpforge_fill을 사용하세요"),
-    row!(Stamp, InputEntriesNotCarried, "재인코드 시 유실될 ZIP 엔트리가 있어 거부됩니다 (fail-closed) — 한컴이 저장한 문서(Preview/*·META-INF/container.rdf)는 현재 이 도구의 대상이 아닙니다. 텍스트만 바꾸려면 hwpforge_to_json(section) → hwpforge_patch, 누름틀은 hwpforge_fill 을 쓰세요."),
+    row!(Stamp, InputNotRoundtripSafe, "원문을 안전하게 고칠 수 없고 무손실 재인코드도 증명되지 않아 스탬핑을 거부합니다. 메시지의 사유를 확인하세요."),
+    row!(Stamp, InputEntriesNotCarried, "원문을 안전하게 고칠 수 없고 재인코드 시 유실될 ZIP 엔트리가 있어 스탬핑을 거부합니다. 메시지의 사유를 확인하세요."),
     row!(Stamp, StampManifestInvariant, "Report this as a bug — the output inventory violated an invariant."),
     row!(Stamp, StampSourceHashMismatch, "문서가 변경됐습니다 — hwpforge_stamp_plan 을 다시 실행해 source_sha256 을 갱신하세요."),
     row!(Stamp, SelfVerifyFailed, "산출물 검증 실패 — 코덱 버그 가능성이 있어 무출력으로 거부했습니다."),
@@ -329,6 +329,8 @@ pub fn tool_error(tool: Tool, err: OpsError) -> ToolErrorInfo {
         OpsError::StructuralEdit(
             hwpforge_smithy_hwpx::StructuralEditError::PreservingDeleteRefused { .. }
                 | hwpforge_smithy_hwpx::StructuralEditError::PreservingInsertRefused { .. }
+        ) | OpsError::Stamper(
+            hwpforge_smithy_hwpx::stamp::StamperError::PreservingStampRefused { .. }
         )
     ) {
         return ToolErrorInfo::new(err.code(), err.to_string(), err.hint().unwrap_or_default());
@@ -565,7 +567,7 @@ mod tests {
             );
         }
         // 이것을 실패시키는 것: stamp admission의 입력 손실 거부 삭제.
-        // 이것을 실패시키는 것: MCP stamp admission 힌트를 코덱 갭 대기로 복원.
+        // 이것을 실패시키는 것: MCP stamp 보존 거부 우선 분기 제거.
         let bytes = super::stamping::admission_input(
             &super::cell_document::editable(),
             super::cell_package::splice,
@@ -583,7 +585,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(error.hint, "이 입력은 무손실 재인코드가 증명되지 않아 스탬핑을 거부합니다 (fail-closed). 텍스트는 hwpforge_to_json(section) → hwpforge_patch, 누름틀은 hwpforge_fill을 사용하세요");
+        assert_eq!(error.hint, "원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 그 후보를 \"ignore\"로 지정하세요.");
         check("stamp.v2_admission", error);
         check(
             "stamp_plan.input_decode",
@@ -1015,6 +1017,7 @@ mod tests {
     #[test]
     // 이것을 실패시키는 것: 거부 이유·대안·언어 변경 또는 fidelity-gap에 Preview 안내 추가.
     // 이것을 실패시키는 것: Preview 존재 조건·문서 재인코드 예외 누락 또는 안내 언어 변경.
+    // 이것을 실패시키는 것: stamp 보존 거부를 일반 코드 거부로 투영하거나 stamp 일반 안내문을 이전 문구로 복원.
     fn all_policy_rows_match_baseline() {
         // 이것을 실패시키는 것: TABLE 행의 코드·힌트·종료 값 변경, 행 추가 또는 기준선에서 TABLE 행 삭제.
         let mut covered = Vec::new();
@@ -1053,10 +1056,20 @@ mod tests {
             };
             let code = OpsCode::lookup(expected).unwrap();
             covered.push((command, code));
-            let got = tool_error(
-                command,
-                OpsError::Rejected { code, reason: "injected adapter boundary".into() },
-            );
+            // Keep typed refusal hints distinct from generic code-only rejection hints.
+            let error = match fields[2] {
+                "stamp.admission" | "stamp.v2_admission" => {
+                    OpsError::Stamper(StamperError::PreservingStampRefused {
+                        admission: Box::new(StamperError::NotRoundTripSafe {
+                            component: "core".into(),
+                            diff_path: "/a".into(),
+                        }),
+                        reason: "document: unsupported source".into(),
+                    })
+                }
+                _ => OpsError::Rejected { code, reason: "injected adapter boundary".into() },
+            };
+            let got = tool_error(command, error);
             assert_eq!(got.code, expected, "{line}");
             let hint: Option<String> = serde_json::from_str(fields[3]).unwrap();
             match hint.as_deref() {

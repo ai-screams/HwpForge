@@ -406,3 +406,36 @@ fn preserving_insert_uses_admission_code_and_its_own_hint() {
 
 #[path = "support/stamping.rs"]
 mod stamping;
+
+// 이것을 실패시키는 것: stamp wrapper의 admission 코드 위임 제거 또는 중앙 안내보다 일반 안내를 먼저 선택.
+#[test]
+fn preserving_stamp_uses_admission_code_and_its_own_hint() {
+    use hwpforge_smithy_hwpx::stamp::StamperError as E;
+    use hwpforge_smithy_hwpx::{CodecFailure, CodecStage, HwpxErrorCode};
+    for admission in [
+        E::NotRoundTripSafe { component: "core".into(), diff_path: "/a".into() },
+        E::UncarriedZipEntries { entries: vec!["Custom/extra.bin".into()] },
+        E::Codec(CodecFailure {
+            stage: CodecStage::Admission,
+            code: HwpxErrorCode::XmlParse,
+            detail: "input".into(),
+        }),
+    ] {
+        let expected_code = match &admission {
+            E::NotRoundTripSafe { .. } | E::Codec(_) => {
+                hwpforge::foundation::diagnostics::OpsCode::InputNotRoundtripSafe
+            }
+            E::UncarriedZipEntries { .. } => {
+                hwpforge::foundation::diagnostics::OpsCode::InputEntriesNotCarried
+            }
+            _ => unreachable!(),
+        };
+        let error = OpsError::Stamper(E::PreservingStampRefused {
+            admission: Box::new(admission),
+            reason: "document: unsupported source".into(),
+        });
+        assert_eq!(error.code(), expected_code);
+        assert_eq!(error.to_string().matches("; source-preserving stamping: ").count(), 1);
+        assert_eq!(error.hint(), Some("원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 그 후보를 \"ignore\"로 지정하세요."));
+    }
+}

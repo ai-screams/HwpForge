@@ -367,7 +367,7 @@ enum Commands {
     /// Discover prose placeholder candidates for stamping (plan).
     #[command(
         name = "stamp-plan",
-        long_about = "Discover class-A placeholder candidates (checkbox/paren-blank/date-blank/standalone-@/seal tokens) for template stamping.\n\nAuthor a spec map from the output: every unguarded candidate must get an action — {\"field\":{\"name\":\"…\"}} or \"ignore\" — then run `stamp --map`."
+        long_about = "Discover class-A placeholder candidates (checkbox/paren-blank/date-blank/standalone-@/seal tokens) for template stamping.\n\nAuthor a spec map from the output: every unguarded candidate must get an action — {\"field\":{\"name\":\"…\"}} or \"ignore\" — then run `stamp --map`.\n\nCandidate discovery does not guarantee stamping will succeed. Markers inside grouped objects, memos, field annotations and master pages are excluded."
     )]
     StampPlan {
         /// HWPX or HWP file to inspect.
@@ -376,7 +376,7 @@ enum Commands {
 
     /// Promote placeholders to named click-here fields (apply).
     #[command(
-        long_about = "Apply a stamp spec map all-or-nothing behind a fail-closed admission gate (no-op round-trip + ZIP closed-world), then write the stamped HWPX and a manifest.\n\nThe map is a JSON array of StampSpec (from `stamp-plan --json` candidates plus an action per candidate). The stamped output is immediately usable with `fields`/`fill`."
+        long_about = "Apply a stamp spec map all-or-nothing, then write the stamped HWPX and a manifest. Hancom-saved documents can be stamped when their source can be edited safely: body bytes outside the edits and the header stay unchanged. Line layout records for changed and affected following paragraphs, and existing Preview, are removed (PREVIEW_REMOVED). If source editing is unsafe, the existing admission checks and whole-document re-encoding are used; if those also fail, both reasons are reported. Unproven preservation of unread content, stored page numbers or formula values that could become stale, and markers inside highlights can cause refusal. If every candidate is ignore, the original bytes are returned.\n\nThe map is a JSON array of StampSpec (from `stamp-plan --json` candidates plus an action per candidate). The stamped output is immediately usable with `fields`/`fill`."
     )]
     Stamp {
         /// Allow semantic loss from HWP5 conversion; editing admission still applies.

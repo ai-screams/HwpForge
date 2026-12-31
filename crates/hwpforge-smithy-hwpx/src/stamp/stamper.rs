@@ -1,11 +1,9 @@
-//! Byte-level stamping facade (surface): admission-gated
-//! decode → apply → encode over a complete `.hwpx`, plus the manifest.
+//! Byte-level stamping facade: safe source editing with admission/re-encoding
+//! fallback, plus the manifest. Request errors precede source eligibility.
 //!
-//! Fail-closed: an input is admitted only when it is
-//! provably round-trip-safe for THIS codec — a no-op decode→encode→decode
-//! must reproduce the same Core semantics and the output package must carry
-//! every input ZIP entry. Anything else is rejected with no output; file
-//! names and provenance are never used as a safety proxy.
+//! If source editing is unsafe and the existing admission checks also fail,
+//! both reasons are reported. Every error returns no bytes; file names and
+//! provenance are never used as a safety proxy.
 
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +36,7 @@ pub const STAMP_MANIFEST_V2_VERSION: u32 = 2;
 /// Byte-level stamping entry point.
 ///
 /// See [`HwpxStamper::plan_bytes`] (discovery) and [`HwpxStamper::stamp`]
-/// (admission-gated apply + manifest).
+/// (source-preserving apply with admission/re-encode fallback + manifest).
 pub struct HwpxStamper;
 
 /// 인코드 + **의미 손상 fail-closed**.
@@ -326,14 +324,17 @@ impl HwpxStamper {
 
     /// Stamps the input with the approved specs, all-or-nothing.
     ///
-    /// Pipeline: admission gate (no-op round-trip + ZIP closed-world) →
-    /// [`apply`] → encode → re-decode → manifest (output `list_fields` is
-    /// the source of truth). Every failure is fail-closed: no bytes are
-    /// produced.
+    /// Request preflight precedes safe source editing. Body bytes outside edits
+    /// and the header stay unchanged, including on Hancom-saved input. Changed
+    /// and affected following paragraphs lose their line layout records, and
+    /// existing Preview is removed with `PREVIEW_REMOVED`. If source editing is
+    /// unsafe, the existing admission checks and whole-document re-encoding
+    /// apply. If admission also fails, both reasons are reported. All-ignore
+    /// requests return the original bytes. Every error returns no bytes.
     ///
     /// # Errors
     ///
-    /// See [`StamperError`]. The layout-cache carry step
+    /// See [`StamperError`]. Reading the original package
     /// decompresses every package entry, including ones the decoder never
     /// reads, so a package with an entry over 50 MiB, or over 500 MiB in total,
     /// is refused.
@@ -343,38 +344,23 @@ impl HwpxStamper {
     }
 
     /// Stamps the input, keeping both codec channels: what decoding the input
-    /// reported, and the successful encode's non-semantic warnings.
+    /// reported, and output diagnostics for hints, Preview removal or encoding.
     ///
     /// Same bytes, manifest and outcome as [`HwpxStamper::stamp`], which is a
     /// thin wrapper over this function.
     ///
     /// # What the decode warnings mean
     ///
-    /// They come from the admission gate's read of `base` — the decode whose
-    /// document this stamp actually mutates, so it is the one that says what
-    /// the codec could not carry across the regeneration.
-    ///
-    /// Three other decodes run on this path and none of them is reported: the
-    /// admission gate re-decodes its own no-op encode (a discarded artefact),
-    /// and the manifest re-reads the **output** through
-    /// [`HwpxFiller::list_fields`]. It reads bytes produced from the very decode already
-    /// reported, so its diagnostics can only restate a subset of them, and
-    /// carrying both would report one document's losses twice.
+    /// Input decode warnings are reported once. Decodes of discarded admission
+    /// or verification artefacts and of the output do not add duplicates.
     ///
     /// # What the encode warnings mean
     ///
-    /// Semantic-loss warnings never appear here — they are the fail-closed
-    /// path and produce [`StamperError::SemanticLoss`] with no bytes.
-    ///
-    /// The list comes from the single encode that produced the output. The
-    /// admission gate's no-op round trip encodes too, but that output is
-    /// discarded, so reporting its diagnostics would describe a package the
-    /// caller never receives. The warnings are also captured **before** the
-    /// layout-cache carry step, so
-    /// [`EncodeWarning::LayoutCacheDropped`](crate::EncodeWarning::LayoutCacheDropped)
-    /// means "this encode did not emit that cache", not "the output lacks
-    /// it" — see [`HwpxCellEditor::set_cells_with_diagnostics`](crate::HwpxCellEditor::set_cells_with_diagnostics)
-    /// for the same contract stated in full.
+    /// The source-preserving path reports hint-cleaning warnings followed by
+    /// any `PREVIEW_REMOVED` warning. It does not synthesize encoder warnings.
+    /// The re-encoding path reports the successful output encode's non-semantic
+    /// warnings; discarded admission and verification encodes are not reported.
+    /// A semantic-loss warning returns [`StamperError::SemanticLoss`] without bytes.
     ///
     /// Ahead of the encoder's warnings come the ones for the caller's hints:
     /// each hint has the characters XML 1.0 cannot represent removed before
@@ -387,7 +373,7 @@ impl HwpxStamper {
     ///
     /// # Errors
     ///
-    /// See [`StamperError`]. The layout-cache carry step
+    /// See [`StamperError`]. Reading the original package
     /// decompresses every package entry, including ones the decoder never
     /// reads, so a package with an entry over 50 MiB, or over 500 MiB in total,
     /// is refused.
@@ -467,12 +453,11 @@ impl HwpxStamper {
 
     /// Stamps a v2 request (class-A text + class-B cells), all-or-nothing.
     ///
-    /// Pipeline: source-hash pinning → admission gate → unified preflight
-    /// (cell preflight against the pristine document, cross-class name
-    /// reservation) → text apply → cell commit → encode → re-decode →
-    /// post-encode verification (per-cell expected field, reverse cell
-    /// delta against a text-only reference round-trip, output fixed point)
-    /// → v2 manifest. Fail-closed: no bytes on any error.
+    /// Version and source-hash checks precede decoding and package checks,
+    /// then cell preflight against the original document reserves names before
+    /// text preflight. Safe source editing and admission/re-encoding fallback
+    /// follow the same contract as [`HwpxStamper::stamp`]. All-ignore requests
+    /// return the original bytes; every error returns no bytes.
     ///
     /// # Errors
     ///
