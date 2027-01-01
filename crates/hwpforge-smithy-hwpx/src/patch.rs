@@ -1004,15 +1004,6 @@ fn build_section_preservation(
     preservation_from_map(xml, part, section, &map, 0, None)
 }
 
-// pub(crate): stamp plan 단계가 같은 커버리지로 placeholder 를 탐지한다
-// (컨테이너 순회와 필드 정책은 Core의 FieldInventory가 소유한다).
-pub(crate) fn collect_semantic_text_slots(
-    section: &Section,
-    section_idx: usize,
-) -> Vec<SemanticTextSlot> {
-    collect_text_slots(section, section_idx, true)
-}
-
 // Stamp policy must operate on actual text slots, including folded Memo
 // anchors. Filtering them as patch targets first would hide policy regressions.
 pub(crate) fn collect_stamp_text_slots(

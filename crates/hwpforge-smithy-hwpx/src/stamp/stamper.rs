@@ -1,13 +1,11 @@
-//! Byte-level stamping facade (surface): admission-gated
-//! decode → apply → encode over a complete `.hwpx`, plus the manifest.
+//! Byte-level stamping facade: safe source editing with admission/re-encoding
+//! fallback, plus the manifest. Request errors precede source eligibility.
 //!
-//! Fail-closed: an input is admitted only when it is
-//! provably round-trip-safe for THIS codec — a no-op decode→encode→decode
-//! must reproduce the same Core semantics and the output package must carry
-//! every input ZIP entry. Anything else is rejected with no output; file
-//! names and provenance are never used as a safety proxy.
+//! If source editing is unsafe and the existing admission checks also fail,
+//! both reasons are reported. Every error returns no bytes; file names and
+//! provenance are never used as a safety proxy.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -15,8 +13,10 @@ use hwpforge_core::run::{Run, RunContent};
 use hwpforge_core::table::grid::GridCoord;
 use hwpforge_core::Control;
 
-use super::apply::{apply, StampAction, StampError, StampOutcome, StampSpec};
-use super::apply_cells::{commit_cells, preflight_cells, CellStampError, CellStampOutcome};
+use super::apply::{commit_text, preflight_text, StampAction, StampError, StampOutcome, StampSpec};
+use super::apply_cells::{
+    commit_cells, preflight_cells, CellApplyPlan, CellStampError, CellStampOutcome,
+};
 use super::cells::plan_cells;
 use super::plan::{plan, StampCandidate};
 use super::request::{CellLabelClaim, CellStampAction, CellStampSpec, StampRequestV2};
@@ -36,7 +36,7 @@ pub const STAMP_MANIFEST_V2_VERSION: u32 = 2;
 /// Byte-level stamping entry point.
 ///
 /// See [`HwpxStamper::plan_bytes`] (discovery) and [`HwpxStamper::stamp`]
-/// (admission-gated apply + manifest).
+/// (source-preserving apply with admission/re-encode fallback + manifest).
 pub struct HwpxStamper;
 
 /// 인코드 + **의미 손상 fail-closed**.
@@ -131,6 +131,13 @@ pub struct StampMeta {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StamperError {
+    /// Original XML cannot be edited safely and the existing admission gate also refused it.
+    PreservingStampRefused {
+        /// The original admission failure, retaining its stage and public code.
+        admission: Box<StamperError>,
+        /// The first source-preservation refusal, with the original target address.
+        reason: String,
+    },
     /// Decode/encode/validate failure while processing the input.
     Codec(CodecFailure),
     /// An internal source-map or provenance contract was violated.
@@ -198,6 +205,9 @@ pub enum StamperError {
 impl std::fmt::Display for StamperError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PreservingStampRefused { admission, reason } => {
+                write!(f, "{admission}; source-preserving stamping: {reason}")
+            }
             Self::Invariant { detail } => write!(f, "internal invariant violated: {detail}"),
             Self::Codec(msg) => write!(f, "codec failure: {}", msg.detail),
             Self::NotRoundTripSafe { component, diff_path } => write!(
@@ -314,14 +324,17 @@ impl HwpxStamper {
 
     /// Stamps the input with the approved specs, all-or-nothing.
     ///
-    /// Pipeline: admission gate (no-op round-trip + ZIP closed-world) →
-    /// [`apply`] → encode → re-decode → manifest (output `list_fields` is
-    /// the source of truth). Every failure is fail-closed: no bytes are
-    /// produced.
+    /// Request preflight precedes safe source editing. Body bytes outside edits
+    /// and the header stay unchanged, including on Hancom-saved input. Changed
+    /// and affected following paragraphs lose their line layout records, and
+    /// existing Preview is removed with `PREVIEW_REMOVED`. If source editing is
+    /// unsafe, the existing admission checks and whole-document re-encoding
+    /// apply. If admission also fails, both reasons are reported. All-ignore
+    /// requests return the original bytes. Every error returns no bytes.
     ///
     /// # Errors
     ///
-    /// See [`StamperError`]. The layout-cache carry step
+    /// See [`StamperError`]. Reading the original package
     /// decompresses every package entry, including ones the decoder never
     /// reads, so a package with an entry over 50 MiB, or over 500 MiB in total,
     /// is refused.
@@ -331,38 +344,23 @@ impl HwpxStamper {
     }
 
     /// Stamps the input, keeping both codec channels: what decoding the input
-    /// reported, and the successful encode's non-semantic warnings.
+    /// reported, and output diagnostics for hints, Preview removal or encoding.
     ///
     /// Same bytes, manifest and outcome as [`HwpxStamper::stamp`], which is a
     /// thin wrapper over this function.
     ///
     /// # What the decode warnings mean
     ///
-    /// They come from the admission gate's read of `base` — the decode whose
-    /// document this stamp actually mutates, so it is the one that says what
-    /// the codec could not carry across the regeneration.
-    ///
-    /// Three other decodes run on this path and none of them is reported: the
-    /// admission gate re-decodes its own no-op encode (a discarded artefact),
-    /// and the manifest re-reads the **output** through
-    /// [`HwpxFiller::list_fields`]. It reads bytes produced from the very decode already
-    /// reported, so its diagnostics can only restate a subset of them, and
-    /// carrying both would report one document's losses twice.
+    /// Input decode warnings are reported once. Decodes of discarded admission
+    /// or verification artefacts and of the output do not add duplicates.
     ///
     /// # What the encode warnings mean
     ///
-    /// Semantic-loss warnings never appear here — they are the fail-closed
-    /// path and produce [`StamperError::SemanticLoss`] with no bytes.
-    ///
-    /// The list comes from the single encode that produced the output. The
-    /// admission gate's no-op round trip encodes too, but that output is
-    /// discarded, so reporting its diagnostics would describe a package the
-    /// caller never receives. The warnings are also captured **before** the
-    /// layout-cache carry step, so
-    /// [`EncodeWarning::LayoutCacheDropped`](crate::EncodeWarning::LayoutCacheDropped)
-    /// means "this encode did not emit that cache", not "the output lacks
-    /// it" — see [`HwpxCellEditor::set_cells_with_diagnostics`](crate::HwpxCellEditor::set_cells_with_diagnostics)
-    /// for the same contract stated in full.
+    /// The source-preserving path reports hint-cleaning warnings followed by
+    /// any `PREVIEW_REMOVED` warning. It does not synthesize encoder warnings.
+    /// The re-encoding path reports the successful output encode's non-semantic
+    /// warnings; discarded admission and verification encodes are not reported.
+    /// A semantic-loss warning returns [`StamperError::SemanticLoss`] without bytes.
     ///
     /// Ahead of the encoder's warnings come the ones for the caller's hints:
     /// each hint has the characters XML 1.0 cannot represent removed before
@@ -375,7 +373,7 @@ impl HwpxStamper {
     ///
     /// # Errors
     ///
-    /// See [`StamperError`]. The layout-cache carry step
+    /// See [`StamperError`]. Reading the original package
     /// decompresses every package entry, including ones the decoder never
     /// reads, so a package with an entry over 50 MiB, or over 500 MiB in total,
     /// is refused.
@@ -392,19 +390,29 @@ impl HwpxStamper {
         package
             .ensure_editable()
             .map_err(|e| StamperError::Codec(CodecFailure::hwpx(CodecStage::Decode, &e)))?;
-        let e0 = encode_hwpx(&d0, EncodePurpose::Admission)?;
-        let d1 = HwpxDecoder::decode(&e0)
-            .map_err(|e| StamperError::Codec(CodecFailure::hwpx(CodecStage::Admission, &e)))?;
-        admission_compare(&d0, &d1)?;
-        check_zip_carry(base, &e0)?;
-        // After the older checks, so an input they already refused keeps
-        // their error code.
-        reject_input_content_loss(&d0.warnings)?;
+        let mut encode_warnings = Vec::new();
+        let specs = clean_text_hints(&package, specs, &mut encode_warnings);
+        let text_plan = preflight_text(&d0.document, &specs)?;
+        let cell_plan =
+            CellApplyPlan { edits: Vec::new(), ignored: 0, skipped_guarded: Vec::new() };
+        let e0 =
+            match prepare_stamp(base, &d0, &package, &text_plan, &cell_plan, &mut encode_warnings)?
+            {
+                StampRoute::Complete(result) => {
+                    let super::preserving::PreservedStamp { bytes, text: outcome, fields, .. } =
+                        result;
+                    let manifest = build_manifest(base, &bytes, &fields, &outcome)?;
+                    return Ok(crate::diagnostics::WithCodecWarnings::new(
+                        StampResult { bytes, manifest, outcome },
+                        d0.warnings,
+                        encode_warnings,
+                    ));
+                }
+                StampRoute::Reencode(bytes) => bytes,
+            };
+        #[cfg(test)]
+        super::preserving::REENCODE_APPLIES.with(|n| n.set(n.get() + 1));
 
-        for spec in specs {
-            d0.require_source_slot(spec.section, &spec.path)
-                .map_err(|e| StamperError::Invariant { detail: e.to_string() })?;
-        }
         // ── apply on the admitted decode ────────────────────────────
         let HwpxDocument {
             source_maps: _,
@@ -414,9 +422,7 @@ impl HwpxStamper {
             image_store,
             warnings: decode_warnings,
         } = d0;
-        let mut encode_warnings = Vec::new();
-        let specs = clean_text_hints(&package, specs, &mut encode_warnings);
-        let outcome = apply(&mut document, &specs)?;
+        let outcome = commit_text(&mut document, text_plan)?;
         let validated = document
             .validate()
             .map_err(|e| StamperError::Codec(CodecFailure::core(CodecStage::Validation, &e)))?;
@@ -447,12 +453,11 @@ impl HwpxStamper {
 
     /// Stamps a v2 request (class-A text + class-B cells), all-or-nothing.
     ///
-    /// Pipeline: source-hash pinning → admission gate → unified preflight
-    /// (cell preflight against the pristine document, cross-class name
-    /// reservation) → text apply → cell commit → encode → re-decode →
-    /// post-encode verification (per-cell expected field, reverse cell
-    /// delta against a text-only reference round-trip, output fixed point)
-    /// → v2 manifest. Fail-closed: no bytes on any error.
+    /// Version and source-hash checks precede decoding and package checks,
+    /// then cell preflight against the original document reserves names before
+    /// text preflight. Safe source editing and admission/re-encoding fallback
+    /// follow the same contract as [`HwpxStamper::stamp`]. All-ignore requests
+    /// return the original bytes; every error returns no bytes.
     ///
     /// # Errors
     ///
@@ -467,10 +472,10 @@ impl HwpxStamper {
     ///
     /// Same bytes, manifest and outcome as [`HwpxStamper::stamp_v2`], which
     /// is a thin wrapper over this function. The contract for both channels
-    /// is the one [`HwpxStamper::stamp_with_diagnostics`] documents; v2
-    /// additionally encodes and decodes during the fixed-point check, and
-    /// those diagnostics are likewise not reported, because that package is a
-    /// discarded verification artefact rather than the result.
+    /// is the one [`HwpxStamper::stamp_with_diagnostics`] documents. When v2
+    /// re-encodes the document it also encodes and decodes for a fixed-point
+    /// check; those diagnostics are likewise not reported, because that package
+    /// is a discarded verification artefact rather than the result.
     ///
     /// # Errors
     ///
@@ -480,6 +485,16 @@ impl HwpxStamper {
         base: &[u8],
         request: &StampRequestV2,
     ) -> Result<crate::diagnostics::WithCodecWarnings<StampResultV2>, StamperError> {
+        super::request::validate_schema_version(request.schema_version).map_err(|_| {
+            StamperError::Codec(CodecFailure::hwpx(
+                CodecStage::Validation,
+                &crate::HwpxError::InvalidAttribute {
+                    element: "stamp_request".into(),
+                    attribute: "schema_version".into(),
+                    value: request.schema_version.to_string(),
+                },
+            ))
+        })?;
         // ── source-hash pinning (drift rejection) ───────────────────
         let actual = sha256_hex(base);
         if !actual.eq_ignore_ascii_case(&request.source_sha256) {
@@ -498,36 +513,10 @@ impl HwpxStamper {
         package
             .ensure_editable()
             .map_err(|e| StamperError::Codec(CodecFailure::hwpx(CodecStage::Decode, &e)))?;
-        let e0 = encode_hwpx(&d0, EncodePurpose::Admission)?;
-        let d1 = HwpxDecoder::decode(&e0)
-            .map_err(|e| StamperError::Codec(CodecFailure::hwpx(CodecStage::Admission, &e)))?;
-        admission_compare(&d0, &d1)?;
-        check_zip_carry(base, &e0)?;
-        // After the older checks, so an input they already refused keeps
-        // their error code.
-        reject_input_content_loss(&d0.warnings)?;
-
-        for spec in &request.text {
-            d0.require_source_slot(spec.section, &spec.path)
-                .map_err(|e| StamperError::Invariant { detail: e.to_string() })?;
-        }
-        for spec in &request.cells {
-            d0.require_source_table(spec.table)
-                .map_err(|e| StamperError::Invariant { detail: e.to_string() })?;
-        }
-        // ── unified preflight, then mutate ──────────────────────────
-        let HwpxDocument {
-            source_maps: _,
-            source_basis: _,
-            mut document,
-            style_store,
-            image_store,
-            warnings: decode_warnings,
-        } = d0;
         let mut encode_warnings = Vec::new();
         let text_specs = clean_text_hints(&package, &request.text, &mut encode_warnings);
         let cell_specs =
-            clean_cell_hints(&package, &document, &request.cells, &mut encode_warnings);
+            clean_cell_hints(&package, &d0.document, &request.cells, &mut encode_warnings);
         let reserved: HashSet<String> = request
             .text
             .iter()
@@ -536,13 +525,34 @@ impl HwpxStamper {
                 StampAction::Ignore => None,
             })
             .collect();
-        // Cell preflight runs against the pristine document; text apply is
-        // internally atomic; cell commit is mechanical — so a failure at
-        // any point leaves no partially-stamped output (combined
-        // atomicity).
-        let cell_plan = preflight_cells(&mut document, &cell_specs, &reserved)?;
-        let text_outcome = apply(&mut document, &text_specs)?;
-        // Text-only reference for the reverse-delta gate (before cells).
+        let cell_plan = preflight_cells(&d0.document, &cell_specs, &reserved)?;
+        let text_plan = preflight_text(&d0.document, &text_specs)?;
+        let e0 =
+            match prepare_stamp(base, &d0, &package, &text_plan, &cell_plan, &mut encode_warnings)?
+            {
+                StampRoute::Complete(result) => {
+                    let super::preserving::PreservedStamp { bytes, text, cells, fields, .. } =
+                        result;
+                    let manifest = build_manifest_v2(base, &bytes, &fields, &text, &cells)?;
+                    return Ok(crate::diagnostics::WithCodecWarnings::new(
+                        StampResultV2 { bytes, manifest, outcome: StampOutcomeV2 { text, cells } },
+                        d0.warnings,
+                        encode_warnings,
+                    ));
+                }
+                StampRoute::Reencode(bytes) => bytes,
+            };
+        #[cfg(test)]
+        super::preserving::REENCODE_APPLIES.with(|n| n.set(n.get() + 1));
+        let HwpxDocument {
+            source_maps: _,
+            source_basis: _,
+            mut document,
+            style_store,
+            image_store,
+            warnings: decode_warnings,
+        } = d0;
+        let text_outcome = commit_text(&mut document, text_plan)?;
         let text_only = HwpxDocument {
             source_maps: Vec::new(),
             source_basis: None,
@@ -551,7 +561,8 @@ impl HwpxStamper {
             style_store: style_store.clone(),
             image_store: image_store.clone(),
         };
-        let cell_outcome = commit_cells(&mut document, cell_plan);
+        let cell_outcome = commit_cells(&mut document, cell_plan.clone());
+        check_cell_outcome(&cell_plan, &cell_outcome)?;
 
         let validated = document
             .validate()
@@ -595,6 +606,80 @@ impl HwpxStamper {
     }
 }
 
+enum StampRoute {
+    Complete(super::preserving::PreservedStamp),
+    Reencode(Vec<u8>),
+}
+fn prepare_stamp(
+    base: &[u8],
+    decoded: &HwpxDocument,
+    package: &crate::raw_package::RawPackage,
+    text: &super::apply::TextApplyPlan,
+    cells: &CellApplyPlan,
+    warnings: &mut Vec<crate::EncodeWarning>,
+) -> Result<StampRoute, StamperError> {
+    if text.edits.is_empty() && cells.edits.is_empty() {
+        warnings.clear();
+        let inventory = hwpforge_core::field_inventory::FieldInventory::from_sections(
+            decoded.document.sections(),
+        );
+        return Ok(StampRoute::Complete(super::preserving::PreservedStamp {
+            bytes: base.to_vec(),
+            text: StampOutcome {
+                stamped: vec![],
+                ignored: text.ignored,
+                skipped_guarded: text.skipped_guarded.clone(),
+            },
+            cells: CellStampOutcome {
+                stamped: vec![],
+                ignored: cells.ignored,
+                skipped_guarded: cells.skipped_guarded.clone(),
+            },
+            fields: crate::fill::fields_from_inventory(&inventory),
+            warnings: vec![],
+        }));
+    }
+    let reason = match super::preserving::plan(base, decoded, package, text, cells)? {
+        super::preserving::PreserveDecision::Eligible(plan) => {
+            let mut result = super::preserving::apply(base, decoded, package.clone(), plan)?;
+            warnings.append(&mut result.warnings);
+            return Ok(StampRoute::Complete(result));
+        }
+        super::preserving::PreserveDecision::Ineligible(reason) => reason,
+    };
+    run_admission(base, decoded).map(StampRoute::Reencode).map_err(|admission| {
+        StamperError::PreservingStampRefused { admission: Box::new(admission), reason }
+    })
+}
+
+pub(super) fn check_cell_outcome(
+    plan: &CellApplyPlan,
+    outcome: &CellStampOutcome,
+) -> Result<(), StamperError> {
+    let mut planned: Vec<_> =
+        plan.edits.iter().map(|e| (e.table, e.at.row, e.at.col, e.name.as_str())).collect();
+    let mut consumed: Vec<_> =
+        outcome.stamped.iter().map(|e| (e.table, e.at.row, e.at.col, e.name.as_str())).collect();
+    planned.sort_unstable();
+    consumed.sort_unstable();
+    if planned != consumed {
+        return Err(StamperError::Invariant {
+            detail: "cell commit addresses or count differ".into(),
+        });
+    }
+    Ok(())
+}
+
+fn run_admission(base: &[u8], decoded: &HwpxDocument) -> Result<Vec<u8>, StamperError> {
+    let bytes = encode_hwpx(decoded, EncodePurpose::Admission)?;
+    let reread = HwpxDecoder::decode(&bytes)
+        .map_err(|e| StamperError::Codec(CodecFailure::hwpx(CodecStage::Admission, &e)))?;
+    admission_compare(decoded, &reread)?;
+    check_zip_carry(base, &bytes)?;
+    reject_input_content_loss(&decoded.warnings)?;
+    Ok(bytes)
+}
+
 /// The text specs with each caller-given hint cleaned of the characters XML
 /// 1.0 cannot represent, one warning per cleaned hint (`field 'NAME' hint`).
 /// The hint is the caller's text; the name is an identifier the output
@@ -611,7 +696,7 @@ fn clean_text_hints(
         .map(|spec| {
             let mut spec = spec.clone();
             if let StampAction::Field { name, hint: Some(hint) } = &mut spec.action {
-                *hint = crate::wire_xml::sanitize_edit_text(
+                *hint = super::clean_hint(
                     hint,
                     &package.section_path(spec.section).unwrap_or_default(),
                     &format!("field '{name}' hint"),
@@ -642,7 +727,7 @@ fn clean_cell_hints(
             let mut spec = spec.clone();
             if let CellStampAction::Field { name, hint } = &mut spec.action {
                 let section = sections.get(spec.table).copied().unwrap_or(0);
-                *hint = crate::wire_xml::sanitize_edit_text(
+                *hint = super::clean_hint(
                     hint,
                     &package.section_path(section).unwrap_or_default(),
                     &format!("field '{name}' hint"),
@@ -1386,37 +1471,26 @@ fn build_manifest(
     fields: &[FieldInfo],
     outcome: &StampOutcome,
 ) -> Result<StampManifest, StamperError> {
-    // Invariant checks: stamped names exist exactly once, named, fillable.
+    let inventory = stamped_name_index(fields);
     for stamped in &outcome.stamped {
-        let matches: Vec<&FieldInfo> =
-            fields.iter().filter(|f| f.name.as_deref() == Some(stamped.name.as_str())).collect();
-        match matches.as_slice() {
-            [one] => {
-                if !one.fillable {
-                    return Err(StamperError::ManifestInvariant {
-                        detail: format!("stamped field {:?} is not fillable", stamped.name),
-                    });
-                }
-            }
-            [] => {
-                return Err(StamperError::ManifestInvariant {
-                    detail: format!("stamped field {:?} missing from output", stamped.name),
-                })
-            }
-            _ => {
-                return Err(StamperError::ManifestInvariant {
-                    detail: format!("stamped field {:?} appears more than once", stamped.name),
-                })
-            }
-        }
+        crate::work::tick();
+        check_stamped_name(&inventory, &stamped.name)?;
     }
+    let stamped: HashMap<_, _> = outcome
+        .stamped
+        .iter()
+        .map(|s| {
+            crate::work::tick();
+            (s.name.as_str(), s)
+        })
+        .collect();
 
     let fields = fields
         .iter()
         .map(|f| ManifestField {
             field: f.clone(),
             stamp: f.name.as_deref().and_then(|name| {
-                outcome.stamped.iter().find(|s| s.name == name).map(|s| StampMeta {
+                stamped.get(name).map(|s| StampMeta {
                     pattern: format!("builtin:{}", s.pattern.id()),
                     marker: s.marker.clone(),
                     source_location: s.path.clone(),
@@ -1434,10 +1508,23 @@ fn build_manifest(
     })
 }
 
-fn check_stamped_name(fields: &[FieldInfo], name: &str) -> Result<(), StamperError> {
-    let matches: Vec<&FieldInfo> =
-        fields.iter().filter(|f| f.name.as_deref() == Some(name)).collect();
-    match matches.as_slice() {
+fn stamped_name_index(fields: &[FieldInfo]) -> HashMap<&str, Vec<&FieldInfo>> {
+    let mut index = HashMap::<_, Vec<_>>::new();
+    for field in fields {
+        crate::work::tick();
+        if let Some(name) = field.name.as_deref() {
+            index.entry(name).or_default().push(field);
+        }
+    }
+    index
+}
+fn check_stamped_name(
+    fields: &HashMap<&str, Vec<&FieldInfo>>,
+    name: &str,
+) -> Result<(), StamperError> {
+    crate::work::tick();
+    let matches = fields.get(name).map(Vec::as_slice).unwrap_or_default();
+    match matches {
         [one] if one.fillable => Ok(()),
         [_] => Err(StamperError::ManifestInvariant {
             detail: format!("stamped field {name:?} is not fillable"),
@@ -1458,19 +1545,36 @@ fn build_manifest_v2(
     text: &StampOutcome,
     cells: &CellStampOutcome,
 ) -> Result<StampManifestV2, StamperError> {
+    let inventory = stamped_name_index(fields);
     for stamped in &text.stamped {
-        check_stamped_name(fields, &stamped.name)?;
+        check_stamped_name(&inventory, &stamped.name)?;
     }
     for stamped in &cells.stamped {
-        check_stamped_name(fields, &stamped.name)?;
+        check_stamped_name(&inventory, &stamped.name)?;
     }
 
+    let text_by_name: HashMap<_, _> = text
+        .stamped
+        .iter()
+        .map(|s| {
+            crate::work::tick();
+            (s.name.as_str(), s)
+        })
+        .collect();
+    let cells_by_name: HashMap<_, _> = cells
+        .stamped
+        .iter()
+        .map(|s| {
+            crate::work::tick();
+            (s.name.as_str(), s)
+        })
+        .collect();
     let fields = fields
         .iter()
         .map(|f| ManifestFieldV2 {
             field: f.clone(),
             stamp: f.name.as_deref().and_then(|name| {
-                if let Some(s) = text.stamped.iter().find(|s| s.name == name) {
+                if let Some(s) = text_by_name.get(name) {
                     return Some(StampOriginV2::Text {
                         pattern: format!("builtin:{}", s.pattern.id()),
                         marker: s.marker.clone(),
@@ -1478,7 +1582,7 @@ fn build_manifest_v2(
                         span: (s.span.start, s.span.end),
                     });
                 }
-                cells.stamped.iter().find(|s| s.name == name).map(|s| StampOriginV2::Cell {
+                cells_by_name.get(name).map(|s| StampOriginV2::Cell {
                     table: s.table,
                     at: s.at,
                     label: s.label.clone(),
@@ -1504,6 +1608,68 @@ mod tests {
     use hwpforge_core::run::Run;
     use hwpforge_core::{Document, Paragraph, Section};
     use hwpforge_foundation::{CharShapeIndex, ParaShapeIndex};
+
+    // 이것을 실패시키는 것: 산문 적용 뒤에 칸 preflight 수행.
+    #[test]
+    fn label_claim_uses_pristine_text() {
+        use hwpforge_core::table::grid::GridCoord;
+        use hwpforge_core::table::{Table, TableCell, TableRow};
+        use hwpforge_foundation::HwpUnit;
+        let para = |text| {
+            Paragraph::with_runs(
+                vec![Run::text(text, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            )
+        };
+        let table = Table::new(vec![TableRow::new(vec![
+            TableCell::new(vec![para("( )")], HwpUnit::new(8000).unwrap()),
+            TableCell::new(vec![para("")], HwpUnit::new(8000).unwrap()),
+        ])]);
+        let mut doc = doc_with_text("");
+        doc.document.sections_mut()[0].paragraphs = vec![Paragraph::with_runs(
+            vec![Run::table(table, CharShapeIndex::new(0))],
+            ParaShapeIndex::new(0),
+        )];
+        let base = encode_hwpx(&doc, EncodePurpose::Admission).unwrap();
+        let candidate = super::super::plan(&doc.document).remove(0);
+        let request = StampRequestV2 {
+            schema_version: 2,
+            source_sha256: sha256_hex(&base),
+            text: vec![StampSpec {
+                section: candidate.section,
+                path: candidate.path,
+                span: candidate.span,
+                marker: candidate.marker,
+                action: StampAction::Field { name: "라벨".into(), hint: None },
+            }],
+            cells: vec![CellStampSpec {
+                table: 0,
+                at: GridCoord::new(0, 1),
+                label: Some(CellLabelClaim { at: GridCoord::new(0, 0), text: "( )".into() }),
+                action: CellStampAction::Field { name: "값".into(), hint: "안내".into() },
+            }],
+        };
+        let result = HwpxStamper::stamp_v2(&base, &request).unwrap();
+        assert_eq!(result.outcome.text.stamped[0].name, "라벨");
+        assert_eq!(result.outcome.cells.stamped[0].name, "값");
+    }
+
+    // 이것을 실패시키는 것: 직접 호출의 schema_version 검사를 생략.
+    #[test]
+    fn direct_stamp_rejects_version_before_hash() {
+        let request = StampRequestV2 {
+            schema_version: 999,
+            source_sha256: "wrong".into(),
+            text: vec![],
+            cells: vec![],
+        };
+        let StamperError::Codec(failure) = HwpxStamper::stamp_v2(&[], &request).unwrap_err() else {
+            panic!("version must precede hash and decode")
+        };
+        assert_eq!(failure.stage, CodecStage::Validation);
+        assert_eq!(failure.code, crate::HwpxErrorCode::InvalidAttribute);
+        assert_eq!(failure.detail, "Invalid attribute 'schema_version' on <stamp_request>: '999'");
+    }
 
     // 이것을 실패시키는 것: 비교 전 구역 선택 정규화, JSON의 생략과 null을 같은 값으로 판단.
     #[test]

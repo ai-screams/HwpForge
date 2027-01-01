@@ -113,6 +113,8 @@ class CellSpec(_CellSpecRequired, total=False):
     below: str
 
 # Either the string `"ignore"` or `{"field": {"name": ..., "hint": ...}}`.
+# Prose hints default to the field name; the original marker stays as content.
+# Hint CR/LF runs and adjacent ASCII spaces become one space; cell hints are required.
 StampAction: TypeAlias = str | dict[str, Any]
 
 class StampSpec(TypedDict):
@@ -619,6 +621,9 @@ def set_cell(
     specs: Sequence[CellSpec] | None = ...,
     accept_conversion_loss: bool = ...,
 ) -> tuple[bytes, SetCellReport]: ...
+
+# Prose hints default to the field name; body keeps the marker.
+# CR/LF runs and adjacent ASCII spaces in hints become one space.
 def stamp(
     data: bytes,
     /,

@@ -5002,18 +5002,6 @@
       "sites": [
         {
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_with_diagnostics",
-          "stage": "Admission",
-          "occurrence": 1
-        },
-        {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_v2_with_diagnostics",
-          "stage": "Admission",
-          "occurrence": 1
-        },
-        {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
           "function": "encode_hwpx",
           "stage": "Admission",
           "occurrence": 1
@@ -5023,6 +5011,12 @@
           "function": "encode_hwpx",
           "stage": "Admission",
           "occurrence": 2
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
+          "function": "run_admission",
+          "stage": "Admission",
+          "occurrence": 1
         }
       ]
     },
@@ -5053,7 +5047,15 @@
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
           "function": "HwpxStamper::stamp_v2_with_diagnostics",
           "stage": "Validation",
-          "occurrence": 1
+          "occurrence": 1,
+          "anchor": "직접 Rust 요청의 schema_version 거부"
+        },
+        {
+          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
+          "function": "HwpxStamper::stamp_v2_with_diagnostics",
+          "stage": "Validation",
+          "occurrence": 2,
+          "anchor": "누름틀 적용 뒤 Core 문서 검증"
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
@@ -5190,22 +5192,16 @@
       ],
       "sites": [
         {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_with_diagnostics",
+          "file": "crates/hwpforge-smithy-hwpx/src/stamp/preserving.rs",
+          "function": "invariant",
           "variant": "StamperError::Invariant",
           "occurrence": 1
         },
         {
           "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_v2_with_diagnostics",
+          "function": "check_cell_outcome",
           "variant": "StamperError::Invariant",
           "occurrence": 1
-        },
-        {
-          "file": "crates/hwpforge-smithy-hwpx/src/stamp/stamper.rs",
-          "function": "HwpxStamper::stamp_v2_with_diagnostics",
-          "variant": "StamperError::Invariant",
-          "occurrence": 2
         }
       ]
     },
@@ -5472,7 +5468,13 @@
           "mode": "fixture",
           "operation": "stamp.admission"
         }
-      }
+      },
+      "inventory": [
+        {
+          "enum": "StamperError",
+          "variant": "PreservingStampRefused"
+        }
+      ]
     },
     {
       "id": "stamp_plan.input_decode",

@@ -48,6 +48,7 @@ fn with_latin_ratio_90(bytes: &[u8]) -> Vec<u8> {
 /// 모두 통과) / 언어별 비교를 지우는 것.
 #[test]
 fn per_language_ratio_is_reported_and_refused_by_the_editors() {
+    // 이것을 실패시키는 것: 원본 대신 admission 재인코드 패키지를 보존 적용에 사용.
     let source = editable();
     let cell = |b: &[u8]| {
         set_cell(b, &SetCellOptions::default().with_table(0).with_at("0,1").with_text("류한율"))
@@ -79,13 +80,15 @@ fn per_language_ratio_is_reported_and_refused_by_the_editors() {
     original_zip.by_name(preserved_part).unwrap().read_to_string(&mut original).unwrap();
     output_zip.by_name(preserved_part).unwrap().read_to_string(&mut final_xml).unwrap();
     assert_eq!(final_xml, original);
-    for (surface, err) in [
-        ("restyle", restyle(&lost, &opts).map(|_| ()).unwrap_err()),
-        ("stamp", stamp_all(&lost).map(|_| ()).unwrap_err()),
-    ] {
-        assert_eq!(err.code(), OpsCode::InputNotRoundtripSafe, "{surface}: {err}");
-        assert!(err.to_string().contains("char_shape_per_language"), "{surface}: {err}");
-    }
+    let stamped = stamp_all(&lost).unwrap();
+    assert_eq!(
+        cell_package::part(&stamped.bytes, "Contents/header.xml"),
+        cell_package::part(&lost, "Contents/header.xml")
+    );
+    assert_eq!(stamped.warnings.iter().filter(|w| w.info().code == "CONTENT_LOST").count(), 1);
+    let err = restyle(&lost, &opts).unwrap_err();
+    assert_eq!(err.code(), OpsCode::InputNotRoundtripSafe, "restyle: {err}");
+    assert!(err.to_string().contains("char_shape_per_language"), "restyle: {err}");
 }
 
 #[path = "../../hwpforge-smithy-hwpx/tests/support/package.rs"]

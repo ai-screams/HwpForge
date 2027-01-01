@@ -152,7 +152,9 @@ except hwpforge.HwpForgeError as exc:
 
 ## fail-closed 거부 읽기 — `ENCODE_SEMANTIC_LOSS`
 
-재인코드 편집기(`stamp`·`restyle`)는 인코딩이 의미를 잃을 것 같으면 바이트를 아예 만들지 않고 거부합니다. 무엇이 문제였는지는 `details`에 있습니다.
+`stamp`는 원문을 안전하게 고칠 수 없고 기존 입장 검사도 통과하지 못하면 입장 오류 코드와 함께 메시지 끝에 `; source-preserving stamping: <사유>`를 싣습니다. 안내문은 문서·구역 단위 사유와 특정 자리의 사유를 구별하며, 특정 자리의 후보는 `ignore`로 지정할 수 있습니다.
+
+재인코드 편집기(`restyle`, 원문 보존이 불가능해 입장 검사를 통과한 `stamp`)는 인코딩이 의미를 잃을 것 같으면 바이트를 아예 만들지 않고 거부합니다. 무엇이 문제였는지는 `details`에 있습니다.
 
 원문 보존 patch·fill과 원문 보존 경로로 처리되는 set-cell은, header가 옛 한컴의 직접 문단 치수·탭 정의 꼴로만 다르면 문서 전체를 다시 쓰지 않고 header를 바이트 그대로 둡니다. 이때도 입력을 읽으며 PARAGRAPH_MEASURE_NORMALIZED·CONTENT_LOST 경고가 날 수 있지만 출력에서 그 내용이 빠진다는 뜻은 아닙니다.
 

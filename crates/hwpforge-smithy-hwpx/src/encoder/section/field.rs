@@ -196,6 +196,21 @@ pub(super) fn build_clickhere_field_xml(
     body: &str,
 ) -> String {
     let begin_id = super::super::object_ids::field_id(begin_id);
+    let display = build_text_element_xml(if body.is_empty() { hint } else { body });
+    let payload = build_clickhere_payload_xml(hint, help, name, begin_id, &display, "hp");
+    format!(r#"<hp:run charPrIDRef="{char_pr_id_ref}">{payload}</hp:run>"#)
+}
+
+/// Emits a field inside an existing run, using an already assigned instance ID.
+/// `display_xml` contains validated text elements; `prefix` is an NCName or empty.
+pub(crate) fn build_clickhere_payload_xml(
+    hint: &str,
+    help: &str,
+    name: &str,
+    begin_id: u64,
+    display_xml: &str,
+    prefix: &str,
+) -> String {
     let escaped_hint = escape_field_value(hint);
     let escaped_name = escape_field_value(name);
     let hint_len = hint.encode_utf16().count();
@@ -203,30 +218,28 @@ pub(super) fn build_clickhere_field_xml(
     let command = clickhere_command_string(hint, help, hint_len, help_len);
     format!(
         concat!(
-            r#"<hp:run charPrIDRef="{cpr}">"#,
-            r#"<hp:ctrl>"#,
-            r#"<hp:fieldBegin id="{bid}" type="CLICK_HERE" name="{name}" editable="1" dirty="0" "#,
+            r#"<{ns}ctrl>"#,
+            r#"<{ns}fieldBegin id="{bid}" type="CLICK_HERE" name="{name}" editable="1" dirty="0" "#,
             r#"zorder="-1" fieldid="{fid}" metaTag="">"#,
-            r#"<hp:parameters cnt="3" name="">"#,
-            r#"<hp:integerParam name="Prop">9</hp:integerParam>"#,
-            r#"<hp:stringParam name="Command" xml:space="preserve">{cmd}</hp:stringParam>"#,
-            r#"<hp:stringParam name="Direction">{hint}</hp:stringParam>"#,
-            r#"</hp:parameters>"#,
-            r#"</hp:fieldBegin>"#,
-            r#"</hp:ctrl>"#,
+            r#"<{ns}parameters cnt="3" name="">"#,
+            r#"<{ns}integerParam name="Prop">9</{ns}integerParam>"#,
+            r#"<{ns}stringParam name="Command" xml:space="preserve">{cmd}</{ns}stringParam>"#,
+            r#"<{ns}stringParam name="Direction">{hint}</{ns}stringParam>"#,
+            r#"</{ns}parameters>"#,
+            r#"</{ns}fieldBegin>"#,
+            r#"</{ns}ctrl>"#,
             r#"{display}"#,
-            r#"<hp:ctrl>"#,
-            r#"<hp:fieldEnd beginIDRef="{bid}" fieldid="{fid}"/>"#,
-            r#"</hp:ctrl>"#,
-            r#"</hp:run>"#,
+            r#"<{ns}ctrl>"#,
+            r#"<{ns}fieldEnd beginIDRef="{bid}" fieldid="{fid}"/>"#,
+            r#"</{ns}ctrl>"#,
         ),
         fid = crate::encoder::wire_rules::CLICK_HERE_FIELD_ID,
-        cpr = char_pr_id_ref,
+        ns = if prefix.is_empty() { String::new() } else { format!("{prefix}:") },
         bid = begin_id,
         name = escaped_name,
         cmd = escape_field_value(&command),
         hint = escaped_hint,
-        display = build_text_element_xml(if body.is_empty() { hint } else { body }),
+        display = display_xml,
     )
 }
 
@@ -804,4 +817,67 @@ pub(super) fn build_field_boundary_xml(
 pub(super) fn escape_field_value(value: &str) -> String {
     // 이것을 실패시키는 것: CR·TAB·LF 를 문자 참조 대신 그대로 출력하기.
     super::escape_xml(value).replace('\r', "&#13;").replace('\t', "&#9;").replace('\n', "&#10;")
+}
+
+#[cfg(test)]
+mod clickhere_payload_tests {
+    use super::*;
+    use crate::test_support::xml::Element;
+
+    // 이것을 실패시키는 것: wrapper의 charPrIDRef를 0으로 방출.
+    #[test]
+    fn clickhere_wrapper_keeps_wire_bytes() {
+        let xml = build_clickhere_field_xml("이름", "", "성명", 7, 41, "( )");
+        assert_eq!(
+            xml,
+            r#"<hp:run charPrIDRef="7"><hp:ctrl><hp:fieldBegin id="41" type="CLICK_HERE" name="성명" editable="1" dirty="0" zorder="-1" fieldid="627272811" metaTag=""><hp:parameters cnt="3" name=""><hp:integerParam name="Prop">9</hp:integerParam><hp:stringParam name="Command" xml:space="preserve">Clickhere:set:44:Direction:wstring:2:이름 HelpState:wstring:0:  </hp:stringParam><hp:stringParam name="Direction">이름</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>( )</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="41" fieldid="627272811"/></hp:ctrl></hp:run>"#
+        );
+        let tree = Element::parse(&xml);
+        assert_eq!(tree.child_names(), ["hp:ctrl", "hp:t", "hp:ctrl"]);
+        assert_eq!(tree.attr("charPrIDRef"), Some("7"));
+        assert_eq!(tree.find("hp:fieldBegin").attr("id"), Some("41"));
+        assert_eq!(tree.find("hp:fieldEnd").attr("beginIDRef"), Some("41"));
+        assert_eq!(tree.find("hp:fieldEnd").attr("fieldid"), Some("627272811"));
+    }
+
+    // 이것을 실패시키는 것: payload에서 field_id를 다시 호출.
+    #[test]
+    fn clickhere_payload_uses_assigned_id() {
+        let _scope = crate::encoder::object_ids::IdScope::enter([41].into());
+        let xml = build_clickhere_payload_xml("이름", "", "성명", 41, "<hp:t/>", "hp");
+        let tree = Element::parse(&format!("<root>{xml}</root>"));
+        assert_eq!(tree.child_names(), ["hp:ctrl", "hp:t", "hp:ctrl"]);
+        assert_eq!(tree.descendants("hp:run").len(), 0);
+        assert_eq!(tree.find("hp:fieldBegin").attr("id"), Some("41"));
+        assert_eq!(tree.find("hp:fieldEnd").attr("beginIDRef"), Some("41"));
+    }
+
+    // 이것을 실패시키는 것: hint 길이를 chars().count()로 계산.
+    #[test]
+    fn clickhere_command_counts_utf16() {
+        let tree = Element::parse(&build_clickhere_field_xml("가😀", "", "성명", 7, 41, ""));
+        let params = &tree.find("hp:parameters").children;
+        assert_eq!(
+            params[1].text,
+            "Clickhere:set:45:Direction:wstring:3:가😀 HelpState:wstring:0:  "
+        );
+        assert_eq!(params[2].text, "가😀");
+        assert_eq!(tree.child("hp:t").text, "가😀");
+    }
+
+    // 이것을 실패시키는 것: 생성한 문자열 전체에서 hp:를 접두어로 치환.
+    #[test]
+    fn clickhere_prefix_does_not_rewrite_user_text() {
+        for (prefix, ctrl, text, begin) in
+            [("p", "p:ctrl", "p:t", "p:fieldBegin"), ("", "ctrl", "t", "fieldBegin")]
+        {
+            let display = crate::inline_text::build_text_element_xml_with_prefix("가", prefix);
+            let xml = build_clickhere_payload_xml("hp:값", "", "hp:성명", 41, &display, prefix);
+            let tree = Element::parse(&format!("<root>{xml}</root>"));
+            assert_eq!(tree.child_names(), [ctrl, text, ctrl]);
+            assert_eq!(tree.find(begin).attr("name"), Some("hp:성명"));
+            assert_eq!(tree.children[0].children[0].children[0].children[2].text, "hp:값");
+            assert_eq!(tree.child(text).text, "가");
+        }
+    }
 }

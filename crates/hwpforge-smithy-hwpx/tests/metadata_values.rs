@@ -111,6 +111,7 @@ fn metadata_absence_and_malformed_warning_counts() {
 // 이것을 실패시키는 것: 메타데이터 경고 전달 삭제.
 #[test]
 fn metadata_loss_rejects_stamp() {
+    // 이것을 실패시키는 것: 입력 손실 admission 거부 삭제.
     use hwpforge_smithy_hwpx::stamp::{HwpxStamper, StampAction, StampSpec};
     let bytes = package(Some(&block(&format!(
         r#"<opf:meta name="description">{}</opf:meta>"#,
@@ -126,8 +127,15 @@ fn metadata_loss_rejects_stamp() {
         action: StampAction::Field { name: "slot".into(), hint: None },
     }];
     let error = HwpxStamper::stamp(&bytes, &specs).unwrap_err();
+    let hwpforge_smithy_hwpx::stamp::StamperError::PreservingStampRefused { admission, reason } =
+        error
+    else {
+        panic!("missing combined refusal")
+    };
+    assert!(reason.starts_with("document: "));
+    assert!(reason.contains("unproven input decode loss"));
     assert!(
-        matches!(error, hwpforge_smithy_hwpx::stamp::StamperError::NotRoundTripSafe { component, .. } if component == "input decode: CONTENT_LOST meta[name=description]")
+        matches!(*admission, hwpforge_smithy_hwpx::stamp::StamperError::NotRoundTripSafe { component, .. } if component == "input decode: CONTENT_LOST meta[name=description]")
     );
 }
 

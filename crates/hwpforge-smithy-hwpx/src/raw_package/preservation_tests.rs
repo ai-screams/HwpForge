@@ -435,15 +435,17 @@ fn stamp_spec(base: &[u8]) -> crate::stamp::StampSpec {
 
 // 이것을 실패시키는 것: stamp v1 출력 검사 제거 또는 매체까지 재작성 선언 확장.
 #[test]
-fn stamp_declares_only_reencoded_document_parts() {
+fn stamp_declares_only_changed_source_section() {
+    // 이것을 실패시키는 것: 보존 출력의 허용 재작성 범위를 header까지 확장.
     let base = editable_package();
     crate::stamp::HwpxStamper::stamp(&base, &[stamp_spec(&base)]).unwrap();
-    expect_reencoded(observed_changes(), false);
+    assert_eq!(observed_changes(), changes(&["Contents/section0.xml"]));
 }
 
 // 이것을 실패시키는 것: stamp v2 출력 검사 제거 또는 매체까지 재작성 선언 확장.
 #[test]
-fn stamp_v2_declares_only_reencoded_document_parts() {
+fn stamp_v2_declares_only_changed_source_section() {
+    // 이것을 실패시키는 것: 보존 출력의 허용 재작성 범위를 header까지 확장.
     let base = editable_package();
     crate::stamp::HwpxStamper::stamp_v2(
         &base,
@@ -455,7 +457,7 @@ fn stamp_v2_declares_only_reencoded_document_parts() {
         },
     )
     .unwrap();
-    expect_reencoded(observed_changes(), false);
+    assert_eq!(observed_changes(), changes(&["Contents/section0.xml"]));
 }
 
 // 이것을 실패시키는 것: 정규화한 header를 선언하지 않거나 양쪽 편집기의 허용 범위 확대.
@@ -508,6 +510,7 @@ fn empty_directories_use_actual_bytes() {
 // 이것을 실패시키는 것: 바탕쪽 선언 누락·초과, 매체 선언 확대, 매체 압축 차이 거부.
 #[test]
 fn media_survives_real_editors_and_rejects_overwrite() {
+    // 이것을 실패시키는 것: 보존 출력의 허용 재작성 범위를 header까지 확장.
     use crate::cell_edit::{CellSpec, CellTarget, HwpxCellEditor};
     use crate::stamp::{HwpxStamper, StampRequestV2, STAMP_MAP_VERSION};
     let base = editable_package_with_media(true);
@@ -561,18 +564,14 @@ fn media_survives_real_editors_and_rejects_overwrite() {
             assert_public_cell_patch(&base, &output);
             assert_eq!(declaration, changes(&["Contents/section0.xml"]));
         } else {
-            expect_reencoded(declaration.clone(), true);
+            assert_eq!(declaration, changes(&["Contents/section0.xml"]));
         }
         RawPackage::verify_output(&base, &output, &declaration).unwrap();
         for path in
             ["Contents/masterpage0.xml", "Contents/masterpage1.xml", "Contents/masterpage2.xml"]
         {
             let rewritten = package_support::splice_part(&output, path, "watermark", "rebuilt");
-            if editor == 0 {
-                rejects(&base, &rewritten, &declaration, "payload changed");
-            } else {
-                RawPackage::verify_output(&base, &rewritten, &declaration).unwrap();
-            }
+            rejects(&base, &rewritten, &declaration, "payload changed");
         }
         for path in
             ["BinData/swatch.png", "BinData/ole1.ole", "Chart/chart1.xml", "Chart/chart2.xml"]

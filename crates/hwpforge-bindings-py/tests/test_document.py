@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import pickle
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,7 +19,7 @@ import hwpforge
 from hwpforge import BytesResult, Document, DocumentResult, HwpForgeError, TextResult, _hwpforge
 
 if TYPE_CHECKING:
-    from hwpforge._hwpforge import StampRequestV2
+    from hwpforge._hwpforge import StampRequestV2, StampSpec
 
 EMAIL = "soeburi@example.com"
 
@@ -550,3 +552,151 @@ def test_legacy_json_tabs_share_code_reason_and_remedy() -> None:
     assert "$.styles.tabs[0].stops[0].position" in error.message
     assert "1건" in error.message
     assert error.hint == "원본 HWPX/HWP5에서 새 버전의 to-json을 다시 실행한 뒤 편집하십시오."
+
+
+def _stamp_package(data: bytes, *, empty_runs: bool = False) -> bytes:
+    """Add generated payloads, optionally leaving an empty first cell paragraph."""
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        parts = {name: source.read(name) for name in source.namelist()}
+    if empty_runs:
+        section = parts["Contents/section0.xml"].decode()
+        section, count = re.subn(r"<hp:run[^>]*><hp:t/></hp:run>", "", section)
+        assert count, "the generated input must contain an empty cell run"
+        parts["Contents/section0.xml"] = section.encode()
+    parts["Custom/extra.bin"] = b"keep"
+    if not empty_runs:
+        parts["Preview/PrvText.txt"] = b"preview"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as target:
+        for name, payload in parts.items():
+            target.writestr(name, payload)
+    return output.getvalue()
+
+
+# 이것을 실패시키는 것: wrapper 코드 위임·중앙 안내·사유 주소 제거 또는 사유 중복.
+# 이것을 실패시키는 것: 실패 시 수신 문서 변경.
+def test_preserving_stamp_refusal_keeps_admission_code() -> None:
+    data = _stamp_package(
+        hwpforge.convert_md("| 성명 | 값 |\n| --- | --- |\n| 이름 | |\n").document.to_bytes(),
+        empty_runs=True,
+    )
+    document = Document(data)
+    plan = document.stamp_plan()
+    assert plan["cells"]
+    request: StampRequestV2 = {
+        "schema_version": 2,
+        "source_sha256": plan["source_sha256"],
+        "text": [],
+        "cells": [
+            {
+                "table": c["table"],
+                "at": c["at"],
+                "action": {"field": {"name": "성명", "hint": "이름"}},
+            }
+            for c in plan["cells"]
+        ],
+    }
+    with pytest.raises(HwpForgeError) as caught:
+        document.stamp(request)
+    error = caught.value
+    assert error.code == "INPUT_ENTRIES_NOT_CARRIED"
+    assert error.message.count("; source-preserving stamping: ") == 1
+    assert "Custom/extra.bin" in error.message
+    assert "table=0 row=1 col=1" in error.message
+    assert error.hint == (
+        "원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 "
+        "후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 "
+        '그 후보를 "ignore"로 지정하세요.'
+    )
+    assert document.to_bytes() == data
+
+
+# 이것을 실패시키는 것: admission을 preflight 앞으로 이동하거나 실패 시 수신 문서를 변경.
+def test_stamp_request_preflight_has_surface_priority() -> None:
+    data = _stamp_package(hwpforge.convert_md("성명: ( )\n\n소속: ( )").document.to_bytes())
+    document = Document(data)
+    plan = document.stamp_plan()
+    request: list[StampSpec] = [
+        {
+            "section": c["section"],
+            "path": c["path"],
+            "span": c["span"],
+            "marker": c["marker"],
+            "action": {"field": {"name": "같음"}},
+        }
+        for c in plan["text"]
+    ]
+    with pytest.raises(HwpForgeError) as caught:
+        document.stamp(request)
+    assert caught.value.code == "STAMP_NAME_DUPLICATE"
+    assert document.to_bytes() == data
+
+
+# 이것을 실패시키는 것: 성공 경고 누락, decode 경고 중복 또는 결과 이름·Custom payload 변경.
+# 이것을 실패시키는 것: 성공 시 수신 문서 변경.
+def test_stamp_success_preserves_package_and_reports_preview(stale_line_cache_bytes: bytes) -> None:
+    data = _stamp_package(stale_line_cache_bytes)
+    document = Document(data)
+    plan = document.stamp_plan()
+    request: list[StampSpec] = [
+        {
+            "section": c["section"],
+            "path": c["path"],
+            "span": c["span"],
+            "marker": c["marker"],
+            "action": {"field": {"name": "성명"}},
+        }
+        for c in plan["text"]
+    ]
+    result = document.stamp(request)
+    assert result.report["stamped"][0]["name"] == "성명"
+    assert [w["code"] for w in result.report["warnings"]] == [
+        "LAYOUT_CACHE_DROPPED",
+        "PREVIEW_REMOVED",
+    ]
+    with zipfile.ZipFile(io.BytesIO(result.document.to_bytes())) as output:
+        assert output.read("Custom/extra.bin") == b"keep"
+    assert document.to_bytes() == data
+
+
+# 이것을 실패시키는 것: 무편집 바이트·해시·수신 문서 변경 또는 stamped 항목 합성.
+def test_stamp_noop_keeps_input_bytes_on_surfaces() -> None:
+    data = _stamp_package(hwpforge.convert_md("성명: □").document.to_bytes())
+    document = Document(data)
+    plan = document.stamp_plan()
+    request: list[StampSpec] = [
+        {
+            "section": c["section"],
+            "path": c["path"],
+            "span": c["span"],
+            "marker": c["marker"],
+            "action": "ignore",
+        }
+        for c in plan["text"]
+    ]
+    result = document.stamp(request)
+    assert result.document.to_bytes() == data
+    assert result.report["stamped"] == []
+    manifest = result.report["manifest"]
+    assert manifest["source_sha256"] == manifest["output_sha256"]
+    assert document.to_bytes() == data
+
+
+# 이것을 실패시키는 것: 검증 실패를 성공 바이트로 반환하거나 실패 시 수신 문서를 변경.
+def test_stamp_output_failure_returns_no_document() -> None:
+    document = hwpforge.convert_md("성명: □").document
+    data = document.to_bytes()
+    candidate = document.stamp_plan()["text"][0]
+    request: list[StampSpec] = [
+        {
+            "section": candidate["section"],
+            "path": candidate["path"],
+            "span": candidate["span"],
+            "marker": candidate["marker"],
+            "action": {"field": {"name": "bad\0"}},
+        }
+    ]
+    with pytest.raises(HwpForgeError) as caught:
+        document.stamp(request)
+    assert caught.value.code == "STAMP_MANIFEST_INVARIANT"
+    assert document.to_bytes() == data

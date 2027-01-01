@@ -34,8 +34,8 @@ use hwpforge_core::Control;
 use hwpforge_foundation::FieldType;
 
 use super::cells::{is_stampable_empty, plan_cells, table_in_field, CellStampCandidate};
+use super::normalize_label;
 use super::request::{CellLabelClaim, CellStampAction, CellStampSpec};
-use crate::cell_edit::normalize_label;
 use crate::table_inventory::{for_each_table_mut, tables_in_document};
 use hwpforge_core::field_inventory::FieldInventory;
 
@@ -210,23 +210,23 @@ impl std::fmt::Display for CellStampError {
 impl std::error::Error for CellStampError {}
 
 /// One fully-resolved pending edit (internal to preflight→commit).
-#[derive(Debug)]
-struct PlannedCellEdit {
-    table: usize,
-    row_idx: usize,
-    cell_idx: usize,
-    at: GridCoord,
-    name: String,
-    hint: String,
-    label: Option<CellLabelClaim>,
+#[derive(Debug, Clone)]
+pub(super) struct PlannedCellEdit {
+    pub(super) table: usize,
+    pub(super) row_idx: usize,
+    pub(super) cell_idx: usize,
+    pub(super) at: GridCoord,
+    pub(super) name: String,
+    pub(super) hint: String,
+    pub(super) label: Option<CellLabelClaim>,
 }
 
 /// Everything [`commit_cells`] needs, produced against a pristine document.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct CellApplyPlan {
-    edits: Vec<PlannedCellEdit>,
-    ignored: usize,
-    skipped_guarded: Vec<CellStampCandidate>,
+    pub(super) edits: Vec<PlannedCellEdit>,
+    pub(super) ignored: usize,
+    pub(super) skipped_guarded: Vec<CellStampCandidate>,
 }
 
 /// Preflights every cell spec against the CURRENT document state.
@@ -235,7 +235,7 @@ pub(crate) struct CellApplyPlan {
 /// the same combined request so cross-class collisions fail here, before
 /// either class mutates.
 pub(crate) fn preflight_cells(
-    document: &mut Document<Draft>,
+    document: &Document<Draft>,
     specs: &[CellStampSpec],
     reserved_names: &HashSet<String>,
 ) -> Result<CellApplyPlan, CellStampError> {
@@ -343,6 +343,7 @@ pub(crate) fn preflight_cells(
                 if name.trim().is_empty() {
                     return Err(CellStampError::EmptyName);
                 }
+                let hint = super::clean_hint(hint, "", "", &mut Vec::new());
                 if hint.trim().is_empty() {
                     return Err(CellStampError::BlankHint { name: name.clone() });
                 }
@@ -358,7 +359,7 @@ pub(crate) fn preflight_cells(
                     cell_idx: anchor.cell_idx,
                     at: spec.at,
                     name: name.clone(),
-                    hint: hint.clone(),
+                    hint,
                     label: spec.label.clone(),
                 });
             }
@@ -384,6 +385,9 @@ pub(crate) fn preflight_cells(
 
     Ok(CellApplyPlan { edits, ignored, skipped_guarded })
 }
+
+#[cfg(test)]
+thread_local! { pub(super) static CHANGE_CONSUMED_ADDRESS:std::cell::Cell<bool>=const{std::cell::Cell::new(false)}; }
 
 /// Applies a preflighted [`CellApplyPlan`]. Mechanical: every invariant was
 /// checked by [`preflight_cells`] against the same document snapshot.
@@ -428,6 +432,10 @@ pub(crate) fn commit_cells(
     });
     // Spec order, not walk order: mirror class-A outcome semantics.
     stamped.sort_by_key(|s| (s.table, s.at.row, s.at.col));
+    #[cfg(test)]
+    if CHANGE_CONSUMED_ADDRESS.replace(false) {
+        stamped[0].at.col += 1;
+    }
 
     CellStampOutcome { stamped, ignored: plan.ignored, skipped_guarded: plan.skipped_guarded }
 }
@@ -776,10 +784,10 @@ mod tests {
 
     #[test]
     fn reserved_names_from_text_specs_collide() {
-        let mut doc = doc_with_tables(vec![table(vec![vec![text_cell("성명"), text_cell("")]])]);
+        let doc = doc_with_tables(vec![table(vec![vec![text_cell("성명"), text_cell("")]])]);
         let reserved = HashSet::from(["겹침".to_string()]);
         let err =
-            preflight_cells(&mut doc, &[field_spec(0, 0, 1, "겹침", "h")], &reserved).unwrap_err();
+            preflight_cells(&doc, &[field_spec(0, 0, 1, "겹침", "h")], &reserved).unwrap_err();
         assert!(matches!(err, CellStampError::DuplicateName { .. }));
     }
 }

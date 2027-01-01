@@ -2,9 +2,9 @@
 //! 누름틀로 승격하는 템플릿 스탬핑 (2단계 plan/apply).
 //!
 //! plan 은 클래스-A 후보를 나열하고, 호출자가 후보 전량을 이름 또는 ignore
-//! 로 분류한 spec 배열을 stamp 에 전달한다. stamp 는 fail-closed admission
-//! 게이트(무손실 왕복 + ZIP closed-world) 뒤에서 all-or-nothing 으로
-//! 적용하고 manifest 를 함께 기록한다.
+//! 로 분류한 spec 배열을 stamp 에 전달한다. 후보 목록은 성공을 보장하지 않는다.
+//! stamp 는 원문 보존을 먼저 시도하고, 안전하게 고칠 수 없으면 기존 입장 검사와
+//! 재인코드를 적용한다. 전부 성공하거나 전부 취소하며 manifest 를 함께 기록한다.
 //!
 //! `stamp_plan` 과 `stamp` 모두 [`hwpforge::ops`] 로 온전히 이관됐다
 //! (`ops::stamp_plan`, `ops::stamp`) — apply-phase 결과
@@ -61,9 +61,9 @@ pub struct StampData {
     pub skipped_guarded: usize,
     /// Size of the output file in bytes.
     pub size_bytes: u64,
-    /// What decoding the input reported, then the successful encode's
-    /// non-semantic warnings (`ops::StampOutput::warnings`). Omitted when
-    /// empty.
+    /// Input decode warnings once, then output diagnostics for hint cleaning,
+    /// Preview removal or re-encoding (`ops::StampOutput::warnings`).
+    /// Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ToolWarningInfo>,
 }
@@ -82,11 +82,11 @@ pub fn run_stamp_plan(file_path: &str) -> Result<StampPlanData, ToolErrorInfo> {
     })
 }
 
-/// Apply the approved spec set behind the admission gate.
+/// Apply the approved spec set, preserving source when safe and otherwise checking admission.
 ///
 /// Text-only requests without `source_sha256` run the legacy v1 path;
 /// any cell spec (or an explicit `source_sha256`) selects the v2 path
-/// with source-hash pinning and post-encode delta verification.
+/// with source-hash pinning and output verification.
 pub fn run_stamp(
     file_path: &str,
     specs: &[StampSpec],
@@ -349,25 +349,31 @@ mod tests {
         assert!(!warning["message"].as_str().unwrap_or_default().is_empty());
     }
 
-    /// `stamp_plan_surfaces_decode_warnings` only exercises plan (pure
-    /// decode/projection); this exercises apply — the admission-gated,
-    /// re-encoding half — on the same fixture, so the decode warning must
-    /// still reach the caller once a real edit and encode have happened in
-    /// between. `LAYOUT_CACHE_DROPPED` is not a semantic-loss warning
-    /// (`EncodeWarning::is_semantic_loss`), so it must not fail admission
-    /// closed the way `ImageReferenceUnresolved` etc. would.
+    /// Apply reports the input decode once, then Preview removal.
+    // 이것을 실패시키는 것: MCP stamp가 성공 경고를 버리거나 decode 경고를 중복 전달하거나 결과 이름·Custom payload를 변경.
     #[test]
     fn stamp_apply_on_a_stale_fixture_surfaces_decode_warnings() {
-        let path = fixture("layout/stale-line-cache.hwpx");
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = std::fs::read(fixture("layout/stale-line-cache.hwpx")).unwrap();
+        let bytes = package::append_entry(&bytes, "Preview/PrvText.txt", b"preview");
+        let bytes = package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+        let path = dir.path().join("input.hwpx");
+        std::fs::write(&path, &bytes).unwrap();
+        let path = path.to_str().unwrap().to_string();
         let plan = run_stamp_plan(&path).unwrap();
         assert_eq!(plan.candidates.len(), 1, "{:?}", plan.candidates);
         let specs = vec![named(&plan.candidates[0], "성명")];
 
-        let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("stamped.hwpx");
         let data = run_stamp(&path, &specs, &[], None, out.to_str().unwrap(), None).unwrap();
 
         assert_eq!(data.stamped.len(), 1);
+        assert_eq!(data.stamped[0].name, "성명");
+        assert_eq!(
+            data.warnings.iter().map(|w| w.code.as_str()).collect::<Vec<_>>(),
+            ["LAYOUT_CACHE_DROPPED", "PREVIEW_REMOVED"]
+        );
+        assert_eq!(package::part(&std::fs::read(&out).unwrap(), "Custom/extra.bin"), "keep");
         assert!(
             data.warnings.iter().any(|w| w.code == "LAYOUT_CACHE_DROPPED"),
             "stamp apply must surface the decode warning too, not just stamp_plan: {:?}",
@@ -504,5 +510,127 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "FILE_WRITE_FAILED");
         assert!(!out.exists(), "manifest 실패 시 산출물이 제거되어야 한다");
+    }
+    use crate::compat::cell_package as package;
+
+    // 이것을 실패시키는 것: MCP 보존 거부 우선 분기·stamp 코드 위임 제거 또는 Display 사유 중복·대상 주소 제거.
+    #[test]
+    fn preserving_stamp_refusal_keeps_admission_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = label_form_hwpx(dir.path());
+        let bytes = package::splice(
+            &std::fs::read(&src).unwrap(),
+            "<hp:run charPrIDRef=\"0\"><hp:t/></hp:run>",
+            "",
+        );
+        let bytes = package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+        std::fs::write(&src, &bytes).unwrap();
+        let plan = run_stamp_plan(&src).unwrap();
+        let cells = plan
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| CellStampSpec {
+                table: c.table,
+                at: c.at,
+                label: None,
+                action: if i == 0 {
+                    hwpforge_smithy_hwpx::stamp::CellStampAction::Field {
+                        name: "성명".into(),
+                        hint: "이름".into(),
+                    }
+                } else {
+                    hwpforge_smithy_hwpx::stamp::CellStampAction::Ignore
+                },
+            })
+            .collect::<Vec<_>>();
+        let out = dir.path().join("never.hwpx");
+        let manifest = dir.path().join("never.manifest.json");
+        let err = run_stamp(
+            &src,
+            &[],
+            &cells,
+            Some(&plan.source_sha256),
+            out.to_str().unwrap(),
+            manifest.to_str(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "INPUT_ENTRIES_NOT_CARRIED");
+        assert_eq!(err.message.matches("; source-preserving stamping: ").count(), 1);
+        assert!(err.message.contains("Custom/extra.bin"), "{err:?}");
+        assert!(err.message.contains("table=0 row=0 col=1"), "{err:?}");
+        assert_eq!(err.hint, "원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 그 후보를 \"ignore\"로 지정하세요.");
+        assert!(!out.exists());
+        assert!(!manifest.exists());
+    }
+
+    // 이것을 실패시키는 것: admission 검사를 요청 preflight 앞으로 이동.
+    #[test]
+    fn stamp_request_preflight_has_surface_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = make_template(&dir);
+        let bytes =
+            package::append_entry(&std::fs::read(&src).unwrap(), "Custom/extra.bin", b"keep");
+        std::fs::write(&src, &bytes).unwrap();
+        let plan = run_stamp_plan(&src).unwrap();
+        let specs = plan
+            .candidates
+            .iter()
+            .filter(|c| c.guard.is_none())
+            .map(|c| named(c, "같음"))
+            .collect::<Vec<_>>();
+        let out = dir.path().join("never.hwpx");
+        let manifest = dir.path().join("never.manifest.json");
+        let err = run_stamp(&src, &specs, &[], None, out.to_str().unwrap(), manifest.to_str())
+            .unwrap_err();
+        assert_eq!(err.code, "STAMP_NAME_DUPLICATE");
+        assert!(!out.exists());
+        assert!(!manifest.exists());
+    }
+
+    // 이것을 실패시키는 것: 무편집 결과 바이트 변경, manifest 출력 해시 변조 또는 stamped 항목 합성.
+    #[test]
+    fn stamp_noop_keeps_input_bytes_on_surfaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = make_template(&dir);
+        let bytes =
+            package::append_entry(&std::fs::read(&src).unwrap(), "Preview/PrvText.txt", b"preview");
+        std::fs::write(&src, &bytes).unwrap();
+        let plan = run_stamp_plan(&src).unwrap();
+        let specs = plan
+            .candidates
+            .iter()
+            .map(|c| StampSpec { action: StampAction::Ignore, ..named(c, "unused") })
+            .collect::<Vec<_>>();
+        let out = dir.path().join("ignored.hwpx");
+        let data = run_stamp(&src, &specs, &[], None, out.to_str().unwrap(), None).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
+        assert!(data.stamped.is_empty());
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(data.manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest["source_sha256"], manifest["output_sha256"]);
+    }
+
+    // 이것을 실패시키는 것: 출력 검증 실패를 adapter에서 성공으로 바꿔 파일을 기록.
+    #[test]
+    fn stamp_output_failure_writes_no_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = make_template(&dir);
+        let plan = run_stamp_plan(&src).unwrap();
+        let mut specs = plan
+            .candidates
+            .iter()
+            .filter(|c| c.guard.is_none())
+            .enumerate()
+            .map(|(i, c)| named(c, &format!("F{i}")))
+            .collect::<Vec<_>>();
+        specs[0].action = StampAction::Field { name: "bad\0".into(), hint: None };
+        let out = dir.path().join("never.hwpx");
+        let manifest = dir.path().join("never.manifest.json");
+        let err = run_stamp(&src, &specs, &[], None, out.to_str().unwrap(), manifest.to_str())
+            .unwrap_err();
+        assert_eq!(err.code, "STAMP_MANIFEST_INVARIANT", "{err:?}");
+        assert!(!out.exists());
+        assert!(!manifest.exists());
     }
 }

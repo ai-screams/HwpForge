@@ -119,7 +119,21 @@ def test_a_failure_that_lost_nothing_carries_no_details() -> None:
 
 # 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
 def test_stamping_fails_closed_on_the_same_document(unresolved_image_document: Document) -> None:
-    plan = unresolved_image_document.stamp_plan()
+    original = unresolved_image_document.to_bytes()
+    with zipfile.ZipFile(io.BytesIO(original)) as source:
+        parts = {name: source.read(name) for name in source.namelist()}
+    section = parts["Contents/section0.xml"].decode()
+    start = section.index("<hp:t>")
+    end = section.index("</hp:t>", start) + len("</hp:t>")
+    parts["Contents/section0.xml"] = (
+        section[:start] + "<hp:t><![CDATA[( )]]></hp:t>" + section[end:]
+    ).encode()
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as target:
+        for name, data in parts.items():
+            target.writestr(name, data)
+    document = Document(output.getvalue())
+    plan = document.stamp_plan()
     request: StampRequestV2 = {
         "schema_version": plan["schema_version"],
         "source_sha256": plan["source_sha256"],
@@ -129,7 +143,7 @@ def test_stamping_fails_closed_on_the_same_document(unresolved_image_document: D
                 "path": candidate["path"],
                 "span": candidate["span"],
                 "marker": candidate["marker"],
-                "action": "ignore",
+                "action": {"field": {"name": "target", "hint": None}},
             }
             for candidate in plan["text"]
         ],
@@ -140,9 +154,16 @@ def test_stamping_fails_closed_on_the_same_document(unresolved_image_document: D
     }
 
     with pytest.raises(HwpForgeError) as caught:
-        unresolved_image_document.stamp(request)
+        document.stamp(request)
 
     assert caught.value.code == "ENCODE_SEMANTIC_LOSS"
 
     assert caught.value.details is not None
     assert "IMAGE_REFERENCE_UNRESOLVED" in [w["code"] for w in caught.value.details["warnings"]]
+
+    assert unresolved_image_document.to_bytes() == original
+    assert document.to_bytes() == output.getvalue()
+    for candidate in request["text"]:
+        candidate["action"] = "ignore"
+    ignored = document.stamp(request)
+    assert ignored.document.to_bytes() == document.to_bytes()

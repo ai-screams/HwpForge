@@ -15,7 +15,7 @@ pub(crate) mod header_tabs;
 mod list_numbering;
 mod origins;
 pub use origins::EmittedOrigins;
-mod object_ids;
+pub(crate) mod object_ids;
 pub(crate) mod package;
 mod references;
 pub(crate) mod section;

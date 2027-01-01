@@ -220,34 +220,65 @@ fn opaque_gate_delete_para() {
     });
 }
 
-fn check_admission(op: impl Fn(&[u8]) -> Result<Vec<u8>, OpsError>) {
-    let normal = base();
-    GATE_CALLS.set(0);
-    let output = op(&normal).unwrap();
-    assert_eq!(GATE_CALLS.get(), 1, "successful regeneration must reach final gate");
-    assert_carried(&normal, &output);
-    for shape in shapes() {
-        let input = rewrite(&normal, &shape, &[]);
-        // Existing admission rejects these uncarried inputs before regeneration.
-        // Do not turn an early unrelated error into a passing preservation test.
-        let error = op(&input).unwrap_err();
-        assert_eq!(error.code(), OpsCode::InputEntriesNotCarried, "{error}");
-    }
-}
-
-// 이것을 실패시키는 것: stamp 최종 게이트 호출 제거 (v1·v2 합류 뒤).
+// 이것을 실패시키는 것: 무편집 패키지 재작성 또는 실제 Field 출력의 최종 게이트 호출 제거.
 #[test]
 fn opaque_gate_stamp() {
-    check_admission(|b| stamp(b, &StampMap::Legacy(vec![]), &Default::default()).map(|o| o.bytes));
-    check_admission(|b| {
+    // 이것을 실패시키는 것: v2 무편집 원문 반환 삭제.
+    // 이것을 실패시키는 것: v1 무편집 원문 반환 삭제.
+    let normal = base();
+    let mut package = open_package(&normal, Default::default()).unwrap();
+    let index = package.entries().iter().position(|e| e.path == "Contents/section0.xml").unwrap();
+    let original = String::from_utf8(package.read(index).unwrap()).unwrap();
+    let marker = original.replace("<hp:t>alpha</hp:t>", "<hp:t>□</hp:t>");
+    let fallback = original.replace("<hp:t>alpha</hp:t>", "<hp:t><![CDATA[□]]></hp:t>");
+    for shape in shapes() {
+        let input = rewrite(&normal, &shape, &[]);
+        GATE_CALLS.set(0);
+        let v1 = stamp(&input, &StampMap::Legacy(vec![]), &Default::default()).unwrap();
         let request = StampMap::V2(StampRequestV2 {
             schema_version: STAMP_MAP_VERSION,
-            source_sha256: stamp_plan(b).unwrap().plan.source_sha256,
+            source_sha256: stamp_plan(&input).unwrap().plan.source_sha256,
             text: vec![],
             cells: vec![],
         });
-        stamp(b, &request, &Default::default()).map(|o| o.bytes)
-    });
+        let v2 = stamp(&input, &request, &Default::default()).unwrap();
+        assert_eq!(v1.bytes, input);
+        assert_eq!(v2.bytes, input);
+        assert_eq!(GATE_CALLS.get(), 2);
+        assert_carried(&input, &v1.bytes);
+        assert_carried(&input, &v2.bytes);
+        let request = |bytes: &[u8]| {
+            StampMap::Legacy(
+                stamp_plan(bytes)
+                    .unwrap()
+                    .plan
+                    .text
+                    .into_iter()
+                    .map(|candidate| hwpforge_smithy_hwpx::stamp::StampSpec {
+                        section: candidate.section,
+                        path: candidate.path,
+                        span: candidate.span,
+                        marker: candidate.marker,
+                        action: hwpforge_smithy_hwpx::stamp::StampAction::Field {
+                            name: "new".into(),
+                            hint: None,
+                        },
+                    })
+                    .collect(),
+            )
+        };
+        let input = rewrite(&input, &[("Contents/section0.xml", marker.as_bytes())], &[]);
+        GATE_CALLS.set(0);
+        let out = stamp(&input, &request(&input), &Default::default()).unwrap();
+        assert_eq!(out.stamped.len(), 1);
+        assert_eq!(GATE_CALLS.get(), 1, "field output reaches the final gate exactly once");
+        assert_carried(&input, &out.bytes);
+        let input = rewrite(&input, &[("Contents/section0.xml", fallback.as_bytes())], &[]);
+        GATE_CALLS.set(0);
+        let error = stamp(&input, &request(&input), &Default::default()).unwrap_err();
+        assert_eq!(error.code(), OpsCode::InputEntriesNotCarried, "{error:?}");
+        assert_eq!(GATE_CALLS.get(), 0, "refusal returns no output for the final gate");
+    }
 }
 
 // 이것을 실패시키는 것: set_cell 최종 게이트 호출 제거.

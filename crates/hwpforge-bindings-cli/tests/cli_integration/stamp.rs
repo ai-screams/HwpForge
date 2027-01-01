@@ -354,6 +354,7 @@ fn stamp_v2_uncovered_cell_and_unknown_field_rejected() {
 // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
 #[test]
 fn stamp_semantic_loss_keeps_the_codec_error_contract() {
+    // 이것을 실패시키는 것: ImageReferenceUnresolved 의미 손상 분류를 false로 변경.
     use hwpforge_core::image::ImageStore;
     use hwpforge_core::page::PageSettings;
     use hwpforge_core::run::Run;
@@ -379,10 +380,16 @@ fn stamp_semantic_loss_keeps_the_codec_error_contract() {
     );
     let mut doc = Document::new();
     doc.add_section(Section::with_paragraphs(
-        vec![Paragraph::with_runs(
-            vec![Run::image(picture, CharShapeIndex::new(0))],
-            ParaShapeIndex::new(0),
-        )],
+        vec![
+            Paragraph::with_runs(
+                vec![Run::text("( )", CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+            Paragraph::with_runs(
+                vec![Run::image(picture, CharShapeIndex::new(0))],
+                ParaShapeIndex::new(0),
+            ),
+        ],
         PageSettings::a4(),
     ));
     let validated = doc.validate().expect("validate");
@@ -394,14 +401,21 @@ fn stamp_semantic_loss_keeps_the_codec_error_contract() {
     )
     .unwrap();
     assert!(outcome.warnings.iter().any(|w| matches!(w, hwpforge_smithy_hwpx::EncodeWarning::ImageReferenceUnresolved { reference, .. } if reference == "missing")));
-    let base = outcome.bytes;
+    let base = super::errors::cell_package::splice(
+        &outcome.bytes,
+        "<hp:t>( )</hp:t>",
+        "<hp:t><![CDATA[( )]]></hp:t>",
+    );
 
     let tmp = test_tmp();
     let src = tmp.join("missing-image.hwpx");
     std::fs::write(&src, &base).unwrap();
-    // 빈 legacy 맵 = `HwpxStamper::stamp(&base, &[])` 와 같은 경로.
-    let map = tmp.join("empty-map.json");
-    std::fs::write(&map, "[]").unwrap();
+    let map = tmp.join("field-map.json");
+    std::fs::write(
+        &map,
+        serde_json::to_vec(&super::errors::stamping::approved_text(&base)).unwrap(),
+    )
+    .unwrap();
     let out = tmp.join("stamped.hwpx");
 
     let (err, _, code) = run_json(&[
@@ -446,16 +460,24 @@ fn stamp_plan_has_no_warnings_key_on_a_clean_fixture() {
 }
 
 #[test]
+// 이것을 실패시키는 것: CLI stamp가 성공 경고를 버리거나 decode 경고를 중복 전달하거나 결과 이름·Custom payload를 변경.
 fn stamp_surfaces_layout_cache_dropped_decode_warning() {
-    let f = fixture("layout/stale-line-cache.hwpx");
+    let tmp = test_tmp();
+    let bytes = std::fs::read(fixture("layout/stale-line-cache.hwpx")).unwrap();
+    let bytes =
+        super::errors::cell_package::append_entry(&bytes, "Preview/PrvText.txt", b"preview");
+    let bytes = super::errors::cell_package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+    let f = tmp.join("input.hwpx");
+    std::fs::write(&f, &bytes).unwrap();
     let (plan, _, code) = run_json(&["stamp-plan", f.to_str().unwrap()]);
     assert_eq!(code, 0);
 
-    let tmp = test_tmp();
     let map = tmp.join("map.json");
     // Legacy 배열 맵 — 셀 후보는 legacy 스펙이 표현 못 하므로 커버 대상이 아니다
     // (본문 하나짜리 placeholder 만 커버해도 all-or-nothing 을 만족한다).
-    std::fs::write(&map, stamp_map_from_plan(&plan, false).to_string()).unwrap();
+    let mut request = stamp_map_from_plan(&plan, false);
+    request[0]["action"]["field"]["name"] = serde_json::json!("성명");
+    std::fs::write(&map, request.to_string()).unwrap();
     let out = tmp.join("stamped.hwpx");
     let (value, _, code) = run_json(&[
         "stamp",
@@ -467,6 +489,20 @@ fn stamp_surfaces_layout_cache_dropped_decode_warning() {
     ]);
     assert_eq!(code, 0, "{value}");
     assert_eq!(value["warnings"][0]["code"], "LAYOUT_CACHE_DROPPED", "{value}");
+    assert_eq!(
+        value["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["LAYOUT_CACHE_DROPPED", "PREVIEW_REMOVED"]
+    );
+    assert_eq!(value["stamped"][0]["name"], "성명");
+    assert_eq!(
+        super::errors::cell_package::part(&std::fs::read(&out).unwrap(), "Custom/extra.bin"),
+        "keep"
+    );
 
     let out2 = tmp.join("stamped2.hwpx");
     let (_, text_stderr, code2) = run(&[
@@ -479,6 +515,7 @@ fn stamp_surfaces_layout_cache_dropped_decode_warning() {
     ]);
     assert_eq!(code2, 0);
     assert!(text_stderr.contains("[stamp] LAYOUT_CACHE_DROPPED"), "{text_stderr}");
+    assert_eq!(text_stderr.matches("[stamp] PREVIEW_REMOVED").count(), 1);
 }
 
 #[test]
@@ -502,4 +539,138 @@ fn stamp_has_no_warnings_key_on_a_clean_fixture() {
     assert_eq!(code, 0, "{value}");
     assert!(!value.as_object().unwrap().contains_key("warnings"), "{value}");
     assert!(stderr.is_empty(), "{stderr}");
+}
+
+// 이것을 실패시키는 것: CLI 보존 거부 우선 분기·stamp 코드 위임 제거 또는 Display 사유 중복·대상 주소 제거.
+#[test]
+fn preserving_stamp_refusal_keeps_admission_code() {
+    let tmp = test_tmp();
+    let bytes = std::fs::read(fixture("tables/merged_grid_form.hwpx")).unwrap();
+    let bytes = super::errors::cell_package::splice(
+        &bytes,
+        "<hp:run charPrIDRef=\"0\"><hp:t/></hp:run>",
+        "",
+    );
+    let bytes = super::errors::cell_package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+    let src = tmp.join("input.hwpx");
+    std::fs::write(&src, &bytes).unwrap();
+    let (plan, _, code) = run_json(&["stamp-plan", src.to_str().unwrap()]);
+    assert_eq!(code, 0, "{plan}");
+    let map = tmp.join("map.json");
+    std::fs::write(&map, stamp_v2_map(&plan).to_string()).unwrap();
+    let out = tmp.join("never.hwpx");
+    let manifest = tmp.join("never.manifest.json");
+    let (err, _, code) = run_json(&[
+        "stamp",
+        src.to_str().unwrap(),
+        "--map",
+        map.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(err["code"], "INPUT_ENTRIES_NOT_CARRIED");
+    let message = err["message"].as_str().unwrap();
+    assert_eq!(message.matches("; source-preserving stamping: ").count(), 1);
+    assert!(message.contains("Custom/extra.bin"), "{message}");
+    assert!(message.contains("table="), "{message}");
+    assert_eq!(err["hint"], "원문 보존 스탬핑이 거부됐습니다. 메시지 끝의 사유가 문서·구역 단위라면 후보를 빼도 해결되지 않습니다. 특정 자리에 관한 사유라면 그 후보를 \"ignore\"로 지정하세요.");
+    assert!(!out.exists());
+    assert!(!manifest.exists());
+}
+
+// 이것을 실패시키는 것: admission 검사를 요청 preflight 앞으로 이동.
+#[test]
+fn stamp_request_preflight_has_surface_priority() {
+    let tmp = test_tmp();
+    let bytes = std::fs::read(fixture("stamp/placeholder_basic.hwpx")).unwrap();
+    let bytes = super::errors::cell_package::append_entry(&bytes, "Custom/extra.bin", b"keep");
+    let src = tmp.join("input.hwpx");
+    std::fs::write(&src, &bytes).unwrap();
+    let (plan, _, _) = run_json(&["stamp-plan", src.to_str().unwrap()]);
+    let mut request = stamp_map_from_plan(&plan, false);
+    for spec in request.as_array_mut().unwrap() {
+        spec["action"]["field"]["name"] = serde_json::json!("같음");
+    }
+    let map = tmp.join("map.json");
+    std::fs::write(&map, request.to_string()).unwrap();
+    let out = tmp.join("never.hwpx");
+    let manifest = tmp.join("never.manifest.json");
+    let (err, _, code) = run_json(&[
+        "stamp",
+        src.to_str().unwrap(),
+        "--map",
+        map.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(err["code"], "STAMP_NAME_DUPLICATE");
+    assert!(!out.exists());
+    assert!(!manifest.exists());
+}
+
+// 이것을 실패시키는 것: 무편집 결과 바이트 변경, manifest 출력 해시 변조 또는 stamped 항목 합성.
+#[test]
+fn stamp_noop_keeps_input_bytes_on_surfaces() {
+    let tmp = test_tmp();
+    let bytes = std::fs::read(fixture("stamp/placeholder_basic.hwpx")).unwrap();
+    let bytes =
+        super::errors::cell_package::append_entry(&bytes, "Preview/PrvText.txt", b"preview");
+    let src = tmp.join("input.hwpx");
+    std::fs::write(&src, &bytes).unwrap();
+    let (plan, _, _) = run_json(&["stamp-plan", src.to_str().unwrap()]);
+    let mut request = stamp_map_from_plan(&plan, false);
+    for spec in request.as_array_mut().unwrap() {
+        spec["action"] = serde_json::json!("ignore");
+    }
+    let map = tmp.join("map.json");
+    std::fs::write(&map, request.to_string()).unwrap();
+    let out = tmp.join("ignored.hwpx");
+    let (data, _, code) = run_json(&[
+        "stamp",
+        src.to_str().unwrap(),
+        "--map",
+        map.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{data}");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    assert_eq!(data["stamped"].as_array().unwrap().len(), 0);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data["manifest"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(manifest["source_sha256"], manifest["output_sha256"]);
+}
+
+// 이것을 실패시키는 것: 출력 검증 실패를 adapter에서 성공으로 바꿔 파일을 기록.
+#[test]
+fn stamp_output_failure_writes_no_artifacts() {
+    let tmp = test_tmp();
+    let src = fixture("stamp/placeholder_basic.hwpx");
+    let (plan, _, _) = run_json(&["stamp-plan", src.to_str().unwrap()]);
+    let mut request = stamp_map_from_plan(&plan, false);
+    request[0]["action"]["field"]["name"] = serde_json::json!("bad\0");
+    let map = tmp.join("map.json");
+    std::fs::write(&map, request.to_string()).unwrap();
+    let out = tmp.join("never.hwpx");
+    let manifest = tmp.join("never.manifest.json");
+    let (err, _, _) = run_json(&[
+        "stamp",
+        src.to_str().unwrap(),
+        "--map",
+        map.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(err["code"], "STAMP_MANIFEST_INVARIANT", "{err}");
+    assert!(!out.exists());
+    assert!(!manifest.exists());
 }
