@@ -598,9 +598,9 @@ fn group_fonts_by_lang(store: &HwpxStyleStore) -> Vec<HxFontFaceGroup> {
                 .map(|f| HxFont {
                     id: f.id,
                     face: crate::wire_xml::clean_font_name(&f.face_name),
-                    // C: an unknown kind is TTF, an unknown classification the
-                    // default one. 이것을 실패시키는 것: 상수 TTF·기본 분류
-                    // 복귀 / 대체 글꼴 미방출(`font_metadata_round_trips`).
+                    // An unknown kind is TTF; an unknown classification is omitted.
+                    // 이것을 실패시키는 것: 알려진 유형을 TTF로 덮기 · 기본 분류
+                    // 생성 · 대체 글꼴 미방출(`font_metadata_round_trips`).
                     font_type: f.font_type.unwrap_or(HwpxFontType::Ttf).as_hwpx_str().into(),
                     is_embedded: 0,
                     subst_font: f.substitute.as_ref().map(|sub| HxSubstFont {
@@ -609,7 +609,7 @@ fn group_fonts_by_lang(store: &HwpxStyleStore) -> Vec<HxFontFaceGroup> {
                         is_embedded: 0,
                         binary_item_id_ref: String::new(),
                     }),
-                    type_info: Some(f.type_info.as_ref().map_or_else(default_type_info, |ti| {
+                    type_info: f.type_info.as_ref().map(|ti| {
                         let [w, p, c, sv, a, l, m, x] = ti.values;
                         HxTypeInfo {
                             family_type: ti.family_type.clone(),
@@ -622,7 +622,7 @@ fn group_fonts_by_lang(store: &HwpxStyleStore) -> Vec<HxFontFaceGroup> {
                             midline: m,
                             x_height: x,
                         }
-                    })),
+                    }),
                 })
                 .collect();
             HxFontFaceGroup { lang, font_cnt, fonts: hx_fonts }
@@ -725,25 +725,6 @@ fn emphasis_type_to_hwpx(e: EmphasisType) -> &'static str {
         EmphasisType::HookAbove => "HOOK_ABOVE",
         EmphasisType::DotBelow => "DOT_BELOW",
         _ => "NONE",
-    }
-}
-
-/// Returns a default `HxTypeInfo` with standard PANOSE-like values.
-///
-/// Uses `FCAT_GOTHIC` as the family type, which is the most common
-/// classification for Korean fonts (both gothic and myeongjo faces
-/// use this as a safe default).
-fn default_type_info() -> HxTypeInfo {
-    HxTypeInfo {
-        family_type: "FCAT_GOTHIC".into(),
-        weight: 6,
-        proportion: 0,
-        contrast: 0,
-        stroke_variation: 1,
-        arm_style: 1,
-        letterform: 1,
-        midline: 1,
-        x_height: 1,
     }
 }
 
@@ -1532,45 +1513,72 @@ mod tests {
         assert!(xml.contains("</hh:head>"));
     }
 
-    /// C: a font's kind, substitute and classification round-trip through
-    /// the header; a font that knows none of them writes TTF, no substitute
-    /// and the default classification.
-    /// 이것을 실패시키는 것: 디코더가 셋 중 하나를 읽지 않기 · 인코더 상수
-    /// TTF·기본 분류 복귀 · 대체 글꼴 미방출 · 분류 칸 순서 밀림.
+    /// A font's kind, substitute and classification round-trip through the
+    /// header; a font that knows none of them writes TTF with no substitute
+    /// or classification.
+    /// 이것을 실패시키는 것: 기본 분류 생성 · 알려진 분류 누락 · 숫자 순서 변경 ·
+    /// 혼재 문서에서 부재 글꼴에 분류 전파 · 알려진 유형 덮기 · 대체 글꼴 미방출.
     #[test]
     fn font_metadata_round_trips() {
-        let xml = r#"<head version="1.4" secCnt="1"><refList><fontfaces itemCnt="1"><fontface lang="HANGUL" fontCnt="2"><font id="0" face="휴먼명조" type="HFT" isEmbedded="0"><substFont face="한컴바탕" type="HFT" isEmbedded="0" binaryItemIDRef=""/><typeInfo familyType="FCAT_MYUNGJO" weight="5" proportion="4" contrast="3" strokeVariation="2" armStyle="7" letterform="8" midline="9" xHeight="10"/></font><font id="1" face="돋움" type="TTF" isEmbedded="0"><typeInfo familyType="FCAT_GOTHIC" weight="6" proportion="0" contrast="0" strokeVariation="1" armStyle="1" letterform="1" midline="1" xHeight="1"/></font></fontface></fontfaces></refList></head>"#;
+        use crate::style_store::{HwpxFontType, HwpxFontTypeInfo, HwpxSubstFont};
+        use crate::test_support::xml::Element;
+
+        let xml = r#"<head version="1.4" secCnt="1"><refList><fontfaces itemCnt="1"><fontface lang="HANGUL" fontCnt="3"><font id="0" face="휴먼명조" type="HFT" isEmbedded="0"><substFont face="한컴바탕" type="HFT" isEmbedded="0" binaryItemIDRef=""/><typeInfo familyType="FCAT_MYUNGJO" weight="5" proportion="4" contrast="3" strokeVariation="2" armStyle="7" letterform="8" midline="9" xHeight="10"/></font><font id="1" face="돋움" type="TTF" isEmbedded="0"><typeInfo familyType="FCAT_GOTHIC" weight="6" proportion="0" contrast="0" strokeVariation="1" armStyle="1" letterform="1" midline="1" xHeight="1"/></font><font id="2" face="A" type="TTF" isEmbedded="0"/></fontface></fontfaces></refList></head>"#;
         let store = crate::decoder::header::parse_header(xml).unwrap().style_store;
-        let hft = store.font(FontIndex::new(0)).unwrap();
-        assert_eq!(hft.font_type, Some(crate::style_store::HwpxFontType::Hft));
-        assert_eq!(
-            hft.substitute,
-            Some(crate::style_store::HwpxSubstFont::new(
-                Some(crate::style_store::HwpxFontType::Hft),
-                "한컴바탕"
-            ))
-        );
-        assert_eq!(
-            hft.type_info,
-            Some(crate::style_store::HwpxFontTypeInfo::new(
-                "FCAT_MYUNGJO",
-                [5, 4, 3, 2, 7, 8, 9, 10]
-            ))
-        );
         let out = encode_header(&store, 1, None).unwrap();
-        assert!(
-            out.contains(r#"<hh:font id="0" face="휴먼명조" type="HFT" isEmbedded="0"><hh:substFont face="한컴바탕" type="HFT" isEmbedded="0" binaryItemIDRef=""/><hh:typeInfo familyType="FCAT_MYUNGJO" weight="5" proportion="4" contrast="3" strokeVariation="2" armStyle="7" letterform="8" midline="9" xHeight="10"/></hh:font>"#),
-            "{out}"
+        let restored = crate::decoder::header::parse_header(&out).unwrap().style_store;
+        for fonts in [&store, &restored] {
+            let hft = fonts.font(FontIndex::new(0)).unwrap();
+            assert_eq!(hft.font_type, Some(HwpxFontType::Hft));
+            assert_eq!(
+                hft.substitute,
+                Some(HwpxSubstFont::new(Some(HwpxFontType::Hft), "한컴바탕"))
+            );
+            assert_eq!(
+                hft.type_info,
+                Some(HwpxFontTypeInfo::new("FCAT_MYUNGJO", [5, 4, 3, 2, 7, 8, 9, 10]))
+            );
+            assert_eq!(
+                fonts.font(FontIndex::new(1)).unwrap().type_info,
+                Some(HwpxFontTypeInfo::new("FCAT_GOTHIC", [6, 0, 0, 1, 1, 1, 1, 1]))
+            );
+            assert_eq!(fonts.font(FontIndex::new(2)).unwrap().type_info, None);
+        }
+        let tree = Element::parse(&out);
+        let groups = tree.descendants("hh:fontface");
+        let fonts =
+            &groups.iter().find(|group| group.attr("lang") == Some("HANGUL")).unwrap().children;
+        assert_eq!(fonts.len(), 3);
+        assert_eq!(
+            &fonts[0],
+            &Element::parse(
+                r#"<hh:font id="0" face="휴먼명조" type="HFT" isEmbedded="0"><hh:substFont face="한컴바탕" type="HFT" isEmbedded="0" binaryItemIDRef=""/><hh:typeInfo familyType="FCAT_MYUNGJO" weight="5" proportion="4" contrast="3" strokeVariation="2" armStyle="7" letterform="8" midline="9" xHeight="10"/></hh:font>"#
+            )
         );
-        assert!(out.contains(r#"<hh:font id="1" face="돋움" type="TTF" isEmbedded="0"><hh:typeInfo familyType="FCAT_GOTHIC" weight="6" "#), "{out}");
+        assert_eq!(
+            &fonts[1],
+            &Element::parse(
+                r#"<hh:font id="1" face="돋움" type="TTF" isEmbedded="0"><hh:typeInfo familyType="FCAT_GOTHIC" weight="6" proportion="0" contrast="0" strokeVariation="1" armStyle="1" letterform="1" midline="1" xHeight="1"/></hh:font>"#
+            )
+        );
+        assert_eq!(
+            &fonts[2],
+            &Element::parse(r#"<hh:font id="2" face="A" type="TTF" isEmbedded="0"/>"#)
+        );
 
         let mut unknown = HwpxStyleStore::new();
         unknown.push_font(HwpxFont::new(0, "A", "HANGUL"));
         let out = encode_header(&unknown, 1, None).unwrap();
-        assert!(
-            out.contains(r#"<hh:font id="0" face="A" type="TTF" isEmbedded="0"><hh:typeInfo familyType="FCAT_GOTHIC" weight="6" proportion="0" contrast="0" strokeVariation="1" armStyle="1" letterform="1" midline="1" xHeight="1"/></hh:font>"#),
-            "{out}"
+        let tree = Element::parse(&out);
+        assert_eq!(
+            tree.find("hh:font"),
+            &Element::parse(r#"<hh:font id="0" face="A" type="TTF" isEmbedded="0"/>"#)
         );
+        let restored = crate::decoder::header::parse_header(&out).unwrap().style_store;
+        let font = restored.font(FontIndex::new(0)).unwrap();
+        assert_eq!(font.font_type, Some(HwpxFontType::Ttf));
+        assert_eq!(font.substitute, None);
+        assert_eq!(font.type_info, None);
     }
 
     // ── 10. Roundtrip with rich data ────────────────────────────

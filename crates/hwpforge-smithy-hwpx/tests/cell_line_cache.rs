@@ -329,13 +329,13 @@ fn stamp_keeps_header_character_shapes_and_version_bytes() {
         tree.find("hp:tc").child("hp:subList").child("hp:p").child("hp:run").attr("charPrIDRef"),
         Some("0")
     );
-    // 이것을 실패시키는 것: 재인코드 출력 바이트를 바꾸거나 보존 자격을 CDATA에 부여.
+    // 이것을 실패시키는 것: 기본 분류 재생성 · 재인코드 출력 바이트 변경 · 보존 자격을 CDATA에 부여.
     // 이것을 실패시키는 것: 기본 안내문 대신 표시 글자를 안내문으로 지정.
     let fallback = package::splice(&base, "<hp:t>( )</hp:t>", "<hp:t><![CDATA[( )]]></hp:t>");
     let fallback = HwpxStamper::stamp(&fallback, &request.text).unwrap();
     assert_eq!(
         package_digest(&fallback.bytes),
-        "cc5d8c11236d91c3d49bbc698179eee12b5766a2eaf43096653f3d830b1087e9"
+        "57d7e95071f482098bfc081bd8ab33c3855805fa701bab2bfb9c662f7fd690da"
     );
 }
 

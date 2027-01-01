@@ -850,14 +850,14 @@ fn source_collectors_close_on_nested_namespace_rebinding() {
     }
 }
 
-// 이것을 실패시키는 것: 임베딩 또는 원본 fontRef 불일치를 후보 단계에서 승인.
+// 이것을 실패시키는 것: 두 번째 글꼴 삽입 누락 · 임베딩 또는 원본 fontRef 불일치를 후보 단계에서 승인.
 #[test]
 fn embedded_or_mismatched_source_fonts_are_not_cell_candidates() {
     let mut package = RawPackage::read(&fixture()).unwrap();
     // Both positions are valid measured faces, so only the source/store reference mismatch rejects.
     let header = package.read_text_entry("Contents/header.xml").unwrap();
     let start = header.find("<hh:font id=\"0\"").unwrap();
-    let end = start + header[start..].find("</hh:font>").unwrap() + "</hh:font>".len();
+    let end = start + header[start..].find("/>").unwrap() + 2;
     let second = header[start..end].replace("id=\"0\"", "id=\"1\"");
     package.replace_text_entry(
         "Contents/header.xml",
@@ -866,6 +866,7 @@ fn embedded_or_mismatched_source_fonts_are_not_cell_candidates() {
             .replace("</hh:fontface>", &format!("{second}</hh:fontface>")),
     );
     let decoded = HwpxDecoder::decode(&package.write().unwrap()).unwrap();
+    assert_eq!(decoded.style_store.iter_fonts().filter(|font| font.id == 1).count(), 7);
     let edits = resolve_edits(&decoded.document, &specs()).unwrap();
     let header = package.read_text_entry("Contents/header.xml").unwrap();
     for (from, to) in [

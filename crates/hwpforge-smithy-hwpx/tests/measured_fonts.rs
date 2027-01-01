@@ -65,7 +65,7 @@ fn patch(bytes: &[u8]) -> Vec<u8> {
 }
 
 // 이것을 실패시키는 것: 공통 폭 자격 우회, 한 슬롯만 검사, 같은 허용 항목 요구 삭제,
-// HFT/이름 정규화/substFont 검사 삭제, raw 경로 검사 생략, 허용표 항목 삭제.
+// HFT/이름 정규화/substFont 검사 삭제, raw 경로 검사 생략, 허용표 항목 삭제, 변조를 빈 동작으로 바꿈.
 #[test]
 fn measured_font_matrix_preserves_or_drops_in_all_three_editors() {
     for (from, to, count) in [
@@ -75,7 +75,7 @@ fn measured_font_matrix_preserves_or_drops_in_all_three_editors() {
         ("맑은 고딕", " 맑은 고딕 ", 0),
         ("맑은 고딕", "Unmeasured", 0),
         ("type=\"TTF\"", "type=\"HFT\"", 0),
-        ("</hh:font>", "<hh:substFont face=\"맑은 고딕\" type=\"TTF\" isEmbedded=\"0\" binaryItemIDRef=\"\"/></hh:font>", 0),
+        ("<hh:font id=\"0\" face=\"맑은 고딕\" type=\"TTF\" isEmbedded=\"0\"/>", "<hh:font id=\"0\" face=\"맑은 고딕\" type=\"TTF\" isEmbedded=\"0\"><hh:substFont face=\"맑은 고딕\" type=\"TTF\" isEmbedded=\"0\" binaryItemIDRef=\"\"/></hh:font>", 0),
         ("lang=\"LATIN\" fontCnt=\"1\"><hh:font id=\"0\" face=\"맑은 고딕\"", "lang=\"LATIN\" fontCnt=\"1\"><hh:font id=\"0\" face=\"Times New Roman\"", 0),
         ("lang=\"LATIN\" fontCnt=\"1\"><hh:font id=\"0\" face=\"맑은 고딕\"", "lang=\"LATIN\" fontCnt=\"1\"><hh:font id=\"0\" face=\"돋움체\"", 0),
     ] {
