@@ -38,6 +38,7 @@ body:
         - hwpforge-smithy-hwpx
         - hwpforge-smithy-md
         - hwpforge-smithy-hwp5
+        - hwpforge-smithy-docx
         - hwpforge-bindings-py
         - hwpforge-bindings-cli
         - hwpforge-bindings-mcp

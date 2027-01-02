@@ -202,6 +202,7 @@ HWPX → Markdown은 Rust API(`MdEncoder::encode_lossy(&validated)`)로도 할 �
 | `hwpforge-smithy-hwp5`                   | HWP5 decode/projection                                          | HWP5 (OLE/CFB)                                                                          |
 | `hwpforge-smithy-md`                     | Markdown ↔ Core 코덱                                            | Markdown (텍스트)                                                                       |
 | `hwpforge-smithy-pdf`                    | PDF 렌더러 (쓰기 전용, 코덱 아님)                               | PDF (출력만)                                                                            |
+| `hwpforge-smithy-docx`                   | Word DOCX → Core 입력 디코더 (쓰기 없음)                        | DOCX (ZIP+XML, 입력만)                                                                  |
 | `hwpforge-convert`                       | HWP5 → HWPX 변환 오케스트레이터 + audit helpers + PDF 렌더 연산 | HWP5 + HWPX + PDF (smithy 경유)                                                         |
 | `hwpforge-bindings-cli` / `-mcp` / `-py` | CLI / MCP / Python 진입점 (공유 연산 계층 `hwpforge::ops` 호출) | 직접 의존: CLI는 smithy 4종, MCP는 smithy-hwpx·smithy-md, Python은 smithy-pdf와 convert |
 

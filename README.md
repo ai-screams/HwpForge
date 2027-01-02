@@ -476,8 +476,9 @@ flowchart TB
     SH5["smithy-hwp5<br/>HWP5 read / audit / re-emission path"]:::smithy
     SMD["smithy-md<br/>Markdown bridge"]:::smithy
     SPDF["smithy-pdf<br/>layout-cache replay renderer"]:::smithy
+    SDX["smithy-docx<br/>Word DOCX import"]:::smithy
 
-    HWPF["hwpforge<br/>umbrella crate + ops<br/>(feature: hwpx / md / ops)"]:::umbrella
+    HWPF["hwpforge<br/>umbrella crate + ops<br/>(feature: hwpx / md / docx / ops)"]:::umbrella
     CONV["convert<br/>HWP5 → HWPX + PDF ops"]:::convert
 
     CLI["bindings-cli<br/>Hammer"]:::binding
@@ -490,13 +491,16 @@ flowchart TB
     C --> SH5
     C --> SMD
     C --> SPDF
+    C --> SDX
     C --> CONV
     C --> HWPF
     B --> SHX
     B --> SMD
+    B --> SDX
     B --> HWPF
     SHX --> HWPF
     SMD --> HWPF
+    SDX --> HWPF
     SHX --> CONV
     SH5 --> CONV
     SPDF --> CONV
@@ -620,6 +624,7 @@ HwpForge/
 │   ├── hwpforge-smithy-md/       # Markdown codec (MD ↔ Core)
 │   ├── hwpforge-smithy-hwp5/     # HWP5 decode/projection + inspect helpers
 │   ├── hwpforge-smithy-pdf/      # PDF 렌더러 (조판 캐시 재생 렌더러, to-pdf 가 사용)
+│   ├── hwpforge-smithy-docx/     # Word DOCX 입력 디코더 (DOCX → Core, convert-docx 가 사용)
 │   ├── hwpforge-convert/         # 포맷 간 변환 오케스트레이터 (HWP5 → HWPX)
 │   ├── hwpforge-bindings-py/     # Python bindings (shipped, PyPI)
 │   ├── hwpforge-bindings-cli/    # CLI 도구 (hwpforge, shipped)
