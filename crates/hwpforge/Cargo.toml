@@ -14,6 +14,7 @@ rust-version.workspace = true
 description = "Programmatic control of Korean HWP/HWPX documents — read, write, and convert Hancom 한글 files"
 
 [features]
+docx = ["dep:hwpforge-smithy-docx"]
 default = ["hwpx"]
 hwpx = ["dep:hwpforge-smithy-hwpx"]
 md = ["dep:hwpforge-smithy-md"]
@@ -23,7 +24,9 @@ ops-hwpx = ["hwpx", "dep:serde", "dep:serde_json", "dep:thiserror"]
 ## Adds the Markdown operations (`convert_md`, `to_md`) to `ops`. `serde_bytes`
 ## keeps the exported images as bytes instead of integer sequences.
 ops-md = ["ops-hwpx", "md", "dep:serde_bytes"]
-## Convenience alias for the whole operation layer.
+## DOCX import with the shared HWPX encoding backend.
+ops-docx = ["ops-hwpx", "docx"]
+## Compatibility alias for the HWPX and Markdown operations.
 ops = ["ops-md"]
 ## `JsonSchema` derives on the wire DTOs that `ops` owns, and on the exchange
 ## DTOs it hands through. `?` keeps this from switching the HWPX codec on.
@@ -34,6 +37,7 @@ full = ["hwpx", "md", "ops"]
 hwpforge-blueprint = { path = "../hwpforge-blueprint", version = "0.20.4" }
 hwpforge-core = { path = "../hwpforge-core", version = "0.20.4" }
 hwpforge-foundation = { path = "../hwpforge-foundation", version = "0.20.4" }
+hwpforge-smithy-docx = { path = "../hwpforge-smithy-docx", version = "0.20.4", optional = true }
 hwpforge-smithy-hwpx = { path = "../hwpforge-smithy-hwpx", version = "0.20.4", optional = true }
 hwpforge-smithy-md = { path = "../hwpforge-smithy-md", version = "0.20.4", optional = true }
 schemars = { workspace = true, optional = true }

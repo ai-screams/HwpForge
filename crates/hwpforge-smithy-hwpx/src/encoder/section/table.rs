@@ -8,6 +8,9 @@ pub(super) fn build_table(
     options: EncodeOptions,
     sink: &mut DocumentEncodeContext,
 ) -> HwpxResult<HxTable> {
+    if let Some(projection) = &mut sink.table_projection {
+        projection.begin_table(&sink.projection_path)?;
+    }
     // Diagnostic slot before the cells (document order).
     let id_slot = super::super::object_ids::reserve();
 
@@ -41,24 +44,30 @@ pub(super) fn build_table(
     // diagnostic records go here.
     let caption_at = super::super::object_ids::mark();
     let header_rows = table.header_row_count();
-    let rows = table
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(row_idx, row)| {
-            build_table_row(
-                row,
-                row_idx as u32,
-                row_idx < header_rows,
-                &cell_addrs[row_idx],
-                table_border_fill_id,
-                table.in_margin,
-                hyperlink_entries,
-                options,
-                sink,
-            )
-        })
-        .collect::<HwpxResult<Vec<_>>>()?;
+    let list_table = sink.next_list_table();
+    let rows = sink.with_list_scope(
+        super::super::list_numbering::ListScope::TableCells(list_table),
+        |sink| {
+            table
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(row_idx, row)| {
+                    build_table_row(
+                        row,
+                        row_idx as u32,
+                        row_idx < header_rows,
+                        &cell_addrs[row_idx],
+                        table_border_fill_id,
+                        table.in_margin,
+                        hyperlink_entries,
+                        options,
+                        sink,
+                    )
+                })
+                .collect::<HwpxResult<Vec<_>>>()
+        },
+    )?;
 
     let table_width = table.width.map(|w| w.as_i32()).unwrap_or_else(|| {
         table
@@ -78,7 +87,12 @@ pub(super) fn build_table(
     let caption = table
         .caption
         .as_ref()
-        .map(|c| build_hx_caption(c, table_width, hyperlink_entries, options, sink))
+        .map(|c| {
+            sink.with_list_scope(
+                super::super::list_numbering::ListScope::TableCaption(list_table),
+                |sink| build_hx_caption(c, table_width, hyperlink_entries, options, sink),
+            )
+        })
         .transpose()?;
     // 이것을 실패시키는 것: 이 이동 삭제(캡션 수식과 셀 각주의 id 충돌 경고가
     // "footnote, equation" 으로, `shared_core_id_is_kept_and_reported`).
@@ -201,6 +215,7 @@ fn build_table_row(
                 cell,
                 TableCellBuildContext {
                     col_idx: col_addr,
+                    cell_idx: i,
                     row_idx,
                     row_is_header,
                     row_height: row_fallback_height,
@@ -226,6 +241,7 @@ fn build_table_row(
 #[derive(Clone, Copy)]
 struct TableCellBuildContext {
     col_idx: u32,
+    cell_idx: usize,
     row_idx: u32,
     row_is_header: bool,
     row_height: Option<HwpUnit>,
@@ -240,10 +256,16 @@ fn build_table_cell(
     options: EncodeOptions,
     sink: &mut DocumentEncodeContext,
 ) -> HwpxResult<HxTableCell> {
+    let projected_margin = if let Some(projection) = &mut sink.table_projection {
+        let path = &sink.projection_path[..sink.projection_path.len() - 1];
+        projection.margin(path, (ctx.row_idx as usize, ctx.cell_idx))?
+    } else {
+        None
+    };
     Ok(HxTableCell {
         name: String::new(),
         header: u32::from(cell.effective_header(ctx.row_is_header)),
-        has_margin: u32::from(cell.margin.is_some()),
+        has_margin: u32::from(projected_margin.is_some() || cell.margin.is_some()),
         protect: 0,
         editable: 0,
         dirty: 0,
@@ -281,7 +303,8 @@ fn build_table_cell(
         // HWP5 에서 온 칸의 자기 값을 그대로 둔다) → 표 inMargin → 기본값 순.
         // 이것을 실패시키는 것: 휴면 값을 쓰지 않기.
         cell_margin: Some(
-            cell.margin
+            projected_margin
+                .or(cell.margin)
                 .or(cell.dormant_margin)
                 .or(ctx.table_in_margin)
                 .map(encode_table_margin)

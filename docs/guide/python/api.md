@@ -1,6 +1,6 @@
 # API 요약
 
-패키지의 공개 표면은 `hwpforge.__all__`의 열한 이름입니다: `Document` · `DocumentResult` · `TextResult` · `BytesResult` · `HwpForgeError` · `convert_md` · `from_json` · `convert_hwp5` · `templates` · `schema` · `__version__`. 그 밖의 모듈(`hwpforge._hwpforge` 등)은 비공개이며 릴리스 사이에 바뀔 수 있습니다.
+패키지의 공개 표면은 `hwpforge.__all__`의 열네 이름입니다: `Document` · `DocumentResult` · `TextResult` · `BytesResult` · `HwpForgeError` · `HwpForgeIOError` · `HwpForgeFileNotFoundError` · `convert_md` · `from_json` · `convert_hwp5` · `convert_docx` · `templates` · `schema` · `__version__`. 그 밖의 모듈(`hwpforge._hwpforge` 등)은 비공개이며 릴리스 사이에 바뀔 수 있습니다.
 
 ## `Document`
 
@@ -50,11 +50,14 @@
 
 ## 모듈 함수
 
+DOCX 가져오기는 [사용 예제와 제한](../docx-import.md)을 확인합니다.
+
 | 함수           | 시그니처                                                                          | 반환                                                                            |
 | -------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `convert_md`   | `(text: str, *, preset: str = "default", base_dir=None)`                          | `DocumentResult[ConvertMdReport]` — `sections`·`paragraphs`·`assets`·`warnings` |
 | `from_json`    | `(text: str, *, base: Document \| None = None)`                                   | `DocumentResult[EncodeReport]` — `paragraphs`·`warnings`                        |
 | `convert_hwp5` | `(data: bytes, *, carry_layout_cache: bool = True)`                               | `DocumentResult[ConvertHwp5Report]` — `warnings`                                |
+| `convert_docx` | `(data: bytes)`                                                                   | `DocumentResult[ImportReport]` — `sections`·`paragraphs`·`warnings`             |
 | `templates`    | `()`                                                                              | `TemplatesReport` — `presets[{name, description, font, page_size}]`             |
 | `schema`       | `(*, kind: "document" \| "exported-document" \| "exported-section" = "document")` | JSON Schema `dict`                                                              |
 

@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Documented explicit Word import across CLI, MCP and Python, its feature flags, warning reports and current preservation limits.
+
+### Changed
+
+- Word 가져오기가 글자별 선택 글꼴을 HWPX 언어별 칸에 반영하고 안전한 경계에서 텍스트를 나눈다. 줄 높이·문단 끝 표시·번호 표식도 실제 배치 글꼴을 사용하므로 Cambria 등으로 옮겨진 기호가 있는 줄의 줄 간격 값이 바뀔 수 있다. 교정하지 못한 위치의 `CONTENT_LOST`(`font_split_unsafe`·`font_slot_unverified`)를 변환 경고에 전달한다.
+
+- DOCX 본문·표 칸의 단순 외부 텍스트 링크를 HWPX로 보존하고 대상 손실 경고를 줄인다. 링크가 있는 영문 문단도 기존 Word 가져오기 줄 간격 보정을 유지한다.
+
+### Added
+
+- 최소 줄 간격 근사의 `CONTENT_LOST`에 문단 위치와 `atleast_minimum/replace_with_percentage` 편집 손실 context를 전달한다.
+
+- Python `hwpforge.convert_docx(data: bytes)` returns a `DocumentResult[ImportReport]` with the generated HWPX document and ordered conversion warnings.
+
+- MCP `hwpforge_convert_docx` imports DOCX files to HWPX and reports conversion losses with their source context and occurrence counts.
+
+- DOCX 구역의 default 머리말·꼬리말 텍스트와 서식을 가져오고, 참조 생략의 상속과 명시 빈 part·미해결 참조의 빈 해제를 보존한다. 활성 첫 쪽·짝홀 구분, 부속 표·그림·목록 표지는 제외 경고로 알리며 부속 목록은 본문 번호 진행을 바꾸지 않는다. 부속 나누기는 `header_footer_break/split`으로, 별도 쪽 구분은 `header_footer_first_page`·`header_footer_even_odd`로, 표와 목록 표지 제외는 `header_footer_table`·`header_footer_numbering`으로 진단한다.
+- 선택한 머리말·꼬리말의 잠기지 않은 단순 PAGE 필드를 현재 쪽 번호로 변환한다. 선택적인 MERGEFORMAT 하나를 허용하며, 중첩·복잡하거나 혼합 모양인 결과와 지원 밖 구역 쪽 번호 설정은 저장 결과와 기존 필드 경고를 유지한다. 변환된 PAGE에는 필드 손실 경고를 내지 않는다.
+
+- DOCX 본문과 표 칸의 내부 PNG·JPEG 인라인 그림을 원본 바이트와 명시 크기로 보존한다. 그림의 서명·선언 형식·참조·크기 손실과 효과 근사를 사용 위치에서 진단하며, 본문이 참조하지 않는 그림 관계에는 제외 경고를 내지 않는다. 편집 잠금·확장 ID·비표시 속성 아래 확장과 그림 경로의 알려진 useLocalDpi 확장은 표시 손실로 진단하지 않으며, 그림 경로의 그 밖의 확장은 원본 그림을 보존하고 효과 근사로 알린다. 표시 크기 요소가 없으면 해당 그림만 크기 손실로 제외한다.
+
+- DOCX import exposes ParagraphEndMarkReplaced through OpsWarning::Encode with hwpx/encode context, the first affected paragraph and the affected paragraph count. CLI JSON and shared Python metadata preserve the diagnostic. Core retains the source paragraph-end formatting even when HWPX output replaces it. Numbered, bulleted and outline paragraphs retain their source end marks in output. Equal-size end marks do not block eligible Latin percentage-spacing correction when they use the body's Latin font family. Smaller end marks are also retained and do not block it when their fonts and conservative layout attributes match the final nonempty text run.
+
+- TableBorderSpaceApproximated is exposed through OpsWarning::Encode with hwpx/encode context, loss/action derived from the warning kind and reason, first table location and table count. CLI JSON and shared Python metadata preserve this context without reaggregation.
+
+- DOCX 변환에서 공유 번호 카운터와 복합·법률식 표식을 보존하고, 번호 정의 분리와 남은 번호 근사 진단을 변환 결과에 전달한다.
+
+- 변환 결과에 목록 출력 정의 분리 경고 `LIST_NUMBERING_SPLIT`을 전달합니다. 이 경고만으로 의미 손실 거부가 발생하지 않습니다.
+
+- 문서 JSON과 스키마에 선택 필드 `layout_profile`(`hancom`·`word_compatible`)을 추가한다. 기본값 `hancom`은 생략되어 기존 JSON은 그대로이고, DOCX 가져오기 결과는 `word_compatible`이다. `--base`를 준 편집에서 JSON의 프로필이 base와 다르면 거부한다.
+
+- 걸침 0인 Word 목록은 지원 decimal·Symbol 표지에 기본 탭 설정을 적용한다. 가져오기는 최종 Word left와 signed first를 유지하고 문단별 intent로 목록 후속 줄 위치를 보존한다. 양수 intent는 미측정 경고를 전달한다. 새 HWPX 생성은 정확히 보존할 수 있는 head 차이를 정의 분리로 표현한다. 원본 보존 편집과 미지원 입력의 공유 정의 충돌은 첫 사용처의 head와 상대 margin 이동을 선택하고, head나 상대 margin 이동이 실제로 다를 때만 `list_marker_conflict` 의미 손실을 전달한다.
+
+- DOCX 가져오기가 문단별 자동 간격(`autoSpaceDE`·`autoSpaceDN`)의 유효값을 꺼짐까지 그대로 옮긴다. 기본 스타일이 자동 간격을 끈 문서에서 한글과 숫자·영문 사이가 벌어지던 출력이 Word와 같아진다.
+
+- Word 목록의 정렬·suffix·수준 번호 탭·번호 전용 문자 모양 및 Wingdings 원형·사각형을 가져온다. 공백 폭·줄 높이·불확실한 칸 넘침·미지원 공유 head 충돌은 진단으로 전달하며, 의미 손실이 있는 원본 보존 편집은 실패한다.
+
+### Fixed
+
+- DOCX 표 칸의 인라인 그림 높이를 줄별 최소 높이와 세로 병합 높이에 반영한다. 쪽 나누기 앞뒤 조각을 포함한 원본 문단에서 exact 줄 간격 또는 exact 행 높이가 그림보다 작을 때만 `image_line_height` 근사 경고를 내고 고정 간격은 유지한다.
+
+- DOCX 변환에서 표 주변과 표 칸 안의 번호 값을 보존하고, 고정 시작 구간으로 나눈 경우 번호 정의 분리 진단을 전달한다. 같은 구간 내부의 자동 번호는 유지되지만 구간을 넘는 편집은 뒤 시작값에 자동 반영되지 않는다.
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/v0.20.3...v0.20.4) - 2026-12-03
 
 ### Added

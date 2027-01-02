@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- 글자 범위별 글꼴 가족을 정의하는 `FontFamilyRange`와 `CharShape.font_ranges`를 추가한다. `FontFamilyRange`는 검증 생성자 `new`와 읽기 접근자 `start`·`end`·`family`를 제공하며, 범위표는 정렬·비중첩·같은 가족 인접 금지와 등록 가족 참조를 검증한다.
+
+- `CharShape.font_ranges`가 없으면 빈 범위표로 읽고 빈 표는 JSON에서 생략하여 기존 JSON과 호환한다.
+
+- Registry-local border definitions support None sides with unspecified width and Solid sides with unspecified or positive source widths. Width participates in definition identity. Registration and JSON validation preserve insertion order, one-based reference identity and atomic failure through an internal deduplication index. Colors are unspecified and fills use Fill::default().
+
+- 문단의 optional `east_asian_auto_spacing`(`EastAsianAutoSpacing { latin, digit }`, `EastAsianAutoSpacing::new`)을 추가한다. 한글과 영문·숫자 사이 자동 간격의 사용 여부를 두 값 한 묶음으로 지정하고 상속하며, 생략하면 출력 형식의 원본 보존 또는 조판 프로필 기본값을 따른다.
+
+- 공유 목록 정의가 충돌하면 인코더가 문서 방문 순서상 첫 사용처의 유효 서식과 상대 margin 이동량을 선택하고 의미 손실을 보고할 수 있다. 미지정과 명시적 0의 구별을 유지한다.
+
+- `ListMarkerAlign`, `ListTextStart`, `ListMarkerLayout::new` 및 문단의 optional `list_marker`를 추가한다. 명시적 배치에서 `indent_left`는 후속 줄 시작 C, 부호 있는 `indent_first_line`은 F이며 번호 anchor는 C+F다. 거리는 정수 HwpUnit이며 0과 미지정을 구별한다. 목록 서식은 객체 전체를 상속하고 참조·범위를 출력 경계에서 다시 검증한다.
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.3...hwpforge-blueprint-v0.20.4) - 2026-12-03
 
 ### Added

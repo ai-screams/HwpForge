@@ -43,11 +43,30 @@
         },
         "metadata": {
           "$ref": "#/$defs/Metadata"
+        },
+        "layout_profile": {
+          "$ref": "#/$defs/LayoutProfile",
+          "default": "hancom"
         }
       },
       "required": [
         "sections",
         "metadata"
+      ]
+    },
+    "LayoutProfile": {
+      "description": "문서의 배치 수치를 해석하는 호환 프로필.\n\nWord 조판 재현 보장 아님. 줄 간격 수치나 문단·표 구조를 자동 변환하지 않는다.\n파일 형식별 문자열과 호환 플래그는 각 Smithy의 책임이다.",
+      "oneOf": [
+        {
+          "description": "기존 한컴 문서의 해석 규칙을 유지하는 기본값.\n백분율 줄 간격의 기준은 글자 크기(em)다.\n글꼴 자연 줄 높이를 곱셈의 기준으로 다시 적용하지 않는다.\n기존 첫 줄 배치와 컨테이너 간격 정책을 유지한다.",
+          "type": "string",
+          "const": "hancom"
+        },
+        {
+          "description": "백분율 줄 간격을 글꼴의 자연 줄 높이에 대한 배수로 해석한다.\n100은 한 배, 115는 1.15배이며 em 기준으로 미리 환산하지 않는다.\n측정한 표본에서는 첫 줄 위 여유가 포함되는 배치가 관찰됐다.\n위 여유의 정확한 산식과 컨테이너 앞뒤 간격 규칙은 미확인이다.\n표 anchor 이동과 셀 TOP 정렬은 가져오기 단계의 별도 처리다.",
+          "type": "string",
+          "const": "word_compatible"
+        }
       ]
     },
     "Section": {
@@ -4898,19 +4917,19 @@
           "$ref": "#/$defs/HwpUnit"
         },
         "margin_top": {
-          "description": "Top margin.",
+          "description": "Distance from the top paper edge to the start of the header region.",
           "$ref": "#/$defs/HwpUnit"
         },
         "margin_bottom": {
-          "description": "Bottom margin.",
+          "description": "Distance from the bottom paper edge to the outer edge of the footer region.",
           "$ref": "#/$defs/HwpUnit"
         },
         "header_margin": {
-          "description": "Header margin (distance from page top to header baseline).",
+          "description": "Header region height. Body starts at `margin_top + header_margin` from the top edge.",
           "$ref": "#/$defs/HwpUnit"
         },
         "footer_margin": {
-          "description": "Footer margin (distance from page bottom to footer baseline).",
+          "description": "Footer region height. Body ends at `margin_bottom + footer_margin` from the bottom edge.",
           "$ref": "#/$defs/HwpUnit"
         },
         "gutter": {
@@ -5550,6 +5569,15 @@
         },
         "header_fidelity": {
           "$ref": "#/$defs/HeaderFidelity"
+        },
+        "list_marker_layouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^\\d+$": {
+              "$ref": "#/$defs/ListMarkerLayout"
+            }
+          }
         }
       },
       "required": [
@@ -6756,6 +6784,26 @@
     "HeaderFidelity": {
       "type": "object",
       "properties": {
+        "auto_spacing": {
+          "description": "Paragraph-shape position -> explicit automatic spacing, or source element absence.\nValues are preserved from HWPX or projected from explicit Blueprint settings.\nJSON editors that move/delete paragraph shapes must move/delete these entries too.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^\\d+$": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
         "numbering": {
           "description": "One-based definition position -> head level -> metrics.",
           "type": "object",
@@ -6831,6 +6879,94 @@
         "text_offset_type",
         "text_offset",
         "char_pr_id_ref"
+      ]
+    },
+    "ListMarkerLayout": {
+      "description": "Explicit list-marker formatting. `indent_left` is the continuation start C;\nsigned `indent_first_line` is F, and their sum C + F is the marker anchor A.\nA partial child replaces this object atomically.\n\nNo layout (`None` on a paragraph) retains existing template or source formatting;\neither zero-distance variant is an explicit request. Shared output heads can\nconflict across paragraphs when an output format shares marker definitions;\nan encoder may choose the effective formatting of the first use in document\nvisitation order and report semantic loss. Each original anchor is preserved\nwith that representative's relative margin movement, rather than copied absolutely.\nFixed slots do not automatically grow for overflowing numbers. Marker-only\nfonts and sizes do not enlarge the body's line height.",
+      "type": "object",
+      "properties": {
+        "align": {
+          "description": "Marker alignment about the anchor, rather than the ink's left edge.",
+          "$ref": "#/$defs/ListMarkerAlign"
+        },
+        "text_start": {
+          "description": "First-line text distance in HwpUnit; continuation starts at `indent_left`.",
+          "$ref": "#/$defs/ListTextStart"
+        },
+        "char_shape": {
+          "description": "Optional marker character shape in the owning registry's reference space.\n`None` retains an explicit source head reference or its inherited character context.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Index"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "align",
+        "text_start"
+      ]
+    },
+    "ListMarkerAlign": {
+      "description": "Alignment of a marker about the paragraph's list anchor, in left-to-right coordinates.",
+      "oneOf": [
+        {
+          "description": "Align the marker's left edge to the anchor.",
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "description": "Center the marker on the anchor.",
+          "type": "string",
+          "const": "center"
+        },
+        {
+          "description": "Align the marker's right edge to the anchor.",
+          "type": "string",
+          "const": "right"
+        }
+      ]
+    },
+    "ListTextStart": {
+      "description": "First-line text position relative to a list anchor or the marker's measured end.\nDistances are integer HwpUnit (100 per point), in `0..=100_000_000`.",
+      "oneOf": [
+        {
+          "description": "Fixed distance from the alignment anchor; zero is an explicit zero slot.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "from_anchor"
+            },
+            "value": {
+              "$ref": "#/$defs/HwpUnit"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "description": "Distance after the marker's measured end, which requires its actual width\nfor the first-line position. Continuation lines retain `indent_left` independently.\nEncoders without measured marker widths may report an alignment approximation.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "after_marker"
+            },
+            "value": {
+              "$ref": "#/$defs/HwpUnit"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
       ]
     }
   }

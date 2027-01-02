@@ -510,5 +510,38 @@
         "message": "$: missing field `"
       }
     ]
+  },
+  "params.convert-docx": {
+    "valid": {
+      "file_path": "INPUT",
+      "output_path": "OUTPUT",
+      "unknown_top_level": 1
+    },
+    "invalid": [
+      {
+        "arguments": {},
+        "message": "$: missing field `file_path`"
+      },
+      {
+        "arguments": {
+          "file_path": "INPUT"
+        },
+        "message": "$: missing field `output_path`"
+      },
+      {
+        "arguments": {
+          "file_path": [],
+          "output_path": "OUTPUT"
+        },
+        "message": "file_path: invalid type: sequence"
+      },
+      {
+        "arguments": {
+          "file_path": "INPUT",
+          "output_path": 4
+        },
+        "message": "output_path: invalid type: integer"
+      }
+    ]
   }
 }

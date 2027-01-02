@@ -14,7 +14,7 @@ The codebase follows a **blacksmith workshop** metaphor with clear separation of
 Foundation = Ingot (primitives)
   → Core = Anvil (pure document structure, no style definitions; the hub every format passes through)
   → Blueprint = Blueprint (YAML style templates, centralized like Figma Design Tokens)
-  → Smithy = Hearth (format-specific compilers: HWPX, HWP5, Markdown, PDF)
+  → Smithy = Hearth (format-specific compilers: HWPX, HWP5, Markdown, PDF, Word DOCX)
   → Bindings: CLI = Hammer 🔨 · MCP = Vise 🗜️ · Python = Tongs 🐍
 ```
 
@@ -32,7 +32,7 @@ This enables:
 
 ## Crate Map
 
-`crates/hwpforge-foundation` (Ingot) · `hwpforge-core` (Anvil) · `hwpforge-blueprint` · `hwpforge-smithy-hwpx` · `hwpforge-smithy-hwp5` · `hwpforge-smithy-md` · `hwpforge-smithy-pdf` · `hwpforge-convert` (cross-format operations) · `hwpforge` (facade) · `hwpforge-bindings-cli` · `hwpforge-bindings-mcp` · `hwpforge-bindings-py`.
+`crates/hwpforge-foundation` (Ingot) · `hwpforge-core` (Anvil) · `hwpforge-blueprint` · `hwpforge-smithy-hwpx` · `hwpforge-smithy-hwp5` · `hwpforge-smithy-md` · `hwpforge-smithy-pdf` · `hwpforge-smithy-docx` (Word DOCX import only; the bindings convert through `hwpforge::ops::convert_docx`, feature `ops-docx`) · `hwpforge-convert` (cross-format operations) · `hwpforge` (facade) · `hwpforge-bindings-cli` · `hwpforge-bindings-mcp` · `hwpforge-bindings-py`.
 
 ## Tests
 

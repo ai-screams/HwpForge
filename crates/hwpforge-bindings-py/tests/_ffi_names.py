@@ -1,4 +1,4 @@
-"""The 23 extension-module functions, in one place.
+"""The extension-module functions, in one place.
 
 `test_contract.py` and `test_stubs.py` both read this, so the list of names,
 the return shape of each function and the report type each one produces are
@@ -8,6 +8,7 @@ stated exactly once.
 from __future__ import annotations
 
 FFI_FUNCTIONS = (
+    "convert_docx",
     "convert_md",
     "to_md",
     "to_json",
@@ -39,6 +40,7 @@ TEXT_AND_REPORT = "text"
 REPORT_ONLY = "report"
 
 SHAPES = {
+    "convert_docx": BYTES_AND_REPORT,
     "convert_md": BYTES_AND_REPORT,
     "to_md": TEXT_AND_REPORT,
     "to_json": REPORT_ONLY,
@@ -66,6 +68,7 @@ SHAPES = {
 """What each function returns: bytes and a report, text and a report, or a report alone."""
 
 REPORTS = {
+    "convert_docx": "ImportReport",
     "convert_md": "ConvertMdReport",
     "to_md": "ToMdReport",
     "to_json": "ToJsonReport",

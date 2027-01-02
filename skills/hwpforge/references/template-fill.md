@@ -1,5 +1,7 @@
 # Filling a Korean Template (e.g. 국가과제 제안서)
 
+For DOCX input, explicitly import with `convert-docx` / `convert_docx` / `hwpforge_convert_docx`, review conversion warnings, then apply this workflow to the output HWPX. Each edit still enforces its admission checks.
+
 A template is an existing `.hwpx` (or `.hwp`) with fixed sections, headings, tables and placeholders (`(작성)`, `(여기에 … 작성하시오)`, `○○○`, 누름틀). The goal is to put the user's content in **while preserving unrelated content** — government submissions are checked for format. Every recipe writes to a new file and ends with the verify loop in SKILL.md.
 
 ## Pick the route

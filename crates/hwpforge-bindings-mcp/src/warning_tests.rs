@@ -8,10 +8,13 @@ use super::param_tests::call;
 use super::HwpForgeServer;
 use serde_json::{json, Value};
 
-/// The 18 tools that report warnings. Written out, not derived from the
+use crate::tools::convert_docx::docx;
+
+/// The 19 tools that report warnings. Written out, not derived from the
 /// router, so a new tool must be classified here by hand.
-const WARNING_TOOLS: [&str; 18] = [
+const WARNING_TOOLS: [&str; 19] = [
     "hwpforge_convert",
+    "hwpforge_convert_docx",
     "hwpforge_inspect",
     "hwpforge_to_json",
     "hwpforge_from_json",
@@ -89,7 +92,7 @@ fn wm_w_every_routed_tool_is_classified() {
         .chain(std::iter::once(&NO_WARNING_TOOL))
         .map(|name| name.to_string())
         .collect();
-    assert_eq!(classified.len(), 19, "a tool is listed twice");
+    assert_eq!(classified.len(), 20, "a tool is listed twice");
     assert_eq!(routed, classified);
 }
 
@@ -105,10 +108,17 @@ async fn wm_w_clean_calls_omit_warnings_and_templates_has_none() {
     let section_json = out(&dir, "section.json");
     crate::tools::to_json::run_to_json(&doc, Some(0), Some(&section_json)).unwrap();
 
+    let docx_input = dir.path().join("clean.docx");
+    std::fs::write(&docx_input, docx::package_with_defaults("<w:p><w:r><w:t>본문</w:t></w:r></w:p><w:sectPr><w:pgSz w:w='11906' w:h='16838'/><w:pgMar w:top='0' w:right='0' w:bottom='0' w:left='0' w:header='0' w:footer='0' w:gutter='0'/></w:sectPr>", "")).unwrap();
+    // 이것을 실패시키는 것: 빈 경고 목록에 가짜 경고를 넣으면 warnings가 생략되지 않는다.
     let calls: Vec<(&str, Value)> = vec![
         (
             "hwpforge_convert",
             json!({"markdown": "# 제목", "is_file": false, "output_path": out(&dir, "c.hwpx")}),
+        ),
+        (
+            "hwpforge_convert_docx",
+            json!({"file_path":docx_input, "output_path":out(&dir, "docx.hwpx")}),
         ),
         ("hwpforge_inspect", json!({"file_path": doc})),
         ("hwpforge_to_json", json!({"file_path": doc})),

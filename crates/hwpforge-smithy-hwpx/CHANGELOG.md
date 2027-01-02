@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- 가져온 비번호 영문 최소 줄 간격 중 자격 있는 문단을 측정 백분율로 근사하고 원래 최소 높이 소실과 글꼴 축소 시 간격도 줄어드는 편집 제약을 문단마다 알린다.
+
+- 한글 자모 번호 표지의 명목 폭에 두 반 칸을 사용해 고정 칸의 폭과 미측정 경고를 바로잡는다.
+
+- 글자 범위의 요청 글꼴을 한글의 언어별 글꼴 칸에 반영하고 같은 칸에 다른 글꼴이 필요하면 안전한 경계에서 텍스트를 나눈다. 나누면 글자 모양이 깨질 수 있는 경우 원래 글꼴을 유지하고 `CONTENT_LOST`(`font_split_unsafe`)를, 출력 칸이 확인되지 않아 교정하지 못한 경우 `CONTENT_LOST`(`font_slot_unverified`)를 위치마다 알린다. 링크·필드의 표시 글자는 하나의 글자 모양으로 표현할 수 있을 때만 교정한다.
+
+- Eligible imported Latin paragraphs select measured vertical alignment to reduce baseline differences. Number markers use matching glyph offsets, and eligible oversized single-digit markers with one-em nominal width at output spacing below 100% are compressed while retaining their effective size and requested slot. Shared unsupported list definitions retain their existing projection. Unselected paragraphs retain their original formatting through separately derived output styles. Percentage-spacing and alignment eligibility now includes printable ASCII, LF, and Latin-1 letters in U+00C0–U+00D6, U+00D8–U+00F6, and U+00F8–U+00FF. Eligible numbered paragraphs use the same text fact when checking unused font slots, so paragraph-end replacement can also become eligible. Other character ranges retain their previous eligibility rules. Distinct source ascii/hAnsi fonts can use separate output character styles at safe boundaries; unsafe boundaries retain the existing Latin slot and report font_split_unsafe. The importer's script-format approximation warning remains. Eligible unnumbered imported Latin paragraphs with non-text content limited to leading block tables followed by non-whitespace text now receive supported spacing and alignment corrections. Measurements in Hancom show that the font and size of those table-carrying runs do not contribute to the text line's height or baseline.
+
+- Explicit import-bridge encoding of WordCompatible documents replaces eligible oversized paragraph-end marks with the final text run's existing character shape in every emitted paragraph container. Empty or ambiguous endings and differences that do not require size replacement retain their source marks. Bulleted and outline paragraphs retain their source marks. An eligible numbered paragraph in the body or a table cell replaces its oversized end mark with the body character shape. Eligibility uses the assigned digit format and its single own-level reference, the original percentage of at least 100, an explicit marker character shape, and uniform measured body text. The rise supplied by the replaced mark is added to output space before, less the height Hancom adds for the marker itself at the output percentage. The Hancom line heights were measured with fonts shipped with Hancom on macOS; other font versions can give a different numbered-line height. EncodeWarning::ParagraphEndMarkReplaced { path, count } reports the loss of original output editing formatting. Latin percentage-spacing eligibility uses the emitted mark. Equal-size marks qualify when they use the body's Latin font family; smaller marks also qualify when their fonts and conservative layout attributes match the final nonempty text run, including bold or italic differences. Actual output changes suppress requested layout caches through the existing document-wide policy. Import state is not serialized and is ignored by base encoding.
+
+- The import bridge projects eligible Word table-border space into output cell margins using the current table structure. Stroke thickness, table offsets, column widths and pagination policy are unchanged. Tables with nonzero cell spacing or cell-zone definitions retain their margins. Import state is not serialized, is absent after HWPX decoding, and is ignored by base encoding. Repeated encoding does not accumulate spacing.
+
+- EncodeWarning::TableBorderSpaceApproximated { path, reason, count } reports retained table margins or projection with an unmeasured uniform border width. It is a non-semantic warning grouped by reason per encode, with the first affected table location and the affected table count.
+
+- 항목별 번호·글머리표 표현을 보존하기 위해 출력 정의를 나누면 `EncodeWarning::ListNumberingSplit`(`LIST_NUMBERING_SPLIT`)을 제공합니다. 현재 번호와 표현은 보존되므로 의미 손실로 분류하지 않습니다.
+
+- 디코드가 `header.xml`의 `compatibleDocument`에서 조판 프로필을 읽어 `Document::layout_profile()`에 싣는다. 원본이 없는 `WordCompatible` 문서에는 Word 호환 플래그 묶음을 쓴다.
+
+- Blueprint 문단에 명시한 자동 간격을 출력 paraPr의 `autoSpacing`으로 쓴다. 지정하지 않은 문단은 원본 값과 요소 부재를 보존하거나 조판 프로필 기본값을 쓴다.
+
+- 목록 anchor와 본문 거리·문자 모양을 번호 및 글머리 paraHead로 투영합니다. 새 생성은 정확히 보존할 수 있는 head 차이를 정의 분리로 표현하고 문단별 여백을 유지합니다. 원본 보존 편집과 미지원 자리·범위 밖 수준·0 시작·상한 초과 정의는 첫 사용처의 head와 상대 margin 이동을 유지하며 head나 상대 margin 이동이 실제로 다를 때만 `list_marker_conflict` 의미 손실을 보고합니다. 양수 intent, 실폭 Right/Center의 Left 근사 등 미측정 배치 진단은 유지합니다. Word 호환 자동 간격은 1/1이며 원본의 값과 요소 부재를 보존합니다.
+
+### Changed
+
+- Word 가져오기의 줄 높이·문단 끝 표시·번호 표식이 실제 배치된 글꼴을 읽는다. 측정된 보통체의 지원 글자와 기존 배치 조건을 만족할 때 적용하며, Cambria로 옮겨진 기호가 있는 줄의 줄 간격 값도 바뀔 수 있다.
+
+- Word 가져오기 문단의 링크 표시 글자를 일반 글자와 같이 판정하여 기존 줄 간격·문단 끝·번호 표지 보정을 유지한다.
+
+- 중간 수준을 건너뛰거나 깊은 수준에서 시작하는 번호 목록도 상위 사용 상태를 이어 정의를 나눕니다. 로마·라틴 번호와 복합 번호의 명목 폭을 참조 수준의 형식으로 계산하며, 긴 번호 글의 명목 폭도 칸 수에 비례해 계산합니다.
+
+- 새 HWPX 생성은 최종 XML 문단 순서로 목록 표현을 배정하고 수준별 시작값을 이어 씁니다. 문단 모양과 정의 사본의 자동 간격·head 부가 정보를 보존합니다. 맑은 고딕 보통체의 측정 가능한 오른쪽 정렬 십진 번호는 칸을 넓힌 뒤 여백을 다시 계산합니다. 나뉜 번호 구간의 시작값은 고정되므로 앞 구간을 편집한 뒤 뒤 구간 번호를 확인해야 합니다.
+
+- 프로필을 바꾸지 않고 다시 인코드하면 원본의 호환 설정을 그대로 쓴다. 요소가 없거나 일부 플래그만 있는 원본도 그 상태로 남으므로, 기존 재인코드 결과와 출력 바이트가 달라질 수 있다.
+- 원본을 보존하는 편집(`HwpxEncoder::encode_with_base`, `from-json --base`, 스탬핑, 구조 편집)이 base와 조판 프로필이 다른 문서를 거부한다. 오류는 기존 `InvalidStructure`(`/layout_profile`) 또는 `NotRoundTripSafe`(`diff_path`가 `/layout_profile`)다. base 없이 인코드할 때 디코드한 문서의 프로필을 바꾸면 줄 조판 캐시를 쓰지 않는다.
+- `patch`·`fill`·`set-cell`이 줄 조판 캐시를 남길 때 쓰는 한 줄 폭 입증을 `Hancom` 프로필이면서 호환 설정이 한컴 표준인 문서로 제한한다. Word 호환 문서와 호환 설정이 표준과 다른 문서는 이 입증으로 캐시를 남기지 않는다.
+
+### Fixed
+
+- 하이퍼링크 주소의 `mailto:`를 대소문자 구분 없이 이메일 종류로 쓴다. `MAILTO:` 주소는 그동안 웹 주소 종류로 나갔다. 주소 글자는 그대로 둔다.
+
+- Improve percentage spacing for eligible imported unnumbered mixed text using measured regular fonts and bounded output widths. Explicit line fragments must require the same ratio; BASELINE alignment is retained. Omitted source width or layout effects can leave different line counts that this correction does not restore. Height changes across fragments add together, baseline and pagination differences can remain, and editing text, fonts or cell widths can invalidate eligibility.
+
+- 가져온 번호 없는 auto 문단 중 원래 배수가 100% 이상이고 같은 측정 Latin 글꼴의 보통체 크기만 섞인 일부 문단의 백분율 줄 간격을 보정하고 BASELINE 정렬을 유지한다.
+
+- 공개 registry bridge로 문서 참조를 다시 매길 때 메모 표시 대상 run과 글자겹침 참조도 store 번호로 바꾼다. 글자겹침에 store 번호를 직접 넣던 호출자는 registry 번호를 넣어야 하며, 출력 대상의 번호가 registry 범위를 벗어나면 기존 `IndexOutOfBounds`로 거부한다.
+
+- import bridge에서 base 없이 직접 인코드하는 WordCompatible 본문·표 칸의 Cambria·Calibri Percentage 줄 간격을 비례 보정한다. 대상은 한 Latin 글꼴·한 크기의 ASCII 인쇄 문자와 줄바꿈이며 en dash·굽은 따옴표는 제외한다. 같은 글꼴이 높이를 정하는 빈 문단과 빈 줄(줄바꿈으로 끝나는 문단, 이어진 줄바꿈)도 보정한다. 자격은 실제 출력 끝 표시로 판단하며 같은 크기 끝 표시는 본문과 Latin 글꼴이 같으면 보정을 막지 않는다. 작은 끝 표시는 마지막 비빈 본문 run과 전 언어 칸 글꼴·보수 배치 속성이 같으면 굵게·기울임 차이와 관계없이 보정을 막지 않는다. 마지막 줄이 빈 줄이면 끝 표시는 본문과 Latin 글꼴이 같으면 크기와 관계없이 보정을 막지 않는다. 글머리표·개요 문단은 끝 표시 원본을 유지한다. 가져온 백분율 줄 간격의 영문 보정은 본문과 표 칸의 자격 있는 숫자 번호 문단에도 적용한다. 본문은 한 측정 Latin 글꼴·한 크기의 인쇄 가능한 ASCII와 줄바꿈으로 이루어져야 하며, 번호 문단은 글자가 있고 마지막 줄이 비어 있지 않아야 한다. 실제 배정된 숫자 표지의 자기 수준 참조와 명시된 보통체 표지 배치 요청을 확인하며, 원본 백분율이 100 이상인 문단에서 출력 끝 표시·백분율·앞 간격 가산을 함께 결정한다. 표지 배치 요청이 없는 번호 문단은 이 보정에서 제외한다. 끝 표시를 치환할 때는 출력 백분율을 적용한 번호 상자 성장분을 가산에서 빼고, 가산을 표현할 수 없으면 치환과 백분율 보정을 함께 취소한다. 보정은 측정한 macOS 한컴 글꼴 판을 기준으로 하며 다른 글꼴 판에서는 Word보다 좁아질 수 있다. 큰 번호 상자가 우세한 항목의 국소 기준선 차이는 남을 수 있고, 끝 표시 치환이 없는 큰 표지에는 항목마다 반복되는 진행 차이가 남을 수 있다. 빈 번호 문단·줄바꿈만 있는 번호 문단·빈 마지막 줄의 번호 문단, 글머리표·개요·atLeast·exact·ASCII 밖 글자의 기존 동작은 유지한다. 원래 배수 상태는 JSON으로 전달하지 않고 base 인코드에서 무시하므로 재인코드·편집은 출력 간격을 유지한다. 보정 때문에 요청된 줄 캐시를 억제하면 기존 캐시 폐기 경고로 보고한다. 이 백분율 줄 간격 보정은 macOS 한컴에서 측정한 글꼴 판에 맞춘 값이며, 다른 글꼴 판에서는 줄 간격이 Word보다 좁아질 수 있다. 보정한 빈 문단에 나중에 한글을 입력하면 그 줄도 Word보다 좁아질 수 있다.
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-hwpx-v0.20.3...hwpforge-smithy-hwpx-v0.20.4) - 2026-12-03
 
 한컴이 저장한 HWPX의 글자 선 모양과 줄 번호 값을 한컴이 그리는 모양·저장하는 값에 맞춰 읽고 쓰는 릴리스다. 새 공개 API는 없고, 기존 디코더 경고를 한 자리에서 새로 낸다.

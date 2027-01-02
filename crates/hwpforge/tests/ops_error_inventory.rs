@@ -41,6 +41,9 @@ use hwpforge::md::embed::ImageEmbedSkipReason;
 use hwpforge::md::{MdError, MdWarning};
 use hwpforge::ops::{OpsError, OpsWarning};
 
+#[cfg(feature = "ops-docx")]
+#[path = "support/docx_diagnostics.rs"]
+mod docx_diagnostics;
 #[path = "support/error_inventory.rs"]
 mod error_inventory;
 
@@ -51,6 +54,21 @@ const TRACKED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ops_error
 type Table = &'static [(&'static str, &'static [(&'static str, &'static str)])];
 
 const ERROR_MAPPING: Table = &[
+    (
+        "DocxError",
+        &[
+            ("MissingPart", "DOCX_DECODE_FAILED"),
+            ("AmbiguousPart", "DOCX_DECODE_FAILED"),
+            ("OpaquePart", "DOCX_DECODE_FAILED"),
+            ("MissingContentType", "DOCX_DECODE_FAILED"),
+            ("ContentTypeMismatch", "DOCX_DECODE_FAILED"),
+            ("UnsupportedEncoding", "DOCX_DECODE_FAILED"),
+            ("Invalid", "DOCX_DECODE_FAILED"),
+            ("Limit", "DOCX_DECODE_FAILED"),
+            ("Package", "DOCX_DECODE_FAILED"),
+            ("TrackedChange", "DOCX_DECODE_FAILED"),
+        ],
+    ),
     (
         "HwpxError",
         &[
@@ -300,9 +318,54 @@ fn foundation_errors() -> Vec<(&'static str, FoundationError)> {
 }
 
 const WARNING_MAPPING: Table = &[
+    ("RegistryBridgeWarning", &[("FontFallback", "FONT_FALLBACK")]),
+    (
+        "DocxWarning",
+        &[
+            // 이것을 실패시키는 것: 표 경고 매핑 누락 또는 다른 코드로 교체.
+            ("ContentLost", "DOCX_CONTENT_LOST"),
+            ("TablePositionApproximated", "DOCX_TABLE_POSITION_APPROXIMATED"),
+            ("TableWidthApproximated", "DOCX_TABLE_WIDTH_APPROXIMATED"),
+            ("TableBorderApproximated", "DOCX_TABLE_BORDER_APPROXIMATED"),
+            ("TableMergeApproximated", "DOCX_TABLE_MERGE_APPROXIMATED"),
+            ("ListReferenceLost", "DOCX_LIST_REFERENCE_LOST"),
+            ("ListNumberingLost", "DOCX_LIST_NUMBERING_LOST"),
+            ("BulletGlyphApproximated", "DOCX_BULLET_GLYPH_APPROXIMATED"),
+            ("BulletGlyphLost", "DOCX_BULLET_GLYPH_LOST"),
+            ("HeadingNumberLost", "DOCX_HEADING_NUMBER_LOST"),
+            ("UnsupportedAttribute", "DOCX_UNSUPPORTED_ATTRIBUTE"),
+            ("UnsupportedValue", "DOCX_UNSUPPORTED_VALUE"),
+            ("StyleReferenceLost", "DOCX_STYLE_REFERENCE_LOST"),
+            ("FormatDefaulted", "DOCX_FORMAT_DEFAULTED"),
+            ("ScriptFormatCollapsed", "DOCX_SCRIPT_FORMAT_COLLAPSED"),
+            ("HiddenTextExposed", "DOCX_HIDDEN_TEXT_EXPOSED"),
+            ("DocumentSettingsOmitted", "DOCX_DOCUMENT_SETTINGS_OMITTED"),
+            ("StructuredWrapperFlattened", "DOCX_STRUCTURED_WRAPPER_FLATTENED"),
+            ("FormattingOmitted", "DOCX_FORMATTING_OMITTED"),
+            ("ContentOmitted", "DOCX_CONTENT_OMITTED"),
+            ("WhitespaceApproximated", "DOCX_WHITESPACE_APPROXIMATED"),
+            ("FieldInstructionOmitted", "DOCX_FIELD_INSTRUCTION_OMITTED"),
+            ("FieldResultMissing", "DOCX_FIELD_RESULT_MISSING"),
+            ("NestedFieldFlattened", "DOCX_NESTED_FIELD_FLATTENED"),
+            ("LinkTargetOmitted", "DOCX_LINK_TARGET_OMITTED"),
+            ("ContentControlFlattened", "DOCX_CONTENT_CONTROL_FLATTENED"),
+            ("AlternateContentSelected", "DOCX_ALTERNATE_CONTENT_SELECTED"),
+            ("OptionalPartOmitted", "DOCX_OPTIONAL_PART_OMITTED"),
+            ("ParagraphSplitApproximated", "DOCX_PARAGRAPH_SPLIT_APPROXIMATED"),
+            ("ColumnBreakApproximated", "DOCX_COLUMN_BREAK_APPROXIMATED"),
+            ("PageLayoutApproximated", "DOCX_PAGE_LAYOUT_APPROXIMATED"),
+            ("AttributeOmitted", "DOCX_ATTRIBUTE_OMITTED"),
+            ("ValueApproximated", "DOCX_VALUE_APPROXIMATED"),
+        ],
+    ),
     (
         "EncodeWarning",
         &[
+            // 이것을 실패시키는 것: 표 테두리 공간 경고의 명시적 인벤토리 매핑 제거.
+            ("ParagraphEndMarkReplaced", "PARAGRAPH_END_MARK_REPLACED"),
+            ("TableBorderSpaceApproximated", "TABLE_BORDER_SPACE_APPROXIMATED"),
+            // 이것을 실패시키는 것: 분리 경고의 전용 코드 매핑 제거.
+            ("ListNumberingSplit", "LIST_NUMBERING_SPLIT"),
             ("PreviewRemoved", "PREVIEW_REMOVED"),
             ("UnclosedFieldBoundary", "UNCLOSED_FIELD_BOUNDARY"),
             ("LayoutCacheDropped", "LAYOUT_CACHE_DROPPED"),
@@ -782,6 +845,8 @@ fn md_errors() -> Vec<(&'static str, MdError)> {
 
 fn wrapped_errors() -> BTreeMap<&'static str, Vec<(&'static str, OpsError)>> {
     let mut all: BTreeMap<&'static str, Vec<(&'static str, OpsError)>> = BTreeMap::new();
+    #[cfg(feature = "ops-docx")]
+    all.insert("DocxError", docx_diagnostics::errors());
     all.insert(
         "HwpxError",
         hwpx_errors().into_iter().map(|(n, e)| (n, OpsError::decode(e))).collect(),
@@ -844,9 +909,52 @@ fn wrapped_errors() -> BTreeMap<&'static str, Vec<(&'static str, OpsError)>> {
 
 fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>> {
     let mut all: BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>> = BTreeMap::new();
+    #[cfg(feature = "ops-docx")]
+    all.insert("DocxWarning", docx_diagnostics::warnings());
+    all.insert(
+        "RegistryBridgeWarning",
+        vec![(
+            "FontFallback",
+            OpsWarning::Projection(hwpforge::hwpx::RegistryBridgeWarning::FontFallback {
+                requested_font: "Absent".into(),
+                slot: "font",
+                char_shape: 0,
+                count: 1,
+            }),
+        )],
+    );
     all.insert(
         "EncodeWarning",
         vec![
+            // 이것을 실패시키는 것: 표 테두리 공간 경고 표본 제거.
+            (
+                "ParagraphEndMarkReplaced",
+                OpsWarning::Encode(EncodeWarning::ParagraphEndMarkReplaced {
+                    path: path(),
+                    count: 1,
+                }),
+            ),
+            (
+                "TableBorderSpaceApproximated",
+                OpsWarning::Encode(EncodeWarning::TableBorderSpaceApproximated {
+                    path: ParagraphPath(vec![
+                        PathSeg::Section(0),
+                        PathSeg::BodyParagraph(0),
+                        PathSeg::Run(0),
+                    ]),
+                    reason: "negative_right_margin",
+                    count: 2,
+                }),
+            ),
+            // 이것을 실패시키는 것: 분리 경고 표본 제거.
+            (
+                "ListNumberingSplit",
+                OpsWarning::Encode(EncodeWarning::ListNumberingSplit {
+                    kind: hwpforge_foundation::HeadingType::Number,
+                    definition_id: 1,
+                    additional_definitions: 1,
+                }),
+            ),
             (
                 "PreviewRemoved",
                 OpsWarning::Encode(EncodeWarning::PreviewRemoved {
@@ -1174,6 +1282,7 @@ fn wrapped_warnings() -> BTreeMap<&'static str, Vec<(&'static str, OpsWarning)>>
 
 #[test]
 fn inventory_matches_the_tracked_file() {
+    // 이것을 실패시키는 것: snapshot에서 DocxWarning::FormatDefaulted 항목을 빼기.
     // 이것을 실패시키는 것: 오류 목록에서 PreservingStampRefused 삭제.
     // 이것을 실패시키는 것: 추적 snapshot에서 PreviewRemoved variant 삭제.
     let regenerated = error_inventory::collect();
@@ -1261,6 +1370,7 @@ fn every_wrapped_payload_type_has_a_manifest_record() {
 
 #[test]
 fn manifest_files_hold_no_unnamed_diagnostic_enum() {
+    // 이것을 실패시키는 것: RegistryBridgeWarning의 wrapped 분류를 manifest에서 빼기.
     let inventory = error_inventory::collect();
 
     assert!(
@@ -1273,7 +1383,8 @@ fn manifest_files_hold_no_unnamed_diagnostic_enum() {
 
 #[test]
 fn every_wrapped_variant_has_a_mapping() {
-    // 이것을 실패시키는 것: PreviewRemoved의 기존 경고 채널 매핑 표 등록 삭제.
+    // 이것을 실패시키는 것: DocxWarning::FormatDefaulted 매핑 행 제거.
+    // 이것도 실패시키는 것: PreviewRemoved의 기존 경고 채널 매핑 표 등록 삭제.
     let inventory = error_inventory::collect();
     let tables: Vec<&(&str, &[(&str, &str)])> =
         ERROR_MAPPING.iter().chain(WARNING_MAPPING.iter()).collect();
@@ -1309,6 +1420,10 @@ fn constructed_errors_produce_the_mapped_code() {
     let samples = wrapped_errors();
 
     for (enum_name, table) in ERROR_MAPPING {
+        #[cfg(not(feature = "ops-docx"))]
+        if *enum_name == "DocxError" {
+            continue;
+        }
         let built = samples
             .get(enum_name)
             .unwrap_or_else(|| panic!("{enum_name} has a table but no sample values"));
@@ -1329,21 +1444,67 @@ fn constructed_errors_produce_the_mapped_code() {
 
 #[test]
 fn constructed_warnings_produce_the_mapped_code() {
-    // 이것을 실패시키는 것: PreviewRemoved의 경고 코드를 OTHER로 변경.
+    // 이것을 실패시키는 것: FormatDefaulted를 기존 FORMAT 계열의 다른 코드로 오매핑.
+    // 이것도 실패시키는 것: PreviewRemoved의 경고 코드를 OTHER로 변경.
+    // DOCX diagnostic codes must neither alias each other nor an existing ops code.
+    let docx_codes = WARNING_MAPPING.iter().find(|(name, _)| *name == "DocxWarning").unwrap().1;
+    let mut unique = BTreeSet::new();
+    for (_, code) in docx_codes {
+        assert!(unique.insert(*code), "duplicate DOCX warning code: {code}");
+        assert!(OpsCode::lookup(code).is_none(), "DOCX warning aliases an ops code: {code}");
+        for (_, other) in WARNING_MAPPING.iter().filter(|(name, _)| *name != "DocxWarning") {
+            assert!(
+                !other.iter().any(|(_, existing)| existing == code),
+                "DOCX warning aliases another warning: {code}"
+            );
+        }
+    }
     let samples = wrapped_warnings();
 
     for (enum_name, table) in WARNING_MAPPING {
-        let built = samples
-            .get(enum_name)
-            .unwrap_or_else(|| panic!("{enum_name} has a table but no sample values"));
-        let built_names: Vec<&str> = built.iter().map(|(name, _)| *name).collect();
-        let table_names: Vec<&str> = table.iter().map(|(name, _)| *name).collect();
+        #[cfg(not(feature = "ops-docx"))]
+        if *enum_name == "DocxWarning" {
+            continue;
+        }
+        let built = samples.get(enum_name).unwrap_or_else(|| panic!("{enum_name} has no samples"));
+        let mut built_names: Vec<_> = built.iter().map(|(name, _)| *name).collect();
+        let mut table_names: Vec<_> = table.iter().map(|(name, _)| *name).collect();
+        if *enum_name == "DocxWarning" {
+            // Real decoder samples arrive in occurrence order, not enum declaration order.
+            built_names.sort_unstable();
+            table_names.sort_unstable();
+        }
         assert_eq!(built_names, table_names, "{enum_name}: samples and table disagree");
-
-        for ((variant, expected), (_, warning)) in table.iter().zip(built) {
+        for (variant, warning) in built {
+            let expected = table.iter().find(|(name, _)| name == variant).unwrap().1;
             let info = warning.info();
-            assert_eq!(info.code, *expected, "{enum_name}::{variant}");
-            assert!(!info.message.is_empty(), "{enum_name}::{variant} has no message");
+            // 이것을 실패시키는 것: 새 경고의 typed context/count를 누락하거나 기존 경고 shape를 바꿈.
+            if let OpsWarning::Encode(EncodeWarning::TableBorderSpaceApproximated {
+                path,
+                count,
+                ..
+            }) = warning
+            {
+                let context = info.context.as_ref().expect("table spacing context");
+                assert_eq!(context.format, "hwpx");
+                assert_eq!(context.location.as_deref(), Some(path.to_string().as_str()));
+                assert_eq!(context.count, *count);
+                assert_eq!(context.action, "retain_margins");
+            } else if let OpsWarning::Encode(EncodeWarning::ParagraphEndMarkReplaced {
+                path,
+                count,
+            }) = warning
+            {
+                let context = info.context.as_ref().unwrap();
+                assert_eq!(context.format, "hwpx");
+                assert_eq!(context.location, Some(path.to_string()));
+                assert_eq!(context.count, *count);
+                assert_eq!(context.action, "replace_with_text_formatting");
+            } else if !matches!(*enum_name, "DocxWarning" | "RegistryBridgeWarning") {
+                assert!(info.context.is_none());
+            }
+            assert_eq!(info.code, expected, "{enum_name}::{variant}");
+            assert!(!info.message.is_empty());
         }
     }
 }
@@ -1405,6 +1566,10 @@ fn encode_warning_samples_keep_old_output_and_never_fall_back() {
     for warning in warning_samples::encode() {
         let info = OpsWarning::Encode(warning.clone()).info();
         let (code, message) = match &warning {
+            EncodeWarning::ParagraphEndMarkReplaced { .. } => (
+                "PARAGRAPH_END_MARK_REPLACED",
+                "section[0].para[0]: Imported paragraph-end formatting was replaced with the final text run's formatting to avoid increasing line height. The original paragraph-end formatting is not recoverable from this HWPX output. Affected paragraphs: 1. Only the first location is shown.".to_string(),
+            ),
             EncodeWarning::LayoutCacheDropped { .. } => (
                 "LAYOUT_CACHE_DROPPED",
                 "layout cache dropped at section[0].para[0]: sample".to_string(),
@@ -1564,13 +1729,23 @@ fn semantic_loss_variants_become_the_uniform_envelope() {
 }
 
 #[test]
-// 이것을 실패시키는 것: stamp 보존 거부를 일반 안내문 유일성 검사 대상으로 복원.
-fn one_code_never_offers_two_different_hints() {
-    // Source-preserving refusal variants have operation-specific recovery advice.
+fn codes_keep_their_hints_except_recovery_specific_cases() {
+    // 이것을 실패시키는 것: DOCX 변경 추적/한도 hint를 구조 오류 안내로 대체.
+    // 이것을 실패시키는 것: stamp 보존 거부를 일반 안내문 유일성 검사 대상으로 복원.
+    // DOCX recovery cases and source-preserving refusals have their own advice.
     let mut skipped = 0;
     let mut hints_per_code: BTreeMap<&str, BTreeSet<Option<&'static str>>> = BTreeMap::new();
     for (_, errors) in wrapped_errors() {
-        for (_, error) in errors {
+        for (variant, error) in errors {
+            if error.code() == OpsCode::DocxDecodeFailed {
+                let expected = match variant {
+                    "TrackedChange" => "Accept all changes in Word or LibreOffice and retry",
+                    "Limit" => "Reduce the document resource named in the error and retry",
+                    _ => "Check that the input is a valid DOCX document",
+                };
+                assert_eq!(error.hint(), Some(expected), "{variant}");
+                continue;
+            }
             if matches!(
                 &error,
                 OpsError::StructuralEdit(
@@ -1637,6 +1812,26 @@ fn public_ops_codes_have_contract_coverage() {
         .filter(|code| !covered.contains(*code))
         .collect();
     assert!(missing.is_empty(), "public codes without contract coverage: {missing:?}");
+}
+
+// 이것을 실패시키는 것: ops에서 코드 OTHER 치환·경고 제거·의미 손실 true 분류.
+#[test]
+fn list_split_warning_allows_encoded_bytes() {
+    let warning = EncodeWarning::ListNumberingSplit {
+        kind: hwpforge_foundation::HeadingType::Number,
+        definition_id: 1,
+        additional_definitions: 1,
+    };
+    let (bytes, warnings) = hwpforge::ops::take_bytes_fail_closed(hwpforge::hwpx::EncodeOutcome {
+        bytes: vec![1, 2, 3],
+        warnings: vec![warning],
+    })
+    .unwrap();
+    assert_eq!(bytes, [1, 2, 3]);
+    assert_eq!(warnings.len(), 1);
+    let info = warnings[0].info();
+    assert_eq!(info.code, "LIST_NUMBERING_SPLIT");
+    assert_eq!(info.message, "Contents/header.xml numbering[1]: list definition split: 1 additional definition(s); later edits do not propagate across segments");
 }
 
 // 이것을 실패시키는 것: 실제 순환을 E6015로 생산하기 또는 상위 실패 분류 변경하기.

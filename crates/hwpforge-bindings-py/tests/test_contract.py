@@ -5,6 +5,7 @@ The Rust extension and its Python wrappers share these observable contracts.
 
 from __future__ import annotations
 
+import ast
 import base64
 import io
 import json
@@ -65,7 +66,13 @@ def _report_of(name: str, returned: object) -> dict:
 
 def _call(name: str, ffi_calls: dict) -> dict:
     """Call `name` with its smallest valid arguments and return its report."""
-    args, kwargs = ffi_calls[name]
+    # 이것을 실패시키는 것: DOCX 변환에 다른 report를 연결하면 실제 반환 키와 스텁이 달라진다.
+    if name == "convert_docx":
+        from test_convert_docx import package
+
+        args, kwargs = (package("<w:p/>"),), {}
+    else:
+        args, kwargs = ffi_calls[name]
     return _report_of(name, getattr(_hwpforge, name)(*args, **kwargs))
 
 
@@ -92,10 +99,27 @@ def test_warnings_are_data_not_python_warnings(name: str, ffi_calls: dict) -> No
 
     assert isinstance(report["warnings"], list)
     for warning in report["warnings"]:
-        assert set(warning) <= {"code", "message", "hint"}
+        # 이것을 실패시키는 것: 모든 함수에 context를 허용하면 기존 FFI 경고 키 확장을 놓친다.
+        allowed = {"code", "message", "hint"}
+        if name == "convert_docx":
+            allowed.add("context")
+        assert set(warning) <= allowed
         assert isinstance(warning["code"], str)
         assert warning["code"]
         assert isinstance(warning["message"], str)
+
+
+# 이것을 실패시키는 것: context를 무조건 허용하면 기존 함수의 예기치 않은 키를 놓친다.
+@pytest.mark.parametrize(
+    "name", tuple(name for name in WARNING_FUNCTIONS if name != "convert_docx")
+)
+def test_other_ffi_warning_keys_reject_import_context(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = {"warnings": [{"code": "TEST", "message": "warning", "context": {}}]}
+    monkeypatch.setitem(globals(), "_call", lambda *_: report)
+    with pytest.raises(AssertionError):
+        test_warnings_are_data_not_python_warnings(name, {})
 
 
 def test_to_md_carries_the_images_as_bytes(picture_bytes: bytes) -> None:
@@ -277,6 +301,52 @@ def _keys_match_stub(value: Mapping[str, object], stub_name: str) -> None:
     assert required <= observed, f"{stub_name} is missing {sorted(required - observed)}"
     extra = sorted(observed - required - optional)
     assert not extra, f"{stub_name} has keys the stub does not declare: {extra}"
+
+
+# 이것을 실패시키는 것: context/중첩 필드 삭제·필수성 변경, stage Literal 또는 count 타입 변경,
+# 클래스 전체를 total=False 로 바꿔 필수 키를 선택으로 만드는 것.
+def test_warning_context_stub_matches_nested_payload() -> None:
+    # Runtime transport is exercised in the Rust results tests; these payloads
+    # pin the stub even before an operation starts producing contextual warnings.
+    minimal = {"format": "docx", "stage": "decode", "loss": "color", "action": "omit"}
+    positioned = {
+        **minimal,
+        "part": "word/document.xml",
+        "location": "paragraph[2]/run[3]",
+        "count": 20_000,
+    }
+    for context in [minimal, positioned]:
+        _keys_match_stub({"code": "TEST", "message": "message", "context": context}, "WarningInfo")
+        _keys_match_stub(context, "WarningContext")
+    assert _stub.typed_dict_keys("WarningInfo") == (
+        frozenset({"code", "message"}),
+        frozenset({"hint", "context"}),
+    )
+    assert _stub.typed_dict_keys("WarningContext") == (
+        frozenset({"format", "stage", "loss", "action"}),
+        frozenset({"part", "location", "count"}),
+    )
+
+    module = ast.parse(_stub.STUB_PATH.read_text(encoding="utf-8"))
+    annotations = {
+        node.name: {
+            field.target.id: ast.unparse(field.annotation)
+            for field in node.body
+            if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)
+        }
+        for node in module.body
+        if isinstance(node, ast.ClassDef)
+    }
+    assert annotations["WarningInfo"]["context"] == "NotRequired[WarningContext]"
+    assert annotations["WarningContext"] == {
+        "format": "str",
+        "stage": "Literal['decode', 'project', 'encode']",
+        "part": "NotRequired[str]",
+        "location": "NotRequired[str]",
+        "loss": "str",
+        "action": "str",
+        "count": "NotRequired[int]",
+    }
 
 
 def test_a_body_paragraph_carries_no_variant_keys(table_bytes: bytes) -> None:
@@ -744,6 +814,55 @@ def test_io_repr_preserves_subclass_and_os_fields():
             assert f"{name}={getattr(source, name)!r}" in rendered
 
 
+# 이것을 실패시키는 것: 공유 ImportMeta fixture의 미해석 관계·기본 쪽 경고 분류/위치 변경.
+def test_import_report_matches_rust_serialization() -> None:
+    import json
+    from pathlib import Path
+
+    # ops_import compares this fixture to actual convert_docx().meta() serialization.
+    payload = json.loads(
+        (Path(__file__).parent / "data" / "import-report.json").read_text(encoding="utf-8")
+    )
+    # 이것을 실패시키는 것: 실제 변환의 문단 수를 늘리면 공유 ImportReport JSON과 달라진다.
+    from test_convert_docx import package
+
+    _, actual = _hwpforge.convert_docx(
+        package(
+            "<w:p><w:r><w:t>가</w:t></w:r></w:p>",
+            "<Relationship Id='opaque0' Type='urn:test:opaque' Target='opaque.xml'/>",
+        )
+    )
+    assert actual == payload
+    _keys_match_stub(actual, "ImportReport")
+    assert payload["sections"] == 1
+    assert payload["paragraphs"] == 1
+    expected = [
+        (
+            "DOCX_OPTIONAL_PART_OMITTED",
+            "opaque.xml",
+            "relationship:opaque0",
+            "uninterpreted_part",
+            "omit",
+        ),
+        ("DOCX_PAGE_LAYOUT_APPROXIMATED", "body.xml", "body#0", "page_size", "use_defaults"),
+        ("DOCX_PAGE_LAYOUT_APPROXIMATED", "body.xml", "body#0", "page_margins", "use_defaults"),
+    ]
+    # zip(strict=True) needs Python 3.10; the package supports 3.9, so check the length first.
+    assert len(payload["warnings"]) == len(expected)
+    for warning, (code, part, location, loss, action) in zip(payload["warnings"], expected):
+        _keys_match_stub(warning, "WarningInfo")
+        _keys_match_stub(warning["context"], "WarningContext")
+        assert warning["code"] == code
+        assert warning["context"] == {
+            "format": "docx",
+            "stage": "decode",
+            "part": part,
+            "location": location,
+            "loss": loss,
+            "action": action,
+        }
+
+
 def _cell_admission_input(data: bytes) -> bytes:
     # 이것을 실패시키는 것: 여러 run 칸의 기존 입력 손실 거부 제거.
     with zipfile.ZipFile(io.BytesIO(data)) as source:
@@ -776,6 +895,27 @@ def _cell_admission_input(data: bytes) -> bytes:
         for name, payload in parts.items():
             target.writestr(name, payload)
     return output.getvalue()
+
+
+# 이것을 실패시키는 것: 공통 경고 context의 위치/횟수 또는 import 보고서 필드 계약 제거.
+def test_table_border_space_warning_uses_existing_report_shape() -> None:
+    context = {
+        "format": "hwpx",
+        "stage": "encode",
+        "location": "section[0].para[2].run[1]",
+        "loss": "table_border_space",
+        "action": "retain_margins",
+        "count": 2,
+    }
+    warning = {
+        "code": "TABLE_BORDER_SPACE_APPROXIMATED",
+        "message": "Table margins retained",
+        "context": context,
+    }
+    _keys_match_stub({"sections": 1, "paragraphs": 1, "warnings": [warning]}, "ImportReport")
+    _keys_match_stub(warning, "WarningInfo")
+    _keys_match_stub(context, "WarningContext")
+    assert isinstance(context["count"], int)
 
 
 # 이것을 실패시키는 것: Python에서 규칙 코드를 admission으로 덮음 또는 삭제 안내 누락.

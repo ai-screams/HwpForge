@@ -1,0 +1,42 @@
+{
+  "sections": 1,
+  "paragraphs": 1,
+  "warnings": [
+    {
+      "code": "DOCX_OPTIONAL_PART_OMITTED",
+      "message": "Relationship content is not interpreted",
+      "context": {
+        "format": "docx",
+        "stage": "decode",
+        "part": "opaque.xml",
+        "location": "relationship:opaque0",
+        "loss": "uninterpreted_part",
+        "action": "omit"
+      }
+    },
+    {
+      "code": "DOCX_PAGE_LAYOUT_APPROXIMATED",
+      "message": "Missing section page setting uses Core defaults",
+      "context": {
+        "format": "docx",
+        "stage": "decode",
+        "part": "body.xml",
+        "location": "body#0",
+        "loss": "page_size",
+        "action": "use_defaults"
+      }
+    },
+    {
+      "code": "DOCX_PAGE_LAYOUT_APPROXIMATED",
+      "message": "Missing section page setting uses Core defaults",
+      "context": {
+        "format": "docx",
+        "stage": "decode",
+        "part": "body.xml",
+        "location": "body#0",
+        "loss": "page_margins",
+        "action": "use_defaults"
+      }
+    }
+  ]
+}

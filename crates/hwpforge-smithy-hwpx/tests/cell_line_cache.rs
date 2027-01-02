@@ -690,6 +690,84 @@ fn per_language_loss_still_rejects_public_cell_edits() {
     assert!(result.unwrap_err().to_string().contains("char_shape_per_language"));
 }
 
+#[test]
+fn compatibility_settings_exclude_unproved_single_line_optimization() {
+    // 이것을 실패시키는 것: Word/미지원 호환 설정을 한 줄 폭 증명에 허용.
+    for (target, flags) in [("MS_WORD", ""), ("FUTURE", ""), ("HWP201X", "<hh:future/>")] {
+        let bytes = package::splice_part(
+            &fixture(1050),
+            "Contents/header.xml",
+            r#"<hh:compatibleDocument targetProgram="HWP201X"><hh:layoutCompatibility/></hh:compatibleDocument>"#,
+            &format!(
+                r#"<hh:compatibleDocument targetProgram="{target}"><hh:layoutCompatibility>{flags}</hh:layoutCompatibility></hh:compatibleDocument>"#
+            ),
+        );
+        let out = edit(&bytes, "힣");
+        let tree = xml::Element::parse(&package::section_xml(&out));
+        assert!(tree.find("hp:tc").descendants("hp:lineseg").is_empty());
+    }
+}
+
+#[test]
+fn equivalent_hancom_compatibility_keeps_proven_cell_cache() {
+    // 이것을 실패시키는 것: 구조상 같은 한컴 설정을 문자열 완전 일치로 판정.
+    let bytes = package::splice_part(
+        &fixture(1050),
+        "Contents/header.xml",
+        r#"<hh:compatibleDocument targetProgram="HWP201X"><hh:layoutCompatibility/></hh:compatibleDocument>"#,
+        "<hh:compatibleDocument targetProgram = 'HWP201X'>\n <hh:layoutCompatibility ></hh:layoutCompatibility>\n</hh:compatibleDocument>",
+    );
+    let out = edit(&bytes, "힣");
+    assert_eq!(
+        xml::Element::parse(&package::section_xml(&out))
+            .find("hp:tc")
+            .descendants("hp:lineseg")
+            .len(),
+        1
+    );
+}
+
+// 이것을 실패시키는 것: 자동 간격의 두 축 또는 compatibility 조건 중 하나를 한 줄 증명에서 생략.
+#[test]
+fn auto_spacing_keeps_single_line_edits_fail_closed() {
+    for (word, spacing, kept) in [
+        (true, Some([0, 0]), false),
+        (false, Some([0, 1]), false),
+        (false, Some([1, 0]), false),
+        (false, Some([1, 1]), false),
+        (false, None, false),
+        (false, Some([0, 0]), true),
+    ] {
+        let mut bytes = fixture(1050);
+        if word {
+            bytes = package::splice_part(
+                &bytes,
+                "Contents/header.xml",
+                "targetProgram=\"HWP201X\"",
+                "targetProgram=\"MS_WORD\"",
+            );
+        }
+        let spacing = spacing
+            .map(|[de, dn]| format!(r#"<hh:autoSpacing eAsianEng="{de}" eAsianNum="{dn}"/>"#))
+            .unwrap_or_default();
+        bytes = package::splice_part(
+            &bytes,
+            "Contents/header.xml",
+            r#"<hh:autoSpacing eAsianEng="0" eAsianNum="0"/>"#,
+            &spacing,
+        );
+        let out = edit(&bytes, "힣");
+        assert_eq!(
+            xml::Element::parse(&package::section_xml(&out))
+                .find("hp:tc")
+                .descendants("hp:lineseg")
+                .len(),
+            usize::from(kept),
+            "word={word},spacing={spacing}"
+        );
+    }
+}
+
 fn assert_patch_matches(base: &[u8], text: &str, output: &[u8]) {
     use hwpforge_smithy_hwpx::{HwpxDecoder, HwpxPatcher};
     let decoded = HwpxDecoder::decode(base).unwrap();

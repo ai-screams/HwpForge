@@ -109,6 +109,77 @@ fn patch(bytes: &[u8], text: &str) -> Vec<u8> {
     patch_at(bytes, 0, 1, text)
 }
 
+// 이것을 실패시키는 것: patch 또는 fill에서 Word/미지원 호환 설정의 한 줄 캐시 유지.
+fn compatibility_settings_exclude_unproved_single_line_optimization(is_field: bool) {
+    for (target, flags) in [("MS_WORD", ""), ("FUTURE", ""), ("HWP201X", "<hh:future/>")] {
+        let body = if is_field { field("edit") } else { para("원래 값") };
+        let base = input(vec![para("앞"), body, para("뒤")]);
+        let bytes = package::splice_part(
+            &base,
+            "Contents/header.xml",
+            r#"<hh:compatibleDocument targetProgram="HWP201X"><hh:layoutCompatibility/></hh:compatibleDocument>"#,
+            &format!(
+                r#"<hh:compatibleDocument targetProgram="{target}"><hh:layoutCompatibility>{flags}</hh:layoutCompatibility></hh:compatibleDocument>"#
+            ),
+        );
+        let out = if is_field {
+            HwpxFiller::fill(
+                &bytes,
+                &std::collections::BTreeMap::from([("edit".into(), "1".into())]),
+            )
+            .unwrap()
+            .bytes
+        } else {
+            patch(&bytes, "1")
+        };
+        assert_eq!(
+            vertpos(&package::section_xml(&out)),
+            [Some("9000".into()), None, Some("9002".into())],
+            "{target} {flags} field={is_field}"
+        );
+    }
+}
+
+// 이것을 실패시키는 것: 표준 한컴 설정을 빈 요소 표기나 공백 때문에 거부.
+fn equivalent_hancom_compatibility_keeps_proven_patch_and_fill_caches(is_field: bool) {
+    for raw in [
+        "<hh:compatibleDocument targetProgram = 'HWP201X'>\n <hh:layoutCompatibility ></hh:layoutCompatibility>\n</hh:compatibleDocument>",
+        "<hh:compatibleDocument targetProgram='HWP201X'><hh:layoutCompatibility /></hh:compatibleDocument>",
+    ] {
+            let body = if is_field { field("edit") } else { para("원래 값") };
+            let base = input(vec![para("앞"), body, para("뒤")]);
+            let bytes = package::splice_part(&base, "Contents/header.xml", r#"<hh:compatibleDocument targetProgram="HWP201X"><hh:layoutCompatibility/></hh:compatibleDocument>"#, raw);
+            let out = if is_field {
+                HwpxFiller::fill(&bytes, &std::collections::BTreeMap::from([("edit".into(), "1".into())])).unwrap().bytes
+            } else { patch(&bytes, "1") };
+            assert_eq!(vertpos(&package::section_xml(&out)), [Some("9000".into()), Some("9001".into()), Some("9002".into())]);
+    }
+}
+
+// 이것을 실패시키는 것: patch 경로의 호환 설정 관문 누락.
+#[test]
+fn patch_compatibility_settings_exclude_unproved_single_line_optimization() {
+    compatibility_settings_exclude_unproved_single_line_optimization(false);
+}
+
+// 이것을 실패시키는 것: fill 경로의 호환 설정 관문 누락.
+#[test]
+fn fill_compatibility_settings_exclude_unproved_single_line_optimization() {
+    compatibility_settings_exclude_unproved_single_line_optimization(true);
+}
+
+// 이것을 실패시키는 것: patch 경로의 표준 설정을 문자열 완전 일치로 판정.
+#[test]
+fn equivalent_hancom_compatibility_keeps_proven_patch_cache() {
+    equivalent_hancom_compatibility_keeps_proven_patch_and_fill_caches(false);
+}
+
+// 이것을 실패시키는 것: fill 경로의 표준 설정을 문자열 완전 일치로 판정.
+#[test]
+fn equivalent_hancom_compatibility_keeps_proven_fill_cache() {
+    equivalent_hancom_compatibility_keeps_proven_patch_and_fill_caches(true);
+}
+
 fn patch_at(bytes: &[u8], section_index: usize, paragraph: usize, text: &str) -> Vec<u8> {
     let decoded = HwpxDecoder::decode(bytes).unwrap();
     let mut section = decoded.document.sections()[section_index].clone();
@@ -1148,6 +1219,61 @@ fn preserving_patch_resolves_element_aliases_from_the_section_root() {
         let paragraph = &tree.children[1];
         assert_eq!(paragraph.children.iter().any(|c| c.name == "hp:linesegarray"), keep);
         assert_eq!(paragraph.find("hp:t").text, "1");
+    }
+}
+
+// 이것을 실패시키는 것: 0/0만으로 Word 한 줄 편집을 허용하거나 요소 부재를 0/0으로 취급.
+#[test]
+fn auto_spacing_keeps_single_line_edits_fail_closed() {
+    for is_field in [false, true] {
+        for (word, spacing, kept) in [
+            (true, Some([0, 0]), false),
+            (false, Some([0, 1]), false),
+            (false, Some([1, 0]), false),
+            (false, Some([1, 1]), false),
+            (false, None, false),
+            (false, Some([0, 0]), true),
+        ] {
+            let body = if is_field { field("edit") } else { para("원래 값") };
+            let mut bytes = input(vec![para("앞"), body, para("뒤")]);
+            if word {
+                bytes = package::splice_part(
+                    &bytes,
+                    "Contents/header.xml",
+                    "targetProgram=\"HWP201X\"",
+                    "targetProgram=\"MS_WORD\"",
+                );
+            }
+            let spacing = spacing
+                .map(|[de, dn]| format!(r#"<hh:autoSpacing eAsianEng="{de}" eAsianNum="{dn}"/>"#))
+                .unwrap_or_default();
+            bytes = package::splice_part(
+                &bytes,
+                "Contents/header.xml",
+                r#"<hh:autoSpacing eAsianEng="0" eAsianNum="0"/>"#,
+                &spacing,
+            );
+            let out = if is_field {
+                HwpxFiller::fill(
+                    &bytes,
+                    &std::collections::BTreeMap::from([("edit".into(), "1".into())]),
+                )
+                .unwrap()
+                .bytes
+            } else {
+                patch(&bytes, "1")
+            };
+            let positions = vertpos(&package::section_xml(&out));
+            assert_eq!(
+                positions,
+                [
+                    Some("9000".into()),
+                    if kept { Some("9001".into()) } else { None },
+                    Some("9002".into())
+                ],
+                "word={word},spacing={spacing},field={is_field}"
+            );
+        }
     }
 }
 

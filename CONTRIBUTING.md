@@ -90,7 +90,7 @@ foundation (primitives: HwpUnit, Color, Index<T>)
     |
   blueprint (YAML style templates, Figma Design Token pattern)
     |
-  smithy-hwpx / smithy-md (format-specific compilers)
+  smithy-hwpx / smithy-md / smithy-docx (format-specific compilers)
     |
   bindings-py / bindings-cli (user interfaces)
 ```

@@ -1,4 +1,5 @@
 //! Header references are zero/one-based list positions (Hancom probes).
+use crate::encoder::wire_rules::OUTLINE_NUMBERING_POSITION;
 use crate::paragraph_measure::invalid;
 use crate::{HwpxResult, HwpxStyleStore};
 use hwpforge_foundation::{CharShapeIndex, NumberingIndex, ParaShapeIndex, StyleRef};
@@ -183,7 +184,7 @@ impl HeaderReferences {
                         if let Some(error) = out_of_range {
                             format!("{error}; the first numbering definition is selected")
                         } else {
-                            if id == 1 {
+                            if id == OUTLINE_NUMBERING_POSITION {
                                 continue;
                             }
                             let selection = (id != 0).then(|| NumberingIndex::new(id as usize - 1));

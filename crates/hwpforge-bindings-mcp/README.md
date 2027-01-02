@@ -161,3 +161,21 @@ Tool errors use `OpsCode` strings directly: `DECODE_FAILED`, `ENCODE_FAILED`, `V
 ### 0.18 warnings
 
 Every tool but `hwpforge_templates` reports non-fatal warnings in `data.warnings` as `{code, message, hint?}` objects, in the order the operation produced them; the key is omitted when there are none. `hint` is omitted when absent. Migrating from 0.17: read `message` where you read the string; `hwpforge_insert_para`/`hwpforge_delete_para` no longer prefix the code (for example `"LAYOUT_CACHE_DROPPED: "`) to decode and encode messages, so read it from `code` (see the `[Unreleased]` entry in [CHANGELOG.md](CHANGELOG.md)).
+
+## Word DOCX import
+
+DOCX import (`convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`) is available in releases that include this feature; if a command, function or tool is missing, check `hwpforge --version` and upgrade to a release that includes it.
+
+The server exposes 20 tools, 4 resources and 3 prompts. Use `hwpforge_convert_docx` with required `file_path` and `output_path` arguments to import Word DOCX into a different `.hwpx` file. Markdown conversion remains `hwpforge_convert`.
+
+```json
+{ "file_path": "report.docx", "output_path": "report.hwpx" }
+```
+
+The `data` payload contains `output_path`, `size_bytes`, `sections`, `paragraphs`, and nonempty `warnings`. Paragraphs count top-level body paragraphs across sections. Decoder warnings preserve source context and occurrence counts; read warnings before editing the output. `summary` includes warning information and `next` suggests inspection tools. Invalid DOCX, including tracked changes, returns `DOCX_DECODE_FAILED` with recovery guidance.
+
+See [Word import support and losses](https://ai-scream.ai/HwpForge/guide/docx-import.html).
+
+Word's per-character fonts are applied to HWPX language slots, splitting text at safe boundaries when needed. Font-placement `CONTENT_LOST` warnings are recorded per location without `context`. A `message` starting with `font_split_unsafe lost at …` means fonts were retained at an unsafe boundary; `font_slot_unverified lost at …` means unverified slots were retained when correction was needed. `DOCX_SCRIPT_FORMAT_COLLAPSED` reports distinct script fonts, sizes or effects collapsed into available slots; later font placement can still correct supported characters. Right-to-left writing order and matching missing-glyph fallback fonts are unsupported.
+
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: replacing minimum line spacing with a percentage loses the original minimum height; see the [minimum line-spacing guide](https://ai-scream.ai/HwpForge/guide/docx-import.html#최소-줄-간격).

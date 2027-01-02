@@ -1,6 +1,6 @@
 ---
 name: hwpforge
-description: "Fill, read, edit, verify, convert and render Korean 한글/Hancom documents (.hwpx; legacy .hwp input with .hwpx output) with HwpForge. Use when the user wants to fill a form or government template (누름틀, 표 칸, 빈칸, 서식 채우기) including files saved in 한컴오피스; read text, tables or fields out of one (표를 CSV로); edit paragraphs or table cells; check that an edit changed only what was intended (diff, 검증); render to PDF (PDF로, 한컴에서 본 것과 같게); create an HWPX from Markdown (보고서·제안서·공문); convert .hwp to .hwpx or .hwpx to Markdown; or do any of this from Python (Python에서, pip install hwpforge) or through hwpforge_* MCP tools. Not for .docx, editing PDFs, or Korean spell-checking."
+description: "Fill, read, edit, verify, convert and render Korean 한글/Hancom documents (.hwpx; legacy .hwp input with .hwpx output) with HwpForge. Use when the user wants to fill a form or government template (누름틀, 표 칸, 빈칸, 서식 채우기) including files saved in 한컴오피스; read text, tables or fields out of one (표를 CSV로); edit paragraphs or table cells; check that an edit changed only what was intended (diff, 검증); render to PDF (PDF로, 한컴에서 본 것과 같게); create an HWPX from Markdown (보고서·제안서·공문); convert .hwp to .hwpx or .hwpx to Markdown; or do any of this from Python (Python에서, pip install hwpforge) or through hwpforge_* MCP tools. Import Word .docx into editable .hwpx with convert-docx / convert_docx / hwpforge_convert_docx and report conversion warnings. Not for editing PDFs or Korean spell-checking."
 license: MIT OR Apache-2.0
 compatibility: "Needs one of, version 0.16.6 or later: the hwpforge CLI, the HwpForge MCP server (@hwpforge/mcp), or the hwpforge Python package (CPython 3.9+). Works on local files; network access only to install."
 metadata:
@@ -12,6 +12,10 @@ allowed-tools: "Bash(hwpforge inspect *) Bash(hwpforge outline *) Bash(hwpforge 
 # HwpForge
 
 Reads and edits Korean HWPX (KS X 6101) and legacy HWP5 `.hwp` through supported CLI/Python operations. Writes `.hwpx` only. Automatic HWP5 input conversion requires a release newer than 0.18.0; 0.18.0 and older need explicit conversion.
+
+Word DOCX requires explicit import into HWPX before reads or edits. See [commands](references/commands.md) and [conversion diagnostics](references/errors.md#docx-import).
+
+DOCX import (`convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`) is available in releases that include this feature. If a command, function or tool is missing, check `hwpforge --version` and upgrade to a release that includes it.
 
 ## Safety rules
 
@@ -27,7 +31,7 @@ Reads and edits Korean HWPX (KS X 6101) and legacy HWP5 `.hwp` through supported
 | Situation                        | Use                                                                                                                                      |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `hwpforge` on PATH               | CLI — all commands ([commands.md](references/commands.md))                                                                               |
-| `hwpforge_*` MCP tools connected | MCP — 19 tools; HWP5 input returns `HWP5_INPUT`; no PDF or schema tool                                                                   |
+| `hwpforge_*` MCP tools connected | MCP — 20 tools; HWP5 input returns `HWP5_INPUT`; no PDF or schema tool                                                                   |
 | Writing Python                   | `pip install hwpforge` / `uv add hwpforge`; no pip → unzip the wheel ([python.md](references/python.md))                                 |
 | Nothing installed                | `cargo install --git https://github.com/ai-screams/HwpForge hwpforge-bindings-cli`, or `claude mcp add hwpforge -- npx -y @hwpforge/mcp` |
 
@@ -55,6 +59,7 @@ t = Document.open("form.hwpx").read(table=0)["table"]   # ordinals: doc.outline(
 ## Decision tree
 
 ```text
+.docx input → convert-docx / convert_docx / hwpforge_convert_docx; report warnings, then use the output HWPX
 .hwp input  → supported CLI/Python reads/edits convert automatically; write .hwpx
              MCP → HWP5_INPUT; convert-hwp5 first; to-pdf takes .hwp directly
 Read        → outline → read; to-md for people; to-json only for machine editing

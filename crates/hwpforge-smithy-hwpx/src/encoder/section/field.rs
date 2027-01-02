@@ -48,12 +48,10 @@ pub(super) fn build_hyperlink_run_xml(
     // value; `fieldid="0"` is treated as an invalid instance. Distinct base
     // keeps it unique vs other field types and stays under 2^31.
     let field_uid = 1_628_000_000_u64 + field_id as u64;
-    // KS X 6101: mailto: → HWPHYPERLINK_TYPE_EMAIL, others → HWPHYPERLINK_TYPE_URL
-    let category = if url.starts_with("mailto:") {
-        "HWPHYPERLINK_TYPE_EMAIL"
-    } else {
-        "HWPHYPERLINK_TYPE_URL"
-    };
+    // KS X 6101: mailto: → HWPHYPERLINK_TYPE_EMAIL, others → HWPHYPERLINK_TYPE_URL.
+    // URL schemes are case-insensitive, and Word can store `MAILTO:`.
+    let is_mailto = url.split_once(':').is_some_and(|(s, _)| s.eq_ignore_ascii_case("mailto"));
+    let category = if is_mailto { "HWPHYPERLINK_TYPE_EMAIL" } else { "HWPHYPERLINK_TYPE_URL" };
     format!(
         concat!(
             r#"<hp:run charPrIDRef="{cpr}">"#,

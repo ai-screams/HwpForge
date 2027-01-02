@@ -92,7 +92,7 @@ fn wm_a_param_case_sets_cover_router() {
     let manifest: Value =
         serde_json::from_str(include_str!("../../hwpforge/tests/data/error_contract_018.json"))
             .unwrap();
-    let cases: BTreeSet<_> = manifest["cases"]
+    let mut cases: BTreeSet<_> = manifest["cases"]
         .as_array()
         .unwrap()
         .iter()
@@ -112,6 +112,9 @@ fn wm_a_param_case_sets_cover_router() {
         .keys()
         .map(|id| format!("hwpforge_{}", id.strip_prefix("params.").unwrap().replace('-', "_")))
         .collect();
+    // 이것을 실패시키는 것: DOCX 도구 등록 이름을 바꾸면 라우터 목록과 달라진다.
+    cases.insert("hwpforge_convert_docx".to_owned());
+    assert_eq!(tools.len(), 20);
     assert_eq!(tools, cases, "every routed tool needs a params.* manifest case");
     assert_eq!(tools, inputs, "every routed tool needs invalid parameter inputs");
 }
@@ -238,7 +241,7 @@ fn wm_a_schema_identity_and_serde_defaults() {
 
 #[test]
 // 이것을 실패시키는 것: 인자 오류 반환보다 먼저 spawn_blocking을 기다리는 변경.
-// 유일한 blocking worker를 점유해 두면 19개 도구의 잘못된 인자는 여전히 즉시 끝나야 한다.
+// 유일한 blocking worker를 점유해 두면 20개 도구의 잘못된 인자는 여전히 즉시 끝나야 한다.
 fn wm_a_invalid_params_do_not_start_workers() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -267,8 +270,54 @@ fn wm_a_invalid_params_do_not_start_workers() {
                 .await
                 .expect("invalid params waited for the blocking pool");
         }
+        // 이것을 실패시키는 것: CheckedParams를 우회하면 잘못된 인자가 worker에 도달한다.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            assert_invalid_case(&docx_parameter_case()),
+        )
+        .await
+        .expect("DOCX params waited for the blocking pool");
         // Dropping this sender on assertion failure also releases the worker.
         drop(release);
         worker.await.unwrap();
     });
+}
+
+fn docx_parameter_case() -> Value {
+    json!({"id":"params.convert-docx", "expected_code":"INVALID_PARAMS",
+        "surfaces":{"mcp":{"mode":"fixture", "operation":"convert-docx"}}})
+}
+
+// 이것을 실패시키는 것: 인자 검증을 우회하거나 필수 출력 경로를 schema에서 빼면 누락 인자를 수용한다.
+#[tokio::test]
+async fn docx_parameters_are_required_strings() {
+    let error = assert_invalid_case(&docx_parameter_case()).await;
+    assert_eq!(error.hint, "Check the tool arguments against its input schema.");
+}
+
+// 이것을 실패시키는 것: 목록에서 인자·파일 경계 또는 스타일·검증·인코드 오류를 빼면 코드 집합이 달라진다.
+#[test]
+fn docx_error_inventory_includes_file_and_parameter_boundaries() {
+    let codes: std::collections::BTreeSet<_> = include_str!("../tests/data/codes-0.18.txt")
+        .lines()
+        .filter_map(|line| line.strip_prefix("convert-docx\t"))
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        std::collections::BTreeSet::from([
+            "DOCX_DECODE_FAILED",
+            "STYLE_STORE_FAILED",
+            "STYLE_REBIND_FAILED",
+            "VALIDATION_FAILED",
+            "ENCODE_FAILED",
+            "INVALID_PARAMS",
+            "INVALID_EXTENSION",
+            "FILE_NOT_FOUND",
+            "FILE_READ_FAILED",
+            "INPUT_TOO_LARGE",
+            "FILE_WRITE_FAILED",
+            "INVALID_OUTPUT_PATH"
+        ])
+    );
 }

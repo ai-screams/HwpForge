@@ -30,7 +30,7 @@ use hwpforge_blueprint::registry::StyleRegistry;
 use hwpforge_core::document::Document;
 use hwpforge_foundation::diagnostics::WarningInfo;
 use hwpforge_foundation::FontId;
-use hwpforge_smithy_hwpx::{builtin_presets, EncodeOptions, HwpxEncoder, HwpxRegistryBridge};
+use hwpforge_smithy_hwpx::{builtin_presets, ListHeadPolicy};
 use hwpforge_smithy_md::{
     collect_asset_plan, finish_assets, warnings_from, AssetOutcome, AssetPlanEntry, MdDecoder,
 };
@@ -106,8 +106,13 @@ fn apply_preset_font(registry: &mut StyleRegistry, new_font: &str) -> Result<(),
         }
     }
     for char_shape in &mut registry.char_shapes {
-        if char_shape.font == original_base {
-            char_shape.font = new_font.to_owned();
+        for name in std::iter::once(&mut char_shape.font)
+            .chain(char_shape.font_latin.iter_mut())
+            .chain(char_shape.font_east_asian.iter_mut())
+        {
+            if *name == original_base {
+                *name = new_font.to_owned();
+            }
         }
     }
     Ok(())
@@ -340,27 +345,19 @@ pub fn convert_md(
             .map(OpsWarning::Md),
     );
 
-    let bridge =
-        HwpxRegistryBridge::from_registry(&style_registry).map_err(OpsError::style_store)?;
-    let rebound =
-        bridge.rebind_draft_document(finished.document).map_err(OpsError::style_rebind)?;
-    let validated = rebound.validate()?;
-    let sections = validated.sections().len();
-    let paragraphs: usize = validated.sections().iter().map(|s| s.paragraphs.len()).sum();
-
-    let outcome = HwpxEncoder::encode_with_diagnostics(
-        &validated,
-        bridge.style_store(),
+    let encoded = super::encode_registry::encode_registry(
+        finished.document,
+        &style_registry,
         &finished.image_store,
-        EncodeOptions::default(),
-    )
-    .map_err(OpsError::encode)?;
-    warnings.extend(outcome.warnings.into_iter().map(OpsWarning::Encode));
+        ListHeadPolicy::Template,
+    )?;
+    warnings.extend(encoded.bridge_warnings.into_iter().map(OpsWarning::Projection));
+    warnings.extend(encoded.encode_warnings.into_iter().map(OpsWarning::Encode));
 
     Ok(ConvertOutput {
-        bytes: outcome.bytes,
-        sections,
-        paragraphs,
+        bytes: encoded.bytes,
+        sections: encoded.sections,
+        paragraphs: encoded.paragraphs,
         assets: finished.outcomes,
         warnings,
     })
@@ -369,6 +366,7 @@ pub fn convert_md(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hwpforge_smithy_hwpx::HwpxRegistryBridge;
 
     #[test]
     fn the_default_preset_is_the_one_the_decoder_resolves() {
@@ -437,6 +435,40 @@ mod tests {
             registry.char_shapes.iter().any(|cs| cs.font == "D2Coding"),
             "a specialty char shape must survive: {registry:?}"
         );
+    }
+
+    #[test]
+    fn preset_font_replaces_matching_slots_without_false_fallbacks() {
+        // 이것을 실패시키는 것: 세 칸 중 하나의 교체 생략, 다른 글꼴까지 교체, None을 채우기.
+        use hwpforge_smithy_hwpx::{HancomStyleSet, ListHeadPolicy};
+        let template = hwpforge_blueprint::template::Template::from_yaml(
+            "meta:\n  name: slots\nstyles:\n  body:\n    char_shape:\n      font: Base\n      size: 10pt\n",
+        ).unwrap();
+        let mut clean = StyleRegistry::from_template(&template).unwrap();
+        clean.fonts.push(FontId::new("Special").unwrap());
+        let mut shape = clean.char_shapes[0].clone();
+        shape.font_latin = Some("Base".into());
+        shape.font_east_asian = Some("Base".into());
+        clean.char_shapes = vec![shape.clone(), shape.clone(), shape];
+        clean.char_shapes[1].font = "Special".into();
+        clean.char_shapes[1].font_latin = Some("Special".into());
+        clean.char_shapes[1].font_east_asian = Some("Special".into());
+        clean.char_shapes[2].font_latin = None;
+        clean.char_shapes[2].font_east_asian = None;
+        apply_preset_font(&mut clean, "New").unwrap();
+        for (i, expected) in ["New", "Special", "New"].iter().enumerate() {
+            let cs = &clean.char_shapes[i];
+            assert_eq!(&cs.font, expected);
+            assert_eq!(cs.font_latin.as_deref(), if i == 2 { None } else { Some(*expected) });
+            assert_eq!(cs.font_east_asian.as_deref(), if i == 2 { None } else { Some(*expected) });
+        }
+        let bridge = HwpxRegistryBridge::from_registry_with_diagnostics(
+            &clean,
+            HancomStyleSet::Modern,
+            ListHeadPolicy::Template,
+        )
+        .unwrap();
+        assert!(bridge.warnings.is_empty());
     }
 
     #[test]

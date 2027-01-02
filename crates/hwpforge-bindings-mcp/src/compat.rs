@@ -15,6 +15,7 @@ pub(crate) const READ_PARAS_WITHOUT_SECTION_MESSAGE: &str = "paras requires sect
 /// Tool context for response hints.
 pub enum Tool {
     ConvertMd,
+    ConvertDocx,
     Inspect,
     Outline,
     Read,
@@ -70,6 +71,12 @@ const TABLE: &[Row] = &[
     row!(ToMd, Hwp5Input, HWP5_INPUT_HINT),
     row!(Validate, Hwp5Input, HWP5_INPUT_HINT),
     row!(Restyle, Hwp5Input, HWP5_INPUT_HINT),
+
+    row!(ConvertDocx, DocxDecodeFailed),
+    row!(ConvertDocx, StyleStoreFailed, "Check paragraph list references in the resolved style registry."),
+    row!(ConvertDocx, StyleRebindFailed, "Document style indices do not match the generated HWPX style store."),
+    row!(ConvertDocx, ValidationFailed, "Check document structure."),
+    row!(ConvertDocx, EncodeFailed, "This may be a bug. Please report at https://github.com/ai-screams/HwpForge/issues"),
 
     row!(ConvertMd, PresetNotFound, "Use hwpforge_templates to see available presets."),
     row!(ConvertMd, MdDecodeFailed, "Check Markdown syntax. Use GFM (GitHub Flavored Markdown)."),
@@ -414,6 +421,19 @@ pub fn warning(w: &OpsWarning) -> ToolWarningInfo {
 
 #[cfg(test)]
 mod tests {
+    // 이것을 실패시키는 것: 경고의 안정 코드·문구·위치 전달을 OTHER 또는 빈 값으로 변경.
+    #[test]
+    fn list_split_warning_keeps_code_and_message() {
+        use hwpforge_smithy_hwpx::EncodeWarning;
+        let info = warning(&OpsWarning::Encode(EncodeWarning::ListNumberingSplit {
+            kind: hwpforge_foundation::HeadingType::Number,
+            definition_id: 1,
+            additional_definitions: 1,
+        }));
+        assert_eq!(info.code, "LIST_NUMBERING_SPLIT");
+        assert_eq!(info.message, "Contents/header.xml numbering[1]: list definition split: 1 additional definition(s); later edits do not propagate across segments");
+    }
+
     use super::*;
     use hwpforge_core::table::grid::GridCoord;
     use hwpforge_smithy_hwpx::grid_addr::GridAddrError;
@@ -1014,9 +1034,31 @@ mod tests {
         assert!(info.hint.is_none());
     }
 
+    // 이것을 실패시키는 것: DTO 변환에서 context 소실, count 재설정, 첫 위치 변경.
+    #[test]
+    fn warning_context_copies_the_first_position_and_total_verbatim() {
+        use hwpforge_foundation::diagnostics::{WarningContext, WarningInfo, WarningStage};
+
+        for positioned in [false, true] {
+            let mut context = WarningContext::new("docx", WarningStage::Decode, "color", "omit");
+            if positioned {
+                context.part = Some("word/document.xml".into());
+                context.location = Some("paragraph[2]/run[3]".into());
+            }
+            context.count = 20_000;
+            let mut source = WarningInfo::new("TEST", "message").with_hint("hint");
+            source.context = Some(context.clone());
+            let expected = serde_json::to_string(&source).unwrap();
+            let copied = ToolWarningInfo::from(source);
+            assert_eq!(copied.context, Some(context));
+            assert_eq!(serde_json::to_string(&copied).unwrap(), expected);
+        }
+    }
+
     #[test]
     // 이것을 실패시키는 것: 거부 이유·대안·언어 변경 또는 fidelity-gap에 Preview 안내 추가.
     // 이것을 실패시키는 것: Preview 존재 조건·문서 재인코드 예외 누락 또는 안내 언어 변경.
+    // 이것을 실패시키는 것: DOCX 디코드 오류의 안정 코드를 목록에서 바꾼다.
     // 이것을 실패시키는 것: stamp 보존 거부를 일반 코드 거부로 투영하거나 stamp 일반 안내문을 이전 문구로 복원.
     fn all_policy_rows_match_baseline() {
         // 이것을 실패시키는 것: TABLE 행의 코드·힌트·종료 값 변경, 행 추가 또는 기준선에서 TABLE 행 삭제.
@@ -1034,6 +1076,7 @@ mod tests {
             let expected = fields[1];
             let command = match operation {
                 "convert" => Tool::ConvertMd,
+                "convert-docx" => Tool::ConvertDocx,
                 "inspect" => Tool::Inspect,
                 "outline" => Tool::Outline,
                 "read" => Tool::Read,

@@ -34,6 +34,9 @@ graph TD
     C --> S5
     F --> SPDF[hwpforge-smithy-pdf<br/>레이아웃 캐시 재생 렌더러]
     C --> SPDF
+    F --> SDX[hwpforge-smithy-docx<br/>Word DOCX 입력 디코더]
+    C --> SDX
+    B --> SDX
     F --> CONV["hwpforge-convert<br/>HWP5 → HWPX 오케스트레이터"]
     C --> CONV
     SH --> CONV
@@ -44,6 +47,7 @@ graph TD
     B --> U
     SH --> U
     SM --> U
+    SDX --> U
     F --> CLI["hwpforge-bindings-cli<br/>CLI (shipped)"]
     C --> CLI
     U --> CLI
@@ -63,7 +67,7 @@ graph TD
     SPDF --> PY
 ```
 
-> 화살표는 `Cargo.toml`의 `[dependencies]` 직접 의존을 나타내며(`A --> B`는 B가 A에 의존), 개발용 의존성(`[dev-dependencies]`)은 제외했습니다. umbrella의 `hwpforge-smithy-hwpx`·`hwpforge-smithy-md` 의존은 각각 feature `hwpx`·`md`가 켜질 때만 생깁니다.
+> 화살표는 `Cargo.toml`의 `[dependencies]` 직접 의존을 나타내며(`A --> B`는 B가 A에 의존), 개발용 의존성(`[dev-dependencies]`)은 제외했습니다. umbrella의 `hwpforge-smithy-hwpx`·`hwpforge-smithy-md`·`hwpforge-smithy-docx` 의존은 각각 feature `hwpx`·`md`·`docx`가 켜질 때만 생깁니다.
 >
 > **규칙**: 의존성은 위에서 아래로만 흐릅니다. `foundation`을 수정하면 모든 크레이트가 재빌드됩니다.
 > 따라서 `foundation`은 최소한으로 유지합니다.
@@ -194,3 +198,11 @@ GFM(GitHub Flavored Markdown) ↔ Core 변환을 담당합니다.
 
 - [빠른 시작](./quickstart.md) — 코드 예제로 API 체험
 - [설치](./installation.md) — Feature flag 선택 방법
+
+## Word 입력 경로
+
+```text
+DOCX → smithy-docx → Core + Blueprint registry → ops-docx → HWPX
+```
+
+DOCX는 [명시적 가져오기](../guide/docx-import.md)로 연결합니다. DOCX 쓰기와 자동 형식 감지 입력은 지원하지 않습니다.

@@ -90,3 +90,8 @@ pub use hwpforge_smithy_md as md;
 // make rustdoc resolve the module's intra-doc links in this scope instead.
 #[cfg(feature = "ops-hwpx")]
 pub mod ops;
+
+/// DOCX structure, effective styles and inline PNG/JPEG decoding with loss diagnostics.
+/// Enabled by `docx`; use `ops-docx` for HWPX conversion.
+#[cfg(feature = "docx")]
+pub use hwpforge_smithy_docx as docx;

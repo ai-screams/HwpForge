@@ -1,6 +1,6 @@
 # CLI 레퍼런스
 
-`hwpforge`(Hammer)는 HwpForge의 명령줄 도구입니다. 이 장은 `hwpforge --help`와 `hwpforge <명령> --help`가 보여 주는 23개 명령을 정리합니다. 플래그 이름과 기본값은 clap 정의(`crates/hwpforge-bindings-cli/src/main.rs`)를 그대로 옮겼으므로, 버전이 올라 의심스러우면 `--help`가 우선입니다.
+`hwpforge`(Hammer)는 HwpForge의 명령줄 도구입니다. 이 장은 `hwpforge --help`와 `hwpforge <명령> --help`가 보여 주는 24개 명령을 정리합니다. 플래그 이름과 기본값은 clap 정의(`crates/hwpforge-bindings-cli/src/main.rs`)를 그대로 옮겼으므로, 버전이 올라 의심스러우면 `--help`가 우선입니다.
 
 ## 설치
 
@@ -28,10 +28,11 @@ cargo install --path crates/hwpforge-bindings-cli
 
 ## 명령 한눈에 보기
 
-`--help`는 HWP5·PDF 명령을 먼저 나열하고 그 뒤에 HWPX 명령을 나열합니다. 아래 표는 용도별로 다시 묶었습니다.
+`--help`는 HWP5·PDF·DOCX 명령을 먼저 나열하고 그 뒤에 HWPX 명령을 나열합니다. 아래 표는 용도별로 다시 묶었습니다.
 
 | 용도          | 명령                                                                             |
 | ------------- | -------------------------------------------------------------------------------- |
+| DOCX          | `convert-docx`                                                                   |
 | HWP5 · PDF    | `audit-hwp5`, `census-hwp5`, `convert-hwp5`, `to-pdf`                            |
 | 만들기 · 변환 | `convert`, `to-json`, `from-json`, `to-md`                                       |
 | 읽기 · 검사   | `inspect`, `outline`, `fields`, `read`, `diff`, `validate`                       |
@@ -60,6 +61,10 @@ hwpforge fill form.hwp --set name=홍길동 -o form.filled.hwpx --json
 
 글꼴 분류 정보(`style.font.type_info`)와 메모 모양 정의(`header.memo_shape_definition`)의 생략은 정책상 비손실이며 경고는 남습니다. 시각적으로 차이가 없다는 보장은 아닙니다. 조판 캐시 생략도 의미 손실 거부 대상이 아닙니다. 구역이 고른 개요 번호 정의는 변환 결과에 그대로 옮깁니다. 원본에 없는 번호 정의를 고른 구역의 선택(`section.outlineShapeIDRef`), 변경 추적 정의, 중첩 구역 설정, 언어별 장평, 자동 간격과 미분류 경고는 손실로 취급합니다.
 
+새 HWPX 생성과 DOCX 변환의 `LIST_NUMBERING_SPLIT`은 항목별 번호·글머리표 표현을 보존하기 위해 출력 정의를 나눴다는 경고입니다. 현재 번호와 표현은 보존되며 의미 손실 거부 대상이 아니므로 성공 출력에도 나타납니다. 번호 목록의 나뉜 구간은 시작값이 고정되어 앞 구간의 편집이 뒤 구간 번호에 자동 반영되지 않습니다. 편집 뒤 번호를 확인하십시오. 원본 보존 base 인코드는 이 분리를 적용하지 않으며 표현 충돌을 기존 `CONTENT_LOST`로 보고합니다.
+
+`LIST_NUMBERING_SPLIT`은 HWPX 출력 단계의 표현 분리이고, `DOCX_VALUE_APPROXIMATED`의 `context.loss="list_numbering_split"`은 Word 목록을 가져오는 단계의 번호 정의 분리입니다. 법률식 번호, 표 주변의 번호, 14개마다 처음으로 돌아가는 가나다 번호의 값을 보존하는 데 필요한 경우 번호 정의를 나누며, 나뉜 구간의 시작값은 고정됩니다. 같은 구간 안에서는 항목을 삽입·삭제하면 뒤 번호가 진행하지만, 한 구간의 편집이 다른 구간의 시작값에 자동 반영되지는 않습니다. 편집 뒤 번호를 확인하십시오. 수정한 원본 DOCX를 다시 가져오면 원본 순서에서 번호 값을 새로 계산합니다.
+
 ### 변환 메타데이터
 
 `HWP5_CONVERSION_LOSS`의 JSON `details.warnings`는 거부된 경고만 담으며, 각 항목은 `stage`, `code`, `message`와 선택적인 `location`을 갖습니다. 성공 JSON은 기존 `warnings`의 형과 내용을 유지하고, HWP5 입력일 때만 별도 `conversion: {source_format: "hwp5", warnings: [...]}`를 더합니다. 변환 경고가 없어도 `conversion.warnings`는 빈 배열입니다.
@@ -77,6 +82,22 @@ HWP5 입력을 자동 변환한 경우, 이미 있는 출력 파일이 입력과
 CLI `from-json --base`·`patch`, Python `from_json(base=...)`·`patch`·`restyle`과 MCP의 문서 입력(`restyle` 포함)은 HWP5를 자동 변환하지 않으며 `HWP5_INPUT`으로 거부합니다. 이 경로에는 `convert-hwp5` 또는 Python `convert_hwp5`로 명시적으로 변환한 HWPX를 전달합니다. Python의 지원 연산과 저장 보호는 [Python 입력 정책](../guide/python/editing.md#hwp5-입력과-변환-손실)을 참고합니다.
 
 자동 변환 도입은 오류 코드 계약의 **breaking change**입니다. 대상 명령의 HWP5 입력은 기존 `HWP5_INPUT` 대신 변환 결과 또는 `HWP5_DECODE_FAILED`, `HWP5_CONVERT_FAILED`, `VALIDATION_FAILED`, `ENCODE_FAILED`를 반환합니다. 변환 실패는 기존 연산의 인자 검사보다 먼저이며, 변환 손실 거부는 기존 편집 검사 다음이면서 쓰기 전입니다. 기존 코드의 명령별 종료 값은 유지합니다(`set-cell`의 validation/encode 오류는 1, 나머지 변환 오류는 2). `.hwp` 출력 거부도 기존 동작의 변경입니다.
+
+## Word DOCX
+
+### convert-docx
+
+```console
+hwpforge --json convert-docx report.docx -o report.hwpx
+```
+
+문서 내용으로 입력 형식을 확인합니다. 결과는 HWPX이며 원본과 다른 경로에 저장합니다. 필수 인자는 `INPUT`과 `-o/--output OUTPUT`입니다. JSON 성공 결과는 `sections`, `paragraphs`, `warnings`이며 문단 수는 구역별 최상위 본문 문단 합입니다. 디코드 경고의 `context`에서 첫 위치·손실·처리·총 발생 수를 확인합니다.
+
+변경 추적이 남아 있으면 `DOCX_DECODE_FAILED`(종료 2)로 거부합니다. Word에서 변경 내용을 수락한 뒤 다시 시도합니다. [Word 가져오기 제한과 손실](../guide/docx-import.md)을 확인합니다.
+
+글자별 글꼴을 HWPX 언어 칸에 반영하며, 같은 칸의 글꼴 충돌은 안전한 경계에서 텍스트를 나눕니다. 교정하지 못하면 `CONTENT_LOST`를 위치마다 기록하며 이 경고에는 `context`가 없습니다. `message`가 `font_split_unsafe lost at …`로 시작하면 안전하게 나누지 못한 것이고, `font_slot_unverified lost at …`로 시작하면 출력 칸을 확인하지 못한 것으로, 원래 글꼴 칸을 유지합니다. 복합 문자용 크기·효과의 차이는 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 확인합니다. 오른쪽에서 왼쪽으로 쓰는 순서와 대체 글꼴의 일치는 지원하지 않습니다.
+
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: 최소 줄 간격을 백분율로 바꿔 원래 최소 높이를 잃습니다. [최소 줄 간격 안내](../guide/docx-import.md#최소-줄-간격)를 확인합니다.
 
 ## HWP5 · PDF
 
@@ -210,7 +231,9 @@ hwpforge from-json [OPTIONS] --output <OUTPUT> <INPUT>
 | 옵션             | 설명                                       |
 | ---------------- | ------------------------------------------ |
 | `-o`, `--output` | 출력 HWPX 경로(필수)                       |
-| `--base <BASE>`  | 이미지를 물려받을 기준 HWPX(왕복 충실도용) |
+| `--base <BASE>`  | 이미지·원본 호환 설정을 물려받을 기준 HWPX |
+
+원본 호환 플래그 보존은 base 포함 경로를 사용합니다. base 없이 WordCompatible JSON을 복원하면 원본의 빈·부분 플래그가 생성용 35개 묶음으로 바뀝니다. base 포함 편집에서는 JSON 모드가 base와 다르면 거부하며, Word base에 모드가 누락된 JSON도 거부합니다.
 
 ### to-md
 
@@ -541,7 +564,7 @@ CLI 전용 `INVALID_SET`·`DUPLICATE_SET`과 진단용 네 코드는 유지합�
 
 과거 로그의 포괄 코드는 당시 실패 단계를 모르면 새 코드 하나로 자동 변환할 수 없습니다.
 
-MCP의 도구 필드 역직렬화 실패는 필드 경로를 메시지에 포함한 `INVALID_PARAMS`입니다. 경고가 있는 18개 도구는 `{code, message, hint?}` 객체 배열을 반환하며, 빈 경고는 생략합니다. `templates`에는 경고 필드가 없습니다. 전송·JSON-RPC·알 수 없는 도구·worker 실패는 기존 프로토콜 경계를 유지합니다.
+MCP의 도구 필드 역직렬화 실패는 필드 경로를 메시지에 포함한 `INVALID_PARAMS`입니다. 경고가 있는 19개 도구는 `{code, message, hint?, context?}` 객체 배열을 반환하며, 빈 경고는 생략합니다. `templates`에는 경고 필드가 없습니다. 전송·JSON-RPC·알 수 없는 도구·worker 실패는 기존 프로토콜 경계를 유지합니다.
 
 Python 파일 I/O는 `HwpForgeError`와 `OSError`로 포착할 수 있고, 입력 부재는 `FileNotFoundError`로도 포착할 수 있습니다. 정확한 타입 비교나 `PermissionError` 같은 세부 포착은 달라집니다. Python 호출 규약·인자 변환의 `TypeError`·`ValueError`는 유지합니다.
 
@@ -554,3 +577,7 @@ v3 문단의 `style_ref`는 문서 내부 참조입니다. `styles.style_positio
 MCP from-json의 문자열 인자 안 JSON도 같은 계약입니다. 별도 MCP schema 도구는 없으며 CLI schema를 사용합니다. Python의 dict 반환 타입과 callable은 그대로이고, 그 내부 데이터 계약만 v3로 바뀝니다.
 
 v3에서 Core JSON의 `style_id`는 `style_ref`로 바뀌었으며, 교환에는 envelope를 사용하세요. `to-json --no-styles`로 내보낸 v3 문서는 non-null 참조에 필요한 styles가 없어 그대로 `from-json`에 넣으면 거절됩니다.
+
+Word 목록은 정렬, 번호 뒤 탭·공백·없음, 수준 번호 탭과 번호 전용 문자 서식을 전달합니다. 공백 폭은 측정 비율로 근사합니다. 번호 글꼴·크기 때문에 Word의 첫 줄이 높아지면 그 차이를 문단 앞 간격으로 근사하고 본문 줄 높이는 바꾸지 않습니다(`list_marker_line_height` 경고). 후속 줄 위치는 Word의 왼쪽 들여쓰기로 보존합니다. 후속 줄이 번호 칸의 왼쪽 끝보다 왼쪽이면 표시 동작이 미측정이라 `list_marker_continuation` 손실 경고를 냅니다. 고정 칸을 넘는 번호와 같은 번호 수준의 문단별 배치 충돌도 경고를 확인하세요. 걸침 0의 decimal 숫자·점과 Symbol 글머리는 기본 탭 설정을 적용하며, 글꼴별 폭·셀·다단 원점·가운데 정렬은 근사입니다. 오른쪽 정렬은 anchor를 탭 후보로 사용합니다. 새 HWPX 생성은 보존 가능한 head 차이를 정의 분리로 표현합니다. 원본 보존 편집과 나눌 수 없는 정의는 문서 첫 사용처의 head와 상대 margin 이동량을 적용하며, head나 상대 margin 이동이 실제로 다를 때만 `list_marker_conflict` 의미 손실을 보고합니다. 의미 손실이 있는 원본 보존 편집은 거부됩니다.
+
+`--json convert-docx` 결과의 `warnings`에서 `code="DOCX_VALUE_APPROXIMATED"`인 항목의 `context.loss`를 확인하십시오. `list_numbering_budget`은 정의 상한 때문에 남는 값·형식 차이, `list_number_legal`은 사본을 얻지 못한 법률식 문단이 원래 참조 형식으로 나가는 경우, `list_number_zero`는 복합·비십진 번호의 0값 근사를 알립니다. 상한에서도 기존 정의는 유지합니다. `list_numbering_budget`은 그룹당 한 번 기록하므로 경고 횟수로 영향 문단 수를 알 수는 없습니다.

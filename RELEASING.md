@@ -77,20 +77,49 @@ CHANGELOG 그룹 매핑 (`commit_parsers`):
 
 ## 4. 무엇이 어디로 배포되나
 
-| 크레이트                | crates.io | git 태그       | 비고                                                          |
-| ----------------------- | --------- | -------------- | ------------------------------------------------------------- |
-| `hwpforge` (umbrella)   | ✅        | `v{version}`   | **유일하게 GitHub Release 생성** → npm/pages 트리거           |
-| `hwpforge-foundation`   | ✅        | `…-v{version}` |                                                               |
-| `hwpforge-core`         | ✅        | `…-v{version}` |                                                               |
-| `hwpforge-blueprint`    | ✅        | `…-v{version}` |                                                               |
-| `hwpforge-smithy-hwpx`  | ✅        | `…-v{version}` |                                                               |
-| `hwpforge-smithy-md`    | ✅        | `…-v{version}` |                                                               |
-| `hwpforge-bindings-mcp` | ✅        | `…-v{version}` | npm `@hwpforge/mcp` 바이너리는 npm-publish.yml가 별도 배포    |
-| `hwpforge-smithy-hwp5`  | ❌        | ❌             | `release=false, publish=false`                                |
-| `hwpforge-bindings-cli` | ❌        | ❌             | `release=false, publish=false`                                |
-| `hwpforge-bindings-py`  | ❌        | ❌             | `release=false, publish=false` — 배포는 PyPI (§9)             |
-| `hwpforge-smithy-pdf`   | ❌        | ❌             | Cargo.toml `publish = false`, `release-plz.toml` 에 항목 없음 |
-| `hwpforge-convert`      | ❌        | ❌             | Cargo.toml `publish = false`, `release-plz.toml` 에 항목 없음 |
+| 크레이트                | crates.io         | git 태그       | 비고                                                           |
+| ----------------------- | ----------------- | -------------- | -------------------------------------------------------------- |
+| `hwpforge` (umbrella)   | ✅                | `v{version}`   | **유일하게 GitHub Release 생성** → npm/pages 트리거            |
+| `hwpforge-foundation`   | ✅                | `…-v{version}` |                                                                |
+| `hwpforge-core`         | ✅                | `…-v{version}` |                                                                |
+| `hwpforge-blueprint`    | ✅                | `…-v{version}` |                                                                |
+| `hwpforge-smithy-hwpx`  | ✅                | `…-v{version}` |                                                                |
+| `hwpforge-smithy-docx`  | 첫 게시 확인 필요 | `…-v{version}` | DOCX 입력 디코더. 이름·권한·공개 표면·패키지 검사 후 자동 게시 |
+| `hwpforge-smithy-md`    | ✅                | `…-v{version}` |                                                                |
+| `hwpforge-bindings-mcp` | ✅                | `…-v{version}` | npm `@hwpforge/mcp` 바이너리는 npm-publish.yml가 별도 배포     |
+| `hwpforge-smithy-hwp5`  | ❌                | ❌             | `release=false, publish=false`                                 |
+| `hwpforge-bindings-cli` | ❌                | ❌             | `release=false, publish=false`                                 |
+| `hwpforge-bindings-py`  | ❌                | ❌             | `release=false, publish=false` — 배포는 PyPI (§9)              |
+| `hwpforge-smithy-pdf`   | ❌                | ❌             | Cargo.toml `publish = false`, `release-plz.toml` 에 항목 없음  |
+| `hwpforge-convert`      | ❌                | ❌             | Cargo.toml `publish = false`, `release-plz.toml` 에 항목 없음  |
+
+### 새 크레이트의 첫 게시
+
+`hwpforge-smithy-docx`는 DOCX 공개 릴리스의 의존성으로 게시합니다. 첫 게시도 기존 자동 Release PR·게시 경로를 따릅니다. 수동 버전 변경·태그·빈 크레이트 게시로 이름을 선점하지 않습니다. 다음 항목이 확인되기 전에는 게시하지 않습니다.
+
+| 순서 | 담당          | 확인 항목과 기록                                                                                                                                                                                                     |
+| ---- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | 구현자        | `name`, description, crate README, license, repository, homepage, documentation, keywords, categories, MSRV를 검토합니다. `version.workspace`와 내부 의존 버전 요구가 통합 시 workspace 버전과 일치하는지 확인합니다 |
+| 2    | 구현자·조정자 | 공개 항목·서명·feature·재공개 경로·non-exhaustive를 실제 소스와 rustdoc으로 대조하고 목록을 보관합니다. 내부 링크 판정기 등 비공개 구현이 노출되지 않는지 확인합니다                                                 |
+| 3    | 구현자        | `cargo package --list -p hwpforge-smithy-docx --allow-dirty`로 README·src·필요 자료를 확인합니다. 외부 DOCX/PDF·산출물·비공개 자료가 없는지 목록을 보관합니다. 목록 검사는 압축·빌드 검증이 아닙니다                 |
+| 4    | 사용자        | crates.io 이름 `hwpforge-smithy-docx`의 사용 가능 여부 또는 소유권을 확인합니다. 사용 가능 확인 뒤에도 첫 게시 전 선점될 수 있습니다                                                                                 |
+| 5    | 사용자        | CI의 `CARGO_REGISTRY_TOKEN` 소유 계정·만료·패키지 제한과 새 이름의 최초 게시 권한을 확인합니다. 값은 기록하지 않고 담당·확인 시각·결과만 남깁니다                                                                    |
+| 6    | 구현자·조정자 | 공개 표면·파일 목록 점검 뒤 게시 없는 dry-run으로 압축·재추출·빌드를 검증합니다. `--no-verify`로 통과 처리하지 않습니다. facade `ops-docx`와 MCP 패키지의 소비도 같은 소스에서 확인합니다                            |
+| 7    | 조정자        | Release PR의 대상·의존 순서·버전을 검토합니다. 새 crate → facade → MCP 순서와 umbrella·npm·Python 버전을 대조하고 품질·표본·시각 판정 차단을 해소합니다                                                              |
+| 8    | 사용자·조정자 | Release PR 승인·머지 후 자동 게시 결과를 관찰합니다. crates.io·npm·PyPI를 확인하고 깨끗한 환경에서 decoder/ops, MCP 도구 목록·변환, Python wheel/sdist의 `convert_docx`, CLI `convert-docx`를 확인합니다             |
+
+공개 표면 목록에는 `decode_docx`, `DocxDecoded`의 네 필드, `DocxResult`, `DocxError`의 모든 공개 변형·trait 구현, `DocxWarning`의 모든 공개 변형·메서드를 포함합니다. facade의 `docx` 재공개와 `ops-docx`의 `convert_docx`·`ImportOutput`·`ImportMeta`도 함께 확인합니다.
+
+release-plz의 `release`·`publish` 기본값은 켜짐이며, 별도 package 항목이 없는 smithy-docx는 workspace의 `git_release_enable = false`를 상속합니다. 같은 기본값을 반복하는 설정은 넣지 않습니다. GitHub Release는 umbrella만 만듭니다.
+
+| 첫 게시 판정          | 필요한 증거                                                                                     |
+| --------------------- | ----------------------------------------------------------------------------------------------- |
+| 공개 표면·패키지 목록 | 검토한 소스 식별자·항목 목록·실제 package 파일 목록                                             |
+| 이름·최초 게시 권한   | 사용자 확인 결과·시각·담당, 토큰 값 제외                                                        |
+| dry-run·소비          | 실행 로그와 성공 또는 제한 사유. dry-run은 업로드하지 않으며 최초 게시 권한을 보장하지 않습니다 |
+| 게시 후 설치          | 실제 레지스트리 버전과 깨끗한 소비 환경의 호출 결과                                             |
+
+레지스트리에 없는 내부 의존 버전으로 검증이 제한되면 로컬 소비 결과와 실패 로그를 남기고 **레지스트리 소비 미확인**으로 구분합니다. dry-run을 위해 게시하거나 버전을 낮추지 않습니다. 이름·권한 미확인, 미실행 dry-run·설치 검증을 합격으로 바꾸지 않습니다.
 
 - **npm**: umbrella의 GitHub Release `published` → `npm-publish.yml` 가 `hwpforge-mcp` 5타깃을
   빌드하고(게시 권한 없음, 의존성은 첫 job 이 한 번 푼 `Cargo.lock` 을 다섯 빌드가 `--locked` 로 같이 쓴다),

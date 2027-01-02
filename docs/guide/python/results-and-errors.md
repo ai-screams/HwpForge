@@ -4,11 +4,11 @@
 
 값을 만들어 내는 연산은 값과 보고서를 한 객체로 돌려줍니다. 셋 다 `frozen` dataclass입니다.
 
-| 타입                | 필드                              | 돌려주는 연산                                                                                                    |
-| ------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `DocumentResult[R]` | `document: Document`, `report: R` | `fill`·`set_cell`·`patch`·`insert_para`·`delete_para`·`stamp`·`restyle`, `convert_md`·`from_json`·`convert_hwp5` |
-| `TextResult[R]`     | `text: str`, `report: R`          | `to_json`·`export_section`·`to_md`                                                                               |
-| `BytesResult[R]`    | `data: bytes`, `report: R`        | `to_pdf`                                                                                                         |
+| 타입                | 필드                              | 돌려주는 연산                                                                                                                   |
+| ------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `DocumentResult[R]` | `document: Document`, `report: R` | `fill`·`set_cell`·`patch`·`insert_para`·`delete_para`·`stamp`·`restyle`, `convert_md`·`from_json`·`convert_hwp5`·`convert_docx` |
+| `TextResult[R]`     | `text: str`, `report: R`          | `to_json`·`export_section`·`to_md`                                                                                              |
+| `BytesResult[R]`    | `data: bytes`, `report: R`        | `to_pdf`                                                                                                                        |
 
 검사 연산(`inspect`·`outline`·`fields`·`validate`·`read`·`diff`·`stamp_plan`)과 `templates`·`schema`는 보고서 `dict`만 돌려줍니다.
 
@@ -68,7 +68,7 @@ styled 쓰기는 각주·미주의 실제 목록·이어지는 문단·제목·�
 | `CONTAINER_TOO_DEEP`          | Markdown 보기(`to_md` lossy·styled)가 너무 깊이 중첩된 내용을 그리지 않고 표기(`(중첩 표 생략)` 등)로 바꿨다 — lossy 는 표 안 표 8 단계, styled 는 컨테이너 32 겹이 한도                                                                                                                                                                                                                                                                                          | `to_md`                                                        |
 | `EQUATION_AS_TEXT`            | styled Markdown 보기가 수식의 LaTeX를 Markdown에 안전하게 쓸 수 없어(`$`·`](` 를 담거나 `\` 로 끝남) 수식 스크립트를 일반 글자로 썼다                                                                                                                                                                                                                                                                                                                             | `to_md`                                                        |
 | `MARKUP_WRITTEN_AS_TEXT`      | Markdown 보기(`to_md` styled·lossy)의 최종 검사에서 인코더가 쓰지 않는 마크업(raw HTML, 만들지 않은 링크·그림, 링크 참조 정의)이 나온 문단을 모든 구두점을 escape 한 평문으로 다시 썼다. 글뿐인 주석 문단이 블록으로 읽히거나 서식 태그가 빈 줄을 넘는 등 다시 읽을 수 없는 경우에도 평문으로 쓰고 이 경고를 낸다. 다만 블록으로 읽히지 않는 글이 평문으로 써도 다시 읽을 수 없으면(예: 주석 글이 전개 예산을 넘을 때) 원래 출력을 유지하고 이 경고를 내지 않는다 | `to_md`                                                        |
-| `CONTENT_LOST`                | 담지 못한 내용을 뺐다 — 디코드에서는 문서의 내용을 모델이, 인코드에서는 모델의 컨트롤을 HWPX가 담지 못했다. Markdown에서는 styled 보기의 `<!-- chart -->`·`<!-- memo: … -->` 주석을 읽지 않고 건너뛰었다                                                                                                                                                                                                                                                          | 디코드하는 연산, `from_json`, `convert_md`                     |
+| `CONTENT_LOST`                | 담지 못한 내용을 뺐다 — 디코드에서는 문서의 내용을 모델이, 인코드에서는 내용이나 원래 최소 줄 간격 등의 의미를 HWPX가 담지 못했다. Markdown에서는 styled 보기의 `<!-- chart -->`·`<!-- memo: … -->` 주석을 읽지 않고 건너뛰었다                                                                                                                                                                                                                                   | 디코드하는 연산, `from_json`, `convert_md`, `convert_docx`     |
 | `LIST_SEMANTICS_LOST`         | 목록 문단이 목록 의미(종류·수준·체크) 없이 쓰였다 — Markdown 보기가 표 칸·글상자·캡션이나 lossy 주석의 목록 문단을 글로 쓸 때; styled 주석의 실제 목록으로 남은 문단은 제외, 또는 Markdown 목록 항목 안의 제목·구분선이 항목 밖 문단이 될 때. 문단마다 하나, `message` 가 구역과 위치를 가리킨다. 머리말·꼬리말·바탕쪽 내부와 lossy 메모 본문은 전체 생략 경고로 대표한다                                                                                         | `to_md`, `convert_md`                                          |
 | `LIST_START_NORMALIZED`       | 1 이 아닌 수로 시작하는 Markdown 번호 목록을 1 부터 썼다                                                                                                                                                                                                                                                                                                                                                                                                          | `convert_md`                                                   |
 | `LIST_LEVEL_CLAMPED`          | 수준 9 보다 깊은 Markdown 목록을 수준 9 로 썼다                                                                                                                                                                                                                                                                                                                                                                                                                   | `convert_md`                                                   |
@@ -184,3 +184,13 @@ except hwpforge.HwpForgeError as exc:
 `Document.save`의 부모 디렉터리가 없을 때도 이제 `FileNotFoundError` 대신 `HwpForgeIOError` (`FILE_WRITE_FAILED`)가 발생합니다. `save` 주변의 `except FileNotFoundError`는 `except HwpForgeIOError` 또는 `except OSError`로 바꾸세요. 입력 부재인 `Document.open`의 `FileNotFoundError` 포착은 유지됩니다.
 
 `set_cell`의 보존 가능한 한 문단·한 Text run 칸에서는 입력 경고를 한 번 유지하고 정리 경고 뒤에 Preview 제거 경고를 한 번 냅니다. 원문 header를 유지한 경우 `BEGIN_NUM_REPAIRED`는 입력 진단이며 수선 완료를 뜻하지 않습니다. 계획적으로 지운 조판 캐시에 가짜 `LAYOUT_CACHE_DROPPED`를 추가하지 않습니다. 범위 밖 batch의 기존 인코드·carry 경고 계약은 유지됩니다.
+
+## DOCX 가져오기 진단
+
+`convert_docx`의 `ImportReport`는 `sections`, `paragraphs`, `warnings`를 담습니다. `paragraphs`는 구역별 최상위 본문 문단 합입니다. 경고의 `context`에는 `format`, `stage`, 첫 `part`·`location`, `loss`, `action`, `count`가 들어갈 수 있습니다. 반복된 경고는 첫 위치와 총수를 보유하며 다시 집계하지 않습니다.
+
+글자별 글꼴을 HWPX 언어 칸에 반영할 때 교정하지 못하면 `CONTENT_LOST`를 위치마다 기록하며 이 경고에는 `context`가 없습니다. `message`가 `font_split_unsafe lost at …`로 시작하면 안전하게 나눌 수 없어 원래 글꼴을 유지한 것이고, `font_slot_unverified lost at …`로 시작하면 출력 칸을 확인하지 못해 원래 칸을 유지한 것입니다. 복합 문자용 크기·효과가 달라 원래 투영을 유지하면 `DOCX_SCRIPT_FORMAT_COLLAPSED`를 알립니다. 오른쪽에서 왼쪽으로 쓰는 순서와 두 앱의 대체 글꼴 일치는 지원하지 않습니다.
+
+입력 디코드 오류는 `DOCX_DECODE_FAILED`입니다. 변경 추적이 남았다면 Word에서 변경 내용을 수락한 뒤 다시 시도합니다. 투영·검증·출력 실패는 공유 오류를 사용합니다. [DOCX 손실 안내](../docx-import.md)를 확인합니다.
+
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: 최소 줄 간격을 백분율로 바꿔 원래 최소 높이를 잃습니다. [최소 줄 간격 안내](../docx-import.md#최소-줄-간격)를 확인합니다.

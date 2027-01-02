@@ -20,7 +20,7 @@
 //! (CharShapeIndex, ParaShapeIndex). Fonts are deduplicated: two styles
 //! using "한컴바탕" share a single FontIndex.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use indexmap::IndexMap;
 use schemars::JsonSchema;
@@ -31,9 +31,11 @@ use hwpforge_foundation::{
     BulletIndex, CharShapeIndex, FontId, FontIndex, NumberingIndex, ParaShapeIndex, StyleRef,
 };
 
+use crate::border_fill::{BorderFill, Fill};
 use crate::error::{BlueprintError, BlueprintResult};
 use crate::style::{CharShape, ParaShape, PartialStyle};
 use crate::template::{Template, TemplateTabDef};
+use hwpforge_foundation::{BorderLineType, FoundationError};
 
 /// A resolved style entry with allocated indices.
 ///
@@ -95,8 +97,12 @@ impl StyleEntry {
 /// - CharShape 0, CharShape 1, CharShape 2...
 /// - ParaShape 0, ParaShape 1, ParaShape 2...
 /// - Font 0, Font 1... (deduplicated)
+///
+/// Each style registers `font` first, then `font_latin`, then
+/// `font_east_asian`. Existing names retain their first allocated index.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
+#[serde(try_from = "StyleRegistryWire")]
 pub struct StyleRegistry {
     /// All unique fonts referenced by character shapes.
     pub fonts: Vec<FontId>,
@@ -115,8 +121,157 @@ pub struct StyleRegistry {
     pub bullets: Vec<BulletDef>,
     /// Mapping from style name to its indices (insertion-order preserved).
     pub(crate) style_entries: IndexMap<String, StyleEntry>,
+    /// First insertion position for each identity; entries are private and never removed.
+    #[serde(skip)]
+    style_positions: BTreeMap<StyleIdentity, usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) body_style: Option<StyleRef>,
+    /// Original display names, keyed by style identity rather than display text.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    style_display_names: IndexMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    border_fills: Vec<BorderFill>,
+    #[serde(skip)]
+    border_positions: HashMap<[Option<i32>; 4], u32>,
+}
+
+// Schemars follows serde's try_from for the deserialize contract. Keep the
+// field defaults here in step with `StyleRegistry`.
+#[derive(Deserialize, JsonSchema)]
+struct StyleRegistryWire {
+    /// All unique fonts referenced by character shapes.
+    fonts: Vec<FontId>,
+    /// All resolved character shapes.
+    #[serde(deserialize_with = "de_char_shapes")]
+    char_shapes: Vec<CharShape>,
+    /// All resolved paragraph shapes.
+    para_shapes: Vec<ParaShape>,
+    /// Shared tab definitions referenced by paragraph shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tabs: Vec<TabDef>,
+    /// Shared numbering definitions referenced by paragraph shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    numberings: Vec<NumberingDef>,
+    /// Shared bullet definitions referenced by paragraph shapes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bullets: Vec<BulletDef>,
+    /// Mapping from style name to its indices (insertion-order preserved).
+    style_entries: IndexMap<String, StyleEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_style: Option<StyleRef>,
+    /// Original display names, keyed by style identity rather than display text.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    style_display_names: IndexMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    border_fills: Vec<BorderFill>,
+}
+
+impl TryFrom<StyleRegistryWire> for StyleRegistry {
+    type Error = BlueprintError;
+
+    fn try_from(wire: StyleRegistryWire) -> BlueprintResult<Self> {
+        let mut registry = Self {
+            fonts: wire.fonts,
+            char_shapes: wire.char_shapes,
+            para_shapes: wire.para_shapes,
+            tabs: wire.tabs,
+            numberings: wire.numberings,
+            bullets: wire.bullets,
+            style_positions: style_positions(&wire.style_entries),
+            style_entries: wire.style_entries,
+            body_style: wire.body_style,
+            style_display_names: wire.style_display_names,
+            border_fills: wire.border_fills,
+            border_positions: HashMap::new(),
+        };
+        for (index, value) in registry.border_fills.iter().enumerate() {
+            validate_border_fill(value)?;
+            let id = checked_border_id(index)?;
+            if registry.border_positions.insert(border_key(value), id).is_some() {
+                return Err(FoundationError::InvalidField {
+                    field: "border_fills".into(),
+                    reason: "duplicate border definition would change reference identity".into(),
+                }
+                .into());
+            }
+        }
+        for key in registry.style_display_names.keys() {
+            registry.validate_display_name_key(key)?;
+        }
+        validate_marker_references(&registry)?;
+        for (i, shape) in registry.char_shapes.iter().enumerate() {
+            for (j, range) in shape.font_ranges.iter().enumerate() {
+                if !registry.fonts.iter().any(|font| font.as_str() == range.family()) {
+                    return Err(FoundationError::InvalidField {
+                        field: format!("char_shapes[{i}].font_ranges[{j}].family"),
+                        reason: "unregistered_family".into(),
+                    }
+                    .into());
+                }
+            }
+        }
+        Ok(registry)
+    }
+}
+
+fn de_char_shapes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<CharShape>, D::Error> {
+    struct Shapes;
+    impl<'de> serde::de::Visitor<'de> for Shapes {
+        type Value = Vec<CharShape>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of character shapes")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut shapes = Vec::new();
+            loop {
+                let next = seq.next_element::<CharShape>().map_err(|e| {
+                    let message = e.to_string();
+                    let message = message
+                        .strip_prefix("invalid field 'font_ranges[")
+                        .map(|rest| {
+                            format!(
+                                "invalid field 'char_shapes[{}].font_ranges[{rest}",
+                                shapes.len()
+                            )
+                        })
+                        .unwrap_or(message);
+                    serde::de::Error::custom(message)
+                })?;
+                let Some(shape) = next else { return Ok(shapes) };
+                shapes.push(shape);
+            }
+        }
+    }
+    d.deserialize_seq(Shapes)
+}
+
+// This index covers only private identity metadata, never public shape Vecs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StyleIdentity(StyleRef);
+impl Ord for StyleIdentity {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        #[cfg(test)]
+        STYLE_COMPARISONS.with(|count| count.set(count.get() + 1));
+        self.0.cmp(&other.0)
+    }
+}
+impl PartialOrd for StyleIdentity {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+#[cfg(test)]
+thread_local! { static STYLE_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+fn style_positions(entries: &IndexMap<String, StyleEntry>) -> BTreeMap<StyleIdentity, usize> {
+    let mut positions = BTreeMap::new();
+    for (position, entry) in entries.values().enumerate() {
+        positions.entry(StyleIdentity(entry.style_ref)).or_insert(position);
+    }
+    positions
 }
 
 impl StyleRegistry {
@@ -126,6 +281,32 @@ impl StyleRegistry {
         self.body_style
     }
 
+    /// Registers a four-sided border definition and returns its one-based registry-local reference.
+    /// None sides require unspecified width. Solid sides accept unspecified width or a positive
+    /// HwpUnit width. Colors must be unspecified and the fill must equal Fill::default().
+    /// Equal definitions, including widths, reuse their first reference. The sixteen widthless
+    /// None/Solid combinations and positive-width definitions use insertion-ordered references.
+    /// Pass the registry and its document together to the import bridge.
+    ///
+    /// # Errors
+    /// Invalid values or reference overflow return an error and leave the registry unchanged.
+    pub fn register_border_fill(&mut self, value: BorderFill) -> Result<u32, FoundationError> {
+        validate_border_fill(&value)?;
+        let key = border_key(&value);
+        if let Some(&id) = self.border_positions.get(&key) {
+            return Ok(id);
+        }
+        let id = checked_border_id(self.border_fills.len())?;
+        self.border_fills.push(value);
+        self.border_positions.insert(key, id);
+        Ok(id)
+    }
+
+    /// Looks up a one-based registry-local border definition.
+    /// Zero and references beyond the registered definitions return `None`.
+    pub fn border_fill(&self, id: u32) -> Option<&BorderFill> {
+        id.checked_sub(1).and_then(|index| self.border_fills.get(index as usize))
+    }
     /// Returns registered entries in insertion order.
     pub fn style_entries(&self) -> &IndexMap<String, StyleEntry> {
         &self.style_entries
@@ -145,11 +326,70 @@ impl StyleRegistry {
             .get(&name)
             .map_or(StyleRef::new(self.style_entries.len()), |entry| entry.style_ref);
         let next_style = self.style_entries.get(&name).and_then(|entry| entry.next_style);
+        let position = self.style_entries.len();
+        self.style_positions.entry(StyleIdentity(style_ref)).or_insert(position);
         self.style_entries.insert(
             name,
             StyleEntry { style_ref, char_shape_id, para_shape_id, font_id, next_style },
         );
         Ok(style_ref)
+    }
+
+    /// Sets the original display name of a registered style, replacing any previous name.
+    ///
+    /// Names are stored verbatim, including empty strings. They are metadata, not
+    /// identifiers: multiple styles may share a name without being merged.
+    /// Updating the same key with [`Self::register_style`] retains both its
+    /// [`StyleRef`] and its display name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlueprintError::InvalidStyleName`] for an unregistered reference,
+    /// leaving the registry unchanged.
+    ///
+    /// Each [`StyleRef`] is expected to belong to one entry. Deserialized registries
+    /// are not checked for duplicate references, and [`Self::register_style`]
+    /// numbers a new key by the entry count, so registering into a registry read
+    /// with non-sequential references can reuse an existing one. If two entries
+    /// share a reference, the name attaches to the first entry in insertion order.
+    pub fn set_style_display_name(
+        &mut self,
+        style: StyleRef,
+        name: impl Into<String>,
+    ) -> BlueprintResult<()> {
+        // The key comes from `style_entries`, so it cannot be an orphan.
+        let key = self.style_key(style).ok_or_else(|| BlueprintError::InvalidStyleName {
+            name: format!("StyleRef({})", style.get()),
+            reason: "no registered style has this StyleRef".into(),
+        })?;
+        self.style_display_names.insert(key.to_owned(), name.into());
+        Ok(())
+    }
+
+    /// Returns the original display name, or `None` for an unnamed or unknown style.
+    ///
+    /// Display names do not identify or merge styles; multiple styles may share
+    /// one. Updating the same key with [`Self::register_style`] preserves the
+    /// identity and display name. An explicitly stored empty name returns `Some("")`.
+    pub fn style_display_name(&self, style: StyleRef) -> Option<&str> {
+        self.style_display_names.get(self.style_key(style)?).map(String::as_str)
+    }
+
+    fn style_key(&self, style: StyleRef) -> Option<&str> {
+        self.style_positions
+            .get(&StyleIdentity(style))
+            .and_then(|&position| self.style_entries.get_index(position))
+            .map(|(key, _)| key.as_str())
+    }
+
+    fn validate_display_name_key(&self, key: &str) -> BlueprintResult<()> {
+        if !self.style_entries.contains_key(key) {
+            return Err(BlueprintError::InvalidStyleName {
+                name: key.into(),
+                reason: "display name references unknown style".into(),
+            });
+        }
+        Ok(())
     }
 
     /// Creates an empty StyleRegistry with only fonts.
@@ -166,6 +406,10 @@ impl StyleRegistry {
             numberings: vec![],
             bullets: vec![],
             style_entries: IndexMap::new(),
+            style_positions: BTreeMap::new(),
+            style_display_names: IndexMap::new(),
+            border_fills: Vec::new(),
+            border_positions: HashMap::new(),
             body_style: None,
         }
     }
@@ -257,9 +501,14 @@ impl StyleRegistry {
             tabs,
             numberings,
             bullets,
+            style_positions: style_positions(&style_entries),
             style_entries,
+            style_display_names: IndexMap::new(),
+            border_fills: Vec::new(),
+            border_positions: HashMap::new(),
             body_style: None,
         };
+        validate_marker_references(&registry)?;
         crate::markdown::mark_text_roles(&mut registry, &names);
         Ok(registry)
     }
@@ -365,6 +614,12 @@ fn build_style_entry(
     validate_tab_reference(style_name, para_shape.tab_def_id, ctx.tabs)?;
 
     let font_id = intern_font(ctx.fonts, ctx.font_indices, &char_shape.font)?;
+    for font in [char_shape.font_latin.as_deref(), char_shape.font_east_asian.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        intern_font(ctx.fonts, ctx.font_indices, font)?;
+    }
     let char_shape_id = CharShapeIndex::new(ctx.char_shapes.len());
     ctx.char_shapes.push(char_shape);
 
@@ -574,6 +829,42 @@ fn validate_tab_reference(
         tab_id: tab_def_id,
         reason: "no matching tab definition exists in template.tabs".to_string(),
     })
+}
+
+fn checked_border_id(index: usize) -> Result<u32, FoundationError> {
+    u32::try_from(index).ok().and_then(|id| id.checked_add(1)).ok_or_else(|| {
+        FoundationError::InvalidField {
+            field: "border_fills".into(),
+            reason: "border reference overflow".into(),
+        }
+    })
+}
+
+fn border_key(value: &BorderFill) -> [Option<i32>; 4] {
+    let b = &value.border;
+    [b.left, b.right, b.top, b.bottom].map(|side| match side.line_type {
+        BorderLineType::None => None,
+        _ => Some(side.width.map_or(0, |width| width.as_i32())),
+    })
+}
+
+fn validate_border_fill(value: &BorderFill) -> Result<(), FoundationError> {
+    let border = &value.border;
+    if [border.left, border.right, border.top, border.bottom].iter().any(|side| {
+        !matches!(side.line_type, BorderLineType::None | BorderLineType::Solid)
+            || match side.line_type {
+                BorderLineType::None => side.width.is_some(),
+                _ => side.width.is_some_and(|width| width.as_i32() <= 0),
+            }
+            || side.color.is_some()
+    }) || value.fill != Fill::default()
+    {
+        return Err(FoundationError::InvalidField {
+            field: "border_fills".into(),
+            reason: "only None sides without width and Solid sides with unspecified or positive width, without color or fill, are supported".into(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1327,5 +1618,232 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_index_tests {
+    use super::*;
+
+    // 이것을 실패시키는 것: 역색인 대신 전체 스타일 선형 검색 또는 등록 색인 갱신 누락.
+    #[test]
+    fn display_name_registration_uses_logarithmic_comparisons() {
+        STYLE_COMPARISONS.with(|count| count.set(0));
+        let mut r = StyleRegistry::with_fonts(vec![]);
+        for i in 0..16_384 {
+            let id = r
+                .register_style(
+                    format!("s{i}"),
+                    CharShapeIndex::new(0),
+                    ParaShapeIndex::new(0),
+                    FontIndex::new(0),
+                )
+                .unwrap();
+            r.set_style_display_name(id, "name").unwrap();
+            assert_eq!(r.style_display_name(id), Some("name"));
+        }
+        let comparisons = STYLE_COMPARISONS.with(|count| count.get());
+        eprintln!("display name comparisons: {comparisons}");
+        assert!((16_384..2_000_000).contains(&comparisons));
+        assert_eq!(r.style_positions.len(), 16_384);
+    }
+
+    // 이것을 실패시키는 것: 로드 색인 재구성 누락, 중복 identity의 마지막 항목 선택, wire에 색인 출력.
+    #[test]
+    fn loaded_index_keeps_first_identity_and_exact_wire() {
+        let json = r#"{"fonts":[],"char_shapes":[],"para_shapes":[],"style_entries":{"a":{"style_ref":2,"char_shape_id":0,"para_shape_id":0,"font_id":0},"b":{"style_ref":2,"char_shape_id":0,"para_shape_id":0,"font_id":0}}}"#;
+        let mut r: StyleRegistry = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&r).unwrap(), json);
+        r.fonts.clear();
+        r.char_shapes.clear();
+        r.para_shapes.clear();
+        r.set_style_display_name(StyleRef::new(2), "first").unwrap();
+        let id = r
+            .register_style(
+                "c".into(),
+                CharShapeIndex::new(9),
+                ParaShapeIndex::new(9),
+                FontIndex::new(9),
+            )
+            .unwrap();
+        assert_eq!(id, StyleRef::new(2));
+        r.set_style_display_name(id, "updated").unwrap();
+        assert_eq!(r.style_display_names.get("a").map(String::as_str), Some("updated"));
+        assert_eq!(r.style_display_names.get("c"), None);
+        assert_eq!(r.style_display_name(id), Some("updated"));
+        let r2: StyleRegistry = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(r2, r);
+        assert_eq!(r2.clone().style_display_name(id), Some("updated"));
+    }
+}
+
+fn validate_marker_references(registry: &StyleRegistry) -> BlueprintResult<()> {
+    for shape in &registry.para_shapes {
+        crate::style::validate_list_marker(
+            shape.list_marker,
+            shape.list,
+            shape.indent_left,
+            shape.indent_first_line,
+            &registry.numberings,
+            &registry.bullets,
+        )?;
+        if shape
+            .list_marker
+            .and_then(|m| m.char_shape)
+            .is_some_and(|id| registry.char_shapes.get(id.get()).is_none())
+        {
+            return Err(FoundationError::InvalidField {
+                field: "list_marker.char_shape".into(),
+                reason: "character reference is outside the registry".into(),
+            }
+            .into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod marker_reference_tests {
+    use super::*;
+    use crate::{ListMarkerAlign, ListMarkerLayout, ListTextStart};
+    use hwpforge_foundation::HwpUnit;
+    // 이것을 실패시키는 것: registry 역직렬화 또는 템플릿 완성 후 marker 참조 검증 생략.
+    #[test]
+    fn list_marker_reference_is_validated_after_mutation() {
+        let mut registry = StyleRegistry::with_fonts(vec![]);
+        let mut shape = ParaShape::default();
+        let mut marker =
+            ListMarkerLayout::new(ListMarkerAlign::Left, ListTextStart::FromAnchor(HwpUnit::ZERO))
+                .unwrap();
+        marker.char_shape = Some(CharShapeIndex::new(999));
+        shape.list_marker = Some(marker);
+        registry.para_shapes.push(shape);
+        assert!(serde_json::from_value::<StyleRegistry>(serde_json::to_value(&registry).unwrap())
+            .is_err());
+        registry.numberings.push(NumberingDef {
+            id: 1,
+            start: 1,
+            levels: vec![hwpforge_core::ParaHead {
+                level: 1,
+                start: 1,
+                num_format: hwpforge_foundation::NumberFormatType::Digit,
+                text: "^1.".into(),
+                checkable: false,
+            }],
+        });
+        registry.para_shapes[0].list = Some(hwpforge_core::ParagraphListRef::Number {
+            numbering_id: NumberingIndex::new(0),
+            level: 0,
+        });
+        assert!(serde_json::from_value::<StyleRegistry>(serde_json::to_value(&registry).unwrap())
+            .is_err());
+        let template=Template::from_yaml("meta:\n  name: marker\nstyles:\n  body:\n    char_shape:\n      font: Arial\n      size: 11pt\n    para_shape:\n      list_marker:\n        align: left\n        text_start:\n          kind: from_anchor\n          value: 0\n").unwrap();
+        assert!(StyleRegistry::from_template(&template).is_err());
+        let mut template = template;
+        template.numberings = registry.numberings.clone();
+        let para = template.styles.get_mut("body").unwrap().para_shape.as_mut().unwrap();
+        para.list =
+            Some(crate::style::PartialParagraphListRef::Number { numbering_id: 1, level: 0 });
+        para.list_marker.as_mut().unwrap().char_shape = Some(CharShapeIndex::new(999));
+        assert!(StyleRegistry::from_template(&template).is_err());
+        template
+            .styles
+            .get_mut("body")
+            .unwrap()
+            .para_shape
+            .as_mut()
+            .unwrap()
+            .list_marker
+            .as_mut()
+            .unwrap()
+            .char_shape = Some(CharShapeIndex::new(0));
+        assert!(StyleRegistry::from_template(&template).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod marker_indent_tests {
+    use super::*;
+    // 이것을 실패시키는 것: 0이 아닌 양수·음수 `indent_first_line`을 다시 거부.
+    #[test]
+    fn marker_layout_accepts_signed_first_line() {
+        let yaml = r#"
+meta:
+  name: marker
+numberings:
+  - id: 1
+    start: 1
+    levels:
+      - level: 1
+        start: 1
+        num_format: Digit
+        text: '^1.'
+        checkable: false
+styles:
+  body:
+    char_shape:
+      font: Arial
+      size: 11pt
+    para_shape:
+      list:
+        kind: number
+        numbering_id: 1
+        level: 0
+      indent:
+        first_line: -10pt
+      list_marker:
+        align: left
+        text_start:
+          kind: from_anchor
+          value: 1800
+"#;
+        for (text, first) in [("-10pt", -1000), ("0pt", 0), ("10pt", 1000)] {
+            let template = Template::from_yaml(&yaml.replace("-10pt", text)).unwrap();
+            let partial = template.styles["body"].para_shape.as_ref().unwrap();
+            let resolved =
+                partial.resolve("body", &template.numberings, &template.bullets).unwrap();
+            assert_eq!(resolved.indent_first_line.as_i32(), first);
+            let registry = StyleRegistry::from_template(&template).unwrap();
+            validate_marker_references(&registry).unwrap();
+            let restored: StyleRegistry =
+                serde_json::from_value(serde_json::to_value(&registry).unwrap()).unwrap();
+            assert_eq!(restored, registry);
+            // 이것을 실패시키는 것: 저장소의 번호 정렬점 검증을 생략하거나 배치 미지정 문단의 독립 길이를 제한.
+            for sign in [-1, 1] {
+                let mut overflow = registry.clone();
+                for shape in &mut overflow.para_shapes {
+                    if shape.list_marker.is_some() {
+                        shape.indent_left =
+                            hwpforge_foundation::HwpUnit::new(sign * 100_000_000).unwrap();
+                        shape.indent_first_line = hwpforge_foundation::HwpUnit::new(sign).unwrap();
+                    }
+                }
+                assert!(validate_marker_references(&overflow).is_err());
+                assert!(serde_json::from_value::<StyleRegistry>(
+                    serde_json::to_value(&overflow).unwrap()
+                )
+                .is_err());
+                for shape in &mut overflow.para_shapes {
+                    shape.list_marker = None;
+                }
+                assert!(serde_json::from_value::<StyleRegistry>(
+                    serde_json::to_value(&overflow).unwrap()
+                )
+                .is_ok());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod border_id_tests {
+    use super::*;
+    // 이것을 실패시키는 것: checked 변환을 잘리는 cast로 바꾸거나 ID 증가의 overflow를 허용.
+    #[test]
+    fn border_reference_overflow_is_checked_before_insertion() {
+        assert_eq!(checked_border_id(0).unwrap(), 1);
+        assert_eq!(checked_border_id(u32::MAX as usize - 1).unwrap(), u32::MAX);
+        assert!(checked_border_id(u32::MAX as usize).is_err());
+        assert!(checked_border_id(usize::MAX).is_err());
     }
 }

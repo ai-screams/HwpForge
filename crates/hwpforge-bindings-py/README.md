@@ -6,7 +6,7 @@ Tongs — Read, edit and generate Korean HWP/HWPX documents from Python.
 > (Developed with reference to Hancom's public HWP file format documents: <https://www.hancom.com/etc/hwpDownload.do>.)
 
 `hwpforge` wraps the [HwpForge](https://github.com/ai-screams/HwpForge) Rust library: a
-document model for the HWPX (OWPML) format, an HWP5 reader, a Markdown bridge and a PDF
+document model for the HWPX (OWPML) format, an HWP5 reader, a DOCX importer, a Markdown bridge and a PDF
 renderer. The Python package is a thin layer over that library, so it performs the same
 operations, with the same meaning, as the command line tool and the MCP server. What each
 frontend calls them differs: method names, argument spellings and some failure codes are
@@ -151,6 +151,7 @@ Source-preserving patch and fill, and set-cell when it takes the source-preservi
 | `convert_md(text, *, preset="default", base_dir=None)` | `DocumentResult[ConvertMdReport]`   | `PRESET_NOT_FOUND`      |
 | `from_json(text, *, base=None)`                        | `DocumentResult[EncodeReport]`      | `JSON_PARSE_FAILED`     |
 | `convert_hwp5(data, *, carry_layout_cache=True)`       | `DocumentResult[ConvertHwp5Report]` | `HWP5_DECODE_FAILED`    |
+| `convert_docx(data)`                                   | `DocumentResult[ImportReport]`      | `DOCX_DECODE_FAILED`    |
 | `templates()`                                          | `TemplatesReport`                   | —                       |
 | `schema(*, kind="document")`                           | `SchemaReport`                      | —                       |
 
@@ -192,4 +193,26 @@ Existing `warnings` are unchanged. HWP5 input adds a separate report key: `conve
 
 `save` rejects `.hwp` (case insensitive) with `INVALID_EXTENSION`. Saving raw HWP5 converts to HWPX and also requires `accept_conversion_loss=True` if lossy. The identity of the file read by `Document.open` is retained through instance edits. Saving over that HWP5 file, including symlink and hard-link aliases, raises `INVALID_OUTPUT_PATH` even after its original path is deleted or replaced. Protection applies to the file read at open time, not the file currently at that path. The file is identified by device and inode, so a new file that received the deleted source's inode is refused too; save to another path in that case. Only the output identity is looked up when saving; lookup failures other than an absent output raise `FILE_WRITE_FAILED`. New targets and HWPX in-place saves remain allowed. Output paths must remain stable while saving.
 
-Bytes-only constructors and the generating functions `convert_hwp5`, `convert_md`, and `from_json` have no source file identity to protect; callers must keep outputs separate from their original files. Bytes/text results perform no writes. Automatic HWP5 conversion for `from_json(base=...)`, `patch`, and `restyle` is out of scope: they still raise `HWP5_INPUT`; explicitly convert their input first.
+Bytes-only constructors and the generating functions `convert_hwp5`, `convert_docx`, `convert_md`, and `from_json` have no source file identity to protect; callers must keep outputs separate from their original files. Bytes/text results perform no writes. Automatic HWP5 conversion for `from_json(base=...)`, `patch`, and `restyle` is out of scope: they still raise `HWP5_INPUT`; explicitly convert their input first.
+
+## Word DOCX import
+
+DOCX import (`convert-docx`, Python `convert_docx`, MCP `hwpforge_convert_docx`) is available in releases that include this feature; if a command, function or tool is missing, check `hwpforge --version` and upgrade to a release that includes it.
+
+```python
+from pathlib import Path
+import hwpforge
+
+result = hwpforge.convert_docx(Path("report.docx").read_bytes())
+for warning in result.report["warnings"]:
+    print(warning["code"], warning["message"], warning.get("context"))
+result.document.save("report.hwpx")
+```
+
+`convert_docx(data: bytes)` returns `DocumentResult[ImportReport]`. The report contains `sections`, top-level body `paragraphs` across sections, and ordered `warnings` (an empty list when none). Decoder warning context preserves the first part/location, loss/action and occurrence count. Save to a different path: bytes input retains no source file identity. This is an explicit import; `Document.open` does not auto-convert DOCX. The HWP5 editing option `accept_conversion_loss` does not apply.
+
+Read the [support and loss guide](https://ai-scream.ai/HwpForge/guide/docx-import.html) before editing or distributing the result. DOCX import does not guarantee PDF rendering.
+
+Word's per-character fonts are applied to HWPX language slots, splitting text at safe boundaries when needed. Font-placement `CONTENT_LOST` warnings are recorded per location without `context`. A `message` starting with `font_split_unsafe lost at …` means fonts were retained at an unsafe boundary; `font_slot_unverified lost at …` means unverified slots were retained when correction was needed. `DOCX_SCRIPT_FORMAT_COLLAPSED` reports distinct script fonts, sizes or effects collapsed into available slots; later font placement can still correct supported characters. Right-to-left writing order and matching missing-glyph fallback fonts are unsupported.
+
+`CONTENT_LOST` / `atleast_minimum` / `replace_with_percentage`: replacing minimum line spacing with a percentage loses the original minimum height; see the [minimum line-spacing guide](https://ai-scream.ai/HwpForge/guide/docx-import.html#최소-줄-간격).

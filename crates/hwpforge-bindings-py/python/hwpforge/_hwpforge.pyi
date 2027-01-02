@@ -20,10 +20,26 @@ from typing_extensions import NotRequired, TypeAlias
 # A JSON document whose shape is the exchange schema, not a fixed key set.
 Json: TypeAlias = dict[str, Any]
 
+class WarningContext(TypedDict):
+    format: str
+    stage: Literal["decode", "project", "encode"]
+    part: NotRequired[str]
+    location: NotRequired[str]
+    loss: str
+    action: str
+    count: NotRequired[int]
+
 class WarningInfo(TypedDict):
     code: str
     message: str
     hint: NotRequired[str]
+    context: NotRequired[WarningContext]
+
+# Section and top-level body paragraph counts with ordered import warnings.
+class ImportReport(TypedDict):
+    sections: int
+    paragraphs: int
+    warnings: list[WarningInfo]
 
 # The second, narrower classification a render failure carries, reached as
 # `HwpForgeError.cause`. Same keys as the command line prints under `cause`.
@@ -537,7 +553,7 @@ SchemaReport: TypeAlias = Json
 
 # The shared frontend input size limit (100 MB) that `Document.open` checks
 # a read against — the same cap the CLI and the MCP server enforce on their
-# own file reads. Not one of the 23 operations below: a plain module
+# own file reads. Not a shared operation below: a plain module
 # attribute, not a callable.
 FILE_NOT_FOUND: str
 FILE_READ_FAILED: str
@@ -545,7 +561,7 @@ FILE_WRITE_FAILED: str
 INPUT_TOO_LARGE: str
 MAX_FILE_SIZE: int
 
-# ── the 23 operations ───────────────────────────────────────────
+# ── shared operations ───────────────────────────────────────────
 
 def convert_md(
     text: str, /, *, preset: str = ..., base_dir: str | os.PathLike[str] | None = ...
@@ -621,6 +637,7 @@ def templates() -> TemplatesReport: ...
 def schema(
     *, kind: Literal["document", "exported-document", "exported-section"] = ...
 ) -> SchemaReport: ...
+def convert_docx(data: bytes, /) -> tuple[bytes, ImportReport]: ...
 def convert_hwp5(
     data: bytes, /, *, carry_layout_cache: bool = ...
 ) -> tuple[bytes, ConvertHwp5Report]: ...

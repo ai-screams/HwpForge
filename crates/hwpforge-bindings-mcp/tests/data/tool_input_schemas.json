@@ -425,5 +425,23 @@
       }
     },
     "type": "object"
+  },
+  "hwpforge_convert_docx": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "required": [
+      "file_path",
+      "output_path"
+    ],
+    "properties": {
+      "file_path": {
+        "description": "Path to the DOCX file to import.",
+        "type": "string"
+      },
+      "output_path": {
+        "description": "Output HWPX file path. Must end with `.hwpx`.",
+        "type": "string"
+      }
+    },
+    "type": "object"
   }
 }

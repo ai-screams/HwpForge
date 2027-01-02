@@ -1,4 +1,5 @@
 mod convert;
+mod convert_docx;
 mod diff;
 mod errors;
 mod fields;
@@ -24,6 +25,8 @@ mod warning_inputs;
 #[path = "../support/warnings.rs"]
 mod warnings;
 mod workflow;
+#[path = "../../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
+mod xml;
 
 #[path = "../support/document.rs"]
 mod document;

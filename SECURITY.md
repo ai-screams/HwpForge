@@ -52,7 +52,7 @@ Out of scope: issues in the Hancom 한글 application itself, or issues that req
 
 HwpForge employs the following safeguards:
 
-- **`#![deny(unsafe_code)]`** declared in `hwpforge-core`, `hwpforge-foundation`, `hwpforge-blueprint`, `hwpforge-smithy-hwpx`, `hwpforge-smithy-md`, and `hwpforge-smithy-hwp5`. The remaining six crates (`hwpforge`, `hwpforge-convert`, `hwpforge-bindings-py`, `hwpforge-bindings-cli`, `hwpforge-bindings-mcp`, `hwpforge-smithy-pdf`) do not declare the attribute, but contain no `unsafe` code either — the workspace has zero unsafe blocks in total.
+- **`#![deny(unsafe_code)]`** declared in `hwpforge-core`, `hwpforge-foundation`, `hwpforge-blueprint`, `hwpforge-smithy-hwpx`, `hwpforge-smithy-md`, `hwpforge-smithy-hwp5`, and `hwpforge-smithy-docx`. The remaining six crates (`hwpforge`, `hwpforge-convert`, `hwpforge-bindings-py`, `hwpforge-bindings-cli`, `hwpforge-bindings-mcp`, `hwpforge-smithy-pdf`) do not declare the attribute, but contain no `unsafe` code either — the workspace has zero unsafe blocks in total.
 - **ZIP bomb defense** — 50 MB per entry, 500 MB total, 10,000 entry limit.
 - **`cargo-deny`** — license and advisory audits run in the CI merge queue (not on every PR) and in the weekly advisory scan.
 - **Dependabot** — automated dependency update PRs.

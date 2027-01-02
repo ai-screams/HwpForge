@@ -53,7 +53,22 @@
 //! # Features
 //!
 //! `ops-hwpx` gives the HWPX-only operations, `ops-md` adds the Markdown
-//! ones, and `ops` is the alias for everything.
+//! ones, and `ops` remains an alias for `ops-md`. `ops-docx` independently
+//! adds DOCX import to the HWPX backend. Eligible numbered paragraphs may replace their
+//! paragraph-end formatting in HWPX output; bulleted and outline paragraphs retain it.
+//! Equal-size end marks permit
+//! eligible Latin percentage-spacing correction when they use the body's Latin font family.
+//! Smaller end marks retain their formatting and also permit it when their fonts and
+//! conservative layout attributes match the final nonempty text run. Eligible oversized marks
+//! on unnumbered paragraphs are replaced only in output and reported through
+//! [`OpsWarning::Encode`]; Core keeps the source mark.
+//! Eligible imported, unnumbered Cambria/Calibri minimum spacing is approximated
+//! with percentages to match line advance immediately after import. Each changed
+//! paragraph reports `CONTENT_LOST` with `loss=atleast_minimum` and
+//! `action=replace_with_percentage`. Its original minimum height is lost in HWPX:
+//! shrinking the font also shrinks spacing. Excluded paragraphs retain their original
+//! spacing rule. Reading and editing the saved HWPX retains its percentage without
+//! repeating the import projection or this loss warning.
 
 const UNCARRIED_ENTRIES_HINT: &str = "재인코드 시 유실될 ZIP 엔트리가 있어 거부합니다 (fail-closed) — 텍스트는 `to-json`(section) → 편집 → `patch`, 누름틀은 `fill` 로 바꾸세요. 기존 한컴 미리보기가 있던 문서에서 patch·fill로 내용을 실제로 바꾸면 미리보기(Preview)를 지우고 PREVIEW_REMOVED 경고를 냅니다. 한컴에서 다시 저장하면 미리보기가 다시 만들어집니다. 머리글 정규화 등 문서 재인코드가 필요한 경우는 이 보장 밖입니다.";
 
@@ -61,9 +76,13 @@ const UNCARRIED_ENTRIES_HINT: &str = "재인코드 시 유실될 ZIP 엔트리�
 pub mod convert;
 pub mod diff;
 pub mod edit;
+#[cfg(any(feature = "ops-md", feature = "ops-docx"))]
+pub(crate) mod encode_registry;
 pub mod exchange;
 #[cfg(feature = "ops-hwpx")]
 pub mod fs;
+#[cfg(feature = "ops-docx")]
+pub mod import;
 mod input;
 pub mod inspect;
 pub mod inspect_meta;
@@ -80,8 +99,11 @@ mod walk;
 use opaque::ensure_opaque_carried;
 
 use hwpforge_core::CoreError;
-use hwpforge_foundation::diagnostics::{OpsCode, WarningInfo};
+use hwpforge_foundation::diagnostics::{OpsCode, WarningContext, WarningInfo, WarningStage};
 use hwpforge_foundation::FoundationError;
+#[cfg(feature = "ops-docx")]
+use hwpforge_smithy_docx::{DocxError, DocxWarning};
+use hwpforge_smithy_hwpx::RegistryBridgeWarning;
 use hwpforge_smithy_hwpx::{
     grid_addr::{GridAddrError, GridAddrWarning},
     partition_semantic_loss,
@@ -93,6 +115,9 @@ use hwpforge_smithy_hwpx::{
 
 #[cfg(feature = "ops-md")]
 use hwpforge_smithy_md::{assets::AssetOutcome, MdError, MdErrorCode, MdWarning};
+
+#[cfg(feature = "ops-docx")]
+pub use import::{convert_docx, ImportMeta, ImportOutput};
 
 pub use inspect::{inspect, InspectOptions, InspectOutput, InspectReport};
 pub use inspect_meta::InspectMeta;
@@ -160,6 +185,11 @@ pub enum OpsError {
     /// Build it with [`OpsError::encode`].
     #[error(transparent)]
     Encode(HwpxError),
+
+    /// DOCX input failure, preserving the original location and recovery guidance.
+    #[cfg(feature = "ops-docx")]
+    #[error(transparent)]
+    DocxDecode(DocxError),
 
     /// Markdown decode-stage failure (parsing Markdown, resolving assets).
     /// Build it with [`OpsError::md_decode`].
@@ -312,6 +342,8 @@ impl OpsError {
     pub fn code(&self) -> OpsCode {
         match self {
             Self::Hwp5Input { .. } => OpsCode::Hwp5Input,
+            #[cfg(feature = "ops-docx")]
+            Self::DocxDecode(_) => OpsCode::DocxDecodeFailed,
             Self::Decode(e) => hwpx_code(e, Stage::Decode),
             Self::Encode(e) => hwpx_code(e, Stage::Encode),
             // `md_code` documents why the two asset-contract variants keep
@@ -358,6 +390,16 @@ impl OpsError {
     /// File errors use canonical I/O codes with no generic recovery hint.
     #[must_use]
     pub fn hint(&self) -> Option<&'static str> {
+        #[cfg(feature = "ops-docx")]
+        match self {
+            Self::DocxDecode(DocxError::TrackedChange { .. }) => {
+                return Some("Accept all changes in Word or LibreOffice and retry");
+            }
+            Self::DocxDecode(DocxError::Limit { .. }) => {
+                return Some("Reduce the document resource named in the error and retry");
+            }
+            _ => {}
+        }
         #[cfg(feature = "ops-hwpx")]
         if matches!(self, Self::StructuralEdit(StructuralEditError::PreservingDeleteRefused { .. }))
         {
@@ -507,6 +549,7 @@ fn hint_for(code: OpsCode) -> Option<&'static str> {
         return Some("원본 HWPX/HWP5에서 새 버전의 to-json을 다시 실행한 뒤 편집하십시오.");
     }
     Some(match code {
+        OpsCode::DocxDecodeFailed => "Check that the input is a valid DOCX document",
         OpsCode::DecodeFailed => "Check that the file is a valid HWPX document",
         OpsCode::Hwp5Input => "Convert the HWP5 (.hwp) document with convert_hwp5 (CLI: convert-hwp5) before using this operation.",
         OpsCode::EmptyFieldValue => {
@@ -852,6 +895,11 @@ const UNCLASSIFIED: &str = "OTHER";
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpsWarning {
+    /// Registry-to-HWPX projection diagnostic.
+    Projection(RegistryBridgeWarning),
+    /// Aggregated DOCX input diagnostic.
+    #[cfg(feature = "ops-docx")]
+    Docx(DocxWarning),
     /// Shared exchange version/migration diagnostic.
     LegacyParagraphMeasures {
         /// Migration limits and affected JSON paths.
@@ -916,8 +964,72 @@ impl OpsWarning {
     #[must_use]
     pub fn info(&self) -> WarningInfo {
         match self {
+            Self::Projection(w) => {
+                let mut context =
+                    WarningContext::new("hwpx", WarningStage::Project, w.loss(), w.action());
+                context.location = w.location();
+                context.count = w.count();
+                let mut info = WarningInfo::new(w.code(), w.message());
+                info.context = Some(context);
+                info
+            }
+            #[cfg(feature = "ops-docx")]
+            Self::Docx(w) => {
+                let mut context =
+                    WarningContext::new("docx", WarningStage::Decode, w.loss(), w.action());
+                context.part = w.part().map(str::to_owned);
+                context.location = w.location().map(str::to_owned);
+                context.count = w.count();
+                let mut info = WarningInfo::new(w.code(), w.message());
+                info.context = Some(context);
+                info
+            }
             Self::LegacyParagraphMeasures { message } => {
                 WarningInfo::new("LEGACY_PARAGRAPH_MEASURES", message)
+            }
+            Self::Encode(
+                w @ EncodeWarning::TableBorderSpaceApproximated { path, reason, count },
+            ) => {
+                let action = if *reason == "unverified_uniform_width" {
+                    "project_unverified"
+                } else {
+                    "retain_margins"
+                };
+                let mut context =
+                    WarningContext::new("hwpx", WarningStage::Encode, "table_border_space", action);
+                context.location = Some(path.to_string());
+                context.count = *count;
+                let mut info = WarningInfo::new(w.code(), w.to_string());
+                info.context = Some(context);
+                info
+            }
+            Self::Encode(w @ EncodeWarning::ParagraphEndMarkReplaced { path, count }) => {
+                let mut context = WarningContext::new(
+                    "hwpx",
+                    WarningStage::Encode,
+                    "paragraph_end_mark_formatting",
+                    "replace_with_text_formatting",
+                );
+                context.location = Some(path.to_string());
+                context.count = *count;
+                let mut info = WarningInfo::new(w.code(), w.to_string());
+                info.context = Some(context);
+                info
+            }
+            Self::Encode(w @ EncodeWarning::ContentLost { part, path, kind, .. })
+                if kind == "atleast_minimum" =>
+            {
+                let mut context = WarningContext::new(
+                    "hwpx",
+                    WarningStage::Encode,
+                    "atleast_minimum",
+                    "replace_with_percentage",
+                );
+                context.part = Some(part.clone());
+                context.location = Some(path.to_string());
+                let mut info = WarningInfo::new(w.code(), w.to_string());
+                info.context = Some(context);
+                info
             }
             Self::Encode(w) => WarningInfo::new(encode_warning_code(w), w.to_string()),
             Self::Decode(w) => WarningInfo::new(decode_warning_code(w), decode_warning_message(w)),
@@ -1092,6 +1204,29 @@ mod tests {
         EncodeWarning::NoteHeadSkipped { path: path(), reason: "titleMark".into() }
     }
 
+    // 이것을 실패시키는 것: 최소 간격 전용 arm 제거/범위 확대, part/location/loss/action/count 변형.
+    #[test]
+    fn minimum_spacing_reports_editing_loss_context() {
+        for kind in ["atleast_minimum", "font_split_unsafe", "font_slot_unverified"] {
+            let warning = OpsWarning::Encode(EncodeWarning::ContentLost {
+                part: "Contents/section0.xml".into(),
+                path: path(),
+                kind: kind.into(),
+                reason: "minimum 11pt replaced with 87%; shrinking the font shrinks spacing".into(),
+            });
+            let info = warning.info();
+            assert_eq!(info.code, "CONTENT_LOST");
+            if kind == "atleast_minimum" {
+                let json = serde_json::to_value(info).unwrap();
+                assert_eq!(
+                    json["context"],
+                    serde_json::json!({"format":"hwpx","stage":"encode","loss":"atleast_minimum","action":"replace_with_percentage","part":"Contents/section0.xml","location":path().to_string()})
+                );
+            } else {
+                assert!(info.context.is_none());
+            }
+        }
+    }
     #[test]
     fn ops_owned_variants_carry_their_own_codes() {
         let cases: Vec<(OpsError, OpsCode)> = vec![

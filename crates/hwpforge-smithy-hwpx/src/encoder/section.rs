@@ -207,7 +207,16 @@ pub(crate) struct SectionEncodeResult {
 /// 인코드 경고 sink + 현재 문단 경로 (디코더 `DecodeCtx` 대칭).
 /// One context per document, shared by every body and nested encoder.
 /// Part/path scopes change; asset collections and allocators never reset.
-pub(crate) struct DocumentEncodeContext {
+pub(crate) struct DocumentEncodeContext<'a> {
+    _store_lifetime: std::marker::PhantomData<&'a crate::HwpxStyleStore>,
+    pub(super) font_projection: Option<crate::font_placement::Projection>,
+    pub(super) paragraph_mark_projection: Option<crate::word_paragraph_mark::Projection>,
+    projection_path: Vec<crate::PathSeg>,
+    pub(super) table_projection: Option<crate::word_table_border_space::Projection>,
+    pub(super) table_spacing_changed: bool,
+    pub(super) spacing_changed: bool,
+    pub(super) suppress_spacing_cache: bool,
+    pub(super) list_ledger: Option<super::list_numbering::ListLedger>,
     pub(crate) references: Option<crate::header_references::HeaderReferences>,
     pub(crate) charts: Vec<(String, String)>,
     pub(crate) embedded_oles: Vec<(String, Vec<u8>)>,
@@ -231,7 +240,24 @@ pub(crate) struct DocumentEncodeContext {
     in_master_page: bool,
 }
 
-impl DocumentEncodeContext {
+impl DocumentEncodeContext<'_> {
+    pub(super) fn with_list_scope<T>(
+        &mut self,
+        scope: super::list_numbering::ListScope,
+        f: impl FnOnce(&mut Self) -> HwpxResult<T>,
+    ) -> HwpxResult<T> {
+        if let Some(ledger) = &mut self.list_ledger {
+            ledger.push_scope(scope);
+        }
+        let result = f(self);
+        if let Some(ledger) = &mut self.list_ledger {
+            ledger.pop_scope();
+        }
+        result
+    }
+    fn next_list_table(&mut self) -> usize {
+        self.list_ledger.as_mut().map_or(0, |l| l.next_table())
+    }
     fn output_id(&self, kind: &str, index: usize) -> HwpxResult<u32> {
         self.references.as_ref().map_or_else(|| Ok(index as u32), |r| r.output_ids(kind, index))
     }
@@ -239,6 +265,15 @@ impl DocumentEncodeContext {
     pub(crate) fn new(section_index: usize) -> Self {
         Self {
             references: None,
+            projection_path: vec![crate::PathSeg::Section(section_index)],
+            _store_lifetime: std::marker::PhantomData,
+            spacing_changed: false,
+            paragraph_mark_projection: None,
+            font_projection: None,
+            table_projection: None,
+            table_spacing_changed: false,
+            suppress_spacing_cache: false,
+            list_ledger: None,
             charts: Vec::new(),
             embedded_oles: Vec::new(),
             images: Vec::new(),
@@ -299,6 +334,7 @@ impl DocumentEncodeContext {
 
     pub(crate) fn begin_section(&mut self, section_index: usize) {
         self.path = vec![crate::decoder::PathSeg::Section(section_index)];
+        self.projection_path = self.path.clone();
         self.part = super::package::section_part_name(section_index);
         self.in_master_page = false;
     }
@@ -339,16 +375,28 @@ impl DocumentEncodeContext {
     }
 
     pub(crate) fn enter(&mut self, seg: crate::decoder::PathSeg) {
+        self.projection_path.push(seg);
         self.path.push(seg);
     }
 
     pub(crate) fn leave(&mut self) {
+        self.projection_path.pop();
         self.path.pop();
     }
 
     fn cache_dropped(&mut self, reason: String) {
         self.warnings.push(super::EncodeWarning::LayoutCacheDropped {
             path: crate::decoder::ParagraphPath(self.path.clone()),
+            reason,
+        });
+    }
+
+    // Preserve established line-spacing diagnostic paths. New table-only cache
+    // drops use the canonical paragraph path without changing other warnings.
+    fn projected_cache_dropped(&mut self, reason: String) {
+        let path = if self.spacing_changed { &self.path } else { &self.projection_path };
+        self.warnings.push(super::EncodeWarning::LayoutCacheDropped {
+            path: crate::decoder::ParagraphPath(path.clone()),
             reason,
         });
     }
@@ -741,6 +789,16 @@ fn leftover_marker_detail(xml: &str, salt: &str) -> String {
     )
 }
 
+/// The salt offset and nonce digits of each marker spelled in `text`, in order.
+fn marker_nonces(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.match_indices(marker_salt()).filter_map(|(at, salt)| {
+        crate::work::tick();
+        let nonce = text[at + salt.len()..].strip_prefix('x')?;
+        let digits = nonce.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0).then(|| (at, &nonce[..digits]))
+    })
+}
+
 /// One splice pass over the markers whose `done` flag is still `false`.
 ///
 /// Each marker is a unique nonce token that occurs at most once, so locating
@@ -754,13 +812,30 @@ fn splice_pending_markers(
 ) -> (String, usize) {
     // Locate each pending marker's byte offset. A missing marker is a no-op,
     // matching `replacen`; it may appear in a later pass once its parent is in.
+    // Every issued marker carries the salt and its own nonce, so one walk over
+    // the salts finds them all without searching the XML once per marker.
     let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+    let mut by_nonce: std::collections::HashMap<&str, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
     for (idx, (marker, _)) in replacements.iter().enumerate() {
         if done[idx] {
             continue;
         }
-        if let Some(pos) = xml.find(marker.as_str()) {
-            hits.push((pos, marker.len(), idx));
+        match marker_nonces(marker).next() {
+            Some((at, nonce)) => by_nonce.entry(nonce).or_default().push((idx, at)),
+            None => {
+                crate::work::tick_n(xml.len());
+                hits.extend(xml.find(marker.as_str()).map(|pos| (pos, marker.len(), idx)));
+            }
+        }
+    }
+    for (at, nonce) in marker_nonces(&xml) {
+        for &(idx, offset) in by_nonce.get(nonce).into_iter().flatten() {
+            let marker = replacements[idx].0.as_str();
+            let Some(pos) = at.checked_sub(offset) else { continue };
+            if xml.as_bytes()[pos..].starts_with(marker.as_bytes()) {
+                hits.push((pos, marker.len(), idx));
+            }
         }
     }
     if hits.is_empty() {
@@ -774,9 +849,9 @@ fn splice_pending_markers(
     let mut cursor = 0usize;
     let mut spliced = 0usize;
     for (pos, len, idx) in hits {
-        // Skip any hit overlapping an already-applied region (defensive: a
-        // duplicate marker would otherwise splice twice).
-        if pos < cursor {
+        // Skip any hit overlapping an already-applied region, and any repeat of
+        // a marker already spliced (defensive: markers occur at most once).
+        if pos < cursor || done[idx] {
             continue;
         }
         out.push_str(&xml[cursor..pos]);
@@ -950,6 +1025,13 @@ fn build_paragraph(
     injected: Vec<hwpforge_core::layout::WireTokenKind>,
     sink: &mut DocumentEncodeContext,
 ) -> HwpxResult<HxParagraph> {
+    // Record before descendants so the first affected location follows builder entry order.
+    let (output_end, final_position) = if let Some(projection) = &mut sink.paragraph_mark_projection
+    {
+        projection.output(para, &sink.projection_path)?
+    } else {
+        (para.end_char_shape, para.para_shape_id)
+    };
     let mut ledger = EncoderLedger::new(injected, inject_sec_pr && page_settings.is_some());
     let mut runs = build_runs(
         &para.runs,
@@ -1020,7 +1102,18 @@ fn build_paragraph(
     // canonicalization 으로 첫 lineseg 는 native 불변식(항상 0)을 따른다.
     // 실패(축약점 모호·inadmissible 방출 등) = 캐시 미방출 + 경고.
     let drops_before = sink.warnings.len();
-    let linesegarray = if options.emit_layout_cache {
+    let linesegarray = if !options.emit_layout_cache && sink.suppress_spacing_cache {
+        if para.layout_cache.as_ref().is_some_and(|cache| !cache.lines.is_empty()) {
+            sink.projected_cache_dropped(if sink.table_spacing_changed {
+                "Layout cache omitted because imported table border space was projected".into()
+            } else if sink.spacing_changed {
+                "Layout cache omitted because imported line spacing was projected".into()
+            } else {
+                "Layout cache omitted because imported paragraph-end formatting was replaced".into()
+            });
+        }
+        None
+    } else if options.emit_layout_cache {
         match &para.layout_cache {
             None => None,
             Some(cache) => match ledger.finish() {
@@ -1110,7 +1203,8 @@ fn build_paragraph(
     // (`EncodeOptions::mark_dropped_caches`) — the wire holds no diagnostic.
     // 이것을 실패시키는 것: 표지 삭제(`an_untouched_cache_the_encoder_cannot_place_is_reported`).
     let linesegarray = match linesegarray {
-        None if options.mark_dropped_caches
+        None if !sink.suppress_spacing_cache
+            && options.mark_dropped_caches
             && para.layout_cache.is_some()
             && sink.warnings.len() > drops_before =>
         {
@@ -1138,17 +1232,38 @@ fn build_paragraph(
     // The paragraph-end mark's char shape is an empty last
     // run, as Hancom writes it. 이것을 실패시키는 것: 이 run 을 쓰지 않기
     // (`end_mark_run_round_trips`).
-    if let Some(end) = para.end_char_shape {
+    if let Some(end) = output_end {
         let mut end_run = note_head_run(sink.output_id("charPr", end.get())?, HxCtrl::default());
         end_run.ctrls.clear();
         runs.push(end_run);
     }
 
+    // Resolve against original definitions before consulting generated IDs.
+    let original_para_id = sink.output_id("paraPr", para.para_shape_id.get())?;
+    let para_pr_id_ref = if final_position == para.para_shape_id {
+        original_para_id
+    } else {
+        u32::try_from(final_position.get()).map_err(|_| HwpxError::InvalidStructure {
+            detail: "Paragraph position overflow".into(),
+        })?
+    };
     Ok(HxParagraph {
+        list_marker: if let Some(ledger) = &mut sink.list_ledger {
+            ledger.record(
+                para,
+                final_position,
+                &sink.path,
+                sink.paragraph_mark_projection
+                    .as_ref()
+                    .and_then(|projection| projection.marker(&sink.projection_path)),
+            )?
+        } else {
+            None
+        },
         origin: super::origins::record(&sink.path),
         source_origin: 0,
         id: format!("{para_idx}"),
-        para_pr_id_ref: sink.output_id("paraPr", para.para_shape_id.get())?,
+        para_pr_id_ref,
         style_id_ref: if let Some(style) = para.style_ref {
             sink.output_id("style", style.get())?
         } else {
@@ -1195,7 +1310,9 @@ fn build_runs(
     let mut result = Vec::new();
     let mut sec_pr_injected = false;
 
-    for run in runs {
+    let paragraph_projection_path = sink.projection_path.clone();
+    for (run_index, run) in runs.iter().enumerate() {
+        sink.projection_path = paragraph_projection_path.clone();
         // 첫 문단이 control run(NewNumber/PageHiding 등)
         // 으로 시작하면 secPr 가 둘째 run 으로 밀려 한컴 계약(secPr = 첫
         // 문단의 첫 run)을 깬다 — 전용 carrier run 을 index 0 에 먼저
@@ -1244,7 +1361,17 @@ fn build_runs(
             ledger.sec_pr();
         }
 
-        let char_pr_id_ref = sink.output_id("charPr", run.char_shape_id.get())?;
+        let fragment_key =
+            crate::word_table_border_space::table_key(&sink.projection_path, run_index);
+        let fragments = sink
+            .font_projection
+            .as_mut()
+            .map(|projection| projection.take(&fragment_key))
+            .transpose()?
+            .flatten()
+            .map(|fragments| fragments.iter().map(|f| (f.start, f.end, f.id)).collect::<Vec<_>>());
+        let char_pr_id_ref = sink
+            .output_id("charPr", fragments.as_ref().map_or(run.char_shape_id, |f| f[0].2).get())?;
 
         let mut texts = Vec::new();
         let mut tables = Vec::new();
@@ -1261,9 +1388,12 @@ fn build_runs(
         let mut dutmals: Vec<HxDutmal> = Vec::new();
         let mut composes: Vec<HxCompose> = Vec::new();
 
+        let run_path = crate::word_table_border_space::table_key(&sink.projection_path, run_index);
+        let saved_projection_path = std::mem::replace(&mut sink.projection_path, run_path);
         match &run.content {
             RunContent::Text(s) => {
                 ledger.mixed_text(s);
+                let s = fragments.as_ref().map_or(s.as_str(), |f| &s[f[0].0..f[0].1]);
                 if requires_inline_text_markup(s) {
                     let marker = next_marker("HWPTXT", char_pr_id_ref as usize);
                     let marker_xml = format!(r#"<hp:t>{marker}</hp:t>"#);
@@ -1271,7 +1401,7 @@ fn build_runs(
                     hyperlink_entries.push((marker_xml, real_xml));
                     texts.push(HxText::new(marker));
                 } else {
-                    texts.push(HxText::new(s.clone()));
+                    texts.push(HxText::new(s.to_string()));
                 }
             }
             RunContent::InlineText(it) => {
@@ -1294,7 +1424,17 @@ fn build_runs(
             }
             RunContent::Table(t) => {
                 ledger.token(hwpforge_core::layout::WireTokenKind::Table);
-                tables.push(build_table(t, hyperlink_entries, options, sink)?);
+                // Line-spacing diagnostics keep their established run scopes.
+                // Border-space keys and new cache paths are independent of this scope.
+                let diagnostic_run = sink.spacing_changed && sink.suppress_spacing_cache;
+                if diagnostic_run {
+                    sink.path.push(crate::decoder::PathSeg::Run(run_index));
+                }
+                let table = build_table(t, hyperlink_entries, options, sink);
+                if diagnostic_run {
+                    sink.path.pop();
+                }
+                tables.push(table?);
             }
             RunContent::Image(img) => {
                 ledger.token(hwpforge_core::layout::WireTokenKind::Picture);
@@ -1515,7 +1655,11 @@ fn build_runs(
                     } => {
                         ledger.token(hwpforge_core::layout::WireTokenKind::Other);
                         if let Some(refs) = &sink.references {
-                            for id in char_pr_ids.iter().take(10).filter(|id| **id != u32::MAX) {
+                            for id in char_pr_ids
+                                .iter()
+                                .take(super::wire_rules::COMPOSE_CHAR_PR_LIMIT)
+                                .filter(|id| **id != u32::MAX)
+                            {
                                 refs.char_index(*id)?;
                             }
                         }
@@ -1596,6 +1740,14 @@ fn build_runs(
                     }
                     Control::FieldBoundary { boundary } => {
                         use hwpforge_core::control::FieldBoundary;
+                        if !field_boundary_is_encodable(boundary) {
+                            sink.content_lost(
+                                "field_boundary",
+                                "unsupported field boundary parameter".into(),
+                            );
+                            ledger.mark_cache_inadmissible("unsupported field boundary");
+                            continue;
+                        }
                         let annotation_xml = match boundary {
                             FieldBoundary::Start(start) => start
                                 .annotation
@@ -1615,12 +1767,10 @@ fn build_runs(
                         let Some(real_xml) =
                             build_field_boundary_xml(boundary, &annotation_xml, char_pr_id_ref)
                         else {
-                            sink.content_lost(
-                                "field_boundary",
-                                "unsupported field boundary parameter".into(),
-                            );
-                            ledger.mark_cache_inadmissible("unsupported field boundary");
-                            continue;
+                            // The same builder accepted this boundary before annotation encoding.
+                            return Err(HwpxError::InvalidStructure {
+                                detail: "Accepted field boundary failed XML construction".into(),
+                            });
                         };
                         ledger.token(match boundary {
                             FieldBoundary::Start(_) => {
@@ -1940,6 +2090,7 @@ fn build_runs(
             }
         }
 
+        sink.projection_path = saved_projection_path;
         result.push(HxRun {
             origin: 0,
             char_pr_id_ref,
@@ -1963,6 +2114,23 @@ fn build_runs(
             textarts: Vec::new(),
             child_order: Vec::new(),
         });
+        if let (RunContent::Text(text), Some(fragments)) = (&run.content, fragments) {
+            for (start, end, id) in fragments.into_iter().skip(1) {
+                let mut output = result.last().unwrap().clone();
+                output.sec_pr = None;
+                output.char_pr_id_ref = sink.output_id("charPr", id.get())?;
+                let text = &text[start..end];
+                output.texts = if requires_inline_text_markup(text) {
+                    let marker = next_marker("HWPTXT", id.get());
+                    hyperlink_entries
+                        .push((format!(r#"<hp:t>{marker}</hp:t>"#), build_text_element_xml(text)));
+                    vec![HxText::new(marker)]
+                } else {
+                    vec![HxText::new(text.to_string())]
+                };
+                result.push(output);
+            }
+        }
     }
 
     // Every run was left out (a control with no HWPX form, a master page
@@ -2035,6 +2203,7 @@ fn build_runs(
         }
     }
 
+    sink.projection_path = paragraph_projection_path;
     Ok(result)
 }
 
@@ -2511,7 +2680,7 @@ pub(crate) fn generate_instid() -> String {
 }
 
 /// Default inner cell margin (left/right: 510 ≈ 1.8mm, top/bottom: 141 ≈ 0.5mm).
-const DEFAULT_CELL_MARGIN: HxTableMargin =
+pub(crate) const DEFAULT_CELL_MARGIN: HxTableMargin =
     HxTableMargin { left: 510, right: 510, top: 141, bottom: 141 };
 
 /// Default outer table margin (283 ≈ 1mm on all sides).
@@ -2519,7 +2688,7 @@ const DEFAULT_OUT_MARGIN: HxTableMargin =
     HxTableMargin { left: 283, right: 283, top: 283, bottom: 283 };
 
 /// `borderFillIDRef` for table cells (matches header.xml borderFill id=3).
-const TABLE_BORDER_FILL_ID: u32 = 3;
+pub(crate) const TABLE_BORDER_FILL_ID: u32 = 3;
 
 // ── Linesegarray placeholder ─────────────────────────────────────
 
@@ -2535,6 +2704,13 @@ const DEFAULT_HORZ_SIZE: i32 = 42520;
 // ── 한글 compatibility: secPr enrichment ────────────────────────
 
 // ── Header/Footer/PageNumber injection ──────────────────────────
+
+// Use the writer's acceptance rule before visiting children that would be discarded.
+pub(crate) fn field_boundary_is_encodable(
+    boundary: &hwpforge_core::control::FieldBoundary,
+) -> bool {
+    build_field_boundary_xml(boundary, "", 0).is_some()
+}
 
 #[cfg(test)]
 mod tests {
@@ -6419,6 +6595,33 @@ mod tests {
         let single = apply_run_xml_replacements(xml.clone(), &repls).unwrap();
         let reference = replacen_reference(xml, &repls);
         assert_eq!(single, reference);
+    }
+
+    // 이것을 실패시키는 것: 표식마다 XML 을 처음부터 찾기(횟수), 표식이 키 안에서
+    // 시작하는 위치를 무시하기, 이미 쓴 표식을 다시 쓰기(치환 결과).
+    #[test]
+    fn splice_walks_the_xml_once_for_all_markers() {
+        for count in [8, 64] {
+            let markers: Vec<_> = (0..count).map(|i| next_marker("HWPHL", i)).collect();
+            let keys: Vec<_> = markers.iter().map(|m| format!("<hp:t>{m}</hp:t>")).collect();
+            let xml = keys.concat();
+            // The replacement list need not follow the order of the XML.
+            let repls: Vec<_> =
+                keys.iter().enumerate().rev().map(|(i, k)| (k.clone(), format!("[{i}]"))).collect();
+            crate::work::WORK.set(0);
+            let mut done = vec![false; count];
+            let (out, spliced) = splice_pending_markers(xml.clone(), &repls, &mut done);
+            assert_eq!(out, (0..count).map(|i| format!("[{i}]")).collect::<String>());
+            assert_eq!(spliced, count);
+            // One salt read per key and one per marker in the XML.
+            assert_eq!(crate::work::WORK.get(), 2 * count);
+            assert_eq!(out, replacen_reference(xml, &repls));
+        }
+        let marker = next_marker("HWPHL", 0);
+        let repls = [(marker.clone(), "X".to_string())];
+        let (out, spliced) =
+            splice_pending_markers(format!("{marker}{marker}"), &repls, &mut [false]);
+        assert_eq!((out, spliced), (format!("X{marker}"), 1));
     }
 
     #[test]

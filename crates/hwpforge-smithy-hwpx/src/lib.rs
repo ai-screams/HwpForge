@@ -55,6 +55,9 @@ mod color;
 pub mod decoder;
 pub mod default_styles;
 mod depth;
+mod word_line_spacing;
+mod word_paragraph_mark;
+mod word_table_border_space;
 // Original-source deletion checks here the stored values its edit could leave stale.
 mod derived_values;
 pub mod diagnostics;
@@ -68,6 +71,7 @@ pub mod grid_addr;
 pub mod header_references;
 mod inline_text;
 mod layout_carry;
+mod layout_compatibility;
 pub mod layout_edit;
 mod line_keep;
 mod list_bridge;
@@ -100,7 +104,9 @@ pub use decoder::{
     master_page_part_paths, DecodeWarning, HwpxDecoder, HwpxDocument, ParagraphPath, PathSeg,
 };
 pub use default_styles::{DefaultStyleEntry, HancomStyleSet};
-pub use diagnostics::{WithCodecWarnings, WithDecodeWarnings, WithEncodeWarnings};
+pub use diagnostics::{
+    WithBridgeWarnings, WithCodecWarnings, WithDecodeWarnings, WithEncodeWarnings,
+};
 pub use diff::{
     CellTextChange, DiffDiagnostics, DocumentDiff, FieldChange, FieldChangeKind, HwpxDiffer,
     PackageDiff, ParagraphChange, ParagraphChangeKind, RawChange, SemanticDiff, StructureChange,
@@ -122,7 +128,7 @@ pub use read::{
     OutlineHeadingSource, OutlineTable, ParaKindView, ParaLocator, ParagraphView, ParagraphsView,
     ReadError, SectionOutline, TableView,
 };
-pub use registry_bridge::HwpxRegistryBridge;
+pub use registry_bridge::{HwpxRegistryBridge, ListHeadPolicy, RegistryBridgeWarning};
 pub use section_workflow::{
     SectionExportOutcome, SectionPatchOutcome, SectionWorkflowError, SectionWorkflowWarning,
 };
@@ -144,3 +150,8 @@ mod test_support;
 
 #[cfg(test)]
 mod package_name_policy_tests;
+
+mod list_marker_layout;
+
+mod font_placement;
+mod font_slots;

@@ -1,6 +1,5 @@
 use super::errors::cell_package as package;
-#[path = "../../../hwpforge-smithy-hwpx/tests/support/xml.rs"]
-mod xml;
+use super::xml;
 use hwpforge_core::{Document, ImageStore, PageSettings, Section};
 use hwpforge_smithy_hwpx::{
     style_store::{HwpxCharShape, HwpxParaShape, HwpxStyleStore},

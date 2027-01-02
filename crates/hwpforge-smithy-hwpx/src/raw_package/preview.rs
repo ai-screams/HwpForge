@@ -888,7 +888,16 @@ mod tests {
                             leader: hwpforge_foundation::TabLeader::none(),
                         }],
                     });
-                    let xml = crate::encoder::header::encode_header(&store, 1, None).unwrap();
+                    let xml = crate::encoder::header::encode_header(
+                        &store,
+                        1,
+                        None,
+                        crate::encoder::header::generated_compatibility(
+                            hwpforge_core::LayoutProfile::Hancom,
+                        ),
+                        hwpforge_core::LayoutProfile::Hancom,
+                    )
+                    .unwrap();
                     let mut tabs: crate::schema::header::HxHead =
                         crate::decoder::xml_from_str(&xml).unwrap();
                     let mut tab = tabs

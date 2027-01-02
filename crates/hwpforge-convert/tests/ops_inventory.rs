@@ -99,6 +99,9 @@ const AUDITED: &[Audited] = &[
         file: "crates/hwpforge-smithy-hwpx/src/encoder/mod.rs",
         enum_name: "EncodeWarning",
         table: &[
+            ("TableBorderSpaceApproximated", "TABLE_BORDER_SPACE_APPROXIMATED"),
+            ("ParagraphEndMarkReplaced", "PARAGRAPH_END_MARK_REPLACED"),
+            ("ListNumberingSplit", "LIST_NUMBERING_SPLIT"),
             ("PreviewRemoved", "PREVIEW_REMOVED"),
             ("UnclosedFieldBoundary", "UNCLOSED_FIELD_BOUNDARY"),
             ("LayoutCacheDropped", "LAYOUT_CACHE_DROPPED"),

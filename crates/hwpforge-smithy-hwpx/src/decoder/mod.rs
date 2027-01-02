@@ -589,6 +589,21 @@ pub mod warning_samples {
     pub fn encode() -> Vec<EncodeWarning> {
         let path = || ParagraphPath(vec![PathSeg::Section(0), PathSeg::BodyParagraph(0)]);
         let samples = vec![
+            EncodeWarning::ParagraphEndMarkReplaced { path: path(), count: 1 },
+            EncodeWarning::TableBorderSpaceApproximated {
+                path: ParagraphPath(vec![
+                    PathSeg::Section(0),
+                    PathSeg::BodyParagraph(0),
+                    PathSeg::Run(0),
+                ]),
+                reason: "negative_right_margin",
+                count: 1,
+            },
+            EncodeWarning::ListNumberingSplit {
+                kind: hwpforge_foundation::HeadingType::Number,
+                definition_id: 1,
+                additional_definitions: 1,
+            },
             EncodeWarning::PreviewRemoved { parts: vec!["Preview/PrvText.txt".into()] },
             EncodeWarning::UnclosedFieldBoundary {
                 part: "Contents/section0.xml".into(),
@@ -627,7 +642,9 @@ pub mod warning_samples {
             // 와일드카드 금지 — 새 변형은 여기서 컴파일 오류가 나고,
             // 그때 위 표본에도 하나를 더한다.
             match sample {
-                EncodeWarning::UnclosedFieldBoundary { .. }
+                EncodeWarning::ParagraphEndMarkReplaced { .. }
+                | EncodeWarning::ListNumberingSplit { .. }
+                | EncodeWarning::UnclosedFieldBoundary { .. }
                 | EncodeWarning::LayoutCacheDropped { .. }
                 | EncodeWarning::NoteHeadSkipped { .. }
                 | EncodeWarning::TitleMarkSkipped { .. }
@@ -637,7 +654,8 @@ pub mod warning_samples {
                 | EncodeWarning::PackageIdConflict { .. }
                 | EncodeWarning::ImageReferenceUnresolved { .. }
                 | EncodeWarning::PreviewRemoved { .. }
-                | EncodeWarning::ObjectIdConflict { .. } => {}
+                | EncodeWarning::ObjectIdConflict { .. }
+                | EncodeWarning::TableBorderSpaceApproximated { .. } => {}
             }
         }
         samples
@@ -816,6 +834,7 @@ pub(crate) mod preserved_loss;
 /// Decoder-only context: callers cannot construct this type or derive it from a claim.
 #[derive(Debug, Clone)]
 pub(crate) struct SourceBasis {
+    pub(crate) compatibility: crate::layout_compatibility::Compatibility,
     pub(crate) losses: Vec<preserved_loss::LossEvidence>,
     // Header-read fact belongs to the original package, not editable JSON styles.
     requires_header_normalization: bool,
@@ -957,6 +976,9 @@ impl HwpxDecoder {
         let mut master_budget = CopyBudget::new(MASTER_PAGE_BUDGET);
         let mut named_masterpages = std::collections::BTreeSet::new();
         let mut warnings: Vec<DecodeWarning> = header_begin_num_warnings(begin_num.as_ref());
+        let compatibility =
+            crate::layout_compatibility::Compatibility::read(&header_xml, &mut warnings)?;
+        document.set_layout_profile(compatibility.profile);
         warnings.extend(dropped_metadata.into_iter().map(|dropped| DecodeWarning::ContentLost {
             part: crate::encoder::package::CONTENT_HPF_PART.into(),
             path: ParagraphPath::default(),
@@ -1213,6 +1235,7 @@ impl HwpxDecoder {
             package.clone(),
         );
         let source_basis = std::sync::Arc::new(SourceBasis {
+            compatibility,
             losses,
             requires_header_normalization: header_result.requires_header_normalization,
             blocks_preserving_delete: header_result.blocks_preserving_delete,
@@ -1287,11 +1310,12 @@ impl HwpxDecoder {
     ///
     /// # Errors
     /// Rejects excessive nesting in the submitted document or base document,
-    /// and claims that cannot be restored from this base.
+    /// claims that cannot be restored from this base, or a different layout profile.
     pub fn restore_source_provenance(
         document: &mut Document<Draft>,
         base: &HwpxDocument,
     ) -> HwpxResult<()> {
+        crate::layout_compatibility::require_same(document, &base.document)?;
         for section in document.sections().iter().chain(base.document.sections()) {
             section.check_nesting_depth().map_err(|error| crate::HwpxError::InvalidStructure {
                 detail: error.to_string(),
@@ -1640,6 +1664,7 @@ mod tests {
                 Arc::from(altered.write().unwrap())
             };
             let stale = Arc::new(SourceBasis {
+                compatibility: basis.compatibility.clone(),
                 losses: basis.losses.clone(),
                 package,
                 origins: basis.origins.clone(),

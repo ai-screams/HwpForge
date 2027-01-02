@@ -18,12 +18,147 @@ use crate::default_styles::HancomStyleSet;
 use crate::error::{HwpxError, HwpxResult};
 use crate::style_store::{HwpxStyleStore, RegistryStoreBuild};
 
+/// Controls whether list heads follow template spacing or retain effective values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ListHeadPolicy {
+    /// Keeps the existing outline definitions and template marker widths.
+    Template,
+    /// Reserves a numberless outline and leaves ordinary marker metrics intact.
+    ///
+    /// Every registry numbering is treated as an ordinary list, so a template
+    /// registry whose first numbering is an outline should use [`Self::Template`].
+    PreserveEffective,
+}
+
+/// A registry projection diagnostic, aggregated by variant and font slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RegistryBridgeWarning {
+    /// An explicitly requested font was absent from the nonempty font table.
+    FontFallback {
+        /// Requested name from the first occurrence in this slot.
+        requested_font: String,
+        /// `font`, `latin`, or `east_asian`; inherited empty slots are not counted.
+        slot: &'static str,
+        /// Zero-based registry character-shape index of the first occurrence.
+        char_shape: usize,
+        /// Total occurrences in this slot, including the first one.
+        count: u64,
+    },
+}
+
+impl RegistryBridgeWarning {
+    /// Stable diagnostic code, independent of the requested name and location.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::FontFallback { .. } => "FONT_FALLBACK",
+        }
+    }
+
+    /// Stable classification of the requested font slot that was lost.
+    pub fn loss(&self) -> &'static str {
+        match self {
+            Self::FontFallback { slot: "latin", .. } => "font_latin",
+            Self::FontFallback { slot: "east_asian", .. } => "font_east_asian",
+            Self::FontFallback { .. } => "font",
+        }
+    }
+
+    /// Stable classification of the actual replacement.
+    pub fn action(&self) -> &'static str {
+        match self {
+            Self::FontFallback { .. } => "use_first_font",
+        }
+    }
+
+    /// First registry location; no source package part is inferred.
+    pub fn location(&self) -> Option<String> {
+        match self {
+            Self::FontFallback { char_shape, slot, .. } => {
+                Some(format!("char_shapes[{char_shape}].{slot}"))
+            }
+        }
+    }
+
+    /// Total occurrences already aggregated by the bridge.
+    pub fn count(&self) -> u64 {
+        match self {
+            Self::FontFallback { count, .. } => *count,
+        }
+    }
+
+    /// First example and the number of omitted later locations.
+    pub fn message(&self) -> String {
+        let first = match self {
+            Self::FontFallback { requested_font, .. } => format!(
+                "Requested font '{}' is absent; using the first registered font",
+                quote_font(requested_font)
+            ),
+        };
+        if self.count() == 1 {
+            first
+        } else {
+            format!(
+                "{first} (total {} occurrences; first example only; subsequent locations omitted)",
+                self.count()
+            )
+        }
+    }
+}
+
+// Bound diagnostic names by Unicode characters before copying them.
+fn quote_font(value: &str) -> String {
+    match value.char_indices().nth(512) {
+        Some((end, _)) => format!("{}…", &value[..end]),
+        None => value.to_owned(),
+    }
+}
+
+pub(crate) fn record_font_fallback(
+    warnings: &mut Vec<RegistryBridgeWarning>,
+    requested_font: &str,
+    slot: &'static str,
+    char_shape: usize,
+) -> HwpxResult<()> {
+    for warning in warnings.iter_mut() {
+        match warning {
+            RegistryBridgeWarning::FontFallback { slot: existing, count, .. }
+                if *existing == slot =>
+            {
+                *count = count.checked_add(1).ok_or_else(|| HwpxError::InvalidStructure {
+                    detail: "font fallback count overflow".into(),
+                })?;
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    warnings.push(RegistryBridgeWarning::FontFallback {
+        requested_font: requested_font.into(),
+        slot,
+        char_shape,
+        count: 1,
+    });
+    Ok(())
+}
+
 /// Bridge that converts registry-local style indices into store-local HWPX ids.
+///
+/// General and import constructors build font placement plans from registry font ranges.
+/// The canonical saved form for font-range corrections is the document before
+/// rebinding together with its registry. Rebuild the bridge from that pair before
+/// encoding; intermediate style-store JSON does not preserve range corrections.
+/// Saving and restoring a rebound document with its store as JSON keeps references
+/// valid, but discards font placement plans. The restored pair uses the stored
+/// projection without merging definitions or correcting font ranges, so reference
+/// numbers and fonts can differ from direct encoding.
 #[derive(Debug, Clone)]
 pub struct HwpxRegistryBridge {
     style_store: HwpxStyleStore,
     char_shape_map: Vec<CharShapeIndex>,
     para_shape_map: Vec<ParaShapeIndex>,
+    border_fill_map: Option<Vec<u32>>,
 }
 
 impl HwpxRegistryBridge {
@@ -37,9 +172,157 @@ impl HwpxRegistryBridge {
         registry: &StyleRegistry,
         style_set: HancomStyleSet,
     ) -> HwpxResult<Self> {
-        let RegistryStoreBuild { store, char_shape_map, para_shape_map } =
-            HwpxStyleStore::from_registry_with_mappings(registry, style_set)?;
-        Ok(Self { style_store: store, char_shape_map, para_shape_map })
+        Ok(Self::from_registry_with_diagnostics(registry, style_set, ListHeadPolicy::Template)?
+            .value)
+    }
+
+    /// Builds a bridge and reports actual font substitutions during projection.
+    ///
+    /// Warnings retain the first registry character-shape index and requested
+    /// name per font slot, with the total number of substitutions in that slot.
+    ///
+    /// # Errors
+    /// Returns an error for invalid registry references or an overflowing
+    /// warning count. Effective lists must not reference the reserved outline.
+    pub fn from_registry_with_diagnostics(
+        registry: &StyleRegistry,
+        style_set: HancomStyleSet,
+        list_policy: ListHeadPolicy,
+    ) -> HwpxResult<crate::WithBridgeWarnings<Self>> {
+        let RegistryStoreBuild { store, char_shape_map, para_shape_map, warnings } =
+            HwpxStyleStore::from_registry_with_mappings(registry, style_set, list_policy)?;
+        Ok(crate::WithBridgeWarnings {
+            value: Self {
+                style_store: store,
+                char_shape_map,
+                para_shape_map,
+                border_fill_map: None,
+            },
+            warnings,
+        })
+    }
+
+    /// Builds an import bridge with effective lists and registry-local table borders.
+    ///
+    /// Every explicit table/cell `border_fill_id` must be a one-based reference
+    /// registered in `registry`. Rebinding maps it to the actual store position
+    /// exactly once, including nested tables, captions, headers and footers.
+    /// `None` remains an absent reference, not a borderless definition.
+    /// The caller must keep the document and registry paired: raw store IDs
+    /// cannot be distinguished from local IDs with the same numeric value.
+    /// Existing constructors retain their raw border-reference semantics.
+    ///
+    /// Unlike the general bridge, this retains original percentage spacing in
+    /// nonserialized import state. Direct encoding without a base can project
+    /// eligible ASCII Cambria/Calibri body and table-cell paragraphs, including empty
+    /// paragraphs and empty lines whose height the same face supplies, under the
+    /// WordCompatible profile. JSON round trips discard this state; encoding
+    /// with a base ignores it and preserves the current output spacing.
+    ///
+    /// Original border widths are retained in nonserialized import state. Without a base,
+    /// WordCompatible body tables and tables nested in body cells project eligible border space
+    /// into output cell margins. Eligibility is checked against the current structure on each
+    /// encode. Ineligible candidates, including tables with nonzero cell spacing or cell-zone
+    /// definitions, keep existing margins and report TableBorderSpaceApproximated; unmeasured
+    /// uniform widths are projected with an advisory. The outside_scope reason covers direct
+    /// bridge callers outside WordCompatible body/table-cell scope. Initial registry rebind
+    /// rejects cell-zone references; encoding also checks zones added after rebind or supplied
+    /// with already valid store references. No source-only exact-row or style information is
+    /// inferred. HWPX decode and style-store JSON round trips discard this state; registry JSON
+    /// preserves widths. Base encoding ignores import state. Core margins, stroke thickness,
+    /// table offsets, column widths and pagination policy are unchanged.
+    ///
+    /// This explicit import bridge enables nonserialized output projections when encoding a
+    /// WordCompatible document without a base; it does not verify DOCX provenance. Eligible
+    /// paragraphs in every emitted container replace an oversized paragraph-end mark with the
+    /// final text run's existing character shape. Empty paragraphs, trailing empty lines
+    /// and ambiguous endings retain their source marks.
+    /// Bulleted and outline paragraphs retain their source marks. An eligible numbered paragraph
+    /// in the body or a table cell replaces its oversized end mark with the body character shape.
+    /// Eligibility uses the assigned digit format and its single own-level reference, the
+    /// original percentage of at least 100, an explicit marker character shape, and uniform
+    /// measured body text. The rise supplied by the replaced mark is added to output space
+    /// before, less the height Hancom adds for the marker itself at the output percentage.
+    /// Eligible numbered Latin text also receives percentage correction without requiring
+    /// end-mark replacement. Empty numbered paragraphs and empty final lines are excluded.
+    /// An unrepresentable addition cancels replacement and percentage correction together.
+    /// A dominant marker can retain local baseline differences; an unreplaced dominant marker
+    /// can also retain a repeated advance difference. The Hancom line heights were
+    /// measured with fonts shipped with Hancom on macOS; other font versions can give a different
+    /// numbered-line height.
+    /// Equal-size marks permit eligible Latin percentage-spacing correction when they use the
+    /// body's Latin font family. Smaller marks with matching fonts and conservative layout
+    /// attributes on the final nonempty text run also permit it, including bold or italic
+    /// differences.
+    /// Core retains the source mark, while the HWPX output
+    /// loses its original editing formatting and reports ParagraphEndMarkReplaced. Line-spacing
+    /// eligibility uses the mark actually emitted. Repeated encoding does not accumulate changes.
+    /// HWPX decoding and style-store JSON round trips discard import state; base encoding ignores it.
+    ///
+    /// # Errors
+    /// Returns an error for invalid registry references, unsupported character
+    /// or paragraph border references, or overflowing diagnostic counts.
+    /// Rebinding rejects unregistered table/cell references and explicit page
+    /// or cell-zone borders, which this import contract does not yet support.
+    pub fn from_registry_for_import(
+        registry: &StyleRegistry,
+        style_set: HancomStyleSet,
+    ) -> HwpxResult<crate::WithBridgeWarnings<Self>> {
+        let RegistryStoreBuild { mut store, char_shape_map, para_shape_map, warnings } =
+            HwpxStyleStore::from_registry_import_mappings(registry, style_set)?;
+        store.imported_paragraph_marks = true;
+        let mut border_fill_map = Vec::new();
+        let mut id = 1;
+        while let Some(value) = registry.border_fill(id) {
+            let mut fill = crate::style_store::HwpxBorderFill::default_table_border();
+            fill.diagonal = None;
+            for (source, target) in [
+                (&value.border.left, &mut fill.left),
+                (&value.border.right, &mut fill.right),
+                (&value.border.top, &mut fill.top),
+                (&value.border.bottom, &mut fill.bottom),
+            ] {
+                if source.line_type == hwpforge_foundation::BorderLineType::None {
+                    target.line_type = "NONE".into();
+                }
+            }
+            let widths =
+                [&value.border.left, &value.border.right, &value.border.top, &value.border.bottom]
+                    .map(|side| {
+                        if side.line_type == hwpforge_foundation::BorderLineType::None {
+                            Some(0)
+                        } else {
+                            side.width.map(|width| width.as_i32())
+                        }
+                    });
+            let store_id = store.push_border_fill(fill);
+            store.imported_border_widths.insert(store_id, widths);
+            border_fill_map.push(store_id);
+            id += 1;
+        }
+        Ok(crate::WithBridgeWarnings {
+            value: Self {
+                style_store: store,
+                char_shape_map,
+                para_shape_map,
+                border_fill_map: Some(border_fill_map),
+            },
+            warnings,
+        })
+    }
+
+    pub(crate) fn final_document(
+        document: &Document<Validated>,
+        store: &HwpxStyleStore,
+        map: Vec<CharShapeIndex>,
+    ) -> HwpxResult<Document<Validated>> {
+        let bridge = Self {
+            style_store: store.clone(),
+            char_shape_map: map,
+            para_shape_map: (0..store.para_shape_count()).map(ParaShapeIndex::new).collect(),
+            border_fill_map: None,
+        };
+        bridge.rebind_validated_document(document)
     }
 
     /// Returns the built HWPX style store.
@@ -54,9 +337,14 @@ impl HwpxRegistryBridge {
 
     /// Rebinds a registry-backed draft document into store-local ids.
     ///
-    /// This remaps only the unambiguous shared-IR axes:
+    /// All constructors remap these shared-IR axes:
     /// - `Paragraph.para_shape_id`
-    /// - `Run.char_shape_id`
+    /// - `Run.char_shape_id`, including memo anchor runs
+    /// - Explicit `Control::Compose` character references (inherit sentinels stay unchanged)
+    ///
+    /// Bridges made with [`Self::from_registry_for_import`] additionally remap
+    /// every table/cell border reference from the paired registry. Other
+    /// constructors leave raw table/cell border references unchanged.
     ///
     /// Style references retain their document identity; the store resolves them
     /// to the selected default set's definition positions.
@@ -75,6 +363,37 @@ impl HwpxRegistryBridge {
             crate::depth::check_section_depth(section, si)?;
         }
 
+        if let Some(map) = &self.border_fill_map {
+            if document.sections().iter().any(|section| section.page_border_fills.is_some()) {
+                return Err(HwpxError::InvalidStructure {
+                    detail: "import page border references are unsupported".into(),
+                });
+            }
+            let mut error = None;
+            document.for_each_table_mut(|table| {
+                if error.is_some() {
+                    return;
+                }
+                let result = (|| {
+                    if !table.cell_zones.is_empty() {
+                        return Err(HwpxError::InvalidStructure {
+                            detail: "import cell-zone border references are unsupported".into(),
+                        });
+                    }
+                    rebind_border(&mut table.border_fill_id, map)?;
+                    for row in &mut table.rows {
+                        for cell in &mut row.cells {
+                            rebind_border(&mut cell.border_fill_id, map)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                error = result.err();
+            });
+            if let Some(error) = error {
+                return Err(error);
+            }
+        }
         self.rebind_sections(document.sections_mut())?;
         Ok(document)
     }
@@ -86,6 +405,10 @@ impl HwpxRegistryBridge {
         document: &Document<Validated>,
     ) -> HwpxResult<Document<Validated>> {
         let mut draft = Document::with_metadata(document.metadata().clone());
+        draft.set_layout_profile(document.layout_profile());
+        if let Some(basis) = document.format_source::<crate::decoder::SourceBasis>() {
+            draft.set_format_source(basis);
+        }
         for section in document.sections().iter().cloned() {
             draft.add_section(section);
         }
@@ -153,10 +476,34 @@ impl HwpxRegistryBridge {
             paragraph.end_char_shape = Some(self.map_char_shape(end)?);
         }
         for run in &mut paragraph.runs {
-            run.char_shape_id = self.map_char_shape(run.char_shape_id)?;
-            if let RunContent::Image(Image { caption: Some(caption), .. }) = &mut run.content {
-                self.rebind_paragraphs(&mut caption.paragraphs)?;
+            self.rebind_run(run)?;
+        }
+        Ok(())
+    }
+
+    fn rebind_run(&self, run: &mut hwpforge_core::Run) -> HwpxResult<()> {
+        run.char_shape_id = self.map_char_shape(run.char_shape_id)?;
+        if let RunContent::Control(control) = &mut run.content {
+            match control.as_mut() {
+                hwpforge_core::Control::Compose { char_pr_ids, .. } => {
+                    for id in char_pr_ids
+                        .iter_mut()
+                        .take(crate::encoder::wire_rules::COMPOSE_CHAR_PR_LIMIT)
+                        .filter(|id| **id != u32::MAX)
+                    {
+                        *id = self.map_char_shape(CharShapeIndex::new(*id as usize))?.get() as u32;
+                    }
+                }
+                hwpforge_core::Control::Memo { anchor_runs, .. } => {
+                    for anchor in anchor_runs {
+                        self.rebind_run(anchor)?;
+                    }
+                }
+                _ => {}
             }
+        }
+        if let RunContent::Image(Image { caption: Some(caption), .. }) = &mut run.content {
+            self.rebind_paragraphs(&mut caption.paragraphs)?;
         }
         Ok(())
     }
@@ -178,8 +525,65 @@ impl HwpxRegistryBridge {
     }
 }
 
+fn rebind_border(reference: &mut Option<u32>, map: &[u32]) -> HwpxResult<()> {
+    if let Some(id) = reference {
+        *id = id.checked_sub(1).and_then(|index| map.get(index as usize)).copied().ok_or_else(
+            || HwpxError::InvalidStructure {
+                detail: format!("unregistered import border reference {id}"),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    // 이것을 실패시키는 것: 글꼴 인용 제한 제거, 512 경계 변경, 바이트 단위 절단, 생략 기호 제거.
+    #[test]
+    fn font_messages_bound_unicode_names_and_keep_aggregate_details() {
+        for (length, expected_name) in [
+            (511, concat!(
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+            )),
+            (512, concat!(
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+            )),
+            (513, concat!(
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가",
+                "…",
+            )),
+        ] {
+            for (count, suffix) in [(1, ""), (2, " (total 2 occurrences; first example only; subsequent locations omitted)")] {
+                let warning = RegistryBridgeWarning::FontFallback {
+                    requested_font: "가".repeat(length), slot: "font", char_shape: 0, count,
+                };
+                assert_eq!(warning.message(), format!("Requested font '{expected_name}' is absent; using the first registered font{suffix}"));
+                assert_eq!(warning.count(), count);
+            }
+        }
+    }
+
     use super::*;
     use hwpforge_blueprint::builtins::builtin_default;
     use hwpforge_blueprint::registry::StyleRegistry;
@@ -194,6 +598,19 @@ mod tests {
     use hwpforge_core::PageSettings;
     use hwpforge_core::StyleLookup;
     use hwpforge_foundation::{ApplyPageType, HwpUnit, StyleRef};
+
+    #[test]
+    fn fallback_count_overflow_uses_the_existing_error_path() {
+        // 이것을 실패시키는 것: checked_add를 wrapping_add 또는 saturating_add로 바꾸기.
+        let mut warnings = vec![RegistryBridgeWarning::FontFallback {
+            requested_font: "First".into(),
+            slot: "font",
+            char_shape: 2,
+            count: u64::MAX,
+        }];
+        let error = record_font_fallback(&mut warnings, "Later", "font", 3).unwrap_err();
+        assert!(matches!(error, HwpxError::InvalidStructure { .. }));
+    }
 
     fn body_registry() -> (StyleRegistry, CharShapeIndex, ParaShapeIndex) {
         let template = builtin_default().unwrap();
@@ -435,5 +852,349 @@ mod tests {
                 .style_name(registry.get_style("custom_body_copy").unwrap().style_ref()),
             Some("custom_body_copy")
         );
+    }
+    // 이것을 실패시키는 것: 메모 표시 대상 또는 글자겹침의 재매핑을 생략하기,
+    // 상속 표식이나 잘리는 참조까지 매핑하기, 출력 참조 수를 바꾸기.
+    #[test]
+    fn memo_and_compose_references_use_store_indices() {
+        use hwpforge_core::ImageStore;
+        use std::io::Read;
+
+        let (registry, body, para) = body_registry();
+        let bridge = HwpxRegistryBridge::from_registry(&registry).unwrap();
+        let expected = bridge.char_shape_map[body.get()];
+        assert_ne!(body, expected);
+        let compose = |ids| Control::Compose {
+            compose_text: "12".into(),
+            circle_type: "CHAR".into(),
+            char_sz: 0,
+            compose_type: "SPREAD".into(),
+            char_pr_ids: ids,
+        };
+        let mut ids = vec![body.get() as u32; 10];
+        ids[1] = u32::MAX;
+        ids.push(u32::MAX - 1);
+        let mut root = simple_paragraph(body, para);
+        root.add_run(Run::control(compose(ids), body));
+        root.add_run(Run::control(
+            Control::memo_with_anchor(
+                vec![simple_paragraph(body, para)],
+                vec![Run::text("Anchor", body)],
+            ),
+            body,
+        ));
+        let document = |paragraph| {
+            let mut doc = Document::new();
+            doc.add_section(Section::with_paragraphs(vec![paragraph], PageSettings::a4()));
+            doc
+        };
+        let rebound = bridge.rebind_draft_document(document(root)).unwrap();
+        let runs = &rebound.sections()[0].paragraphs[0].runs;
+        let Some(Control::Compose { char_pr_ids, .. }) = runs[1].content.as_control() else {
+            panic!("compose");
+        };
+        assert_eq!(char_pr_ids[0], expected.get() as u32);
+        assert_eq!(char_pr_ids[1], u32::MAX);
+        assert_eq!(char_pr_ids[2..10], [expected.get() as u32; 8]);
+        assert_eq!(char_pr_ids[10], u32::MAX - 1);
+        let Some(Control::Memo { anchor_runs, .. }) = runs[2].content.as_control() else {
+            panic!("memo");
+        };
+        assert_eq!(anchor_runs[0].char_shape_id, expected);
+        let bytes = crate::HwpxEncoder::encode(
+            &rebound.validate().unwrap(),
+            bridge.style_store(),
+            &ImageStore::new(),
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut section = String::new();
+        archive.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+        let section = crate::test_support::xml::Element::parse(&section);
+        let compose_node = section.find("hp:compose");
+        assert_eq!(compose_node.attr("charPrCnt"), Some("10"));
+        assert_eq!(compose_node.child_names(), ["hp:charPr"; 10]);
+        assert_eq!(
+            compose_node.children.iter().map(|child| child.attr("prIDRef")).collect::<Vec<_>>(),
+            [
+                Some("7"),
+                Some("4294967295"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+                Some("7"),
+            ]
+        );
+        let anchors: Vec<_> = section
+            .descendants("hp:run")
+            .into_iter()
+            .filter(|run| {
+                run.children.iter().any(|child| child.name == "hp:t" && child.text == "Anchor")
+            })
+            .collect();
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].attr("charPrIDRef"), Some("7"));
+
+        let mut bad = simple_paragraph(body, para);
+        bad.add_run(Run::control(compose(vec![registry.char_shapes.len() as u32]), body));
+        assert!(matches!(
+            bridge.rebind_draft_document(document(bad)),
+            Err(HwpxError::IndexOutOfBounds { kind: "registry char_shape", .. })
+        ));
+    }
+
+    // 이것을 실패시키는 것: run·끝 표시·스타일·번호/글머리의 참조 매핑을 각각 우회하기.
+    #[test]
+    fn range_identity_reaches_every_reference_container() {
+        use hwpforge_blueprint::{style::FontFamilyRange, ListMarkerLayout};
+        use hwpforge_core::{BulletDef, ImageStore, NumberingDef, ParagraphListRef};
+        use hwpforge_foundation::{BulletIndex, FontIndex, NumberingIndex};
+        // 이것을 실패시키는 것: 빈 표와 비어 있지 않은 표 사이의 양방향 재사용 참조를 매핑하지 않기.
+        for (first_has_ranges, second_has_ranges) in [(true, true), (true, false), (false, true)] {
+            let (mut registry, body, para) = body_registry();
+            let shape = &mut registry.char_shapes[body.get()];
+            shape.font_ranges = vec![FontFamilyRange::new(65, 65, shape.font.clone()).unwrap()];
+            let mut duplicate = shape.clone();
+            duplicate.font_ranges =
+                vec![FontFamilyRange::new(66, 66, duplicate.font.clone()).unwrap()];
+            if !first_has_ranges {
+                shape.font_ranges.clear();
+            }
+            if !second_has_ranges {
+                duplicate.font_ranges.clear();
+            }
+            let duplicate_id = CharShapeIndex::new(registry.char_shapes.len());
+            registry.char_shapes.push(duplicate);
+            let style = registry
+                .register_style("duplicate".into(), duplicate_id, para, FontIndex::new(0))
+                .unwrap();
+            let numbering = NumberingDef::default_outline();
+            let numbering_id = NumberingIndex::new(registry.numberings.len());
+            let bullet_id = BulletIndex::new(registry.bullets.len());
+            registry.bullets.push(BulletDef {
+                id: 1,
+                bullet_char: "•".into(),
+                checked_char: None,
+                use_image: false,
+                para_head: numbering.levels[0].clone(),
+            });
+            registry.numberings.push(numbering);
+            let mut paragraphs = Vec::new();
+            for list in [
+                ParagraphListRef::Number { numbering_id, level: 0 },
+                ParagraphListRef::Bullet { bullet_id, level: 0 },
+            ] {
+                let mut p = registry.para_shapes[para.get()].clone();
+                p.list = Some(list);
+                let mut layout = ListMarkerLayout::new(
+                    hwpforge_blueprint::ListMarkerAlign::Left,
+                    hwpforge_blueprint::ListTextStart::FromAnchor(HwpUnit::new(1000).unwrap()),
+                )
+                .unwrap();
+                layout.char_shape = Some(duplicate_id);
+                p.list_marker = Some(layout);
+                let id = ParaShapeIndex::new(registry.para_shapes.len());
+                registry.para_shapes.push(p);
+                paragraphs.push(simple_paragraph(duplicate_id, id));
+            }
+            let mut leaf = simple_paragraph(duplicate_id, para).with_style(style);
+            leaf.end_char_shape = Some(duplicate_id);
+            leaf.add_run(Run::control(
+                Control::hyperlink("link", "https://example.invalid"),
+                duplicate_id,
+            ));
+            let mut root = leaf.clone();
+            root.add_run(Run::control(
+                Control::Compose {
+                    compose_text: "12".into(),
+                    circle_type: "CHAR".into(),
+                    char_sz: 0,
+                    compose_type: "SPREAD".into(),
+                    char_pr_ids: {
+                        let mut ids = vec![u32::MAX; 10];
+                        ids[0] = duplicate_id.get() as u32;
+                        ids.push(u32::MAX - 1);
+                        ids
+                    },
+                },
+                duplicate_id,
+            ));
+            root.add_run(Run::control(Control::footnote(vec![leaf.clone()]), duplicate_id));
+            root.add_run(Run::control(Control::endnote(vec![leaf.clone()]), duplicate_id));
+            root.add_run(Run::control(
+                Control::text_box(
+                    vec![leaf.clone()],
+                    HwpUnit::new(1000).unwrap(),
+                    HwpUnit::new(1000).unwrap(),
+                ),
+                duplicate_id,
+            ));
+            root.add_run(Run::control(
+                Control::Group {
+                    frame: hwpforge_core::ObjectFrame::new(),
+                    children: vec![hwpforge_core::control::GroupChild::Shape(Control::text_box(
+                        vec![leaf.clone()],
+                        HwpUnit::new(1000).unwrap(),
+                        HwpUnit::new(1000).unwrap(),
+                    ))],
+                    width: HwpUnit::new(1000).unwrap(),
+                    height: HwpUnit::new(1000).unwrap(),
+                    placement: None,
+                    inst_id: None,
+                },
+                duplicate_id,
+            ));
+            root.add_run(Run::table(
+                Table::new(vec![TableRow::new(vec![TableCell::new(
+                    vec![leaf.clone()],
+                    HwpUnit::new(10000).unwrap(),
+                )])])
+                .with_caption(Caption::new(vec![leaf.clone()], CaptionSide::Bottom)),
+                duplicate_id,
+            ));
+            root.add_run(Run::control(
+                Control::memo_with_anchor(
+                    vec![leaf.clone()],
+                    vec![Run::text("Anchor", duplicate_id)],
+                ),
+                duplicate_id,
+            ));
+            root.add_run(Run::image(
+                Image::new(
+                    "image.png",
+                    HwpUnit::new(100).unwrap(),
+                    HwpUnit::new(100).unwrap(),
+                    ImageFormat::Png,
+                )
+                .with_caption(Caption::new(vec![leaf.clone()], CaptionSide::Bottom)),
+                duplicate_id,
+            ));
+            paragraphs.insert(0, root);
+            let mut section = Section::with_paragraphs(paragraphs, PageSettings::a4());
+            section.headers.push(HeaderFooter::all_pages(vec![leaf.clone()]));
+            section.footers.push(HeaderFooter::all_pages(vec![leaf.clone()]));
+            section.master_pages = Some(vec![MasterPage::new(ApplyPageType::Both, vec![leaf])]);
+            let mut doc = Document::new();
+            doc.add_section(section);
+            let bridge = HwpxRegistryBridge::from_registry(&registry).unwrap();
+            let expected = bridge.char_shape_map[body.get()];
+            assert_eq!(bridge.char_shape_map[duplicate_id.get()], expected);
+            assert_eq!(bridge.style_store.style_char_shape(style), Some(expected));
+            for p in &registry.para_shapes[registry.para_shapes.len() - 2..] {
+                let id = registry
+                    .para_shapes
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, p))
+                    .unwrap();
+                let mapped = bridge.para_shape_map[id];
+                assert_eq!(
+                    bridge.style_store.list_marker_layouts[&(mapped.get() as u32)].char_shape,
+                    Some(expected)
+                );
+            }
+            let mut rebound = bridge.rebind_draft_document(doc).unwrap();
+            rebound.for_each_paragraph_mut(|p| {
+                for r in &p.runs {
+                    assert_eq!(r.char_shape_id, expected);
+                    if let Some(Control::Memo { anchor_runs, .. }) = r.content.as_control() {
+                        assert_eq!(anchor_runs[0].char_shape_id, expected);
+                    }
+                }
+                if let Some(end) = p.end_char_shape {
+                    assert_eq!(end, expected);
+                }
+            });
+            let Some(Control::Compose { char_pr_ids, .. }) =
+                rebound.sections()[0].paragraphs[0].runs[2].content.as_control()
+            else {
+                panic!("compose")
+            };
+            assert_eq!(char_pr_ids[0], expected.get() as u32);
+            assert_eq!(char_pr_ids[1..10], [u32::MAX; 9]);
+            assert_eq!(char_pr_ids[10], u32::MAX - 1);
+            let image = rebound.sections()[0].paragraphs[0]
+                .runs
+                .last()
+                .unwrap()
+                .content
+                .as_image()
+                .unwrap();
+            assert_eq!(
+                image.caption.as_ref().unwrap().paragraphs[0].runs[0].char_shape_id,
+                expected
+            );
+            // Omit only the image payload from this encoding probe.
+            rebound.sections_mut()[0].paragraphs[0].runs.pop();
+            let doc = rebound.validate().unwrap();
+            let bytes =
+                crate::HwpxEncoder::encode(&doc, bridge.style_store(), &ImageStore::new()).unwrap();
+            let store: HwpxStyleStore =
+                serde_json::from_str(&serde_json::to_string(bridge.style_store()).unwrap())
+                    .unwrap();
+            assert_eq!(
+                bytes,
+                crate::HwpxEncoder::encode(&doc, &store, &ImageStore::new()).unwrap()
+            );
+            let decoded = crate::HwpxDecoder::decode(&bytes).unwrap();
+            assert_eq!(
+                decoded.style_store.header_fidelity.numbering[&(numbering_id.get() as u32 + 1)][&1]
+                    .char_pr_id_ref,
+                expected.get() as u32
+            );
+            assert_eq!(
+                decoded.style_store.header_fidelity.bullet[&(bullet_id.get() as u32 + 1)][&0]
+                    .char_pr_id_ref,
+                expected.get() as u32
+            );
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            use std::io::Read;
+            let mut header = String::new();
+            archive.by_name("Contents/header.xml").unwrap().read_to_string(&mut header).unwrap();
+            let header = crate::test_support::xml::Element::parse(&header);
+            let expected_ref = expected.get().to_string();
+            // 이것을 실패시키는 것: 번호·글머리 paraHead의 참조를 다른 글자 모양으로 출력하기.
+            for (container, index, level) in
+                [("hh:numberings", numbering_id.get(), "1"), ("hh:bullets", bullet_id.get(), "0")]
+            {
+                let heads: Vec<_> = header.find(container).children[index]
+                    .descendants("hh:paraHead")
+                    .into_iter()
+                    .filter(|head| head.attr("level") == Some(level))
+                    .collect();
+                assert_eq!(heads.len(), 1);
+                assert_eq!(heads[0].attr("charPrIDRef"), Some(expected_ref.as_str()));
+            }
+            let mut section = String::new();
+            archive.by_name("Contents/section0.xml").unwrap().read_to_string(&mut section).unwrap();
+            let section = crate::test_support::xml::Element::parse(&section);
+            let links: Vec<_> = section
+                .descendants("hp:run")
+                .into_iter()
+                .filter(|run| {
+                    run.children.iter().any(|child| child.name == "hp:t" && child.text == "link")
+                })
+                .collect();
+            assert!(!links.is_empty());
+            // 이것을 실패시키는 것: 하이퍼링크 필드 종류나 ctrl·텍스트·ctrl 순서를 바꾸기.
+            for link in links {
+                assert_eq!(link.child_names(), ["hp:ctrl", "hp:t", "hp:ctrl"]);
+                assert_eq!(link.children[0].child("hp:fieldBegin").attr("type"), Some("HYPERLINK"));
+                assert_eq!(link.children[2].child_names(), ["hp:fieldEnd"]);
+            }
+            let mut nodes = vec![&section];
+            let mut char_refs = std::collections::BTreeSet::new();
+            while let Some(node) = nodes.pop() {
+                if let Some(value) = node.attr("charPrIDRef") {
+                    char_refs.insert(value);
+                }
+                nodes.extend(&node.children);
+            }
+            // 이것을 실패시키는 것: 합쳐진 중복 글자 모양의 ID를 section 참조에 남기기.
+            assert_eq!(char_refs, std::collections::BTreeSet::from([expected_ref.as_str()]));
+        }
     }
 }

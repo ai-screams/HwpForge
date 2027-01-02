@@ -175,3 +175,11 @@ Markdown 변환 시 자동으로 처리되는 항목:
 - [아키텍처 개요](./architecture.md) — 크레이트 구조와 설계 원칙 이해
 - [스타일 템플릿](../guide/style-templates.md) — 커스텀 글꼴/색상 템플릿 작성
 - [API 레퍼런스](https://docs.rs/hwpforge) — 전체 공개 API 문서
+
+## Word 문서 가져오기
+
+```console
+hwpforge --json convert-docx report.docx -o report.hwpx
+```
+
+출력 전용 경로에 저장하고 `warnings`를 확인합니다. Python·MCP 예제와 제한은 [Word DOCX 가져오기](../guide/docx-import.md)를 참고합니다.

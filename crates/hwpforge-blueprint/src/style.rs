@@ -12,9 +12,9 @@
 
 use hwpforge_core::{BulletDef, NumberingDef, ParagraphListRef};
 use hwpforge_foundation::{
-    Alignment, BorderFillIndex, BreakType, CharShadow, Color, EmbossType, EmphasisType,
-    EngraveType, HeadingType, HwpUnit, LineSpacingType, OutlineType, ShadowOffset, ShadowType,
-    StrikeoutShape, UnderlineShape, UnderlineType, VerticalPosition,
+    Alignment, BorderFillIndex, BreakType, CharShadow, CharShapeIndex, Color, EmbossType,
+    EmphasisType, EngraveType, HeadingType, HwpUnit, LineSpacingType, OutlineType, ShadowOffset,
+    ShadowType, StrikeoutShape, UnderlineShape, UnderlineType, VerticalPosition,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub struct Spacing {
 /// Paragraph indentation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Indent {
-    /// Left indentation.
+    /// Left indentation; the continuation start C when `list_marker` is present.
     #[serde(
         default,
         serialize_with = "ser_dim_opt",
@@ -102,13 +102,19 @@ pub struct LineSpacing {
 /// Character shape with all optional fields (for YAML parsing and inheritance).
 ///
 /// After inheritance resolution, this is converted to [`CharShape`] where
-/// all fields are guaranteed to be present.
+/// required fields are present; absent font overrides inherit the base font.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct PartialCharShape {
     /// Font name (e.g. "한컴바탕", "Arial").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
+    /// Latin font override. Falls back to `font` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_latin: Option<String>,
+    /// East Asian font override. Falls back to `font` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_east_asian: Option<String>,
     /// Font size.
     #[serde(
         default,
@@ -345,6 +351,12 @@ impl PartialCharShape {
         if other.font.is_some() {
             self.font.clone_from(&other.font);
         }
+        if other.font_latin.is_some() {
+            self.font_latin.clone_from(&other.font_latin);
+        }
+        if other.font_east_asian.is_some() {
+            self.font_east_asian.clone_from(&other.font_east_asian);
+        }
         if other.size.is_some() {
             self.size = other.size;
         }
@@ -425,6 +437,9 @@ impl PartialCharShape {
                 style_name: style_name.to_string(),
                 field: "font".to_string(),
             })?,
+            font_latin: self.font_latin.clone(),
+            font_east_asian: self.font_east_asian.clone(),
+            font_ranges: Vec::new(),
             size: self.size.ok_or_else(|| BlueprintError::StyleResolution {
                 style_name: style_name.to_string(),
                 field: "size".to_string(),
@@ -613,6 +628,125 @@ impl JsonSchema for PartialCharShadow {
     }
 }
 
+/// Alignment of a marker about the paragraph's list anchor, in left-to-right coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ListMarkerAlign {
+    /// Align the marker's left edge to the anchor.
+    Left,
+    /// Center the marker on the anchor.
+    Center,
+    /// Align the marker's right edge to the anchor.
+    Right,
+}
+
+/// First-line text position relative to a list anchor or the marker's measured end.
+/// Distances are integer HwpUnit (100 per point), in `0..=100_000_000`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ListTextStart {
+    /// Fixed distance from the alignment anchor; zero is an explicit zero slot.
+    FromAnchor(
+        #[serde(deserialize_with = "de_marker_distance")]
+        #[schemars(range(min = 0, max = 100_000_000))]
+        HwpUnit,
+    ),
+    /// Distance after the marker's measured end, which requires its actual width
+    /// for the first-line position. Continuation lines retain `indent_left` independently.
+    /// Encoders without measured marker widths may report an alignment approximation.
+    AfterMarker(
+        #[serde(deserialize_with = "de_marker_distance")]
+        #[schemars(range(min = 0, max = 100_000_000))]
+        HwpUnit,
+    ),
+}
+fn de_marker_distance<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HwpUnit, D::Error> {
+    let value = HwpUnit::deserialize(d)?;
+    validate_marker_distance(value).map_err(serde::de::Error::custom)?;
+    Ok(value)
+}
+fn validate_marker_distance(value: HwpUnit) -> BlueprintResult<()> {
+    if value.as_i32().is_negative() || value.as_i32() > 100_000_000 {
+        return Err(hwpforge_foundation::FoundationError::InvalidField {
+            field: "list_marker.text_start".into(),
+            reason: "distance must be in 0..=100000000 HwpUnit".into(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Explicit list-marker formatting. `indent_left` is the continuation start C;
+/// signed `indent_first_line` is F, and their sum C + F is the marker anchor A.
+/// A partial child replaces this object atomically.
+///
+/// No layout (`None` on a paragraph) retains existing template or source formatting;
+/// either zero-distance variant is an explicit request. Shared output heads can
+/// conflict across paragraphs when an output format shares marker definitions;
+/// an encoder may choose the effective formatting of the first use in document
+/// visitation order and report semantic loss. Each original anchor is preserved
+/// with that representative's relative margin movement, rather than copied absolutely.
+/// Fixed slots do not automatically grow for overflowing numbers. Marker-only
+/// fonts and sizes do not enlarge the body's line height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct ListMarkerLayout {
+    /// Marker alignment about the anchor, rather than the ink's left edge.
+    pub align: ListMarkerAlign,
+    /// First-line text distance in HwpUnit; continuation starts at `indent_left`.
+    pub text_start: ListTextStart,
+    /// Optional marker character shape in the owning registry's reference space.
+    /// `None` retains an explicit source head reference or its inherited character context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char_shape: Option<CharShapeIndex>,
+}
+impl ListMarkerLayout {
+    /// Creates a layout with no marker character override.
+    ///
+    /// # Errors
+    /// Rejects distances outside `0..=100_000_000` HwpUnit. Output may still fail
+    /// if anchor movement or a centered slot's doubled distance exceeds HwpUnit's
+    /// range. Public fields are revalidated at resolution and output boundaries.
+    pub fn new(align: ListMarkerAlign, text_start: ListTextStart) -> BlueprintResult<Self> {
+        let (ListTextStart::FromAnchor(distance) | ListTextStart::AfterMarker(distance)) =
+            text_start;
+        validate_marker_distance(distance)?;
+        Ok(Self { align, text_start, char_shape: None })
+    }
+}
+
+/// Automatic spacing between East Asian text and Latin letters or digits.
+///
+/// Both values are resolved settings and inherit as one unit; this controls
+/// whether spacing applies, not its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct EastAsianAutoSpacing {
+    /// Whether to apply automatic spacing between East Asian text and Latin letters.
+    pub latin: bool,
+    /// Whether to apply automatic spacing between East Asian text and digits.
+    pub digit: bool,
+}
+
+impl EastAsianAutoSpacing {
+    /// Creates explicit automatic spacing settings for Latin letters and digits.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use hwpforge_blueprint::EastAsianAutoSpacing;
+    ///
+    /// let spacing = EastAsianAutoSpacing::new(false, true);
+    /// assert!(!spacing.latin);
+    /// assert!(spacing.digit);
+    /// ```
+    pub const fn new(latin: bool, digit: bool) -> Self {
+        Self { latin, digit }
+    }
+}
+
 /// Paragraph shape with all optional fields (for YAML parsing and inheritance).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
@@ -626,7 +760,8 @@ pub struct PartialParaShape {
     /// Vertical spacing (before/after paragraph).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spacing: Option<Spacing>,
-    /// Indentation.
+    /// Indentation. With explicit marker formatting, left is the continuation
+    /// start and signed first-line indentation adds to it to locate the anchor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indent: Option<Indent>,
 
@@ -649,12 +784,22 @@ pub struct PartialParaShape {
     /// Tab definition reference (`0` = default/no explicit custom stops).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_def_id: Option<u32>,
+    /// Optional marker formatting; None preserves existing list behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_marker: Option<ListMarkerLayout>,
     /// Shared paragraph list semantics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<PartialParagraphListRef>,
     /// Heading type for outline/numbering styles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heading_type: Option<HeadingType>,
+    /// Automatic spacing between East Asian text and Latin letters or digits.
+    ///
+    /// A child's Some replaces both parent values together. None inherits the
+    /// parent setting; if still absent after resolution, output uses source
+    /// preservation or layout-profile defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub east_asian_auto_spacing: Option<EastAsianAutoSpacing>,
 }
 
 impl Spacing {
@@ -743,6 +888,12 @@ impl PartialParaShape {
         if other.list.is_some() {
             self.list = other.list;
         }
+        if other.list_marker.is_some() {
+            self.list_marker = other.list_marker;
+        }
+        if other.east_asian_auto_spacing.is_some() {
+            self.east_asian_auto_spacing = other.east_asian_auto_spacing;
+        }
         if other.heading_type.is_some() {
             self.heading_type = other.heading_type;
         }
@@ -755,6 +906,10 @@ impl PartialParaShape {
         numberings: &[NumberingDef],
         bullets: &[BulletDef],
     ) -> BlueprintResult<ParaShape> {
+        let list = self.resolve_list(style_name, numberings, bullets)?;
+        let first_line = self.indent.and_then(|i| i.first_line).unwrap_or(HwpUnit::ZERO);
+        let left = self.indent.and_then(|i| i.left).unwrap_or(HwpUnit::ZERO);
+        validate_list_marker(self.list_marker, list, left, first_line, numberings, bullets)?;
         Ok(ParaShape {
             alignment: self.alignment.unwrap_or(Alignment::Left),
             line_spacing_type: self
@@ -764,16 +919,18 @@ impl PartialParaShape {
             line_spacing_value: self.line_spacing.and_then(|ls| ls.value).unwrap_or(160.0),
             space_before: self.spacing.and_then(|s| s.before).unwrap_or(HwpUnit::ZERO),
             space_after: self.spacing.and_then(|s| s.after).unwrap_or(HwpUnit::ZERO),
-            indent_left: self.indent.and_then(|i| i.left).unwrap_or(HwpUnit::ZERO),
+            indent_left: left,
             indent_right: self.indent.and_then(|i| i.right).unwrap_or(HwpUnit::ZERO),
-            indent_first_line: self.indent.and_then(|i| i.first_line).unwrap_or(HwpUnit::ZERO),
+            indent_first_line: first_line,
             break_type: self.break_type.unwrap_or(BreakType::None),
             keep_with_next: self.keep_with_next.unwrap_or(false),
             keep_lines_together: self.keep_lines_together.unwrap_or(false),
             widow_orphan: self.widow_orphan.unwrap_or(true), // Enabled by default in HWPX
             border_fill_id: self.border_fill_id,
             tab_def_id: self.tab_def_id.unwrap_or(0),
-            list: self.resolve_list(style_name, numberings, bullets)?,
+            list,
+            list_marker: self.list_marker,
+            east_asian_auto_spacing: self.east_asian_auto_spacing,
         })
     }
 
@@ -846,7 +1003,121 @@ impl PartialStyle {
 // Resolved (full) types
 // ---------------------------------------------------------------------------
 
-/// A fully-resolved character shape (all fields present).
+/// A requested font family for an inclusive range of Unicode scalar values.
+///
+/// Runtime validation checks start <= end and rejects intervals crossing the surrogate
+/// block. Character shapes require order, no overlap and no adjacent same-family ranges;
+/// the containing registry must register every requested family.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+#[serde(try_from = "FontFamilyRangeWire")]
+pub struct FontFamilyRange {
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    start: u32,
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    end: u32,
+    #[schemars(length(min = 1))]
+    family: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "FontFamilyRange")]
+struct FontFamilyRangeWire {
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    start: u32,
+    #[schemars(range(min = 0, max = 0x10ffff), extend("not" = {"minimum": 0xd800, "maximum": 0xdfff}))]
+    end: u32,
+    #[schemars(length(min = 1))]
+    family: String,
+}
+
+impl FontFamilyRange {
+    /// Creates an inclusive scalar range with an exact, nonempty font family name.
+    ///
+    /// # Errors
+    /// Returns an invalid-field error for reversed ranges, non-scalar intervals or
+    /// names rejected by [`hwpforge_foundation::FontId`].
+    pub fn new(start: u32, end: u32, family: String) -> BlueprintResult<Self> {
+        if start > end || end > 0x10ffff || (start <= 0xdfff && end >= 0xd800) {
+            return Err(range_error("start/end", "invalid_scalar_range"));
+        }
+        hwpforge_foundation::FontId::new(family.clone())
+            .map_err(|_| range_error("family", "empty_family"))?;
+        Ok(Self { start, end, family })
+    }
+
+    /// Returns the first scalar value, inclusive.
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+    /// Returns the last scalar value, inclusive.
+    pub fn end(&self) -> u32 {
+        self.end
+    }
+    /// Returns the exact requested family name.
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+}
+
+impl TryFrom<FontFamilyRangeWire> for FontFamilyRange {
+    type Error = BlueprintError;
+    fn try_from(wire: FontFamilyRangeWire) -> BlueprintResult<Self> {
+        Self::new(wire.start, wire.end, wire.family)
+    }
+}
+
+fn range_error(field: &str, reason: &str) -> BlueprintError {
+    hwpforge_foundation::FoundationError::InvalidField {
+        field: field.into(),
+        reason: reason.into(),
+    }
+    .into()
+}
+
+pub(crate) fn validate_font_ranges(ranges: &[FontFamilyRange]) -> BlueprintResult<()> {
+    for (i, pair) in ranges.windows(2).enumerate() {
+        let (previous, next) = (&pair[0], &pair[1]);
+        if previous.end >= next.start {
+            return Err(range_error(
+                &format!("font_ranges[{}].start", i + 1),
+                "unordered_or_overlapping",
+            ));
+        }
+        if previous.end + 1 == next.start && previous.family == next.family {
+            return Err(range_error(
+                &format!("font_ranges[{}].family", i + 1),
+                "adjacent_same_family",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn de_font_ranges<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<FontFamilyRange>, D::Error> {
+    let wires = Vec::<FontFamilyRangeWire>::deserialize(d)?;
+    let ranges = wires
+        .into_iter()
+        .enumerate()
+        .map(|(i, wire)| {
+            FontFamilyRange::try_from(wire).map_err(|error| match error {
+                BlueprintError::Foundation(
+                    hwpforge_foundation::FoundationError::InvalidField { field, reason },
+                ) => serde::de::Error::custom(range_error(
+                    &format!("font_ranges[{i}].{field}"),
+                    &reason,
+                )),
+                other => serde::de::Error::custom(other),
+            })
+        })
+        .collect::<Result<Vec<_>, D::Error>>()?;
+    validate_font_ranges(&ranges).map_err(serde::de::Error::custom)?;
+    Ok(ranges)
+}
+
+/// A fully-resolved character shape with optional language-specific font overrides.
 ///
 /// Construct via [`PartialCharShape::resolve`] (the canonical path) rather than
 /// a struct literal — this type is `#[non_exhaustive]` so new fields can be
@@ -856,6 +1127,17 @@ impl PartialStyle {
 pub struct CharShape {
     /// Font name.
     pub font: String,
+    /// Latin font override. Falls back to `font` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_latin: Option<String>,
+    /// East Asian font override. Falls back to `font` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_east_asian: Option<String>,
+    /// Requested families for inclusive scalar ranges, overriding the three fallback families.
+    /// Runtime checks enforce order, no overlap, no adjacent equal families and registry references.
+    /// An empty table or a scalar outside the table uses the existing family selection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_font_ranges")]
+    pub font_ranges: Vec<FontFamilyRange>,
     /// Font size.
     #[serde(serialize_with = "ser_dim", deserialize_with = "de_dim")]
     pub size: HwpUnit,
@@ -951,13 +1233,13 @@ pub struct ParaShape {
     /// Space after paragraph.
     #[serde(serialize_with = "ser_dim", deserialize_with = "de_dim")]
     pub space_after: HwpUnit,
-    /// Left indentation.
+    /// Left indentation; the continuation start C when `list_marker` is present.
     #[serde(serialize_with = "ser_dim", deserialize_with = "de_dim")]
     pub indent_left: HwpUnit,
     /// Right indentation.
     #[serde(serialize_with = "ser_dim", deserialize_with = "de_dim")]
     pub indent_right: HwpUnit,
-    /// First-line indentation.
+    /// Signed first-line indentation F; with `list_marker`, C + F is the marker anchor.
     #[serde(serialize_with = "ser_dim", deserialize_with = "de_dim")]
     pub indent_first_line: HwpUnit,
 
@@ -976,9 +1258,63 @@ pub struct ParaShape {
     /// Tab definition reference (`0` = default/no explicit custom stops).
     #[serde(default)]
     pub tab_def_id: u32,
+    /// Optional marker formatting; None preserves existing list behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_marker: Option<ListMarkerLayout>,
     /// Shared paragraph list semantics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<ParagraphListRef>,
+    /// Automatic spacing between East Asian text and Latin letters or digits.
+    ///
+    /// Some explicitly specifies both values. None uses source preservation
+    /// or layout-profile defaults in the output format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub east_asian_auto_spacing: Option<EastAsianAutoSpacing>,
+}
+
+pub(crate) fn validate_list_marker(
+    marker: Option<ListMarkerLayout>,
+    list: Option<ParagraphListRef>,
+    indent_left: HwpUnit,
+    first_line: HwpUnit,
+    numberings: &[NumberingDef],
+    bullets: &[BulletDef],
+) -> BlueprintResult<()> {
+    let Some(marker) = marker else { return Ok(()) };
+    ListMarkerLayout::new(marker.align, marker.text_start)?;
+    let anchor = i64::from(indent_left.as_i32()) + i64::from(first_line.as_i32());
+    if !(-100_000_000..=100_000_000).contains(&anchor) {
+        return Err(hwpforge_foundation::FoundationError::InvalidField {
+            field: "list_marker".into(),
+            reason: "marker anchor exceeds HwpUnit range".into(),
+        }
+        .into());
+    }
+    let valid = match list {
+        Some(ParagraphListRef::Number { numbering_id, level }) => {
+            level <= ParagraphListRef::MAX_LEVEL
+                && numberings
+                    .get(numbering_id.get())
+                    .is_some_and(|d| d.levels.iter().any(|h| h.level == u32::from(level) + 1))
+        }
+        Some(ParagraphListRef::Bullet { bullet_id, level }) => {
+            level <= ParagraphListRef::MAX_LEVEL
+                && bullets.get(bullet_id.get()).is_some_and(|d| !d.is_checkable())
+        }
+        Some(ParagraphListRef::CheckBullet { bullet_id, level, .. }) => {
+            level <= ParagraphListRef::MAX_LEVEL
+                && bullets.get(bullet_id.get()).is_some_and(BulletDef::is_checkable)
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(hwpforge_foundation::FoundationError::InvalidField {
+            field: "list_marker".into(),
+            reason: "marker layout requires a valid Number, Bullet or CheckBullet reference".into(),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -987,6 +1323,139 @@ mod tests {
     use hwpforge_core::ParaHead;
     use hwpforge_foundation::{BulletIndex, NumberFormatType, NumberingIndex};
     use pretty_assertions::assert_eq;
+
+    // 이것을 실패시키는 것: 미설정 거부, 실제 번호 head 불일치·글머리 수준 상한·체크 의미 검증 생략.
+    #[test]
+    fn list_marker_rejects_invalid_list_kinds() {
+        let m = Some(
+            ListMarkerLayout::new(ListMarkerAlign::Left, ListTextStart::FromAnchor(HwpUnit::ZERO))
+                .unwrap(),
+        );
+        assert!(validate_list_marker(None, None, HwpUnit::ZERO, HwpUnit::ZERO, &[], &[]).is_ok());
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::Number { numbering_id: NumberingIndex::new(0), level: 1 }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[test_numbering_def(1)],
+            &[]
+        )
+        .is_err());
+        let mut n = test_numbering_def(1);
+        n.levels[0].level = 11;
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::Number { numbering_id: NumberingIndex::new(0), level: 10 }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[n],
+            &[]
+        )
+        .is_err());
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::Outline { level: 0 }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[],
+            &[]
+        )
+        .is_err());
+        assert!(validate_list_marker(m, None, HwpUnit::ZERO, HwpUnit::ZERO, &[], &[]).is_err());
+        let mut b = test_bullet_def(1);
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::Bullet { bullet_id: BulletIndex::new(0), level: 10 }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[],
+            &[b.clone()]
+        )
+        .is_err());
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::CheckBullet {
+                bullet_id: BulletIndex::new(0),
+                level: 0,
+                checked: false
+            }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[],
+            &[b.clone()]
+        )
+        .is_err());
+        b.checked_char = Some("☑".into());
+        b.para_head.checkable = true;
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::CheckBullet {
+                bullet_id: BulletIndex::new(0),
+                level: 10,
+                checked: true
+            }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[],
+            &[b.clone()]
+        )
+        .is_err());
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::Bullet { bullet_id: BulletIndex::new(0), level: 0 }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[],
+            &[b.clone()]
+        )
+        .is_err());
+        assert!(validate_list_marker(
+            m,
+            Some(ParagraphListRef::CheckBullet {
+                bullet_id: BulletIndex::new(0),
+                level: 0,
+                checked: true
+            }),
+            HwpUnit::ZERO,
+            HwpUnit::ZERO,
+            &[],
+            &[b]
+        )
+        .is_ok());
+    }
+
+    // 이것을 실패시키는 것: 번호 정렬점 합 검증을 생략하거나 배치 미지정 문단에도 적용.
+    #[test]
+    fn marker_layout_rejects_anchor_overflow() {
+        let marker = Some(
+            ListMarkerLayout::new(ListMarkerAlign::Left, ListTextStart::AfterMarker(HwpUnit::ZERO))
+                .unwrap(),
+        );
+        let list =
+            Some(ParagraphListRef::Number { numbering_id: NumberingIndex::new(0), level: 0 });
+        for (left, first, valid) in [
+            (100_000_000, 1, false),
+            (-100_000_000, -1, false),
+            (99_999_999, 1, true),
+            (-99_999_999, -1, true),
+        ] {
+            let left = HwpUnit::new(left).unwrap();
+            let first = HwpUnit::new(first).unwrap();
+            assert_eq!(
+                validate_list_marker(marker, list, left, first, &[test_numbering_def(1)], &[])
+                    .is_ok(),
+                valid
+            );
+            assert!(validate_list_marker(None, list, left, first, &[], &[]).is_ok());
+            let partial = PartialParaShape {
+                list_marker: marker,
+                list: Some(PartialParagraphListRef::Number { numbering_id: 1, level: 0 }),
+                indent: Some(Indent { left: Some(left), first_line: Some(first), right: None }),
+                ..Default::default()
+            };
+            assert_eq!(partial.resolve("body", &[test_numbering_def(1)], &[]).is_ok(), valid);
+        }
+    }
 
     fn test_numbering_def(id: u32) -> NumberingDef {
         NumberingDef {
@@ -1352,6 +1821,9 @@ mod tests {
     #[test]
     fn char_shape_serde_roundtrip() {
         let original = CharShape {
+            font_ranges: Vec::new(),
+            font_latin: None,
+            font_east_asian: None,
             font: "한컴바탕".into(),
             size: HwpUnit::from_pt(16.0).unwrap(),
             bold: true,
@@ -1386,6 +1858,9 @@ mod tests {
     #[test]
     fn char_shape_yaml_contains_human_readable() {
         let cs = CharShape {
+            font_ranges: Vec::new(),
+            font_latin: None,
+            font_east_asian: None,
             font: "Arial".into(),
             size: HwpUnit::from_pt(12.0).unwrap(),
             bold: false,
@@ -1434,6 +1909,8 @@ mod tests {
             border_fill_id: None,
             tab_def_id: 0,
             list: None,
+            list_marker: None,
+            east_asian_auto_spacing: None,
         };
         let yaml = serde_yaml::to_string(&original).unwrap();
         let back: ParaShape = serde_yaml::from_str(&yaml).unwrap();
@@ -1642,5 +2119,201 @@ widow_orphan: true
         value["shadow"] = serde_yaml::Value::String("None".into());
         let back: CharShape = serde_yaml::from_value(value).unwrap();
         assert_eq!(back.shadow, CharShadow::new(ShadowType::None));
+    }
+}
+
+#[cfg(test)]
+mod list_marker_tests {
+    use super::*;
+    // 이것을 실패시키는 것: 음수 허용 또는 상한 검사 제거.
+    #[test]
+    fn list_marker_distance_bounds() {
+        for distance in [-1, 0, 100_000_000] {
+            for start in [
+                ListTextStart::FromAnchor(HwpUnit::new(distance).unwrap()),
+                ListTextStart::AfterMarker(HwpUnit::new(distance).unwrap()),
+            ] {
+                assert_eq!(
+                    ListMarkerLayout::new(ListMarkerAlign::Left, start).is_ok(),
+                    distance >= 0
+                );
+            }
+        }
+        assert!(HwpUnit::new(100_000_001).is_err());
+        assert!(serde_json::from_str::<ListTextStart>(
+            r#"{"kind":"from_anchor","value":100000001}"#
+        )
+        .is_err());
+        for kind in ["from_anchor", "after_marker"] {
+            assert!(serde_json::from_value::<ListTextStart>(
+                serde_json::json!({"kind":kind,"value":-1})
+            )
+            .is_err());
+        }
+        let partial = PartialParaShape {
+            list_marker: Some(
+                ListMarkerLayout::new(
+                    ListMarkerAlign::Left,
+                    ListTextStart::FromAnchor(HwpUnit::ZERO),
+                )
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        assert!(partial.resolve("orphan", &[], &[]).is_err());
+    }
+    // 이것을 실패시키는 것: 0을 미지정으로 정규화하거나 tagged 변형을 합치기.
+    #[test]
+    fn list_marker_serde_distinguishes_absent_and_zero() {
+        assert!(serde_json::to_value(ParaShape::default()).unwrap().get("list_marker").is_none());
+        assert_eq!(
+            serde_json::to_value(ListTextStart::FromAnchor(HwpUnit::ZERO)).unwrap(),
+            serde_json::json!({"kind":"from_anchor","value":0})
+        );
+        assert_eq!(
+            serde_json::to_value(ListTextStart::AfterMarker(HwpUnit::ZERO)).unwrap(),
+            serde_json::json!({"kind":"after_marker","value":0})
+        );
+        let marker =
+            ListMarkerLayout::new(ListMarkerAlign::Left, ListTextStart::FromAnchor(HwpUnit::ZERO))
+                .unwrap();
+        assert!(serde_json::to_value(marker).unwrap().get("char_shape").is_none());
+        assert!(serde_json::from_str::<ListTextStart>(r#"{"kind":"unknown","value":0}"#).is_err());
+    }
+    // 이것을 실패시키는 것: 자식의 char_shape=None을 부모에서 다시 상속.
+    #[test]
+    fn list_marker_partial_merge_is_atomic() {
+        let mut parent = PartialParaShape::default();
+        let mut layout = ListMarkerLayout::new(
+            ListMarkerAlign::Right,
+            ListTextStart::FromAnchor(HwpUnit::new(1800).unwrap()),
+        )
+        .unwrap();
+        layout.char_shape = Some(CharShapeIndex::new(1));
+        parent.list_marker = Some(layout);
+        parent.merge(&PartialParaShape::default());
+        assert_eq!(parent.list_marker, Some(layout));
+        let child = PartialParaShape {
+            list_marker: Some(
+                ListMarkerLayout::new(
+                    ListMarkerAlign::Left,
+                    ListTextStart::AfterMarker(HwpUnit::ZERO),
+                )
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        parent.merge(&child);
+        assert_eq!(parent.list_marker, child.list_marker);
+    }
+}
+
+#[cfg(test)]
+mod auto_spacing_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    // 이것을 실패시키는 것: 자식 미지정으로 부모를 지우거나 두 축을 부분 병합.
+    #[test]
+    fn east_asian_auto_spacing_inherits_atomically() {
+        for (parent, child, expected) in [
+            (
+                Some(EastAsianAutoSpacing::new(false, true)),
+                None,
+                Some(EastAsianAutoSpacing::new(false, true)),
+            ),
+            (
+                Some(EastAsianAutoSpacing::new(false, true)),
+                Some(EastAsianAutoSpacing::new(true, false)),
+                Some(EastAsianAutoSpacing::new(true, false)),
+            ),
+            (None, None, None),
+        ] {
+            let mut base =
+                PartialParaShape { east_asian_auto_spacing: parent, ..Default::default() };
+            base.merge(&PartialParaShape { east_asian_auto_spacing: child, ..Default::default() });
+            assert_eq!(base.east_asian_auto_spacing, expected);
+            assert_eq!(base.resolve("body", &[], &[]).unwrap().east_asian_auto_spacing, expected);
+        }
+    }
+
+    // 이것을 실패시키는 것: None 직렬화, 내부 bool 기본값 허용, null bool 허용.
+    #[test]
+    fn east_asian_auto_spacing_json_roundtrips() {
+        for value in [
+            None,
+            Some(EastAsianAutoSpacing::new(false, false)),
+            Some(EastAsianAutoSpacing::new(false, true)),
+            Some(EastAsianAutoSpacing::new(true, false)),
+            Some(EastAsianAutoSpacing::new(true, true)),
+        ] {
+            let partial = PartialParaShape { east_asian_auto_spacing: value, ..Default::default() };
+            let full = partial.resolve("body", &[], &[]).unwrap();
+            for mut encoded in
+                [serde_json::to_value(&partial).unwrap(), serde_json::to_value(&full).unwrap()]
+            {
+                if let Some(v) = value {
+                    assert_eq!(
+                        encoded["east_asian_auto_spacing"],
+                        json!({"latin":v.latin,"digit":v.digit})
+                    );
+                } else {
+                    assert!(encoded.get("east_asian_auto_spacing").is_none());
+                }
+                assert_eq!(
+                    serde_json::from_value::<PartialParaShape>(encoded.clone())
+                        .unwrap()
+                        .east_asian_auto_spacing,
+                    value
+                );
+                if encoded.get("alignment").is_some() {
+                    assert_eq!(
+                        serde_json::from_value::<ParaShape>(encoded.clone())
+                            .unwrap()
+                            .east_asian_auto_spacing,
+                        value
+                    );
+                }
+                if value.is_none() {
+                    encoded["east_asian_auto_spacing"] = Value::Null;
+                    assert_eq!(
+                        serde_json::from_value::<PartialParaShape>(encoded.clone())
+                            .unwrap()
+                            .east_asian_auto_spacing,
+                        None
+                    );
+                    if encoded.get("alignment").is_some() {
+                        assert_eq!(
+                            serde_json::from_value::<ParaShape>(encoded)
+                                .unwrap()
+                                .east_asian_auto_spacing,
+                            None
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                serde_yaml::from_str::<PartialParaShape>(&serde_yaml::to_string(&partial).unwrap())
+                    .unwrap(),
+                partial
+            );
+            assert_eq!(
+                serde_yaml::from_str::<ParaShape>(&serde_yaml::to_string(&full).unwrap()).unwrap(),
+                full
+            );
+        }
+        for invalid in [json!({}), json!({"latin":false}), json!({"latin":null,"digit":true})] {
+            let mut full = serde_json::to_value(ParaShape::default()).unwrap();
+            full["east_asian_auto_spacing"] = invalid.clone();
+            assert!(serde_json::from_value::<ParaShape>(full).is_err());
+            assert!(serde_json::from_value::<PartialParaShape>(
+                json!({"east_asian_auto_spacing":invalid})
+            )
+            .is_err());
+        }
+        assert!(serde_json::from_value::<EastAsianAutoSpacing>(
+            json!({"latin":false,"digit":true,"future":0})
+        )
+        .is_ok());
     }
 }

@@ -172,6 +172,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name != 'merge_group' }}
+      - name: Check feature combinations
+        # A regression gate like MSRV: skipped on PR pushes to keep feedback fast,
+        # run in the merge queue and full mode. It stays in this job to reuse the
+        # Clippy cache that cache-warm.yml keeps warm on main.
+        if: needs.plan.outputs.mode != 'pr'
+        run: make check-features
       - name: cargo clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -180,7 +186,9 @@ jobs:
     needs: [plan, lint-format, lint-clippy]
     if: always() && !failure() && !cancelled()
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Building the test binaries takes most of this job, and its time varies
+    # between runners: 9 to 16 minutes, before about 2 minutes of tests.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free runner disk space
