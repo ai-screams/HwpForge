@@ -186,7 +186,9 @@ jobs:
     needs: [plan, lint-format, lint-clippy]
     if: always() && !failure() && !cancelled()
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Building the test binaries takes most of this job, and its time varies
+    # between runners: 9 to 16 minutes, before about 2 minutes of tests.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free runner disk space
