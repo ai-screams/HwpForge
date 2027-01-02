@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/v0.20.4...v0.21.0) - 2027-01-02
+
+### Added
+
+- *(docx)* import Word documents as HWPX ([#421](https://github.com/ai-screams/HwpForge/pull/421))
+
+- *(stamp)* stamp Hancom-saved documents by editing their source ([#419](https://github.com/ai-screams/HwpForge/pull/419))
+
+- *(edit)* insert paragraphs next to content a round trip cannot keep ([#415](https://github.com/ai-screams/HwpForge/pull/415))
+
+- *(md)* **BREAKING** carry full note content through the Markdown bridge ([#405](https://github.com/ai-screams/HwpForge/pull/405))
+
+- *(hwpx)* **BREAKING** report why a source-preserving delete was refused ([#411](https://github.com/ai-screams/HwpForge/pull/411))
+
+- *(core)* carry each object's stacking order through HWP5, HWPX and lossless Markdown ([#404](https://github.com/ai-screams/HwpForge/pull/404))
+
+- *(hwpx)* warn when a picture reference resolves to no image on read ([#402](https://github.com/ai-screams/HwpForge/pull/402))
+
+- *(core)* **BREAKING** carry each section's outline numbering selection ([#400](https://github.com/ai-screams/HwpForge/pull/400))
+
+
+### Fixed
+
+- *(hwpx)* stop inventing a font classification ([#420](https://github.com/ai-screams/HwpForge/pull/420))
+
+- *(hwpx)* preserve legacy headers and reject lossy unversioned patches ([#392](https://github.com/ai-screams/HwpForge/pull/392))
+
+- *(hwpx)* refuse a patch or fill whose header rewrite would drop unread content ([#389](https://github.com/ai-screams/HwpForge/pull/389))
+
+
 ### Documentation
 
 - Documented explicit Word import across CLI, MCP and Python, its feature flags, warning reports and current preservation limits.

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.4...hwpforge-foundation-v0.21.0) - 2027-01-02
+
+### Added
+
+- *(docx)* import Word documents as HWPX ([#421](https://github.com/ai-screams/HwpForge/pull/421))
+
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-foundation-v0.20.3...hwpforge-foundation-v0.20.4) - 2026-12-03
 
 ### Added

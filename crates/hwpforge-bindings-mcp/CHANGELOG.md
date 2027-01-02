@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-bindings-mcp-v0.20.4...hwpforge-bindings-mcp-v0.21.0) - 2027-01-02
+
+### Added
+
+- *(docx)* import Word documents as HWPX ([#421](https://github.com/ai-screams/HwpForge/pull/421))
+
+- *(stamp)* stamp Hancom-saved documents by editing their source ([#419](https://github.com/ai-screams/HwpForge/pull/419))
+
+- *(edit)* insert paragraphs next to content a round trip cannot keep ([#415](https://github.com/ai-screams/HwpForge/pull/415))
+
+- *(md)* **BREAKING** carry full note content through the Markdown bridge ([#405](https://github.com/ai-screams/HwpForge/pull/405))
+
+- *(hwpx)* **BREAKING** report why a source-preserving delete was refused ([#411](https://github.com/ai-screams/HwpForge/pull/411))
+
+
+### Documentation
+
+- state what the read projection leaves out and record HWP5 form objects ([#380](https://github.com/ai-screams/HwpForge/pull/380))
+
+
+### Fixed
+
+- *(hwpx)* preserve legacy headers and reject lossy unversioned patches ([#392](https://github.com/ai-screams/HwpForge/pull/392))
+
+- *(hwpx)* refuse a patch or fill whose header rewrite would drop unread content ([#389](https://github.com/ai-screams/HwpForge/pull/389))
+
+
 ### Documentation
 
 - Documented DOCX tool arguments, import reports and conversion-loss guidance.
