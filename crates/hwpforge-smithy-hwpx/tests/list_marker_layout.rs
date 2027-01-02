@@ -992,12 +992,12 @@ fn legacy_carried_list_metrics_are_byte_stable() {
     assert_eq!(head.attr("charPrIDRef"), Some("0"));
     assert_eq!(
         sha2::Sha256::digest(&out.bytes).iter().map(|b| format!("{b:02x}")).collect::<String>(),
-        "b6cf07fe279255c8be767c3fee2f4010f27cd73af16fc3763d183bf9224c9719",
+        "1c6888a978dd702d25c1db00ad83766b91dcd1c3c1a73e17c866d4965193e181",
         "XML part differences: {}",
         package::xml_part_differences(
             &out.bytes,
             &[
-                ("Contents/header.xml", 4334184830282841434),
+                ("Contents/header.xml", 7928275348167634382),
                 ("Contents/section0.xml", 2268140883848037865),
                 ("META-INF/container.xml", 4559238386486593401),
                 ("META-INF/manifest.xml", 15859762740291687696),

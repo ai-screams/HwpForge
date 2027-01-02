@@ -58,7 +58,7 @@ pub struct HwpxFont {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substitute: Option<HwpxSubstFont>,
     /// Classification (`<hh:typeInfo>`, PANOSE-like). `None` = unknown; the
-    /// encoder writes its default classification.
+    /// encoder omits `<hh:typeInfo>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_info: Option<HwpxFontTypeInfo>,
 }
@@ -1540,8 +1540,8 @@ impl HwpxStyleStore {
     ///
     /// Specialty fonts (e.g., D2Coding for code blocks) are preserved because
     /// they don't match `old_face`. A replaced entry whose name changes loses
-    /// its kind, substitute and classification (they described the old face),
-    /// so the encoder writes its defaults for them.
+    /// its kind, substitute and classification (they described the old face).
+    /// The encoder writes TTF and omits the substitute and classification.
     pub fn replace_font(&mut self, old_face: &str, new_face: &str) {
         for font in &mut self.fonts {
             if font.face_name == old_face {
@@ -4049,9 +4049,12 @@ mod tests {
         assert_eq!(ps, restored);
     }
 
+    // 이것을 실패시키는 것: 부재에 기본 분류 생성 · None 키 출력 · 알려진 분류 값 변경.
     #[test]
     fn style_store_roundtrip_json() {
         let mut store = HwpxStyleStore::with_default_fonts("함초롬돋움");
+        store.fonts[0].type_info =
+            Some(HwpxFontTypeInfo::new("FCAT_MYUNGJO", [5, 4, 3, 2, 7, 8, 9, 10]));
         store.push_char_shape(HwpxCharShape::default());
         store.push_para_shape(HwpxParaShape::default());
         let json = serde_json::to_string_pretty(&store).unwrap();
@@ -4059,6 +4062,20 @@ mod tests {
         assert_eq!(store.font_count(), restored.font_count());
         assert_eq!(store.char_shape_count(), restored.char_shape_count());
         assert_eq!(store.para_shape_count(), restored.para_shape_count());
+        assert_eq!(store.fonts, restored.fonts);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["fonts"][0]["type_info"],
+            serde_json::json!({
+                "family_type": "FCAT_MYUNGJO", "values": [5, 4, 3, 2, 7, 8, 9, 10]
+            })
+        );
+        for font in value["fonts"].as_array().unwrap().iter().skip(1) {
+            assert!(font.get("type_info").is_none());
+        }
+        let legacy: HwpxFont =
+            serde_json::from_str(r#"{"id":0,"face_name":"A","lang":"HANGUL"}"#).unwrap();
+        assert_eq!(legacy.type_info, None);
     }
 
     #[test]

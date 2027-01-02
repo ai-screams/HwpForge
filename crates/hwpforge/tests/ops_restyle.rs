@@ -478,10 +478,10 @@ fn restyle_writes_an_unset_dormant_cell_margin_unsigned() {
 }
 
 /// C: restyling an HFT face with a substitute onto the preset's face writes
-/// the new face as TTF with no substitute and the default classification —
+/// the new face as TTF with no substitute or classification —
 /// the old face's kind, substitute and classification do not describe it.
 /// 이것을 실패시키는 것: `replace_font` 의 초기화 생략(출력에 `HFT`·`substFont`
-/// 가 남음).
+/// 가 남음) · 이전 분류 잔존 · 기본 분류 생성.
 #[test]
 fn restyle_clears_the_replaced_face_metadata() {
     use hwpforge::hwpx::style_store::{HwpxFontType, HwpxFontTypeInfo, HwpxSubstFont};
@@ -509,11 +509,13 @@ fn restyle_clears_the_replaced_face_metadata() {
 
     let out = restyle(&bytes, &RestyleOptions::default().with_preset("modern")).expect("restyle");
     let after = HwpxDecoder::decode(&out.bytes).unwrap();
-    let font = after.style_store.iter_fonts().next().unwrap();
-    assert_eq!(font.face_name, "맑은 고딕");
-    assert_eq!(font.font_type, Some(HwpxFontType::Ttf));
-    assert_eq!(font.substitute, None);
-    assert_eq!(font.type_info.as_ref().unwrap().family_type, "FCAT_GOTHIC");
+    assert_eq!(after.style_store.font_count(), 7);
+    for font in after.style_store.iter_fonts() {
+        assert_eq!(font.face_name, "맑은 고딕");
+        assert_eq!(font.font_type, Some(HwpxFontType::Ttf));
+        assert_eq!(font.substitute, None);
+        assert_eq!(font.type_info, None);
+    }
 }
 
 const LIMIT: usize = 64 * 1024; // = decoder MAX_TEXT_BYTES
