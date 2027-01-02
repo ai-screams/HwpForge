@@ -5626,7 +5626,7 @@
           ]
         },
         "type_info": {
-          "description": "Classification (`<hh:typeInfo>`, PANOSE-like). `None` = unknown; the\nencoder writes its default classification.",
+          "description": "Classification (`<hh:typeInfo>`, PANOSE-like). `None` = unknown; the\nencoder omits `<hh:typeInfo>`.",
           "anyOf": [
             {
               "$ref": "#/$defs/HwpxFontTypeInfo"

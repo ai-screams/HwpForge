@@ -153,9 +153,10 @@ fn generated_table_paragraph_deletion_preserves_surviving_table() {
     .unwrap();
     use sha2::{Digest, Sha256};
     // Literal digest of the established output for this generated input.
+    // 이것을 실패시키는 것: 기본 분류 재생성.
     assert_eq!(
         Sha256::digest(&output).iter().map(|b| format!("{b:02x}")).collect::<String>(),
-        "392db3db5dbd18ac8cdc95054179c64a48eb81fca7e683c5739ff1690da86bce"
+        "fd2aaf4dff479ed365c7903e81f2f42045c87fb7dbd3d4aa21d49cdf9cf2d740"
     );
     let tree = xml::Element::parse(&package::section_xml(&output));
     assert_eq!(tree.children.len(), 2);

@@ -123,7 +123,11 @@ fn wire_fixture() -> (RawPackage, crate::HwpxDocument) {
     for language in ["HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER"] {
         for index in 0..2 {
             // Keep this fixture eligible so unrelated source-proof checks remain exercised.
-            let font = crate::style_store::HwpxFont::new(index, "맑은 고딕", language);
+            let mut font = crate::style_store::HwpxFont::new(index, "맑은 고딕", language);
+            font.type_info = Some(crate::style_store::HwpxFontTypeInfo::new(
+                "FCAT_GOTHIC",
+                [6, 0, 0, 1, 1, 1, 1, 1],
+            ));
             styles.push_font(font);
         }
     }
@@ -307,6 +311,7 @@ fn opening_references_require_bound_names_and_explicit_indices() {
 fn header_aliases_preserve_positions_but_foreign_definitions_close_the_proof() {
     let (mut package, decoded) = wire_fixture();
     let xml = package.read_text_entry(HEADER_PART).unwrap();
+    assert!(xml.contains("<hh:typeInfo "));
     package.replace_text_entry(
         HEADER_PART,
         xml.replace("hh:", "alias:").replace("xmlns:hh=", "xmlns:alias="),
@@ -460,11 +465,13 @@ fn font_evidence_is_shared_by_preserving_and_reencoded_consumers() {
 fn font_type_info_absence_must_agree_in_both_directions() {
     let (package, present) = wire_fixture();
     let xml = package.read_text_entry(HEADER_PART).unwrap();
+    assert!(present.style_store.iter_fonts().all(|f| f.type_info.is_some()));
     let mut missing_xml = xml.clone();
     while let Some(start) = missing_xml.find("<hh:typeInfo") {
         let end = start + missing_xml[start..].find("/>").unwrap() + 2;
         missing_xml.replace_range(start..end, "");
     }
+    assert_ne!(missing_xml, xml);
     let mut missing_package = RawPackage::read(&package.write().unwrap()).unwrap();
     missing_package.replace_text_entry(HEADER_PART, missing_xml);
     let missing = crate::HwpxDecoder::decode(&missing_package.write().unwrap()).unwrap();
@@ -799,6 +806,10 @@ fn metadata_fixture() -> (RawPackage, crate::HwpxDocument) {
         for index in 0..2 {
             let mut font =
                 crate::style_store::HwpxFont::new(index, format!("{language}{index}"), language);
+            font.type_info = Some(crate::style_store::HwpxFontTypeInfo::new(
+                "FCAT_GOTHIC",
+                [6, 0, 0, 1, 1, 1, 1, 1],
+            ));
             font.substitute = Some(crate::style_store::HwpxSubstFont::new(
                 Some(crate::style_store::HwpxFontType::Ttf),
                 format!("Sub{language}{index}"),
