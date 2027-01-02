@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.4...hwpforge-smithy-md-v0.21.0) - 2027-01-02
+
+### Added
+
+- *(docx)* import Word documents as HWPX ([#421](https://github.com/ai-screams/HwpForge/pull/421))
+
+- *(md)* **BREAKING** carry full note content through the Markdown bridge ([#405](https://github.com/ai-screams/HwpForge/pull/405))
+
+- *(core)* carry each object's stacking order through HWP5, HWPX and lossless Markdown ([#404](https://github.com/ai-screams/HwpForge/pull/404))
+
+
 ## [0.20.4](https://github.com/ai-screams/HwpForge/compare/hwpforge-smithy-md-v0.20.3...hwpforge-smithy-md-v0.20.4) - 2026-12-03
 
 ### Changed

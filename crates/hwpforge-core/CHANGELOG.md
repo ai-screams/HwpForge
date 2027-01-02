@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-core-v0.20.4...hwpforge-core-v0.21.0) - 2027-01-02
+
+### Added
+
+- *(docx)* import Word documents as HWPX ([#421](https://github.com/ai-screams/HwpForge/pull/421))
+
+- *(core)* carry each object's stacking order through HWP5, HWPX and lossless Markdown ([#404](https://github.com/ai-screams/HwpForge/pull/404))
+
+- *(core)* **BREAKING** carry each section's outline numbering selection ([#400](https://github.com/ai-screams/HwpForge/pull/400))
+
+
 ### Added
 
 - 문서의 배치 수치를 어떤 규칙으로 해석할지 나타내는 `LayoutProfile`을 더한다. 값은 기본값 `Hancom`과 `WordCompatible`이고 `#[non_exhaustive]`다. `Document::layout_profile()`로 읽고 `Document<Draft>::set_layout_profile()`로 정하며, `hwpforge_core::LayoutProfile`로 다시 공개한다. `WordCompatible`은 백분율 줄 간격을 글꼴의 자연 줄 높이에 대한 배수로 해석한다는 뜻을 담고, 스타일 수치나 문단·표 구조를 바꾸지 않는다. 문서 비교(`PartialEq`)에 프로필이 포함된다.

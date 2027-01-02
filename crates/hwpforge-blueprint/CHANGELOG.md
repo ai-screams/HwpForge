@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/ai-screams/HwpForge/compare/hwpforge-blueprint-v0.20.4...hwpforge-blueprint-v0.21.0) - 2027-01-02
+
+### Added
+
+- *(docx)* import Word documents as HWPX ([#421](https://github.com/ai-screams/HwpForge/pull/421))
+
+- *(md)* **BREAKING** carry full note content through the Markdown bridge ([#405](https://github.com/ai-screams/HwpForge/pull/405))
+
+
 ### Added
 
 - 글자 범위별 글꼴 가족을 정의하는 `FontFamilyRange`와 `CharShape.font_ranges`를 추가한다. `FontFamilyRange`는 검증 생성자 `new`와 읽기 접근자 `start`·`end`·`family`를 제공하며, 범위표는 정렬·비중첩·같은 가족 인접 금지와 등록 가족 참조를 검증한다.
